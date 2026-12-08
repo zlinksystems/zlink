@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 
@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace zlink::framework::detail
@@ -38,13 +39,6 @@ decode_mesh_record_header (const host::receive_record_t &record,
                            std::vector<zlink::message_t> &parts,
                            bool capture_flow,
                            const dispatch_options_t &dispatch_options = {});
-
-result_t<std::optional<messaging::envelope_header_t>>
-decode_mesh_record_header_view (const host::receive_record_t &record,
-                                std::vector<zlink::message_t> &parts,
-                                bool capture_flow,
-                                const dispatch_options_t &dispatch_options = {});
-
 
 class mesh_node_host_service_t final : public hosted_service_t, public hosted_service_lifecycle_t
 {
@@ -71,6 +65,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void stop () noexcept override;
     std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes () const;
     actor_manager_t actor_manager ();
+    task_t<mesh_node_descriptor_t>
+    select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
@@ -116,8 +112,8 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<std::optional<actor_create_result_t>>
     complete_remote_actor_creation (std::shared_ptr<detail::mesh_node_runtime_t> source,
                                     mesh_node_descriptor_t target,
-                                    protocol::actor_create_header_t command,
-                                    std::chrono::milliseconds timeout,
+                                    std::chrono::steady_clock::time_point deadline,
+                                    std::chrono::system_clock::time_point operation_deadline,
                                     actor_id_t actor_id,
                                     std::string stable_type,
                                     object_creation_key_t reserve_key,
@@ -137,7 +133,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     task_t<std::optional<spot_ref_t>> find_actor_spot (actor_id_t actor_id);
     task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
     find_local_actor_node_async (node_rid_t actor_node);
-    task_t<result_t<void>> finalize_local_actor_destroy (actor_ref_t actor);
+    task_t<void> update_actor_destroy_authority (actor_ref_t actor,
+                                                 bool closing,
+                                                 std::string expected_store_version);
     task_t<bool> destroy_actor (actor_ref_t actor);
 
     static void
@@ -174,7 +172,11 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     location_runtime_t *_location_runtime = nullptr;
     std::vector<mesh_node_descriptor_key_t> _published_mesh_nodes;
     std::vector<mesh_node_descriptor_t> _published_mesh_descriptors;
+    // Meshes with option changes that the Store has not confirmed.
+    std::set<std::string> _changed_mesh_descriptors;
     std::mutex _descriptor_publish_mutex;
+    std::shared_ptr<task_completion_source_t<bool>> _descriptor_publication;
+    std::stop_source _descriptor_stop;
     std::atomic_bool _stop{false};
     std::atomic_bool _accept_application_dispatch{false};
     mutable std::mutex _dispatch_gate_mutex;
@@ -192,6 +194,23 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                  std::shared_ptr<detail::mesh_node_builder_state_t> registration,
                                  std::string owner);
     std::optional<location_owner_token_t> current_location_owner () const;
+    bool write_mesh_descriptor_state (framework_runtime_state_t state) noexcept;
+    void request_descriptor_publication ();
+    task_t<bool> publish_requested_descriptors (location_write_intent_t intent,
+                                                std::stop_token cancellation,
+                                                std::chrono::steady_clock::time_point deadline,
+                                                bool background);
+    task_t<bool> publish_mesh_descriptors (location_write_intent_t intent,
+                                           std::stop_token cancellation,
+                                           std::chrono::steady_clock::time_point deadline);
+    task_t<bool> write_mesh_descriptors (const std::vector<mesh_node_descriptor_t> &descriptors,
+                                         const std::set<std::string> &changed,
+                                         location_write_intent_t intent,
+                                         std::stop_token cancellation,
+                                         std::chrono::steady_clock::time_point deadline);
+    // Caller holds _descriptor_publish_mutex. Null once a concurrent publication
+    // replaced the descriptor copied before a Store write.
+    mesh_node_descriptor_t *unchanged_published_descriptor (const mesh_node_descriptor_t &copied);
 };
 
 } // namespace zlink::framework::runtime

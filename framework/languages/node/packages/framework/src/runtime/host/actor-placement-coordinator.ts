@@ -1,3 +1,8 @@
+import { awaitWithAbort } from '../abort';
+import { createObjectOperationDeadline } from './object-operation-deadline';
+import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import { waitForAuthorityChange } from '../locations/authority-observation';
+import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -11,11 +16,8 @@ import type { ActorRef, RoutingId, ZLinkActorCreateResult } from '../../contract
 import { ZLinkSpotKind } from '../../contracts';
 import type {
   ZLinkAuthoritySnapshot,
-  ZLinkAuthorityReadResult,
   ZLinkCreationOperationIdentity,
-  ZLinkLocationOwnerToken,
-  ZLinkObjectReserveResult,
-  ZLinkObjectReserveRequest
+  ZLinkLocationOwnerToken
 } from '../locations/internal-location-contracts';
 import type {
   ZLinkAuthorityStore,
@@ -26,6 +28,7 @@ import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
 import type {
   ServiceActorCreateRecord,
+  ServiceActorRouteFence,
   ServiceUserSpotReservationFence
 } from '../foundation/service-stateful-wire-codec';
 import type { ServiceUserSpotOperationResult } from '../foundation/service-stateful-runtime';
@@ -61,16 +64,13 @@ export interface ZLinkActorPlacementTarget {
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
-  readonly actorRelocationPolicy?: (
-    meshName: string,
-    stableType: string
-  ) => ZLinkObjectReserveRequest['actorRelocationPolicy'];
+  readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly target: (
     meshName: string | undefined,
     stableType: string,
     signal?: AbortSignal,
-    excludedNodeRids?: ReadonlySet<string>
+    excludedHostRuns?: ReadonlyMap<string, bigint>
   ) => Promise<ZLinkActorPlacementTarget | undefined>;
   readonly remoteCreate: (
     meshName: string,
@@ -84,6 +84,80 @@ export interface ZLinkActorPlacementCoordinatorOptions {
 export class ZLinkActorPlacementCoordinator {
   constructor(readonly options: ZLinkActorPlacementCoordinatorOptions) {}
 
+  async destroy(
+    actor: ActorRef,
+    timeoutMs: number,
+    send: (meshName: string, fence: ServiceActorRouteFence) => Promise<void>,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const deadline = createObjectOperationDeadline(timeoutMs, 'Actor destroy', signal);
+    const key = encodeAuthorityKey('actor', actor.actorId);
+    const store = this.options.store;
+    try {
+      const current = await store.readAuthority(key, deadline.signal);
+      deadline.signal.throwIfAborted();
+      if (current.kind === 'missing') return false;
+      if (current.objectGeneration !== actor.objectGeneration) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorGenerationStale,
+          `Actor '${actor.actorId}' generation is stale.`
+        );
+      }
+      if (current.relocation !== undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorMoving,
+          `Actor '${actor.actorId}' is sealed for relocation.`
+        );
+      }
+      const { descriptor, descriptorLifecycleGeneration, state } = current.allocation;
+      if (state !== 'active') {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          `Actor '${actor.actorId}' has no active owner route.`
+        );
+      }
+      await awaitWithAbort(
+        send(descriptor.meshName, {
+          actor: {
+            actorId: actor.actorId,
+            generation: current.objectGeneration,
+            nodeRid: String(descriptor.rid)
+          },
+          targetNodeGeneration: descriptorLifecycleGeneration,
+          authorityOwnerGeneration: current.authorityOwnerGeneration,
+          ownerLeaseGeneration: current.ownerLeaseGeneration
+        }),
+        deadline.signal
+      );
+      for (;;) {
+        const observed = await store.readAuthority(key, deadline.signal);
+        deadline.signal.throwIfAborted();
+        if (observed.kind === 'missing' || observed.objectGeneration > current.objectGeneration) {
+          return true;
+        }
+        if (
+          observed.objectGeneration === current.objectGeneration &&
+          observed.allocation.state === 'active' &&
+          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration)?.state ===
+            'closing' &&
+          (await store.releaseEndedReservation?.(
+            key,
+            observed.storeVersion.value,
+            deadline.signal
+          )) === true
+        ) {
+          return true;
+        }
+        await waitForAuthorityChange(deadline.signal);
+      }
+    } catch (error) {
+      deadline.signal.throwIfAborted();
+      throw error;
+    } finally {
+      deadline.close();
+    }
+  }
+
   async create(
     actorId: string,
     stableType: string,
@@ -95,25 +169,47 @@ export class ZLinkActorPlacementCoordinator {
   ): Promise<ZLinkActorCreateResult> {
     const deadlineUnixMs = Date.now() + timeoutMs;
     const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
-    const deadline = createDeadline(remainingMs, signal);
+    const deadline = createObjectOperationDeadline(remainingMs, 'Actor creation', signal);
     const deadlineMs = performance.now() + remainingMs;
     const contentReference = encodeLocationCreationContent(requestPayload);
     const requestSha256 = createHash('sha256').update(requestPayload).digest();
-    const excluded = new Set<string>();
+    const excludedHostRuns = new Map<string, bigint>();
     const operationId = randomOperationId();
     try {
       for (;;) {
-        const target = await this.options.target(meshName, stableType, deadline.signal, excluded);
-        if (target === undefined) {
-          // Entry eligibility limits new creation, not lookup of a Ready Actor (Actor model §6.3, §6.5).
-          if (!createOnly) {
-            const current = await this.options.store.readAuthority(
-              encodeAuthorityKey('actor', actorId),
+        const current = await this.options.store.readAuthority(
+          encodeAuthorityKey('actor', actorId),
+          deadline.signal
+        );
+        if (current.kind === 'snapshot' && current.allocation.state === 'active') {
+          const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
+          if (
+            identity?.actor.actorId === actorId &&
+            current.allocation.stableType === stableType &&
+            (identity.state === 'closing' || (!createOnly && identity.state === 'ready')) &&
+            (await this.options.leaseTracker.isOwnerTokenLive(
+              { ownerId: current.ownerId, leaseGeneration: current.ownerLeaseGeneration },
               deadline.signal
-            );
-            const existing = existingActor(current, actorId, stableType);
-            if (existing !== undefined) return { status: 'existing', actor: existing };
+            ))
+          ) {
+            requireGetOrCreate(actorId, createOnly);
+            if (identity.state === 'ready') {
+              return {
+                status: 'existing',
+                actor: withActorAuthorityFence(identity.actor, current)
+              };
+            }
+            await waitForAuthorityChange(deadline.signal);
+            continue;
           }
+        }
+        const target = await this.options.target(
+          meshName,
+          stableType,
+          deadline.signal,
+          excludedHostRuns
+        );
+        if (target === undefined) {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
             `No eligible Actor placement target is ready for '${stableType}'.`,
@@ -147,22 +243,12 @@ export class ZLinkActorPlacementCoordinator {
             },
             target: reservationTarget(target),
             creatingPayload,
-            capacity: { actors: 1, spots: 0 },
-            actorRelocationPolicy: this.options.actorRelocationPolicy?.(target.meshName, stableType)
+            capacity: { actors: 1, spots: 0 }
           },
           deadline.signal,
           BigInt(deadlineUnixMs)
         );
-        const existing = existingActor(reserved, actorId, stableType);
-        if (existing !== undefined) {
-          if (createOnly) {
-            throw createInternalFrameworkException(
-              ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
-              `Actor '${actorId}' already exists.`
-            );
-          }
-          return { status: 'existing', actor: existing };
-        }
+        if (reserved.kind === 'alreadyExists') requireGetOrCreate(actorId, createOnly);
         if (reserved.kind === 'typeMismatch') {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
@@ -170,7 +256,7 @@ export class ZLinkActorPlacementCoordinator {
           );
         }
         if (reserved.kind === 'placementCapacityExhausted') {
-          excluded.add(encodeRoutingIdStorageHex(target.nodeRid));
+          excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
         }
         if (reserved.kind === 'alreadyExists' || reserved.kind === 'conflict') {
@@ -189,39 +275,51 @@ export class ZLinkActorPlacementCoordinator {
           sourceNodeGeneration: target.sourceNodeGeneration,
           operationId
         };
-        let remote: ServiceUserSpotOperationResult | undefined;
-        let transportFailure: unknown;
+        let remote: ServiceUserSpotOperationResult;
         try {
-          remote = await this.options.remoteCreate(
-            target.meshName,
-            String(target.nodeRid),
-            actorCreateRecord(
-              actorId,
-              stableType,
-              reserved.creating,
-              target,
-              deadlineUnixMs,
-              operation
-            ),
-            Math.max(1, Math.ceil(deadlineMs - performance.now()))
+          remote = await awaitWithAbort(
+            (async () => {
+              let result: ServiceUserSpotOperationResult | undefined;
+              let transportFailure: unknown;
+              try {
+                result = await this.options.remoteCreate(
+                  target.meshName,
+                  String(target.nodeRid),
+                  actorCreateRecord(
+                    actorId,
+                    stableType,
+                    reserved.creating,
+                    target,
+                    deadlineUnixMs,
+                    operation
+                  ),
+                  Math.max(1, Math.ceil(deadlineMs - performance.now()))
+                );
+              } catch (error) {
+                transportFailure = error;
+              }
+              if (result === undefined || !isCompletedActorCreate(result)) {
+                const retained = await this.options.store.readCreationTerminal(operation);
+                if (retained.kind === 'found') {
+                  result = remoteActorCreateResult(retained.terminalEnvelope, target);
+                }
+              }
+              if (result === undefined) throw transportFailure;
+              return result;
+            })(),
+            deadline.signal
           );
         } catch (error) {
-          transportFailure = error;
+          if (deadline.signal.aborted) throw deadline.signal.reason ?? error;
+          throw error;
         }
-        if (remote === undefined || !isCompletedActorCreate(remote)) {
-          const retained = await this.options.store.readCreationTerminal(operation);
-          if (retained.kind === 'found') {
-            remote = remoteActorCreateResult(retained.terminalEnvelope, target);
-          }
-        }
-        if (remote === undefined) throw transportFailure;
         if (
           internalFrameworkErrorKindFromWireReply(remote.terminalResult, remote.failureCode) ===
           ZLinkFrameworkInternalErrorKind.RouteNotConnected
         ) {
           //  The target refused before the callback and cancelled its reservation
           //  (Actor model §6.3); exclude this host run like a Reserve failure.
-          excluded.add(encodeRoutingIdStorageHex(target.nodeRid));
+          excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
         }
         if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== 0) {
@@ -304,14 +402,14 @@ export class ZLinkActorPlacementCoordinator {
           readonly result: 'created';
           readonly actor: ActorRef;
           readonly reply?: Uint8Array;
-          readonly onPublished?: () => void;
+          readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
           readonly entrySpotId: string;
           readonly entrySpotGeneration: bigint;
         }
       | {
           readonly result: 'rejected';
           readonly reply?: Uint8Array;
-          readonly onPublished?: () => void;
+          readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
         }
       | { readonly result: 'failed'; readonly error: unknown }
     >,
@@ -331,10 +429,10 @@ export class ZLinkActorPlacementCoordinator {
     }
     if (current.allocation.state === 'active') {
       const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
-      if (identity === undefined) {
+      if (identity?.state !== 'ready') {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-          `Actor '${record.actorId}' Ready authority is invalid.`
+          `Actor '${record.actorId}' authority is not Ready.`
         );
       }
       return actorResult('existing', identity.actor);
@@ -403,7 +501,7 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
     } catch (error) {
-      const cleanup = createDeadline(1_000);
+      const cleanup = createObjectOperationDeadline(1_000, 'Actor creation');
       try {
         await this.options.store.abort(
           {
@@ -444,7 +542,18 @@ export class ZLinkActorPlacementCoordinator {
       );
     }
     if (local.result === 'created') {
-      local.onPublished?.();
+      if (local.onPublished !== undefined) {
+        const ready =
+          completion.kind === 'created'
+            ? completion.ready
+            : await this.options.store.readAuthority(
+                encodeAuthorityKey(key.kind, key.globalId),
+                signal
+              );
+        if (ready.kind !== 'snapshot' || !sameAuthorityIncarnation(ready, current))
+          throw new Error(`Actor '${record.actorId}' completed authority changed incarnation.`);
+        local.onPublished(ready);
+      }
       return actorResult('created', local.actor, local.reply);
     }
     return actorResult('rejected', undefined, local.reply);
@@ -463,31 +572,13 @@ function creationTarget(snapshot: ZLinkAuthoritySnapshot) {
   };
 }
 
-function existingActor(
-  current: ZLinkObjectReserveResult | ZLinkAuthorityReadResult,
-  actorId: string,
-  stableType: string
-): ActorRef | undefined {
-  const snapshot =
-    current.kind === 'snapshot'
-      ? current
-      : current.kind === 'alreadyExists'
-        ? current.current
-        : current.kind === 'conflict' && current.current.kind === 'snapshot'
-          ? current.current
-          : undefined;
-  if (
-    snapshot === undefined ||
-    snapshot.allocation.state !== 'active' ||
-    snapshot.allocation.objectKind !== 'actor' ||
-    snapshot.allocation.stableType !== stableType
-  ) {
-    return undefined;
+function requireGetOrCreate(actorId: string, createOnly: boolean): void {
+  if (createOnly) {
+    throw createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
+      `Actor '${actorId}' already exists.`
+    );
   }
-  const identity = decodeActorAuthorityIdentity(snapshot.payload, snapshot.objectGeneration);
-  return identity?.actor.actorId === actorId
-    ? withActorAuthorityFence(identity.actor, snapshot)
-    : undefined;
 }
 
 function withActorAuthorityFence(actor: ActorRef, authority: ZLinkAuthoritySnapshot): ActorRef {
@@ -725,35 +816,4 @@ function terminalPublication(record: ServiceActorCreateRecord, terminalEnvelope:
     terminalEnvelope,
     operationDeadline: new Date(Number(record.deadlineUnixMs))
   };
-}
-
-function createDeadline(timeoutMs: number, parent?: AbortSignal) {
-  const controller = new AbortController();
-  const abort = () => controller.abort(parent?.reason);
-  parent?.addEventListener('abort', abort, { once: true });
-  const timer = setTimeout(
-    () => controller.abort(new Error('Actor creation deadline exceeded.')),
-    Math.max(1, timeoutMs)
-  );
-  return {
-    signal: controller.signal,
-    close: () => {
-      clearTimeout(timer);
-      parent?.removeEventListener('abort', abort);
-    }
-  };
-}
-
-async function waitForAuthorityChange(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(finish, 10);
-    const abort = () => finish(signal.reason ?? new Error('Actor creation was aborted.'));
-    function finish(error?: unknown) {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
-      error === undefined ? resolve() : reject(error);
-    }
-    signal.addEventListener('abort', abort, { once: true });
-  });
 }

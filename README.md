@@ -6,7 +6,7 @@
 > framework — for services that manage connections, state, and routing together.
 
 [![Build](https://github.com/zlink-systems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlink-systems/zlink/actions/workflows/build.yml)
-[![License: MPL-2.0 / zlink License 1.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.md)
+[![License: MPL-2.0 / Elastic License 2.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.md)
 
 | | |
 |---|---|
@@ -75,6 +75,14 @@ This fits real-time game servers, long-lived stateful services, and distributed
 services implemented in several languages at once. Room, zone, match, and
 actor-based topologies are composed from the same RouteMesh, Spot, Actor, and
 STREAM primitives.
+
+A session node manages client sessions. A play node hosts Spots for roles such
+as zones, dungeon instances, tables, and matches. An api node receives and
+handles requests like an ordinary HTTP server, including matchmaking and
+database reads and writes of Actor data.
+
+An example real-time game server deployment is
+`client → L4 → session node ×N → play node ×N → api node ×N`.
 
 ## A quick look
 
@@ -179,6 +187,15 @@ languages you use.
 | [`doc/`](./doc/) | Repository documentation — [index](./doc/README.md), design principles, build and release |
 | [`scripts/`](./scripts/) | Local packaging, gates, and performance measurement tooling |
 
+The canonical wire (the service wire schema and the golden fixtures that fix
+its bytes) is not stored under `framework/`. The separate
+[`zlink-wire`](https://github.com/zlink-systems/zlink-wire) repository owns the
+schema, the golden fixtures, the generator settings, and the check that compares
+generated output with the committed files. Each language Runtime under
+`framework/languages/` references the generated module of that repository at a
+pinned version tag. See
+[Repository boundary and version pinning](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.en.md).
+
 Framework samples run clients and multiple server roles to validate complete
 application scenarios rather than individual API calls; read the
 [common sample contract](./framework/doc/framework/common/sample/README.en.md)
@@ -197,14 +214,11 @@ Licensing differs by repository layer.
 | Scope | License |
 |---|---|
 | `core/`, `bindings/` | [Mozilla Public License 2.0](./LICENSE) |
-| Server Framework runtime under `framework/` | [zlink License 1.0](./framework/LICENSE) |
+| Server Framework runtime under `framework/` | [Elastic License 2.0](./framework/LICENSE) |
 | Client connectors, all shared C++ headers under `common/include/`, Node `stream-wire`, and examples under language-specific `samples/`, `tutorial/`, `quickstart/`, and `shared_sample/` directories | [Apache License 2.0](./framework/languages/cpp/http-client/LICENSE) |
 | Language-specific Framework `http-client` packages | Apache License 2.0 |
 
-The server Framework runtime uses the zlink License 1.0. Versions before 1.0.0 are free
-regardless of machine count. Starting with 1.0.0, one server machine is free
-and each additional machine requires a paid license. Releases through 0.30.0
-remain under FSL-1.1-ALv2.
+The server Framework runtime uses the Elastic License 2.0. Earlier releases remain under the license published with each release.
 
 See the [license guide](./doc/license/README.md) and
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for detailed terms and

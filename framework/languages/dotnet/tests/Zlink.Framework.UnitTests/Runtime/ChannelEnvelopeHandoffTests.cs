@@ -1,4 +1,4 @@
-using System.Text;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
@@ -128,16 +128,31 @@ public sealed class ChannelEnvelopeHandoffTests
         router.Bind(endpoint);
         dealer.Connect(endpoint);
         var flowId = invalidFlow ? "invalid-flow" : "0196f7c2-4cb4-7cc8-89d4-2d6aee6fca2d";
-        var metadata = malformed ? "{\"\":\"invalid\"}" : "{}";
-        var json =
-            "{\"formatMarker\":242,\"kind\":1,\"channelName\":\"work\","
-            + "\"messageName\":\"missing-handler\",\"contentType\":\"application/json\","
-            + "\"correlationId\":\"handoff-request\",\"flowId\":\""
-            + flowId
-            + "\",\"flowOrigin\":1,\"metadata\":"
-            + metadata
-            + "}";
-        using var headerFrame = Message.From(Encoding.UTF8.GetBytes(json));
+        var protoHeader = new global::Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = global::Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Request,
+            ChannelName = "work",
+            MessageName = "missing-handler",
+            ContentType = "application/json",
+            CorrelationId = "handoff-request",
+            FlowId = flowId,
+            FlowOrigin = global::Zlink
+                .Framework
+                .Runtime
+                .Protocol
+                .ChannelHeaderV1
+                .FlowOrigin
+                .Inbound,
+        };
+        if (malformed)
+            protoHeader.Metadata.Add(
+                new global::Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry
+                {
+                    Key = "",
+                    Value = "invalid",
+                }
+            );
+        using var headerFrame = Message.From(protoHeader.ToByteArray());
         var replyTask = dealer.Request().Message(headerFrame).Async(CancellationToken.None).Reply;
         using var received = Received.Create();
         Assert.True(router.Recv(received));
@@ -197,10 +212,13 @@ public sealed class ChannelEnvelopeHandoffTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData("work", "handoff-event", null)]
+    [InlineData("work", "", "ZLink envelope message name is missing.")]
+    [InlineData("", "handoff-event", "ZLink envelope channel name is missing.")]
     public async Task Fanout_dispatch_uses_the_ingress_header_or_error_after_frame_release(
-        bool malformed
+        string channelName,
+        string messageName,
+        string? expectedError
     )
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -219,7 +237,7 @@ public sealed class ChannelEnvelopeHandoffTests
                     var handler = (PublishHandler)target;
                     handler.Probe.Calls++;
                     handler.Probe.Value = ((PublishPayload)message!).Value;
-                    return null;
+                    return default;
                 },
                 [ZLinkHandlerArgumentKind.Message],
                 typeof(PublishPayload),
@@ -251,19 +269,25 @@ public sealed class ChannelEnvelopeHandoffTests
         subscriber.Connect(endpoint);
         subscriber.SetSubscription("events");
         Assert.True(publisher.ReceiveSubscriptionEvent(new SubscriptionEvent()));
-        var messageName = malformed ? "" : "handoff-event";
-        var json =
-            "{\"formatMarker\":242,\"kind\":4,\"channelName\":\"work\","
-            + "\"messageName\":\""
-            + messageName
-            + "\",\"contentType\":\"application/json\",\"topic\":\"events\"}";
-        using var headerFrame = Message.From(Encoding.UTF8.GetBytes(json));
+        using var headerFrame = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Publish,
+                channelName,
+                messageName,
+                "application/json",
+                null,
+                null,
+                "events",
+                null,
+                null
+            )
+        );
         using var bodyFrame = Message.From("{\"value\":42}"u8);
         publisher.Publish("events").Messages([headerFrame, bodyFrame]).Submit();
         using var received = new TopicMessage();
         Assert.True(subscriber.Subscribe(received));
         var envelope = dispatcher.ReadHeader(received.Parts);
-        Assert.Equal(malformed, envelope.Error is not null);
+        Assert.Equal(expectedError, envelope.Error?.Message);
         received.Parts[0].Dispose();
         await dispatcher.DispatchEventMessageAsync(
             "work",
@@ -272,8 +296,11 @@ public sealed class ChannelEnvelopeHandoffTests
             envelope
         );
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-        Assert.True(probe.Calls == (malformed ? 0 : 1), string.Join("; ", logger.Messages));
-        if (malformed)
+        Assert.True(
+            probe.Calls == (expectedError is null ? 1 : 0),
+            string.Join("; ", logger.Messages)
+        );
+        if (expectedError is not null)
             Assert.Single(logger.Messages);
         else
         {

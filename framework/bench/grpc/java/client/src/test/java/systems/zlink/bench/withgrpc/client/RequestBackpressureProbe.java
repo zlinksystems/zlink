@@ -6,7 +6,6 @@ import systems.zlink.contracts.messaging.*;
 import systems.zlink.contracts.sockets.*;
 
 import java.lang.management.ManagementFactory;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -39,12 +38,6 @@ public final class RequestBackpressureProbe {
         }
     }
 
-    static String endpoint() throws Exception {
-        try (var s = new ServerSocket(0)) {
-            return "tcp://127.0.0.1:" + s.getLocalPort();
-        }
-    }
-
     static final class BindingArm implements Arm {
         final Context context = Zlink.createContext();
         final RouterSocket server = context.createRouterSocket();
@@ -54,10 +47,10 @@ public final class RequestBackpressureProbe {
         final Thread owner;
 
         BindingArm() throws Exception {
-            var address = endpoint();
             server.setRoutingId(RoutingId.from(RawWire.RAW_REQUEST_SERVER_ID));
             server.options().mandatory(true);
-            server.bind(address);
+            server.bind("tcp://127.0.0.1:0");
+            var address = server.options().lastEndpoint();
             owner =
                     Thread.ofPlatform()
                             .name("probe-binding-server")

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include "runtime/channels/channel_runtime.hpp"
@@ -56,9 +56,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     client_server_location_runtime_t (
       message_bus_t bus,
       std::vector<channel_snapshot_t> channels,
-      location_runtime_t &locations,
-      location_repository_t &store,
-      location_repository_t &leases,
+      location_runtime_t *locations,
+      location_repository_t *store,
+      location_repository_t *leases,
       service_provider_t &services,
       serializer_registry_t &serializers,
       const handler_registry_t &handlers,
@@ -78,6 +78,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void request_stop () noexcept;
     void stop (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     bool empty () const noexcept;
+    bool serves (const channel_snapshot_t &channel) const noexcept;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept;
     task_t<bool> republish_after_store_recovery (
       location_write_intent_t intent = location_write_intent_t::new_claim);
@@ -173,6 +174,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     complete_query_task (client_server_channel_snapshot_t projection) const;
     task_t<client_server_channel_snapshot_t> build_snapshot_task (snapshot_source_t source) const;
     client_server_channel_snapshot_t build_snapshot (snapshot_source_t source) const;
+    static bool connects (const channel_snapshot_t &channel) noexcept;
     static bool snapshot_equivalent (const client_server_channel_snapshot_t &left,
                                      const client_server_channel_snapshot_t &right) noexcept;
 

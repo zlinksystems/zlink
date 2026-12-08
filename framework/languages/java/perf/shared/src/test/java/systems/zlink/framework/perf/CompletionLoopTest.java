@@ -20,6 +20,37 @@ import org.junit.jupiter.api.Test;
 
 final class CompletionLoopTest {
     @Test
+    void requestWaitsForAdmissionButNotReply() throws Exception {
+        CompletableFuture<Void> admission = new CompletableFuture<>();
+        CompletableFuture<Void> firstReply = new CompletableFuture<>();
+        CompletableFuture<Void> secondReply = new CompletableFuture<>();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        AtomicInteger completed = new AtomicInteger();
+        CompletionLoop.runRequests(done, 1, stream -> {
+            if (issued.get() == 2) return Optional.empty();
+            int number = issued.incrementAndGet();
+            return Optional.of(new CompletionLoop.Iteration<>(
+                    number == 1 ? firstReply : secondReply,
+                    number == 1 ? admission : CompletableFuture.completedFuture(null),
+                    (ignored, error) -> completed.incrementAndGet()));
+        });
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (issued.get() == 0 && System.nanoTime() < deadline) Thread.sleep(1);
+        Thread.sleep(30);
+        assertEquals(1, issued.get());
+        admission.complete(null);
+        while (issued.get() < 2 && System.nanoTime() < deadline) Thread.sleep(1);
+        assertEquals(2, issued.get());
+        assertEquals(0, completed.get());
+        firstReply.complete(null);
+        secondReply.complete(null);
+        done.get(5, TimeUnit.SECONDS);
+        assertEquals(2, completed.get());
+    }
+
+    @Test
     void immediatelyCompletedStagesContinueWithoutGrowingTheStack() {
         CompletableFuture<Void> done = new CompletableFuture<>();
         AtomicInteger issued = new AtomicInteger();

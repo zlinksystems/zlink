@@ -12,19 +12,26 @@ import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.actors.ZLinkActorClientRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess.CommitInterceptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
+import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -39,7 +46,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 
 final class ZLinkCommittedActorLocalIngressTest {
@@ -60,6 +66,79 @@ final class ZLinkCommittedActorLocalIngressTest {
     private static final Map<String, CompletableFuture<ZLinkActorJoinCompletion>> PAIR_COMPLETIONS =
             new ConcurrentHashMap<>();
     private static final List<Integer> RECEIVED = new CopyOnWriteArrayList<>();
+    private static CompletableFuture<Long> sentIncarnation;
+
+    @Test
+    void cachedIdRequestReachesRecreatedActorOnTheSameOwner() throws Exception {
+        sentIncarnation = new CompletableFuture<>();
+        var locations = new ZLinkInMemoryLocationStore();
+        try (var runtime =
+                start(
+                        options(
+                                "recreated-source",
+                                locations,
+                                new InMemoryRelocationStore(),
+                                null))) {
+            var manager = runtime.actorManager();
+            var raw = node(runtime);
+            try (var routes =
+                    new ZLinkStoreLocationResolvers(
+                            ZLinkRegisteredLocationStores.fromUnified(
+                                    new ZLinkProviderLocationRepository(locations)),
+                            new ZLinkLocationOptions())) {
+                ZLinkActorClient client =
+                        new ZLinkActorClientRuntime(
+                                () -> raw,
+                                routes,
+                                new ZLinkJsonMessageSerializer(),
+                                Duration.ofSeconds(WAIT_SECONDS));
+                manager.create(ACTOR, "player")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                var previous =
+                        manager.find(ACTOR)
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS)
+                                .orElseThrow();
+                assertEquals(
+                        Long.toString(previous.objectGeneration()),
+                        client.requestToActor(ACTOR, new IncarnationProbe())
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                var cached = routes.resolveActor(ACTOR).toCompletableFuture().join();
+                assertTrue(
+                        manager.destroy(previous)
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                var current =
+                        assertInstanceOf(
+                                        ZLinkActorCreateResult.Created.class,
+                                        manager.create(ACTOR, "player")
+                                                .submit()
+                                                .toCompletableFuture()
+                                                .get(WAIT_SECONDS, TimeUnit.SECONDS))
+                                .actor();
+                assertNotEquals(previous.objectGeneration(), current.objectGeneration());
+                assertEquals(previous.nodeRid(), current.nodeRid());
+                assertSame(cached, routes.resolveActor(ACTOR).toCompletableFuture().join());
+                client.sendToActor(ACTOR, new IncarnationNotice())
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(
+                        current.objectGeneration(),
+                        sentIncarnation.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                assertEquals(
+                        Long.toString(current.objectGeneration()),
+                        client.requestToActor(ACTOR, new IncarnationProbe())
+                                .submit(String.class)
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS));
+            }
+        }
+    }
 
     @Test
     void readyPublicationAlreadyHasRawActorAndAcceptsLocalSend() throws Exception {
@@ -330,27 +409,42 @@ final class ZLinkCommittedActorLocalIngressTest {
                                                     .map(CompletionStage::toCompletableFuture)
                                                     .toArray(CompletableFuture[]::new)));
             if (conflict) {
-                BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> abortCommit =
-                        (repository, arguments) -> {
+                CommitInterceptor abortCommit =
+                        (repository, key, expected, move, cancellation) -> {
                             observedRaw.complete(targetNode.actorLookup(ACTOR));
                             return repository
-                                    .abortAggregate(
-                                            (ZLinkAggregateFence) arguments[0],
-                                            (systems.zlink.framework.runtime.internal.locations
-                                                            .ZLinkStoreCancellation)
-                                                    arguments[1])
-                                    .thenApply(
-                                            ignored ->
-                                                    systems.zlink.framework.runtime.internal
-                                                            .locations.ZLinkAggregateCommitResult
-                                                            .STALE);
+                                    .read(key, cancellation)
+                                    .thenCompose(
+                                            read -> {
+                                                var snapshot =
+                                                        assertInstanceOf(
+                                                                ZLinkAuthoritySnapshot.class, read);
+                                                assertEquals(
+                                                        move.prepared().relocationId(),
+                                                        snapshot.relocation().relocationId());
+                                                return repository.compareExchange(
+                                                        key,
+                                                        expected,
+                                                        ZLinkAuthorityPut.relocation(
+                                                                snapshot.payload(),
+                                                                snapshot.relocation()
+                                                                        .phase("aborted")),
+                                                        cancellation);
+                                            })
+                                    .thenCompose(
+                                            preserved -> {
+                                                assertInstanceOf(
+                                                        ZLinkAuthorityStored.class, preserved);
+                                                return repository.compareExchange(
+                                                        key, expected, move, cancellation);
+                                            });
                         };
                 interceptCommit(node(source), abortCommit);
                 interceptCommit(
                         targetNode,
-                        (repository, arguments) -> {
+                        (repository, key, expected, move, cancellation) -> {
                             observeTargetCleanup.run();
-                            return abortCommit.apply(repository, arguments);
+                            return abortCommit.apply(repository, key, expected, move, cancellation);
                         });
             } else {
                 targetFactory =
@@ -437,9 +531,16 @@ final class ZLinkCommittedActorLocalIngressTest {
                                     node.sendToActorAsync(route, List.of(header, payload))
                                             .toCompletableFuture()
                                             .get(WAIT_SECONDS, TimeUnit.SECONDS));
-            assertEquals(
-                    SubmitResult.NOT_FOUND,
-                    assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
+            // Raw admission rejects a different node incarnation; a different Actor
+            // incarnation passes raw AOG matching (routing §2.6) and the unpublished
+            // staging Actor is rejected by Framework admission instead.
+            if (failure.getCause() instanceof ZlinkSubmitException submit) {
+                assertEquals(SubmitResult.NOT_FOUND, submit.getResult());
+            } else {
+                assertEquals(
+                        ZLinkFrameworkErrorKind.NOT_FOUND,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            }
         }
         assertFalse(handled.isDone());
         assertEquals(List.of(), RECEIVED);
@@ -463,32 +564,26 @@ final class ZLinkCommittedActorLocalIngressTest {
             throws Exception {
         interceptCommit(
                 node,
-                (repository, arguments) ->
+                (repository, key, expected, move, cancellation) ->
                         repository
-                                .commitAggregate(
-                                        (systems.zlink.framework.runtime.internal.locations
-                                                        .ZLinkAggregateFence)
-                                                arguments[0],
-                                        (systems.zlink.framework.runtime.internal.locations
-                                                        .ZLinkStoreCancellation)
-                                                arguments[1])
+                                .compareExchange(key, expected, move, cancellation)
                                 .thenCompose(
-                                        value ->
-                                                continuation
-                                                        .apply(arguments[0])
-                                                        .thenApply(ignored -> value)));
+                                        value -> {
+                                            assertInstanceOf(ZLinkAuthorityStored.class, value);
+                                            return continuation
+                                                    .apply(key)
+                                                    .thenApply(ignored -> value);
+                                        }));
     }
 
-    private static void interceptCommit(
-            ZLinkInternalSpotNode node,
-            BiFunction<ZLinkLocationRepository, Object[], CompletionStage<?>> commit)
+    private static void interceptCommit(ZLinkInternalSpotNode node, CommitInterceptor commit)
             throws Exception {
         Object endpoint =
                 systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotNodeTestAccess
                         .relocationStagingIngressHandler(node);
         Object coordinator = ZLinkSpotRuntimeTestAccess.aggregateCoordinator(endpoint);
         systems.zlink.framework.runtime.internal.locations
-                .ZLinkAggregateRelocationCoordinatorTestAccess.interceptCommit(
+                .ZLinkAggregateRelocationCoordinatorTestAccess.interceptStandaloneCommit(
                 (systems.zlink.framework.runtime.internal.locations
                                 .ZLinkAggregateRelocationCoordinator)
                         coordinator,
@@ -637,6 +732,8 @@ final class ZLinkCommittedActorLocalIngressTest {
         public void configure() {
             context.handlers().addHandler(JoinHandler.class);
             context.handlers().addHandler(SourceProbeHandler.class);
+            context.handlers().addHandler(IncarnationProbeHandler.class);
+            context.handlers().addHandler(IncarnationNoticeHandler.class);
         }
 
         @Override
@@ -692,6 +789,30 @@ final class ZLinkCommittedActorLocalIngressTest {
     }
 
     public record SourceProbe() {}
+
+    public record IncarnationProbe() {}
+
+    public record IncarnationNotice() {}
+
+    public static final class IncarnationNoticeHandler
+            implements ZLinkEntrySpotActorSendHandler<Lobby, Player, IncarnationNotice> {
+        @Override
+        public CompletionStage<Void> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, IncarnationNotice message) {
+            sentIncarnation.complete(actor.context().objectGeneration());
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class IncarnationProbeHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, IncarnationProbe, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Player actor, ZLinkMessageContext context, IncarnationProbe request) {
+            return CompletableFuture.completedFuture(
+                    Long.toString(actor.context().objectGeneration()));
+        }
+    }
 
     public static final class SourceProbeHandler
             implements ZLinkEntrySpotActorRequestHandler<Lobby, Player, SourceProbe, String> {

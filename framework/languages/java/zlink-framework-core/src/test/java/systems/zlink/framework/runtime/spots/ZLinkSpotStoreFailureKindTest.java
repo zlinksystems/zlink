@@ -10,6 +10,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -46,11 +47,12 @@ final class ZLinkSpotStoreFailureKindTest {
                                     throw new AssertionError(
                                             "unexpected SPI operation: " + method.getName());
                                 });
-        try (var rows =
-                new ZLinkStoreLocationResolvers(
-                        ZLinkRegisteredLocationStores.fromUnified(
-                                new ZLinkProviderLocationRepository(provider)),
-                        new ZLinkLocationOptions())) {
+        try (var operations = new ZLinkServiceOperationRegistry();
+                var rows =
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(
+                                        new ZLinkProviderLocationRepository(provider)),
+                                new ZLinkLocationOptions())) {
             SpotTransportAddressResolver resolver =
                     id -> rows.resolveSpot(id).thenApply(ignored -> Optional.empty());
             var outbound =
@@ -64,6 +66,7 @@ final class ZLinkSpotStoreFailureKindTest {
                             null,
                             null,
                             null,
+                            operations,
                             false,
                             Duration.ofMinutes(1),
                             () -> resolver,

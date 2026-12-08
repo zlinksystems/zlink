@@ -27,6 +27,8 @@ export function checkStructure(path = 'zlink.structure.json'): void {
   const run = object(s.run),
     commands = object(run.commands);
   assert.deepEqual(Object.keys(commands).sort(), ['powershell', 'sh']);
+  assert.equal(array(commands.sh)[0], './run-server.sh');
+  assert.equal(array(commands.powershell)[0], '.\\run-server.cmd');
   for (const command of Object.values(commands)) {
     const a = array(command);
     assert(a.length);
@@ -64,6 +66,8 @@ export function checkStructure(path = 'zlink.structure.json'): void {
     if (node.role !== 'location-store') {
       const cfg = object(JSON.parse(readFileSync(file, 'utf8')));
       assert.equal(cfg.id, node.id, 'Config ID mismatch');
+      if (node.role === 'session')
+        assert.equal(new URL(text(cfg.streamEndpoint)).protocol, 'ws:', 'Session STREAM endpoint');
     }
   }
   const channels = array(s.channels).map(object);
@@ -98,7 +102,7 @@ export function checkStructure(path = 'zlink.structure.json'): void {
   for (const node of nodes.filter((n) => n.role === 'match')) {
     assert(
       spots.filter((s) => s.owner === node.id && s.kind === 'entry').length === 1,
-      'Room node lacks Entry Spot'
+      'play node (match) lacks Entry Spot'
     );
     const cfg = object(JSON.parse(readFileSync(text(node.config), 'utf8')));
     assert(

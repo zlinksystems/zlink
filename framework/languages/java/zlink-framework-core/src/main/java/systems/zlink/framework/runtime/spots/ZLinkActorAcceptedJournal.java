@@ -53,7 +53,8 @@ final class ZLinkActorAcceptedJournal {
                     decoded.operationHigh(),
                     decoded.operationLow(),
                     decoded.replyRouteId(),
-                    decoded.objectGeneration());
+                    decoded.objectGeneration(),
+                    decoded.messageFollowHopCount());
         }
         throw new IllegalArgumentException(
                 "accepted Actor journal record is not canonical service-wire-v1");
@@ -121,7 +122,8 @@ final class ZLinkActorAcceptedJournal {
             long operationHigh,
             long operationLow,
             Optional<Long> replyRouteId,
-            long objectGeneration) {
+            long objectGeneration,
+            int messageFollowHopCount) {
         Record {
             if (sourceNodeRid == null
                     || sourceOwnerId == null

@@ -1,12 +1,7 @@
 package systems.zlink.stream.connector;
 
-import java.net.ProxySelector;
-import java.net.http.HttpClient;
-import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -19,17 +14,14 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.BiFunction;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
-
 final class ZLinkStreamConnectionLifecycle {
     private final ZLinkStreamConnectorConfiguration configuration;
+    private final Supplier<CompletionStage<? extends ZLinkStreamTransportConnection>> openTransport;
     private final ScheduledExecutorService timeouts;
     private final ZLinkStreamDispatchQueue dispatchQueue;
     private final ZLinkStreamPendingRequests pendingRequests;
@@ -39,7 +31,7 @@ final class ZLinkStreamConnectionLifecycle {
     private final Consumer<ZLinkStreamCloseReason> disconnectedNotifier;
     private final Runnable connectFailureRecorder;
     private final Function<String, CompletionStage<Void>> controlSender;
-    private final Runnable connectionEndedNotifier;
+    private final Consumer<ZLinkStreamTransportConnection> resetWrites;
     private final List<ZLinkStreamConnectionStateHandler> stateHandlers =
             new CopyOnWriteArrayList<>();
     //  The connection field and the state field move together. Every
@@ -50,7 +42,7 @@ final class ZLinkStreamConnectionLifecycle {
 
     volatile ZLinkStreamConnectionState state = ZLinkStreamConnectionState.CREATED;
     volatile ZLinkStreamTransportConnection connection;
-    private volatile ScheduledFuture<?> heartbeatTask;
+    private final AtomicReference<HeartbeatTask> heartbeatTask = new AtomicReference<>();
     private volatile long lastInboundNanos = System.nanoTime();
     volatile CompletableFuture<Void> connectionAttempt;
     //  Guarded by connectionAttemptLock. Set once by the first close; every
@@ -68,8 +60,16 @@ final class ZLinkStreamConnectionLifecycle {
             Consumer<ZLinkStreamCloseReason> disconnectedNotifier,
             Runnable connectFailureRecorder,
             Function<String, CompletionStage<Void>> controlSender,
-            Runnable connectionEndedNotifier) {
+            Consumer<ZLinkStreamTransportConnection> resetWrites,
+            Supplier<CompletionStage<? extends ZLinkStreamTransportConnection>> openTransport) {
         this.configuration = configuration;
+        this.openTransport =
+                openTransport != null
+                        ? openTransport
+                        : switch (configuration.transport().kind()) {
+                            case WEB_SOCKET, WEB_SOCKET_SECURE -> this::connectWebSocketStage;
+                            case TCP, TLS -> ZLinkNettyTransportConnection.opener(configuration);
+                        };
         this.timeouts = timeouts;
         this.dispatchQueue = dispatchQueue;
         this.pendingRequests = pendingRequests;
@@ -79,13 +79,12 @@ final class ZLinkStreamConnectionLifecycle {
         this.disconnectedNotifier = disconnectedNotifier;
         this.connectFailureRecorder = connectFailureRecorder;
         this.controlSender = controlSender;
-        this.connectionEndedNotifier = connectionEndedNotifier;
+        this.resetWrites = resetWrites;
     }
 
     boolean isConnected() {
-        return state == ZLinkStreamConnectionState.CONNECTED
-                && connection != null
-                && connection.isOpen();
+        ZLinkStreamTransportConnection current = connection;
+        return state == ZLinkStreamConnectionState.CONNECTED && current != null && current.isOpen();
     }
 
     ZLinkStreamConnectionState state() {
@@ -118,8 +117,7 @@ final class ZLinkStreamConnectionLifecycle {
                 return closeResult;
             }
             closeResult = result = new CompletableFuture<>();
-            current = connection;
-            connection = null;
+            current = detachConnectionLocked();
             attempt = connectionAttempt;
             connectionAttempt = null;
             stateChanged = setStateLocked(ZLinkStreamConnectionState.CLOSED);
@@ -129,7 +127,8 @@ final class ZLinkStreamConnectionLifecycle {
         }
         try {
             Throwable closeFailure =
-                    endConnection(current, ZLinkStreamException.disconnected("connector closed"));
+                    endConnection(
+                            current, ZLinkStreamException.disconnected("connector closed"), true);
             if (stateChanged) {
                 notifyStateHandlers(ZLinkStreamConnectionState.CLOSED);
             }
@@ -154,15 +153,22 @@ final class ZLinkStreamConnectionLifecycle {
             if (current == null || state != ZLinkStreamConnectionState.CONNECTED) {
                 return;
             }
-            //  Claiming the connection under the lock is what makes this
-            //  ending run once, whichever thread reaches it first.
-            connection = null;
+            detachConnectionLocked();
         }
         Throwable closeFailure =
                 endConnection(
-                        current, ZLinkStreamException.disconnected("server closed the session"));
+                        current,
+                        ZLinkStreamException.disconnected("server closed the session"),
+                        false);
         reconnectOrDisconnect(reason);
         publishCloseFailure(closeFailure);
+    }
+
+    private ZLinkStreamTransportConnection detachConnectionLocked() {
+        ZLinkStreamTransportConnection ended = connection;
+        connection = null;
+        stopHeartbeat();
+        return ended;
     }
 
     /**
@@ -176,11 +182,12 @@ final class ZLinkStreamConnectionLifecycle {
      * a wait is released when the connection it observed ends, here, and not when a reconnect that
      * may follow establishes the next one.
      */
-    private Throwable endConnection(ZLinkStreamTransportConnection ended, Throwable cause) {
-        stopHeartbeat();
+    private Throwable endConnection(
+            ZLinkStreamTransportConnection ended, Throwable cause, boolean closing) {
         Throwable closeFailure = closeQuietly(ended);
-        connectionEndedNotifier.run();
-        pendingRequests.failAll(cause);
+        ZLinkStreamTransportConnection owner = closing ? null : ended;
+        resetWrites.accept(owner);
+        pendingRequests.failAll(cause, owner);
         dispatchQueue.connectionEnded();
         if (ended != null) {
             actorUnboundNotifier.run();
@@ -193,16 +200,22 @@ final class ZLinkStreamConnectionLifecycle {
         if (configuration.reconnect().enabled()) {
             startAutomaticReconnect();
         } else {
-            transitionTo(ZLinkStreamConnectionState.DISCONNECTED);
+            boolean stateChanged;
+            synchronized (connectionAttemptLock) {
+                stateChanged =
+                        connection == null
+                                && state == ZLinkStreamConnectionState.CONNECTED
+                                && setStateLocked(ZLinkStreamConnectionState.DISCONNECTED);
+            }
+            if (stateChanged) {
+                notifyStateHandlers(ZLinkStreamConnectionState.DISCONNECTED);
+            }
         }
         disconnectedNotifier.accept(reason);
     }
 
     <T> CompletionStage<T> enqueueFrame(
-            ZLinkStreamSendChain sendChain,
-            byte[] frame,
-            BiFunction<Supplier<CompletionStage<Void>>, Consumer<Throwable>, CompletableFuture<T>>
-                    enqueue) {
+            ZLinkStreamSendChain sendChain, byte[] frame, FrameEnqueue<T> enqueue) {
         CompletableFuture<T> publication;
         synchronized (connectionAttemptLock) {
             ZLinkStreamTransportConnection current = connection;
@@ -210,7 +223,8 @@ final class ZLinkStreamConnectionLifecycle {
                 throw ZLinkStreamException.disconnected("connector is not connected");
             }
             publication =
-                    enqueue.apply(
+                    enqueue.add(
+                            current,
                             () -> write(current, frame),
                             failure -> {
                                 Throwable cause =
@@ -236,6 +250,11 @@ final class ZLinkStreamConnectionLifecycle {
      * code the queue reset gives the operations the ending found.
      */
     private CompletionStage<Void> write(ZLinkStreamTransportConnection transport, byte[] frame) {
+        if (connection != transport) {
+            return CompletableFuture.failedFuture(
+                    ZLinkStreamException.disconnected(
+                            "connection ended before frame write started"));
+        }
         CompletionStage<Void> written;
         try {
             written = transport.writeAsync(frame);
@@ -284,18 +303,7 @@ final class ZLinkStreamConnectionLifecycle {
                         TimeUnit.MILLISECONDS);
         attempt.whenComplete((transport, failure) -> deadline.cancel(false));
         try {
-            CompletionStage<? extends ZLinkStreamTransportConnection> opening =
-                    switch (configuration.transport().kind()) {
-                        case WEB_SOCKET, WEB_SOCKET_SECURE -> connectWebSocketStage();
-                        case TCP, TLS ->
-                                ZLinkNettyTransportConnection.connectStage(
-                                        configuration.endpoint(),
-                                        configuration.transport().kind(),
-                                        configuration.limits().receivePayload(),
-                                        configuration
-                                                .transport()
-                                                .skipServerCertificateValidation());
-                    };
+            var opening = openTransport.get();
             attempt.whenComplete(
                     (transport, failure) -> {
                         if (failure != null) opening.toCompletableFuture().cancel(true);
@@ -343,17 +351,13 @@ final class ZLinkStreamConnectionLifecycle {
     }
 
     private CompletionStage<ZLinkWebSocketTransportConnection> connectWebSocketStage() {
-        HttpClient.Builder clientBuilder = HttpClient.newBuilder().proxy(ProxySelector.of(null));
-        if (configuration.transport().skipServerCertificateValidation()) {
-            clientBuilder.sslContext(insecureSslContext());
-        }
         return ZLinkWebSocketTransportConnection.connectStage(
-                clientBuilder.build(),
-                configuration.endpoint(),
-                configuration.limits().receivePayload());
+                ZLinkStreamExecutionResources.webSocketClient(
+                        configuration.transport().skipServerCertificateValidation()),
+                configuration.endpoint());
     }
 
-    private void activateConnection(ZLinkStreamTransportConnection transport) {
+    void activateConnection(ZLinkStreamTransportConnection transport) {
         boolean closed;
         boolean stateChanged = false;
         synchronized (connectionAttemptLock) {
@@ -386,7 +390,11 @@ final class ZLinkStreamConnectionLifecycle {
             notifyStateHandlers(ZLinkStreamConnectionState.CONNECTED);
         }
         readNextFrame(transport);
-        startHeartbeat();
+        synchronized (connectionAttemptLock) {
+            if (connection == transport && configuration.heartbeat().enabled()) {
+                scheduleHeartbeat(null);
+            }
+        }
     }
 
     private void readNextFrame(ZLinkStreamTransportConnection transport) {
@@ -396,21 +404,21 @@ final class ZLinkStreamConnectionLifecycle {
                         (frame, ex) -> {
                             if (ex != null) {
                                 ZLinkStreamException violation = protocolViolation(ex);
-                                if (violation != null) {
-                                    errorPublisher.accept(violation.error());
-                                }
+                                ZLinkStreamException failure =
+                                        violation != null
+                                                ? violation
+                                                : ZLinkStreamException.of(
+                                                        ZLinkStreamErrorCode.DISCONNECTED,
+                                                        "Transport read failed.",
+                                                        ex);
                                 handleReceiveFailure(
-                                        transport,
-                                        ex,
-                                        closeReasonFor(
-                                                violation == null
-                                                        ? ZLinkStreamErrorCode.DISCONNECTED
-                                                        : violation.errorCode()));
+                                        transport, failure, closeReasonFor(failure.errorCode()));
                                 return;
                             }
                             try {
                                 lastInboundNanos = System.nanoTime();
-                                receiveDispatcher.dispatch(frame.header(), frame.payload());
+                                receiveDispatcher.dispatch(
+                                        transport, frame.header(), frame.payload());
                                 if (connection == transport
                                         && state == ZLinkStreamConnectionState.CONNECTED) {
                                     readNextFrame(transport);
@@ -421,26 +429,23 @@ final class ZLinkStreamConnectionLifecycle {
                                 //  control - or decompressed over the receive limit, so it
                                 //  is a protocol violation (spec 32 9).
                                 ZLinkStreamException violation = protocolViolation(dispatchEx);
-                                ZLinkStreamError error =
+                                ZLinkStreamException error =
                                         violation != null
-                                                ? violation.error()
-                                                : new ZLinkStreamError(
+                                                ? violation
+                                                : ZLinkStreamException.of(
                                                         ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
                                                         "Receive frame dispatch failed.",
                                                         dispatchEx);
-                                errorPublisher.accept(error);
                                 handleReceiveFailure(
-                                        transport, dispatchEx, closeReasonFor(error.code()));
+                                        transport, error, closeReasonFor(error.errorCode()));
                             }
                         });
     }
 
     /**
-     * Spec 32 9: the receive path is where a protocol violation is detected - a frame that does not
-     * decode ({@code FrameDecodeFailed}) or a payload over the receive limit ({@code
-     * FrameTooLarge}). It is a stream-level error, published on the error event, and it ends the
-     * connection with {@code ProtocolError}. Returns null for any other failure, which on the read
-     * is the transport failing.
+     * A frame or header decode failure ends the connection with {@code ProtocolError} (spec 32,
+     * section 9). {@link #handleReceiveFailure} publishes the error once the ending is claimed.
+     * Returns null for a transport read failure.
      */
     private static ZLinkStreamException protocolViolation(Throwable failure) {
         Throwable cause =
@@ -456,13 +461,20 @@ final class ZLinkStreamConnectionLifecycle {
 
     private static ZLinkStreamCloseReason closeReasonFor(ZLinkStreamErrorCode code) {
         return code == ZLinkStreamErrorCode.FRAME_DECODE_FAILED
-                        || code == ZLinkStreamErrorCode.FRAME_TOO_LARGE
                 ? ZLinkStreamCloseReason.PROTOCOL_ERROR
                 : ZLinkStreamCloseReason.TRANSPORT_ERROR;
     }
 
+    /**
+     * Ends {@code failed} because of {@code failure} when it is still the current connection, and
+     * does nothing otherwise. The cause is published only after the connection is claimed, so an
+     * {@code Immediate} error handler runs on a connector that is no longer connected, and a send
+     * or request it makes fails with {@code Disconnected} (spec 32 9).
+     */
     private void handleReceiveFailure(
-            ZLinkStreamTransportConnection failed, Throwable ex, ZLinkStreamCloseReason reason) {
+            ZLinkStreamTransportConnection failed,
+            ZLinkStreamException failure,
+            ZLinkStreamCloseReason reason) {
         synchronized (connectionAttemptLock) {
             if (connection != failed || state != ZLinkStreamConnectionState.CONNECTED) {
                 return;
@@ -473,9 +485,16 @@ final class ZLinkStreamConnectionLifecycle {
             //  null and returns. Spec 32 6 still expects the second run that
             //  reports exhausted reconnect attempts, which is a different
             //  event and happens elsewhere.
-            connection = null;
+            detachConnectionLocked();
         }
-        Throwable closeFailure = endConnection(failed, ex);
+        Throwable closeFailure;
+        if (failure.getCause() instanceof ZLinkStreamAdmissionQueue.MalformedPush) {
+            closeFailure = endConnection(failed, failure, false);
+            errorPublisher.accept(failure.error());
+        } else {
+            errorPublisher.accept(failure.error());
+            closeFailure = endConnection(failed, failure, false);
+        }
         reconnectOrDisconnect(reason);
         publishCloseFailure(closeFailure);
     }
@@ -562,7 +581,9 @@ final class ZLinkStreamConnectionLifecycle {
         CompletableFuture<Void> currentAttempt;
         boolean notifyReconnect = false;
         synchronized (connectionAttemptLock) {
-            if (state == ZLinkStreamConnectionState.CLOSED) {
+            if (connection != null
+                    || state == ZLinkStreamConnectionState.CONNECTING
+                    || state == ZLinkStreamConnectionState.CLOSED) {
                 return;
             }
             currentAttempt = connectionAttempt;
@@ -647,31 +668,59 @@ final class ZLinkStreamConnectionLifecycle {
                 && attempt >= maxAttempts;
     }
 
-    private void startHeartbeat() {
-        stopHeartbeat();
-        if (!configuration.heartbeat().enabled()) {
-            return;
+    private void scheduleHeartbeat(HeartbeatTask previous) {
+        HeartbeatTask next = new HeartbeatTask();
+        // The handle is the only authority for both stopping and advancing the chain.
+        if (heartbeatTask.compareAndSet(previous, next)) {
+            next.schedule();
         }
-        heartbeatTask =
-                timeouts.scheduleAtFixedRate(
-                        this::heartbeatTick,
-                        configuration.heartbeat().interval().toMillis(),
-                        configuration.heartbeat().interval().toMillis(),
-                        TimeUnit.MILLISECONDS);
     }
 
     private void stopHeartbeat() {
-        ScheduledFuture<?> current = heartbeatTask;
-        heartbeatTask = null;
+        HeartbeatTask current = heartbeatTask.getAndSet(null);
         if (current != null) {
-            current.cancel(false);
+            current.cancel();
         }
     }
 
-    private void heartbeatTick() {
+    private final class HeartbeatTask implements Runnable {
+        private volatile ScheduledFuture<?> future;
+
+        private void schedule() {
+            ScheduledFuture<?> scheduled =
+                    timeouts.schedule(
+                            this,
+                            configuration.heartbeat().interval().toMillis(),
+                            TimeUnit.MILLISECONDS);
+            future = scheduled;
+            // Stop may win before schedule returns. The queued object is still the JDK future.
+            if (heartbeatTask.get() != this) {
+                scheduled.cancel(false);
+            }
+        }
+
+        private void cancel() {
+            ScheduledFuture<?> scheduled = future;
+            if (scheduled != null) {
+                scheduled.cancel(false);
+            }
+        }
+
+        @Override
+        public void run() {
+            if (heartbeatTask.get() != this) {
+                return;
+            }
+            if (heartbeatTick()) {
+                scheduleHeartbeat(this);
+            }
+        }
+    }
+
+    private boolean heartbeatTick() {
         ZLinkStreamTransportConnection current = connection;
         if (current == null || state != ZLinkStreamConnectionState.CONNECTED) {
-            return;
+            return false;
         }
         long idleNanos = System.nanoTime() - lastInboundNanos;
         if (idleNanos > configuration.heartbeat().timeout().toNanos()) {
@@ -685,9 +734,10 @@ final class ZLinkStreamConnectionLifecycle {
                             "Heartbeat timed out",
                             new TimeoutException("Heartbeat timed out")),
                     ZLinkStreamCloseReason.HEARTBEAT_TIMEOUT);
-            return;
+            return false;
         }
         controlSender.apply(ZLinkStreamReceiveDispatcher.HEARTBEAT_PING_NAME);
+        return true;
     }
 
     private void transitionTo(ZLinkStreamConnectionState next) {
@@ -737,32 +787,12 @@ final class ZLinkStreamConnectionLifecycle {
         }
     }
 
-    private static SSLContext insecureSslContext() {
-        try {
-            TrustManager[] trustAllManagers =
-                    new TrustManager[] {
-                        new X509TrustManager() {
-                            @Override
-                            public void checkClientTrusted(
-                                    X509Certificate[] chain, String authType) {}
-
-                            @Override
-                            public void checkServerTrusted(
-                                    X509Certificate[] chain, String authType) {}
-
-                            @Override
-                            public X509Certificate[] getAcceptedIssuers() {
-                                return new X509Certificate[0];
-                            }
-                        }
-                    };
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, trustAllManagers, new SecureRandom());
-            return context;
-        } catch (GeneralSecurityException ex) {
-            throw ZLinkStreamException.configurationError(
-                    "failed to create insecure TLS context", ex);
-        }
+    @FunctionalInterface
+    interface FrameEnqueue<T> {
+        CompletableFuture<T> add(
+                ZLinkStreamTransportConnection owner,
+                Supplier<CompletionStage<Void>> write,
+                Consumer<Throwable> writeFailure);
     }
 
     Throwable closeQuietly(AutoCloseable connection) {

@@ -26,12 +26,15 @@ push 전에 같은 tree를 만들어 checkout 없는 job에서 README 명령만�
 
 사용:
     python scripts/tutorial/export_examples.py [출력_디렉터리] [git_ref]
+    python scripts/tutorial/export_examples.py [출력_디렉터리] [git_ref] --lang <언어>
 
 기본값은 `.artifacts/examples`와 `HEAD`다.
 """
 from __future__ import annotations
 
+import argparse
 import io
+import json
 import os
 import pathlib
 import posixpath
@@ -385,15 +388,25 @@ def export(lang: str, ref: str, out_dir: pathlib.Path) -> dict[str, int | None]:
 
 
 def main() -> int:
-    out_dir = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".artifacts/examples")
-    ref = sys.argv[2] if len(sys.argv) > 2 else "HEAD"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out_dir", nargs="?", default=".artifacts/examples")
+    parser.add_argument("ref", nargs="?", default="HEAD")
+    parser.add_argument("--lang", choices=LANGUAGES, help="export only this language tree")
+    parser.add_argument("--list-langs", action="store_true", help="print supported languages as JSON")
+    parser.add_argument("--engines-only", action="store_true", help="export engine trees without language trees")
+    args = parser.parse_args()
+    if args.list_langs:
+        print(json.dumps(LANGUAGES, separators=(",", ":")))
+        return 0
+    out_dir = pathlib.Path(args.out_dir)
+    ref = args.ref
 
     os.chdir(run(["git", "rev-parse", "--show-toplevel"]).decode().strip())
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("%-8s %-11s %6s  %s" % ("언어", "절", "파일", "산출물"))
     missing = 0
-    for lang in LANGUAGES:
+    for lang in (() if args.engines_only else (args.lang,) if args.lang else LANGUAGES):
         root = out_dir / ("zlink-%s-examples" % lang)
         for section, count in export(lang, ref, out_dir).items():
             if count is None:
@@ -402,7 +415,7 @@ def main() -> int:
                 continue
             print("%-8s %-11s %6d  %s" % (lang, section, count, root / section))
 
-    for source_name, mirror_name in ENGINE_EXPORTS.items():
+    for source_name, mirror_name in (() if args.lang else ENGINE_EXPORTS.items()):
         count = export_engine(source_name, mirror_name, ref, out_dir)
         if count is None:
             print("%-8s %-11s %6s  (이 ref에는 engine tree 없음)" % ("engines", source_name, "-"))

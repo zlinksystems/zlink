@@ -115,7 +115,6 @@ async function startTarget() {
     meshName: 'play.route',
     nativeActorRef: { actorId, generation: 5n, nodeRid: 'source' },
     locationGeneration: 11n,
-    ownerLeaseGeneration: 13n,
     boundSession: remoteTarget,
     remoteBoundSessionTarget: remoteTarget,
     beginMove() {
@@ -186,17 +185,19 @@ async function startTarget() {
         throw new Error('The two-process completion must use node-direct infrastructure transport.');
       }
     },
-    actorRefProvider: () => ({
-      actorId,
-      objectGeneration: 5n,
-      meshName: 'play.route',
-      nodeRid: 'target',
-      ownershipGeneration: 12n,
-      bindingGeneration: 6n
+    targetProvider: () => ({
+      actorRef: {
+        actorId,
+        objectGeneration: 5n,
+        meshName: 'play.route',
+        nodeRid: 'target',
+        ownershipGeneration: 12n,
+        bindingGeneration: 6n
+      },
+      remoteTarget: transferState.remoteBoundSessionTarget
     }),
     nativeActorNodeProvider: () => undefined,
     localActorProvider: () => false,
-    remoteBoundSessionTargetProvider: () => transferState.remoteBoundSessionTarget,
     remoteActorPacketTargetProvider: () => undefined,
     actorId,
     reportError: error => send({ type: 'send-error', message: String(error) })
@@ -287,7 +288,6 @@ async function targetCommand(action) {
     authority = authoritySnapshot('target', 4n, 'target-owner', 14n, 12n, 'store-v18');
     transferState.nativeActorRef = { actorId, generation: 5n, nodeRid: 'target' };
     transferState.locationGeneration = 12n;
-    transferState.ownerLeaseGeneration = 14n;
     await preparedRelocation.commit(
       {
         routerChannelId: 'play.route',

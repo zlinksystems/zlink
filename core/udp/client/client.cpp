@@ -1,0 +1,224 @@
+#include "zlink_udp_client.h"
+#include "../server/message.hpp"
+#include "../channel/channel.hpp"
+#include <boost/asio.hpp>
+#include <array>
+#include <deque>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <mutex>
+#ifdef ZLINK_UDP_TEST_HOOKS
+#include <fstream>
+#include <string>
+#include <utility>
+#endif
+
+using boost::asio::ip::udp;
+namespace {
+#ifdef ZLINK_UDP_TEST_HOOKS
+thread_local uint16_t next_bind_port = 0;
+#endif
+#ifdef ZLINK_UDP_TEST_CORE_RUNTIME
+// The static fault-test executable binds Core before creating any clients.
+bool acquire_yojimbo() { return true; }
+void release_yojimbo() {}
+#else
+std::mutex yojimbo_mutex;
+size_t yojimbo_clients = 0;
+bool acquire_yojimbo() {
+    std::lock_guard<std::mutex> lock(yojimbo_mutex);
+    if (yojimbo_clients == 0 && !InitializeYojimbo()) return false;
+    ++yojimbo_clients;
+    return true;
+}
+void release_yojimbo() {
+    std::lock_guard<std::mutex> lock(yojimbo_mutex);
+    if (--yojimbo_clients == 0) ShutdownYojimbo();
+}
+#endif
+}
+struct zlink_udp_client {
+    boost::asio::io_context io;
+    udp::socket socket{io};
+    udp::endpoint from;
+    std::array<uint8_t, yojimbo::MaxAdapterPacketBytes> rx{};
+    std::deque<zlink_udp_event> events;
+    zlink_udp::Adapter adapter;
+    zlink_udp::ReliableSendBudget reliable_send;
+    std::unique_ptr<yojimbo::Client> client;
+    bool was_connected = false, was_disconnected = false;
+    bool send_failed = false;
+    size_t max_events = 4096;
+    uint64_t client_id;
+    zlink_udp::ChannelLayer channels{[] { return zlink_udp::ChannelClockMilliseconds(); }};
+#ifdef ZLINK_UDP_TEST_HOOKS
+    std::string capture_path;
+    bool captured = false;
+    bool drop_packets = false;
+#endif
+
+    zlink_udp_client(uint64_t protocol, uint64_t id)
+        : adapter([this](const yojimbo::Address &to, const uint8_t *data, int size) {
+              try {
+#ifdef ZLINK_UDP_TEST_HOOKS
+              Capture(data, static_cast<size_t>(size));
+              if (drop_packets) return;
+#endif
+              auto ip = boost::asio::ip::address_v4::bytes_type{
+                  to.GetAddress4()[0], to.GetAddress4()[1], to.GetAddress4()[2], to.GetAddress4()[3]};
+              auto packet = std::make_shared<std::vector<uint8_t>>(data, data + size);
+              socket.async_send_to(boost::asio::buffer(*packet), udp::endpoint(boost::asio::ip::address_v4(ip), to.GetPort()),
+                  [packet](boost::system::error_code, size_t) {});
+              } catch (...) { send_failed = true; }
+          }), client_id(id) {
+#ifdef ZLINK_UDP_TEST_HOOKS
+        if (const char *path = std::getenv("ZLINK_UDP_CAPTURE_REQUEST")) capture_path = path;
+        if (const char *drop = std::getenv("ZLINK_UDP_DROP_PACKETS")) drop_packets = std::strcmp(drop, "1") == 0;
+        if (const char *cap = std::getenv("ZLINK_UDP_MAX_EVENTS")) max_events = std::strtoull(cap, nullptr, 10);
+#endif
+        socket.open(udp::v4());
+        uint16_t bind_port = 0;
+#ifdef ZLINK_UDP_TEST_HOOKS
+        bind_port = std::exchange(next_bind_port, 0);
+#endif
+        socket.bind(udp::endpoint(udp::v4(), bind_port));
+        client.reset(new yojimbo::Client(yojimbo::GetDefaultAllocator(), yojimbo::Address("0.0.0.0", 0),
+                                         zlink_udp::Config(protocol), adapter, zlink_udp::Now()));
+        Receive();
+    }
+    void Receive() {
+        socket.async_receive_from(boost::asio::buffer(rx), from, [this](boost::system::error_code ec, size_t n) {
+            if (!ec) {
+                auto b = from.address().to_v4().to_bytes();
+                char ip[32]; std::snprintf(ip, sizeof ip, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+                adapter.Push(yojimbo::Address(ip, from.port()), rx.data(), n);
+            }
+            Receive();
+        });
+    }
+#ifdef ZLINK_UDP_TEST_HOOKS
+    void Capture(const uint8_t *data, size_t size) {
+        if (captured || capture_path.empty()) return;
+        std::ofstream out(capture_path, std::ios::binary); out.write(reinterpret_cast<const char *>(data), size); captured = out.good();
+    }
+#endif
+};
+
+extern "C" {
+#ifdef ZLINK_UDP_TEST_HOOKS
+void zlink_udp_client_test_bind_next(uint16_t port) {
+    next_bind_port = port;
+}
+#endif
+zlink_udp_client *zlink_udp_client_create(uint64_t protocol, uint64_t id) {
+    if (!acquire_yojimbo()) return nullptr;
+    try { return new zlink_udp_client(protocol, id); }
+    catch (...) { release_yojimbo(); return nullptr; }
+}
+void zlink_udp_client_destroy(zlink_udp_client *c) {
+    if (!c) return;
+    try { if (c->client) { c->client->Disconnect(); c->io.poll(); } } catch (...) {}
+    for (const auto &event : c->events) std::free(event.data);
+    delete c; release_yojimbo();
+}
+int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t len) {
+    if (!c || !token || len != ZLINK_UDP_CONNECT_TOKEN_BYTES) return -1;
+    try {
+        std::vector<uint8_t> copy(token, token + len);
+        if (!c->client->Connect(c->client_id, copy.data())) return -1;
+        c->channels.ClearPending();
+        c->was_connected = false; c->was_disconnected = false;
+        return 0;
+    }
+    catch (...) { return -1; }
+}
+int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data, size_t len) {
+    if (!c || channel < 0 || channel > 1 || (len && !data) || len > zlink_udp::MaxPayloadBytes ||
+        (channel == 1 && len + zlink_udp::ChannelLayer::PrefixBytes > zlink_udp::InlinePayloadBytes)) return -1;
+    try {
+        if (!c->client || !c->client->IsConnected()) return -1;
+        if (channel == 1)
+            return c->client->CanSendMessage(channel) && c->channels.QueueUnreliable(0, 0, 0, data, len) ? 0 : -1;
+        using Result = zlink_udp::ReliableSendBudget::Result;
+        const auto result = c->reliable_send.Submit(len,
+            [&]() -> yojimbo::Message * {
+                if (!c->client->CanSendMessage(channel)) return nullptr;
+                return zlink_udp::CreatePayload(*c->client, channel, data, len);
+            },
+            [&](auto *message) { c->client->SendMessage(channel, message); });
+        if (result == Result::Busy) return ZLINK_UDP_SEND_BUSY;
+        return result == Result::Sent ? 0 : -1;
+    } catch (...) { return -1; }
+}
+int zlink_udp_client_update(zlink_udp_client *c, double time) {
+    if (!c) return -1;
+    try {
+        c->io.restart(); c->io.poll();
+        c->client->AdvanceTime(time);
+        c->client->ReceivePackets();
+        bool send_failed = false;
+        // A timeout in AdvanceTime calls Client::Disconnect (yojimbo_client.cpp:220), which runs
+        // DestroyInternal (yojimbo_client.cpp:169) and deletes the message factory
+        // (yojimbo_base_client.cpp:278, :286). CreatePayload is only valid while connected.
+        // Queued unreliable frames of a lost connection are dropped, not sent.
+        if (c->client->IsConnected()) {
+            c->channels.SendPending([&](const std::vector<uint8_t> &wire) {
+                auto *message = zlink_udp::CreatePayload(*c->client, 1, wire.data(), wire.size());
+                if (!message) { send_failed = true; return; }
+                c->client->SendMessage(1, message);
+            });
+        } else {
+            c->channels.ClearPending();
+        }
+        if (send_failed) return -1;
+        bool connected = c->client->IsConnected();
+        // Status events bypass the cap: at most one CONNECTED and one DISCONNECTED per connect.
+        if (connected && !c->was_connected) c->events.push_back({ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0});
+        if (!connected && !c->was_disconnected && (c->client->ConnectionFailed() || c->client->IsDisconnected())) {
+            c->events.push_back({ZLINK_UDP_DISCONNECTED, c->client->GetDisconnectReason(), 0, nullptr, 0});
+            c->was_disconnected = true;
+        }
+        c->was_connected = connected;
+        // A full queue leaves messages in yojimbo (reliable ones are kept and stay in order);
+        // they are taken on a later update once the application has polled.
+        for (int channel = 0; c->client->IsConnected() && channel != 2; ++channel)
+            while (c->events.size() < c->max_events) {
+            auto *base = c->client->ReceiveMessage(channel);
+            if (!base) break;
+            if (!zlink_udp::IsPayloadMessage(base)) { c->client->ReleaseMessage(base); return -1; }
+            auto [source, length] = zlink_udp::PayloadBytes(base);
+            zlink_udp::UnreliableFrame frame;
+            if (channel == 1) {
+                if (!c->channels.ReceiveUnreliable(source, length, 0, frame)) { c->client->ReleaseMessage(base); continue; }
+                source = frame.body.data(); length = frame.body.size();
+            }
+            uint8_t *data = nullptr;
+            if (length) {
+                data = static_cast<uint8_t *>(std::malloc(length));
+                if (!data) { c->client->ReleaseMessage(base); return -1; }
+                std::memcpy(data, source, length);
+            }
+            c->events.push_back({ZLINK_UDP_MESSAGE, 0, channel, data, length});
+            c->client->ReleaseMessage(base);
+        }
+        c->send_failed = false;
+        zlink_udp::SendPacketsForTick([&] { c->client->SendPackets(); });
+        return c->send_failed ? -1 : 0;
+    } catch (...) { return -1; }
+}
+size_t zlink_udp_client_poll(zlink_udp_client *c, zlink_udp_event *events, size_t max) {
+    if (!c || (!events && max)) return 0;
+    size_t count = 0;
+    while (count < max && !c->events.empty()) { events[count++] = c->events.front(); c->events.pop_front(); }
+    return count;
+}
+const char *zlink_udp_client_disconnect_reason_string(int reason) {
+    return yojimbo::GetClientDisconnectReasonString(reason);
+}
+void zlink_udp_event_release(zlink_udp_event *event) {
+    if (!event) return; std::free(event->data); std::memset(event, 0, sizeof *event);
+}
+}

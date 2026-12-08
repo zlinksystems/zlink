@@ -155,10 +155,29 @@ public sealed class S2sChannelToSpotRequestEchoScenario(
         };
         try
         {
-            var reply = await spots
+            var pending = spots
                 .RequestToSpot(spotId, request)
                 .Timeout(measurement.CallTimeout())
                 .Async<PerfEchoReply>();
+            var completion = CompleteRequestAsync(pending, request, started);
+            await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
+            return;
+        }
+        catch (Exception error)
+        {
+            measurement.CompleteOperation(started, error);
+        }
+    }
+
+    private async Task CompleteRequestAsync(
+        ZLinkRequest<PerfEchoReply> pending,
+        PerfEchoRequest request,
+        long started
+    )
+    {
+        try
+        {
+            var reply = await pending.ConfigureAwait(false);
             PayloadPattern.ValidateIdentity(request, reply);
             measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);

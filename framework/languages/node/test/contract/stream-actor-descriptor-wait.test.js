@@ -24,11 +24,12 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
+  M6bServiceWireCommand,
   decodeStatefulHeader,
   encodeStatefulReply
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 
-function descriptorFixture(t, resolvedGeneration = 7n) {
+function descriptorFixture(t) {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -55,6 +56,49 @@ function descriptorFixture(t, resolvedGeneration = 7n) {
   const attempts = [];
   const incoming = [];
   const routes = new Map();
+  // The Actor owner's real session-bind decision: a bind whose ObjectGeneration differs is
+  // answered by this stateful runtime, not by a reply the fixture makes up.
+  const targetReplies = [];
+  let targetIngress;
+  const targetRaw = {
+    topology: { peer: () => ({ descriptor: { lifecycleGeneration: 3n } }) },
+    mailbox: { tryEnqueue: () => true },
+    observePeerRoute: () => ({ generation: 1n, ready: true }),
+    observePeerRouteChanged: () => () => {},
+    observePeerConnectionIntentRemoved: () => () => {},
+    setServiceIngress(handler) {
+      targetIngress = handler;
+    },
+    replyService(_record, parts) {
+      targetReplies.push([...parts]);
+    }
+  };
+  const targetRuntime = withTestSessionOwners(
+    new ServiceStatefulRuntime(targetRaw, actor.nodeRid, 3n)
+  );
+  targetRuntime.restoreUserSpotAuthority('actor-spot', 'user', 2n, 1n);
+  targetRuntime.restoreActorAuthority(
+    actor.actorId,
+    'actor',
+    actor.generation,
+    9n,
+    'actor-spot',
+    2n,
+    1n
+  );
+  const targetDecision = async (parts) => {
+    targetReplies.length = 0;
+    await targetIngress({
+      command: M6bServiceWireCommand.boundSessionBind,
+      flags: 0,
+      sourceRoutingId: 'session-node',
+      sourceNodeGeneration: 3n,
+      requestSequence: 1n,
+      parts
+    });
+    assert.equal(targetReplies.length, 1);
+    return targetReplies[0][0];
+  };
   const router = {
     setRoutingId() {},
     setReceiveFlowState() {},
@@ -73,20 +117,28 @@ function descriptorFixture(t, resolvedGeneration = 7n) {
     request: (_target, parts, _timeoutMs, onReply, onFailed, _recordReceived, onAdmitted) => {
       const record = decodeStatefulHeader(parts[0]);
       attempts.push(record);
+      const actorGenerationMismatch =
+        record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;
       const tail =
         record.kind === 'actorLookup'
           ? {
               kind: 'actorLookup',
-              actor: { ...actor, generation: resolvedGeneration },
+              actor,
               spot: { spotId: 'actor-spot', generation: 2n },
               membershipEpoch: 1n,
               authorityOwnerGeneration: 9n
             }
-          : { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n };
+          : record.kind === 'boundSessionBind' && !actorGenerationMismatch
+            ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
+            : undefined;
       onAdmitted?.();
-      return Promise.resolve([
-        encodeStatefulReply(record.correlation, RequestResult.Ok, 0, tail)
-      ]).then(onReply, onFailed);
+      return (
+        actorGenerationMismatch
+          ? targetDecision(parts)
+          : Promise.resolve(encodeStatefulReply(record.correlation, RequestResult.Ok, 0, tail))
+      )
+        .then((reply) => [reply])
+        .then(onReply, onFailed);
     }
   };
   const raw = new RawServiceMeshRuntime({
@@ -112,10 +164,10 @@ function descriptorFixture(t, resolvedGeneration = 7n) {
   );
   const service = backend.createStreamSessionService({});
   service.start();
-  let bindingSubmissions = 0;
+  let bindOperations = 0;
   const bindActor = service.bindActor.bind(service);
   service.bindActor = (...args) => {
-    bindingSubmissions++;
+    bindOperations++;
     return bindActor(...args);
   };
   const stream = new framework.ZLinkManagedStream(
@@ -126,10 +178,48 @@ function descriptorFixture(t, resolvedGeneration = 7n) {
     completions
   );
   return {
+    service,
     attempts,
-    bindingSubmissions: () => bindingSubmissions,
-    bind: () =>
-      stream.bindActor({ ...actor, objectGeneration: actor.generation, meshName: 'play' }, 80),
+    lookup: () => runtime.lookupRemoteActor(actor.nodeRid, actor.actorId, 80).promise,
+    request: () =>
+      runtime.requestToActor(
+        actor,
+        { packetName: 'Ping', contentType: 'application/json', payload: Buffer.from('{}') },
+        80,
+        undefined,
+        { sessionRid: 'session-rid', bindingGeneration: 11n }
+      ).promise,
+    async suspendRoute() {
+      routes.delete(target.nodeRoutingId);
+      await raw.observeSelectedRoutes();
+      assert.equal(raw.topology.admittedPeer(target.nodeRoutingId), undefined);
+    },
+    async restart() {
+      raw.disconnectPeer(target.advertisedEndpoint, target.nodeRoutingId);
+      raw.expectPeerByRoutingId(target.advertisedEndpoint, target.nodeRoutingId, 'default', 4n);
+      routes.set(target.nodeRoutingId, 2n);
+      await raw.observeSelectedRoutes();
+      incoming.push({
+        sourceRid: target.nodeRoutingId,
+        routeGeneration: 2n,
+        parts: [
+          meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit,
+            { ...target, lifecycleGeneration: 4n })
+        ],
+        close() {}
+      });
+      assert.equal(await raw.pumpOne(), 'infrastructure');
+      assert.equal(raw.topology.admittedPeer(target.nodeRoutingId).descriptor.lifecycleGeneration, 4n);
+    },
+    bindOperations: () => bindOperations,
+    bind: (objectGeneration = actor.generation) =>
+      stream.bindActor(
+        { ...actor, generation: objectGeneration, objectGeneration, meshName: 'play' },
+        80,
+        undefined,
+        undefined,
+        { ownerNodeGeneration: 3n, authorityOwnerGeneration: 9n, ownerLeaseGeneration: 103n }
+      ),
     async publish() {
       raw.expectPeerByRoutingId(target.advertisedEndpoint, target.nodeRoutingId, 'default', 3n);
       if (raw.topology.peer(target.nodeRoutingId) !== undefined) return;
@@ -179,6 +269,50 @@ function descriptorFixture(t, resolvedGeneration = 7n) {
   };
 }
 
+test('STREAM authority route binds and requests without command 26, then rejects the old lifecycle without submission', async (t) => {
+  const fixture = descriptorFixture(t);
+  try {
+    await fixture.publish();
+    await fixture.bind();
+    assert.equal(fixture.attempts[0].actor.targetNodeGeneration, 3n);
+    assert.equal(fixture.attempts[0].actor.authorityOwnerGeneration, 9n);
+    assert.equal(fixture.attempts[0].actor.ownerLeaseGeneration, 103n);
+    const reply = await fixture.request();
+    assert.equal(reply.terminalResult, RequestResult.Ok);
+    assert.deepEqual(fixture.attempts.map((record) => record.kind), ['boundSessionBind', 'actorRequest']);
+    const submitted = fixture.attempts.length;
+    await fixture.suspendRoute();
+    const pending = assert.rejects(fixture.request(), (error) => {
+      assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+      return true;
+    });
+    assert.equal(fixture.attempts.length, submitted);
+    await fixture.restart();
+    await pending;
+    assert.equal(fixture.attempts.length, submitted);
+  } finally {
+    fixture.close();
+  }
+});
+
+test('STREAM bind rejects an ActorRef with a different authority ObjectGeneration', async (t) => {
+  const fixture = descriptorFixture(t);
+  try {
+    await fixture.publish();
+    const result = await fixture.bind(8n).then(
+      () => ({ accepted: true }),
+      (error) => ({ accepted: false, error })
+    );
+    assert.equal(result.accepted, false);
+    assert.deepEqual(fixture.attempts.map((record) => record.kind), ['boundSessionBind']);
+    assert.deepEqual(fixture.service.bindings('session-rid'), []);
+    // Session-Actor binding §12: the Actor owner's own decision ends InvalidOperation.
+    assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.InvalidOperation);
+  } finally {
+    fixture.close();
+  }
+});
+
 test('STREAM bind waits for a late owner descriptor and submits the binding exactly once', async (t) => {
   const fixture = descriptorFixture(t);
   try {
@@ -189,10 +323,10 @@ test('STREAM bind waits for a late owner descriptor and submits the binding exac
     await pending;
     await fixture.publish();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(fixture.bindingSubmissions(), 1);
+    assert.equal(fixture.bindOperations(), 1);
     assert.deepEqual(
       fixture.attempts.map((record) => record.kind),
-      ['actorLookup', 'boundSessionBind']
+      ['boundSessionBind']
     );
   } finally {
     fixture.close();
@@ -207,10 +341,12 @@ test('STREAM bind reports DeadlineExceeded when the owner descriptor never appea
       return true;
     });
     await new Promise((resolve) => setImmediate(resolve));
+    // The logical bind owns admission; no wire request starts before its descriptor.
+    assert.equal(fixture.bindOperations(), 1);
     fixture.expire();
     await pending;
     await fixture.publish();
-    assert.equal(fixture.bindingSubmissions(), 0);
+    assert.equal(fixture.bindOperations(), 1);
     assert.deepEqual(fixture.attempts, []);
   } finally {
     fixture.close();
@@ -228,27 +364,24 @@ test('STREAM bind reports Unavailable when the owner fence ends while awaiting i
     fixture.invalidate();
     await pending;
     await fixture.publish();
-    assert.equal(fixture.bindingSubmissions(), 0);
+    assert.equal(fixture.bindOperations(), 1);
     assert.deepEqual(fixture.attempts, []);
   } finally {
     fixture.close();
   }
 });
 
-test('STREAM bind still rejects a successful lookup with another Actor generation', async (t) => {
-  const fixture = descriptorFixture(t, 8n);
+test('remote command 26 returns its location without synthesizing an authority route', async (t) => {
+  const fixture = descriptorFixture(t);
   try {
-    const pending = assert.rejects(fixture.bind(), (error) => {
-      assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.NotFound);
-      return true;
-    });
     await fixture.publish();
-    await pending;
-    assert.equal(fixture.bindingSubmissions(), 0);
-    assert.deepEqual(
-      fixture.attempts.map((record) => record.kind),
-      ['actorLookup']
-    );
+    const lookup = await fixture.lookup();
+    assert.equal(lookup.terminalResult, RequestResult.Ok);
+    assert.equal(lookup.kindData.location.actor.generation, 7n);
+    const result = await fixture.request();
+    assert.equal(result.terminalResult, RequestResult.NotFound);
+    assert.deepEqual(fixture.attempts.map((record) => record.kind), ['actorLookup']);
+    assert.equal(fixture.bindOperations(), 0);
   } finally {
     fixture.close();
   }
@@ -265,13 +398,13 @@ for (const removeExpectation of [false, true]) {
       );
       await new Promise((resolve) => setImmediate(resolve));
       assert.deepEqual(fixture.attempts, []);
-      assert.equal(fixture.bindingSubmissions(), 0);
+      assert.equal(fixture.bindOperations(), 1);
       if (removeExpectation) await fixture.removeTargetExpectation();
       fixture.expire(removeExpectation ? 0 : 1);
       const error = await result;
       assert.deepEqual(fixture.admittedDescriptor(), old);
       assert.deepEqual(fixture.attempts, []);
-      assert.equal(fixture.bindingSubmissions(), 0);
+      assert.equal(fixture.bindOperations(), 1);
       assert.equal(
         error?.kind,
         removeExpectation

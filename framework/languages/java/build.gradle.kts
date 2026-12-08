@@ -10,6 +10,10 @@ plugins {
     id("dev.detekt") version "2.0.0-alpha.3" apply false
 }
 
+// The single place that names the fetched zlink-wire folder (scripts/wire/fetch-wire.sh).
+val zlinkWireDir = layout.projectDirectory.dir("../../runtime/wire").asFile
+extra["zlinkWireDir"] = zlinkWireDir
+
 val singleWorker = providers.environmentVariable("ZLINK_SINGLE_WORKER").orNull == "true"
 
 group = "systems.zlink"
@@ -31,6 +35,24 @@ idea {
 }
 
 val junitVersion = "5.10.2"
+val testEventsClasspath = configurations.create("testEventsClasspath")
+dependencies {
+    add(testEventsClasspath.name, platform("org.junit:junit-bom:$junitVersion"))
+    add(testEventsClasspath.name, "org.junit.platform:junit-platform-launcher")
+}
+val compileTestEvents by tasks.registering(JavaCompile::class) {
+    source("gradle/test-events/src/main/java")
+    classpath = testEventsClasspath
+    sourceCompatibility = gradle.extensions.extraProperties["zlink.javaLanguageVersion"].toString()
+    targetCompatibility = sourceCompatibility
+    destinationDirectory.set(layout.buildDirectory.dir("test-events-listener/classes"))
+}
+val testEventsJar by tasks.registering(Jar::class) {
+    archiveFileName.set("test-events-listener.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("test-events-listener"))
+    from(compileTestEvents.flatMap { it.destinationDirectory })
+    from("gradle/test-events/src/main/resources")
+}
 val signingKey = providers.environmentVariable("SIGNING_KEY").orNull
 val signingPassphrase = providers.environmentVariable("SIGNING_PASSPHRASE").orNull
 val centralBundleDir = providers.environmentVariable("MAVEN_CENTRAL_BUNDLE_DIR").orNull
@@ -132,16 +154,40 @@ subprojects {
             add("testImplementation", platform("org.junit:junit-bom:$junitVersion"))
             add("testImplementation", "org.junit.jupiter:junit-jupiter")
             add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
+            add("testRuntimeOnly", files(testEventsJar))
         }
 
         tasks.withType<Test>().configureEach {
             useJUnitPlatform()
+            systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
+            val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile
+            val crashDirectory = layout.buildDirectory.dir("jvm-crashes/$name").get().asFile
+            jvmArgs("-XX:ErrorFile=${crashDirectory.resolve("hs_err_pid%p.log").absolutePath}")
+            systemProperty("zlink.test.events.file", testEvents.absolutePath)
+            doFirst {
+                testEvents.parentFile.mkdirs()
+                testEvents.writeText("")
+                crashDirectory.mkdirs()
+            }
             if (singleWorker || name == "integrationTest") {
                 maxParallelForks = 1
             }
             if (singleWorker) {
                 systemProperty("junit.jupiter.execution.parallel.enabled", "false")
+            }
+            // CI logs must show the failure message (expected/actual), not only the
+            // exception type: a rerun replaces the uploaded result XML.
+            testLogging {
+                events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+                if (System.getenv("ZLINK_CI_TEST_PROGRESS") == "true") {
+                    events(
+                        org.gradle.api.tasks.testing.logging.TestLogEvent.STARTED,
+                        org.gradle.api.tasks.testing.logging.TestLogEvent.PASSED,
+                        org.gradle.api.tasks.testing.logging.TestLogEvent.SKIPPED,
+                    )
+                }
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             }
         }
 
@@ -182,7 +228,7 @@ subprojects {
                         usage("java-api") { fromResolutionOf("runtimeClasspath") }
                         usage("java-runtime") { fromResolutionResult() }
                     }
-                    from(components["java"])
+                    from(components.findByName("shadow") ?: components["java"])
                     groupId = project.group.toString()
                     artifactId = project.name
                     version = project.version.toString()
@@ -203,8 +249,8 @@ subprojects {
                                 }
                             } else {
                                 license {
-                                    name.set("zlink License 1.0")
-                                    url.set("https://github.com/zlink-systems/zlink/blob/main/framework/LICENSE")
+                                    name.set("Elastic License 2.0")
+                                    url.set("https://www.elastic.co/licensing/elastic-license")
                                 }
                             }
                         }

@@ -99,7 +99,7 @@ final class ZLinkSpotRouteMessagesTest {
     void decodesReplyAndFrameworkError() {
         List<Message> reply = List.of(message("reply"));
         try {
-            assertEquals("reply", messages.decodeReply(reply, String.class));
+            assertEquals("reply", messages.decodeReply(reply, String.class, Optional.empty()));
         } finally {
             Message.closeAll(reply);
         }
@@ -111,7 +111,9 @@ final class ZLinkSpotRouteMessagesTest {
             ZLinkFrameworkException failure =
                     assertThrows(
                             ZLinkFrameworkException.class,
-                            () -> messages.decodeReply(unavailable, String.class));
+                            () ->
+                                    messages.decodeReply(
+                                            unavailable, String.class, Optional.empty()));
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
             assertEquals("route is converging", failure.getMessage());
         } finally {
@@ -138,7 +140,7 @@ final class ZLinkSpotRouteMessagesTest {
                                     ZLinkChannelEnvelope.reply(requestHeader)),
                             message("reply"));
             try {
-                assertEquals("reply", messages.decodeReply(reply, String.class));
+                assertEquals("reply", messages.decodeReply(reply, String.class, Optional.empty()));
             } finally {
                 Message.closeAll(reply);
                 Message.closeAll(List.of(request.get(0)));
@@ -157,7 +159,7 @@ final class ZLinkSpotRouteMessagesTest {
             ZLinkFrameworkException failure =
                     assertThrows(
                             ZLinkFrameworkException.class,
-                            () -> messages.decodeReply(stale, String.class));
+                            () -> messages.decodeReply(stale, String.class, Optional.empty()));
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, failure.kind());
             assertTrue(ZLinkFrameworkErrorOrigin.isFramework(failure));
         } finally {
@@ -173,7 +175,9 @@ final class ZLinkSpotRouteMessagesTest {
             ZLinkFrameworkException failure =
                     assertThrows(
                             ZLinkFrameworkException.class,
-                            () -> messages.decodeReply(application, String.class));
+                            () ->
+                                    messages.decodeReply(
+                                            application, String.class, Optional.empty()));
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, failure.kind());
             assertFalse(ZLinkFrameworkErrorOrigin.isFramework(failure));
         } finally {
@@ -195,7 +199,7 @@ final class ZLinkSpotRouteMessagesTest {
                             state);
             try {
                 assertEquals(2, withFlow.size());
-                ZLinkFlowContext.State decoded = ZLinkSpotFlowFrame.decode(withFlow);
+                ZLinkFlowContext.State decoded = flow(withFlow);
                 assertEquals(state.flowId(), decoded.flowId());
                 assertEquals(ZLinkFlowOrigin.APPLICATION, decoded.origin());
             } finally {
@@ -213,7 +217,7 @@ final class ZLinkSpotRouteMessagesTest {
                                 null);
                 try {
                     assertEquals(2, withoutFlow.size());
-                    assertNull(ZLinkSpotFlowFrame.decode(withoutFlow));
+                    assertNull(flow(withoutFlow));
                 } finally {
                     withoutFlow.get(0).close();
                 }
@@ -245,5 +249,10 @@ final class ZLinkSpotRouteMessagesTest {
 
     private static Message message(String value) {
         return Message.from(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ZLinkFlowContext.State flow(List<Message> parts) {
+        return ZLinkSpotFlowFrame.fromEnvelopeHeader(
+                ZLinkChannelEnvelope.decodeDispatchHeader(parts, true));
     }
 }

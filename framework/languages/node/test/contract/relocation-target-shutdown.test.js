@@ -3,16 +3,18 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
 
 function deliverCutover(runtime, meshName, cutover) {
   const bytes = wire.encodeMaintenanceRelocationControl(cutover);
   return runtime.tryHandleControl(meshName, {
-    sourceNodeRid: 'source', parts: [{ data: () => bytes, close() {} }]
+    sourceNodeRid: 'source',
+    parts: [{ data: () => bytes, close() {} }]
   });
 }
-const {
-  ZLinkHostServiceRelocationRuntime
-} = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime } = framework;
 
 function deferred() {
   let resolve;
@@ -20,6 +22,38 @@ function deferred() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+function acceptedAdmissionFixture({ meshName, transferId, requestFingerprint }) {
+  const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addRouteMesh(meshName).listen(`inproc://${meshName}`).routingId('target');
+  });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const registry = new ZLinkFormalRemoteActorAdmissionRegistry();
+  host.setSpotManager({ formalRemoteActorAdmissions: registry, async drainForShutdown() {} });
+  const actorRef = { actorId: 'actor', nodeRid: 'source', objectGeneration: 5n };
+  return {
+    meshName,
+    host,
+    registry,
+    transferId,
+    actorRef,
+    begin() {
+      return registry.begin({
+        actorId: actorRef.actorId,
+        actorType: 'actor-type',
+        actorRef,
+        spotId: 'target-spot',
+        targetSpotGeneration: 1n,
+        expectedMembershipEpoch: 1n,
+        requestFingerprint,
+        transferId
+      });
+    },
+    complete() {
+      registry.complete(transferId, { accepted: true, actorRef });
+    }
+  };
 }
 
 // Only the Store response and restored object are controlled. The attempt lane,
@@ -52,16 +86,33 @@ function targetFixture(runtime = new ZLinkHostServiceRelocationRuntime({}), mesh
   };
   const events = [];
   const authority = { kind: 'snapshot', ownerId: 'target-owner' };
-  const prepared = {
-    fence: { aggregateId: { value: 'aggregate' }, aggregateGeneration: 1n },
-    plan: { targetDescriptor: { meshName } }
-  };
   const stage = {
     offer: {
       prepare,
       authenticatedSourceNodeRid: 'source',
       prepareFingerprint: 'exact-prepare',
-      reservation: { prepared }
+      reservation: {
+        plan: {
+          targetDescriptor: { meshName, rid: 'target' },
+          targetDescriptorLifecycleGeneration: 6n,
+          targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n },
+          participants: []
+        },
+        prepared: {
+          plan: {
+            envelope: { aggregateId: '00000000-0000-0000-0000-000000000017', aggregateGeneration: 1n },
+            participants: [],
+            targetDescriptor: { meshName, rid: 'target' },
+            targetDescriptorLifecycleGeneration: 6n,
+            capacity: { actors: 0, spots: 0 },
+            targetOwner: { ownerId: 'target-owner', leaseGeneration: 14n }
+          },
+          fence: {
+            aggregateId: { value: '00000000-0000-0000-0000-000000000017' },
+            aggregateGeneration: 1n
+          }
+        }
+      }
     },
     staging: {
       primaryAuthorityKey: { value: 'actor-key' },
@@ -211,17 +262,13 @@ test(
     const fixture = targetFixture();
     const prepare = fixture.stage.offer.prepare;
     await assert.rejects(
-      deliverCutover(
-        fixture.runtime,
-        'mesh',
-        {
-          ...prepare,
-          kind: 'cutover',
-          senderRole: 'source',
-          boundaryRecordCount: 0n,
-          boundaryChecksumCrc32c: 1
-        }
-      ),
+      deliverCutover(fixture.runtime, 'mesh', {
+        ...prepare,
+        kind: 'cutover',
+        senderRole: 'source',
+        boundaryRecordCount: 0n,
+        boundaryChecksumCrc32c: 1
+      }),
       /boundary confirmation mismatch/
     );
     await assert.rejects(fixture.runtime.dispose(), /boundary confirmation mismatch/);
@@ -320,8 +367,175 @@ function newPrepare() {
   };
 }
 
+test(
+  'target shutdown releases an Accepted admission before PREPARE',
+  { timeout: 1500 },
+  async (t) => {
+    const fixture = acceptedAdmissionFixture({
+      meshName: `reloc-stop-admission-${process.pid}`,
+      transferId: '0:99:1',
+      requestFingerprint: 'accepted-join'
+    });
+    const { host, registry, transferId, actorRef } = fixture;
+    try {
+      await host.start();
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const scheduled = t.mock.method(globalThis, 'setTimeout');
+      const cleared = t.mock.method(globalThis, 'clearTimeout');
+      const { record } = fixture.begin();
+      fixture.complete();
+      const timer = scheduled.mock.calls.at(-1)?.result;
+      assert.ok(timer, 'Accepted admission must schedule its expiry');
+      const failures = [];
+      const arrival = {
+        origin: 'remote',
+        header: Buffer.alloc(0),
+        payload: Buffer.alloc(0),
+        returnResponse: false,
+        resolve: () => assert.fail('parked ingress must fail during shutdown'),
+        reject: (error) => failures.push(error)
+      };
+      assert.equal((await record.resultTask).accepted, true);
+      assert.equal(
+        registry.routeIngress(actorRef.actorId, actorRef.objectGeneration, arrival),
+        'parked'
+      );
+      await host.serviceRelocation.drainTargetAttempts();
+      assert.equal(registry.get(transferId)?.state, 'admitted');
+      assert.equal(failures.length, 0);
+      assert.equal(
+        cleared.mock.calls.some(({ arguments: [handle] }) => handle === timer),
+        false
+      );
+
+      const result = await host.shutdown({ deadlineMs: 1000 });
+      assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+      assert.equal(registry.get(transferId)?.state, undefined);
+      assert.equal(
+        registry.routeIngress(actorRef.actorId, actorRef.objectGeneration, arrival),
+        'not-found'
+      );
+      assert.equal(failures.length, 1);
+      assert.match(failures[0].message, /relocation temporary queue.*aborted/);
+      assert.equal(
+        cleared.mock.calls.filter(({ arguments: [handle] }) => handle === timer).length,
+        1
+      );
+    } finally {
+      registry.delete(transferId);
+      await host.stop();
+    }
+  }
+);
+
+test(
+  'target shutdown releases an admission accepted while shutdown waits for admitted work',
+  { timeout: 1500 },
+  async (t) => {
+    const fixture = acceptedAdmissionFixture({
+      meshName: `reloc-stop-in-flight-admission-${process.pid}`,
+      transferId: '0:100:1',
+      requestFingerprint: 'in-flight-join'
+    });
+    const { meshName, host, registry, transferId, actorRef } = fixture;
+    const waiting = deferred();
+    let claim;
+    let stateAtOwnerCleanup;
+    const awaitZero = host.admission.awaitZero.bind(host.admission);
+    t.mock.method(host.admission, 'awaitZero', (mesh, signal) => {
+      const pending = awaitZero(mesh, signal);
+      waiting.resolve();
+      return pending;
+    });
+    const owner = {
+      ownerAdmissionOpen: true,
+      async publishDraining() {
+        return true;
+      },
+      async cleanupOwner() {
+        stateAtOwnerCleanup = registry.get(transferId)?.state;
+      }
+    };
+    t.mock.method(owner, 'cleanupOwner');
+    try {
+      await host.start();
+      t.mock.getter(host.locationOwner, 'currentRuntime', () => owner);
+      claim = host.admission.claim(meshName, 'Actor join dispatch');
+      const { record } = fixture.begin();
+      const shutdown = host.shutdown({ deadlineMs: 1000 });
+      await waiting.promise;
+      assert.equal(host.admission.isSealed(meshName), true);
+      assert.equal(registry.get(transferId)?.state, 'admitting');
+      fixture.complete();
+      assert.equal((await record.resultTask).accepted, true);
+      assert.equal(registry.get(transferId)?.state, 'admitted');
+      claim.close();
+
+      assert.equal((await shutdown).outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
+      assert.equal(owner.cleanupOwner.mock.callCount(), 1);
+      assert.equal(stateAtOwnerCleanup, undefined);
+      assert.equal(registry.get(transferId), undefined);
+    } finally {
+      claim?.close();
+      registry.delete(transferId);
+      await host.stop();
+    }
+  }
+);
+
+test(
+  'dispose releases an Accepted admission when target drain rejects',
+  { timeout: 1500 },
+  async (t) => {
+    const fixture = acceptedAdmissionFixture({
+      meshName: `reloc-dispose-admission-${process.pid}`,
+      transferId: '0:101:1',
+      requestFingerprint: 'dispose-join'
+    });
+    const { host, registry, transferId, actorRef } = fixture;
+    const drainError = new Error('target drain failed');
+    try {
+      await host.start();
+      const runtime = host.serviceRelocation;
+      runtime.options.shutdownRequested = () => AbortSignal.abort();
+      const { record } = fixture.begin();
+      fixture.complete();
+      const failures = [];
+      const arrival = {
+        origin: 'remote',
+        header: Buffer.alloc(0),
+        payload: Buffer.alloc(0),
+        returnResponse: false,
+        resolve: () => assert.fail('parked ingress must fail during shutdown'),
+        reject: (error) => failures.push(error)
+      };
+      assert.equal((await record.resultTask).accepted, true);
+      assert.equal(
+        registry.routeIngress(actorRef.actorId, actorRef.objectGeneration, arrival),
+        'parked'
+      );
+      t.mock.method(runtime, 'drainTargetAttempts', async () => {
+        throw drainError;
+      });
+
+      await assert.rejects(runtime.dispose(), (error) => error === drainError);
+      assert.equal(registry.get(transferId), undefined);
+      assert.equal(
+        registry.routeIngress(actorRef.actorId, actorRef.objectGeneration, arrival),
+        'not-found'
+      );
+      assert.equal(failures.length, 1);
+      assert.match(failures[0].message, /relocation temporary queue.*aborted/);
+    } finally {
+      t.mock.restoreAll();
+      registry.delete(transferId);
+      await host.stop();
+    }
+  }
+);
+
 test('a Shutdown-sealed target rejects a new PREPARE with ShuttingDown before staging', async () => {
-  const runtime = new ZLinkHostServiceRelocationRuntime({ targetAdmissionSealed: () => true });
+  const runtime = new ZLinkHostServiceRelocationRuntime({ shutdownRequested: AbortSignal.abort });
   await assert.rejects(
     runtime.handlePrepareControl('mesh', '0:99:1', newPrepare(), 'source'),
     (error) => {
@@ -333,7 +547,7 @@ test('a Shutdown-sealed target rejects a new PREPARE with ShuttingDown before st
 });
 
 test('an open target does not report ShuttingDown for a new PREPARE', async () => {
-  const runtime = new ZLinkHostServiceRelocationRuntime({ targetAdmissionSealed: () => false });
+  const runtime = new ZLinkHostServiceRelocationRuntime({});
   await assert.rejects(
     runtime.handlePrepareControl('mesh', '0:99:1', newPrepare(), 'source'),
     (error) => {

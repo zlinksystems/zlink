@@ -9,6 +9,7 @@ import {
 
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkBackendActorRef, ZLinkBackendMeshNode } from '../backend/contracts';
+import { ZLinkConfigurationException } from '../configuration';
 import { isStructuralGuardEnabled } from '../execution/state-lane';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -161,6 +162,21 @@ export type ZLinkActorCreationAttemptResult =
       readonly error: unknown;
     };
 
+export interface ZLinkActorDestroyOperation {
+  readonly accepted: Promise<void>;
+  readonly terminal: Promise<void>;
+}
+
+export function startActorTeardown(
+  publishClosing: () => Promise<void>,
+  teardown: () => Promise<void>,
+  drained?: Promise<void>
+): ZLinkActorDestroyOperation {
+  const accepted = publishClosing();
+  const ready = drained === undefined ? accepted : Promise.all([accepted, drained]);
+  return { accepted, terminal: ready.then(teardown) };
+}
+
 export class ZLinkActorRuntimeState {
   private creationTask: Promise<ZLinkActorCreationAttemptResult> | undefined;
   private configured = false;
@@ -172,22 +188,27 @@ export class ZLinkActorRuntimeState {
   private spotIdValue: RoutingId | undefined;
   private spotGenerationValue: bigint | undefined;
   private spotMembershipEpochValue = 0n;
+  // Preserve the exact incarnation until teardown finalization, even after native removal.
   private nativeActorRefValue: ZLinkBackendActorRef | undefined;
+  private nativeActorDestroyed = false;
   private entryNodeRidValue: RoutingId | undefined;
   boundSessionValue: ZLinkRemoteBoundSessionTarget | undefined;
   private remoteActorPacketTargetValue: ZLinkRemoteActorPacketTarget | undefined;
   private createRequestPayloadValue: Buffer | undefined;
   private ownsLocationValue = false;
   private locationGenerationValue: bigint | undefined;
-  private ownerLeaseGenerationValue: bigint | undefined;
   private movingValue = false;
   private deferredJoinPendingValue = false;
-  private destroyTask: Promise<void> | undefined;
+  private destroyTask: ZLinkActorDestroyOperation | undefined;
 
   constructor(
     readonly actorId: string,
     private readonly onLocationOwned?: () => void,
-    private readonly onLocationReleased?: () => void
+    private readonly onLocationReleased?: () => void,
+    private readonly projectBoundSession?: (
+      actor: ZLinkBackendActorRef,
+      meshName: string | undefined
+    ) => ZLinkRemoteBoundSessionTarget | null | undefined
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);
@@ -232,8 +253,17 @@ export class ZLinkActorRuntimeState {
     return this.nativeActorRefValue;
   }
 
+  currentActorRef(): ZLinkBackendActorRef {
+    if (this.nativeActorRefValue === undefined) {
+      throw new ZLinkConfigurationException(
+        `Actor '${this.actorId}' lifecycle identity is not initialized.`
+      );
+    }
+    return this.nativeActorRefValue;
+  }
+
   get boundSessionBindingGeneration(): bigint {
-    return this.boundSessionValue?.bindingGeneration ?? 0n;
+    return this.boundSession?.bindingGeneration ?? 0n;
   }
 
   get entryNodeRid(): RoutingId | undefined {
@@ -242,7 +272,10 @@ export class ZLinkActorRuntimeState {
 
   /** The one current Session binding of this Actor (Session–Actor binding §6). */
   get boundSession(): ZLinkRemoteBoundSessionTarget | undefined {
-    return this.boundSessionValue;
+    const actorRef = this.nativeActorRefValue;
+    const projected =
+      actorRef === undefined ? undefined : this.projectBoundSession?.(actorRef, this.meshName);
+    return projected === undefined ? this.boundSessionValue : (projected ?? undefined);
   }
 
   /**
@@ -251,7 +284,12 @@ export class ZLinkActorRuntimeState {
    * no target for it.
    */
   get remoteBoundSessionTarget(): ZLinkRemoteBoundSessionTarget | undefined {
-    const binding = this.boundSessionValue;
+    return this.remoteBoundSessionTargetFor(this.boundSession);
+  }
+
+  remoteBoundSessionTargetFor(
+    binding: ZLinkRemoteBoundSessionTarget | undefined
+  ): ZLinkRemoteBoundSessionTarget | undefined {
     const actorNodeRid = this.nativeActorRefValue?.nodeRid;
     return binding?.sessionNodeRid !== undefined &&
       actorNodeRid !== undefined &&
@@ -280,8 +318,8 @@ export class ZLinkActorRuntimeState {
     return this.locationGenerationValue;
   }
 
-  get ownerLeaseGeneration(): bigint | undefined {
-    return this.ownerLeaseGenerationValue;
+  get isDestroying(): boolean {
+    return this.destroyTask !== undefined;
   }
 
   get isSteadyReady(): boolean {
@@ -289,7 +327,7 @@ export class ZLinkActorRuntimeState {
       this.actorValue !== undefined &&
       this.ownsLocationValue &&
       !this.movingValue &&
-      this.destroyTask === undefined
+      !this.isDestroying
     );
   }
 
@@ -297,8 +335,12 @@ export class ZLinkActorRuntimeState {
     return this.movingValue;
   }
 
+  get hasPendingMembershipTransition(): boolean {
+    return this.movingValue || this.deferredJoinPendingValue;
+  }
+
   tryBeginDeferredJoin(): boolean {
-    if (this.movingValue || this.deferredJoinPendingValue) {
+    if (this.hasPendingMembershipTransition || this.isDestroying) {
       return false;
     }
     this.deferredJoinPendingValue = true;
@@ -314,10 +356,10 @@ export class ZLinkActorRuntimeState {
   }
 
   beginMove(): void {
-    if (this.deferredJoinPendingValue) {
+    if (this.deferredJoinPendingValue || this.isDestroying) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorMoving,
-        `Actor '${this.actorId}' has a pending membership transition.`,
+        `Actor '${this.actorId}' has a pending lifecycle operation.`,
         true
       );
     }
@@ -348,14 +390,10 @@ export class ZLinkActorRuntimeState {
     this.locationGenerationValue = generation;
   }
 
-  setOwnerLeaseGeneration(generation: bigint): void {
-    this.ownerLeaseGenerationValue = generation;
-  }
-
   getOrStartDestroy(
     entryNodeRid: RoutingId,
-    destroy: (actorRef: ZLinkBackendActorRef | undefined) => Promise<void>
-  ): Promise<void> {
+    start: (actorRef: ZLinkBackendActorRef | undefined) => ZLinkActorDestroyOperation
+  ): ZLinkActorDestroyOperation {
     if (this.destroyTask !== undefined) {
       return this.destroyTask;
     }
@@ -370,22 +408,18 @@ export class ZLinkActorRuntimeState {
       );
     }
 
-    const task = Promise.resolve().then(() => destroy(actorRef));
-    this.destroyTask = task;
-    return task;
+    const operation = start(this.nativeActorDestroyed ? undefined : actorRef);
+    this.destroyTask = operation;
+    void operation.accepted.catch(() => {
+      if (this.destroyTask === operation) this.destroyTask = undefined;
+    });
+    return operation;
   }
 
   markNativeActorDestroyed(actorRef: ZLinkBackendActorRef): void {
     if (this.nativeActorRefValue === actorRef) {
-      this.nativeActorRefValue = undefined;
+      this.nativeActorDestroyed = true;
     }
-  }
-
-  clearFailedDestroy(task: Promise<void>): void {
-    if (this.destroyTask === task) {
-      this.destroyTask = undefined;
-    }
-    this.movingValue = false;
   }
 
   ensureContext(createContext: () => ZLinkActorContext): ZLinkActorContext {
@@ -440,6 +474,7 @@ export class ZLinkActorRuntimeState {
       this.createRequestPayloadValue = undefined;
       this.configured = false;
       this.nativeActorRefValue = undefined;
+      this.nativeActorDestroyed = false;
       this.entryNodeRidValue = undefined;
       return true;
     }
@@ -489,6 +524,7 @@ export class ZLinkActorRuntimeState {
 
   setNativeActorRef(actorRef: ZLinkBackendActorRef): void {
     this.nativeActorRefValue = actorRef;
+    this.nativeActorDestroyed = false;
     this.entryNodeRidValue ??= toFrameworkRoutingId(actorRef.nodeRid);
   }
 
@@ -571,13 +607,13 @@ export class ZLinkActorRuntimeState {
     this.spotGenerationValue = undefined;
     this.spotMembershipEpochValue = 0n;
     this.nativeActorRefValue = undefined;
+    this.nativeActorDestroyed = false;
     this.entryNodeRidValue = undefined;
     this.boundSessionValue = undefined;
     this.remoteActorPacketTargetValue = undefined;
     this.createRequestPayloadValue = undefined;
     this.ownsLocationValue = false;
     this.locationGenerationValue = undefined;
-    this.ownerLeaseGenerationValue = undefined;
     this.movingValue = false;
     this.deferredJoinPendingValue = false;
     this.destroyTask = undefined;
@@ -594,12 +630,12 @@ export class ZLinkActorRuntimeState {
     this.spotValue = undefined;
     this.spotIdValue = undefined;
     this.nativeActorRefValue = undefined;
+    this.nativeActorDestroyed = false;
     // The arriving relocation installs the binding it carries.
     this.boundSessionValue = undefined;
     this.remoteActorPacketTargetValue = undefined;
     this.createRequestPayloadValue = undefined;
     this.locationGenerationValue = undefined;
-    this.ownerLeaseGenerationValue = undefined;
     this.movingValue = false;
     this.deferredJoinPendingValue = false;
     this.destroyTask = undefined;

@@ -6,6 +6,9 @@ import io.grpc.stub.StreamObserver;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.net.URI;
 import java.net.ServerSocket;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,26 +42,33 @@ public final class SourceLifecycleTest {
     }
 
     private static void runSource(int targetPort, InputStream input, boolean fail) throws Exception {
-        int triggerPort = freePort();
-        int statsPort = freePort();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PrintStream originalErr = System.err;
         System.setIn(input);
+        System.setErr(new PrintStream(output, true, java.nio.charset.StandardCharsets.UTF_8));
         try {
             BenchClient.main(new String[] {
                 "--implementation", "grpc-java", "--scenario", "request-serial", "--run-id", "source-lifecycle",
-                "--trigger-url", "http://127.0.0.1:" + triggerPort, "--stats-url", "http://127.0.0.1:" + statsPort,
+                "--trigger-url", "http://127.0.0.1:0", "--stats-url", "http://127.0.0.1:0",
                 "--target-stats-url", "http://127.0.0.1:1", "--target-endpoint", "127.0.0.1:" + targetPort
             });
             if (fail) throw new AssertionError("input failure was swallowed");
         } catch (IOException expected) {
             if (!fail || !expected.getMessage().equals("expected input failure")) throw expected;
+        } finally {
+            System.setErr(originalErr);
         }
-        try (ServerSocket trigger = new ServerSocket(triggerPort);
-             ServerSocket stats = new ServerSocket(statsPort)) {
+        String log = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        int triggerPort = loggedPort(log, "trigger=");
+        int statsPort = loggedPort(log, "stats=");
+        try (ServerSocket trigger = new ServerSocket(triggerPort); ServerSocket stats = new ServerSocket(statsPort)) {
             if (!trigger.isBound() || !stats.isBound()) throw new AssertionError("source HTTP listeners leaked");
         }
     }
 
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) { return socket.getLocalPort(); }
+    private static int loggedPort(String log, String key) {
+        String line = log.lines().filter(value -> value.contains(key)).findFirst()
+            .orElseThrow(() -> new AssertionError("missing " + key + " in source log: " + log));
+        return URI.create(line.substring(line.indexOf(key) + key.length()).split("\\s", 2)[0]).getPort();
     }
 }

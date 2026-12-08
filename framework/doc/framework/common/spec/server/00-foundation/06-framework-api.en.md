@@ -324,8 +324,9 @@ limit protecting concurrently in-flight activations, and it doesn't change the a
 population count. [MeshNode §5.1](../03-spot-actor/03-mesh-node.en.md#51-weight-and-capacity)
 sets which work it counts, the counted interval, the default and the allowed range.
 
-All the capacity needed to create or relocate one object is reserved as a single typed
-bundle. An Actor bundle contains one Actor slot. A Spot bundle contains one overall Spot
+All the capacity needed to create one object is reserved as a single typed bundle; relocating
+one object checks and deducts the same bundle from the target's remaining capacity in the
+owner-change CAS. An Actor bundle contains one Actor slot. A Spot bundle contains one overall Spot
 slot, plus — if a stable-type limit is configured — one slot for that
 [Spot kind](02-glossary.en.md#spot-kind) — the value marking whether a Spot is Entry, User, or
 Instance — and stable
@@ -471,7 +472,7 @@ or a separate work queue.
 
 Metadata is delivered to the handler as an immutable, framework-validated
 [snapshot](02-glossary.en.md#snapshot). Setting the same key multiple times uses the last
-value. The UTF-8 encoded size of all metadata can't exceed 1024 bytes. A reply doesn't
+value. The total metadata size can't exceed 1024 bytes, measured by the single calculation in [Wire protocol §4](../02-channel-transport/06-wire-protocol.en.md#decode-validation-and-size-limits) (the sum of each entry's `ChannelHeader` field 13 encoding). A reply doesn't
 auto-copy request metadata.
 
 ## 8. Logical Multicast Completion
@@ -516,6 +517,9 @@ monitoring and message-flow observation, not by the application handler.
 A language providing runtime reflection can locate handlers within a specified assembly,
 module, or package scope. C++ uses compile-time type and explicit builder registration.
 Whichever method is used, the same dispatch key and duplicate-verification rules apply.
+The owner type that a Spot or Actor handler declares must be the same as the concrete Spot or Actor
+type it is registered for. A mismatch is a startup configuration error for both explicit and scan
+registration; the handler is never silently excluded.
 
 ## 10. Handler Filter
 
@@ -848,8 +852,8 @@ replacement lifecycle. The MeshNode descriptor publishes the relationship betwee
 Entry Spot ID and lifecycle generation, and Actor placement and Entry Spot join use this
 mapping. Node relationships aren't inferred by parsing the Spot ID string.
 
-If the Entry Spot ID conflicts with global Spot ID authority, startup ends immediately with
-`AlreadyExists` instead of generating a new UUID or reservation. If a caller specifies the
+The Framework issues the Entry Spot ID as a new UUID v4 for each lifecycle, so the Store doesn't
+judge its conflicts ([Transport RID and Spot ID Policy §6.3](../02-channel-transport/04-network-listener-identity.en.md#63-entry-spot-id)). If a caller specifies the
 reserved format `<prefix>-entry-<lowercase-canonical-uuid-v4>` as a User/Instance Spot ID,
 it's rejected as a startup configuration error before starting a Store operation or factory.
 Instance Spot uses an actor-free lifecycle and can't register an Actor handler, Actor
@@ -1004,7 +1008,7 @@ runtime resource or local object. A bound-session accessor returns a new immutab
 snapshot, holding the same ActorId/ObjectGeneration and the target MeshName/NodeRid, after a
 relocation route switch, without changing a previously returned ref value. A regular message
 resolves current authority by global ID and doesn't pin the ref's location as the target.
-Destroy and Close take a ref pinned to a specific incarnation. If that incarnation doesn't exist, it's `false`; if the
+Destroy and Close take a ref pinned to a specific incarnation. If that incarnation doesn't exist, it's `false`; if its destroy is in progress, it joins that terminal; if the
 generation differs, `InvalidOperation`; during a relocation seal, `Unavailable` — and it
 doesn't re-look-up the current ref to end a different incarnation.
 

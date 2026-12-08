@@ -56,7 +56,11 @@ An authentication request, its answer, and the notification the Actor pushes. Th
 
     The code in this section goes into the process that registered the stream node in
     [STREAM](23-stream.en.md). **Actor dispatch has to be turned on at that registration** for the
-    relay in this chapter to work.
+    relay in this chapter to work. A session node that only accepts STREAM connections must also
+    register an **Object Client MeshNode** in the same process (same mesh and Location Store as the
+    play node); startup validation fails without it. The registration example for the session, play,
+    and api nodes and the path for delayed responses to a session node are in
+    [Overview §5.1 Session Node](01-overview.en.md#51-session-node).
 
 ### 3.1 Binding
 
@@ -65,6 +69,23 @@ When the client names its id, the Actor for that id is found or created and boun
 ```java
 --8<-- "framework/languages/java/tutorial/java/Server/src/main/java/systems/zlink/tutorial/server/sessions/AuthenticateHandler.java:session-actor-bind"
 ```
+
+Override `onSessionBound` on the Actor to receive notification after a bind is committed.
+
+```java
+@Override
+public CompletionStage<Void> onSessionBound(
+        ZLinkSessionBindingIdentity incoming,
+        ZLinkActorCallbackCancellation cancellation) {
+    return CompletableFuture.completedFuture(null);
+}
+```
+
+The callback runs in the Actor's handler order. An exception or timeout leaves the successful
+bind unchanged. The default implementation does nothing; without an override, binding does
+not wait for the Actor gate. See the
+[API reference](../../../java/reference/05-actor-relocation.en.md#zlinkactoronsessionbound) for cancellation
+and failure handling.
 
 **A client that returns with the same id binds to the Actor that is already there.** That is why creating and finding are one call.
 
@@ -98,6 +119,10 @@ An Actor knows the connection bound to it. This is not a reply but **a notificat
     push ends with `InvalidOperation` at the call's terminal, and the failure is observed through each
     language's asynchronous completion mechanism. The code above has already completed the rename
     before pushing, so it discards **only that failure**.
+
+### 3.4 Bind notification
+
+The Java bind notification `onSessionBound` is shown in the example in [§3.1](#31-binding).
 
 ## 4. The Attaching Side — a Client Outside the Mesh
 

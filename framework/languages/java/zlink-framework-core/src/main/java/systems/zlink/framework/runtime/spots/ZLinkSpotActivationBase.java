@@ -1,11 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -25,10 +27,49 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 abstract class SpotActivationBase<C extends SpotDispatchLine> {
+    CompletionStage<List<byte[]>> replayAccepted(
+            ZLinkSpotAcceptedJournal.Record record,
+            Function<ZLinkBackendReceived, CompletionStage<Void>> dispatch) {
+        Objects.requireNonNull(record, "record");
+        CompletableFuture<List<byte[]>> reply = new CompletableFuture<>();
+        List<Message> parts = record.parts().stream().map(Message::from).toList();
+        var received =
+                new ZLinkBackendReceived(
+                        record.result(),
+                        record.routingId(),
+                        record.spotId(),
+                        record.requestSequence(),
+                        record.applicationMetadata(),
+                        new byte[0],
+                        parts,
+                        values -> {
+                            try {
+                                reply.complete(values.stream().map(Message::toByteArray).toList());
+                            } finally {
+                                values.forEach(Message::close);
+                            }
+                        },
+                        () -> {});
+        CompletionStage<Void> dispatched;
+        try {
+            dispatched = dispatch.apply(received);
+        } catch (RuntimeException failure) {
+            received.close();
+            return CompletableFuture.failedFuture(failure);
+        }
+        return dispatched.thenCompose(
+                ignored ->
+                        record.requestSequence().isPresent()
+                                ? reply
+                                : CompletableFuture.completedFuture(List.of()));
+    }
+
     static <T> CompletionStage<T> finishCleanup(Throwable failure, CompletionStage<T> cleanup) {
         Throwable primary = unwrapCompletion(failure);
         return cleanup.handle(
@@ -37,17 +78,15 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     if (primary != null) {
                         if (secondary != null && secondary != primary)
                             primary.addSuppressed(secondary);
-                        throw new java.util.concurrent.CompletionException(primary);
+                        throw new CompletionException(primary);
                     }
-                    if (secondary != null)
-                        throw new java.util.concurrent.CompletionException(secondary);
+                    if (secondary != null) throw new CompletionException(secondary);
                     return value;
                 });
     }
 
-    private static Throwable unwrapCompletion(Throwable failure) {
-        while (failure instanceof java.util.concurrent.CompletionException
-                && failure.getCause() != null) {
+    static Throwable unwrapCompletion(Throwable failure) {
+        while (failure instanceof CompletionException && failure.getCause() != null) {
             failure = failure.getCause();
         }
         return failure;
@@ -61,7 +100,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     private final Set<ZLinkBackendReceived> activeRouteReceives =
             Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
     private ZLinkBackendActorReceived pendingActorHeader;
-    private CompletionStage<Void> closingCallback;
+    private CompletableFuture<Void> closingCallback;
     private volatile ZLinkSpotCloseCoordinator closeCoordinator;
 
     final synchronized ZLinkSpotCloseCoordinator closeCoordinator(
@@ -70,6 +109,11 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             closeCoordinator = Objects.requireNonNull(create.get(), "close coordinator");
         }
         return closeCoordinator;
+    }
+
+    final synchronized ZLinkSpotCloseCoordinator.CloseAttempt reserveClose(
+            Supplier<ZLinkSpotCloseCoordinator> create) {
+        return closeCoordinator(create).reserve();
     }
 
     final boolean hasCommittedClose() {
@@ -91,16 +135,26 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
     }
 
-    final synchronized CompletionStage<Void> closingCallback(
-            Supplier<CompletionStage<Void>> callback) {
-        if (closingCallback == null) {
-            try {
-                closingCallback = callback.get();
-            } catch (RuntimeException failure) {
-                closingCallback = CompletableFuture.failedFuture(failure);
+    final CompletionStage<Void> closingCallback(Supplier<CompletionStage<Void>> callback) {
+        CompletableFuture<Void> completion;
+        synchronized (this) {
+            if (closingCallback != null) {
+                return closingCallback;
             }
+            closingCallback = completion = new CompletableFuture<>();
         }
-        return closingCallback;
+        try {
+            CompletionStage<Void> stage = Objects.requireNonNull(callback.get(), "OnClosing stage");
+            ZLinkCompletionBridge.forwardCancellation(completion, stage);
+            stage.whenComplete(
+                    (ignored, failure) -> {
+                        if (failure == null) completion.complete(null);
+                        else completion.completeExceptionally(failure);
+                    });
+        } catch (Throwable failure) {
+            completion.completeExceptionally(failure);
+        }
+        return completion;
     }
 
     SpotActivationBase(
@@ -200,15 +254,13 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
 
     final CompletionStage<Void> dispatchActorMessages(
             List<ZLinkBackendActorReceived> actorMessages,
-            java.util.function.Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>>
-                    admission) {
+            Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>> admission) {
         return dispatchActorMessages(actorMessages, admission, null);
     }
 
     final CompletionStage<Void> dispatchActorMessages(
             List<ZLinkBackendActorReceived> actorMessages,
-            java.util.function.Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>>
-                    admission,
+            Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>> admission,
             CompletableFuture<Void> requestAdmission) {
         List<CompletionStage<Void>> dispatches = new ArrayList<>();
         int index = 0;
@@ -258,7 +310,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                 ZLinkDispatchErrorReason.STALE_TARGET,
                                 context.spotId(),
                                 headerPart.actor().actorId(),
-                                headerPart.sourceNodeRid());
+                                headerPart.sourceNodeRid(),
+                                null);
                         if (packetHeader.requestSeq().isPresent()) {
                             ZLinkBackendActorReceived headerCopy =
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
@@ -319,15 +372,12 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         .map(CompletionStage::toCompletableFuture)
                         .toArray(CompletableFuture[]::new);
         CompletableFuture<Void> completion =
-                new CompletableFuture<>() {
-                    @Override
-                    public boolean cancel(boolean mayInterruptIfRunning) {
-                        boolean cancelled = false;
-                        for (var future : futures)
-                            cancelled |= future.cancel(mayInterruptIfRunning);
-                        return cancelled;
-                    }
-                };
+                systems.zlink.framework.runtime.internal.ZLinkCompletionBridge
+                        .newCancellationFuture(
+                                failure -> {
+                                    if (failure != null)
+                                        for (var future : futures) future.cancel(false);
+                                });
         CompletableFuture.allOf(futures)
                 .whenComplete(
                         (done, failure) -> {
@@ -344,37 +394,10 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
 
     final CompletionStage<Void> dispatchSpotRouteHandler(
             ZLinkBackendReceived received, ParsedPacket packet, CompletableFuture<Void> admission) {
-        //  Shared envelope requests carry content type and application
-        //  metadata in the JSON header (cross-language canonical form);
-        //  legacy raw parts fall back to the backend-carried values.
         var requestHeader = packet.header();
-        String contentType =
-                requestHeader != null ? requestHeader.contentType() : received.contentType();
-        Map<String, String> metadata;
-        try {
-            metadata =
-                    requestHeader != null && !requestHeader.metadata().isEmpty()
-                            ? requestHeader.metadata()
-                            : ZLinkApplicationMetadata.decode(received.applicationMetadata());
-        } catch (IllegalArgumentException error) {
-            if (received.requestSeq().isPresent()) {
-                host.replySpotRouteDispatchError(
-                        received,
-                        packet.packetName(),
-                        requestHeader,
-                        context.spotId(),
-                        ZLinkDispatchErrorReason.INVALID_FRAME,
-                        error);
-            } else {
-                host.reportSpotRouteInvalidFrameDropped(
-                        received, packet.packetName(), context.spotId(), error);
-            }
-            closeRouteReceived(received);
-            return CompletableFuture.completedFuture(null);
-        }
         SpotPacketHandlerRegistration handler =
                 context.handlerCatalog().packetHandler(packet.packetName());
-        if (handler == null) {
+        if (requestHeader == null || handler == null) {
             if (received.requestSeq().isPresent()) {
                 host.replySpotRouteDispatchError(
                         received,
@@ -389,6 +412,9 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             closeRouteReceived(received);
             return CompletableFuture.completedFuture(null);
         }
+        // Shared envelope requests carry content type and application metadata in ChannelHeader.
+        String contentType = requestHeader.contentType();
+        Map<String, String> metadata = requestHeader.metadata();
         if (received.requestSeq().isPresent()) {
             if (!handler.request()) {
                 host.replySpotRouteDispatchError(
@@ -422,6 +448,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                                         received.requestSeq(),
                                                         context.spotId());
                                                 startSpotHandler();
+                                                received.requestProgress().handlerStarted();
                                                 return ZLinkFlowContext.propagate(
                                                         host.runWithOutbound(
                                                                         context.dispatchOutbound(),
@@ -479,6 +506,9 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
         Message payloadCopy = Message.from(packet.payload());
         String packetName = packet.packetName();
+        ZLinkFlowContext.State inboundFlow = ZLinkFlowContext.current();
+        var sourceRid = received.routingId().orElse(null);
+        String correlationId = requestHeader == null ? null : requestHeader.correlationId();
         releaseRouteParts(received);
         return host.admitApplicationJob(
                         () -> {
@@ -502,26 +532,52 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                         return host.runWithOutbound(
                                                 context.dispatchOutbound(),
                                                 () -> {
+                                                    CompletionStage<?> handling;
                                                     try {
-                                                        return handlerInvoker.invokePacket(
-                                                                handler,
-                                                                spotSurface,
-                                                                payloadCopy,
-                                                                contentType,
-                                                                metadata,
-                                                                received.receivedAt(),
-                                                                context.handlerInstances()
-                                                                        ::instance);
+                                                        handling =
+                                                                handlerInvoker.invokePacket(
+                                                                        handler,
+                                                                        spotSurface,
+                                                                        payloadCopy,
+                                                                        contentType,
+                                                                        metadata,
+                                                                        received.receivedAt(),
+                                                                        context.handlerInstances()
+                                                                                ::instance);
                                                     } catch (RuntimeException decodeFailure) {
-                                                        // invokePacket returns
-                                                        // handler failures as a
-                                                        // stage;
-                                                        // synchronous failure here
-                                                        // is payload decoding.
                                                         host.recordSpotDrop(
                                                                 context.spotId(), "decode_error");
+                                                        reportRoutedSendFailure(
+                                                                packetName,
+                                                                sourceRid,
+                                                                correlationId,
+                                                                inboundFlow,
+                                                                ZLinkDispatchErrorReason
+                                                                        .PAYLOAD_DECODE_FAILED,
+                                                                decodeFailure);
                                                         throw decodeFailure;
                                                     }
+                                                    return handling.handle(
+                                                            (ignored, failure) -> {
+                                                                if (failure != null) {
+                                                                    reportRoutedSendFailure(
+                                                                            packetName,
+                                                                            sourceRid,
+                                                                            correlationId,
+                                                                            inboundFlow,
+                                                                            ZLinkDispatchErrorReason
+                                                                                    .HANDLER_EXCEPTION,
+                                                                            failure);
+                                                                    throw failure
+                                                                                    instanceof
+                                                                                    CompletionException
+                                                                                            completion
+                                                                            ? completion
+                                                                            : new CompletionException(
+                                                                                    failure);
+                                                                }
+                                                                return null;
+                                                            });
                                                 });
                                     },
                                     admission);
@@ -530,55 +586,42 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         (ignored, error) -> {
                             payloadCopy.close();
                             if (error == null) {
-                                host.traceSpotRouteFlow(
-                                        ZLinkMessageFlowOutcome.COMPLETED,
-                                        ZLinkDispatchMessageKind.SEND,
-                                        packetName,
-                                        Optional.empty(),
-                                        context.spotId());
+                                try (var flowScope =
+                                        inboundFlow == null
+                                                ? null
+                                                : ZLinkFlowContext.enter(inboundFlow)) {
+                                    host.traceSpotRouteFlow(
+                                            ZLinkMessageFlowOutcome.COMPLETED,
+                                            ZLinkDispatchMessageKind.SEND,
+                                            packetName,
+                                            Optional.empty(),
+                                            context.spotId());
+                                }
                             }
                         });
     }
 
-    final CompletionStage<Void> handleRoutedBoundSessionSendParts(List<Message> parts) {
-        List<Message> packetParts =
-                parts.size() == 2
-                        ? systems.zlink.framework.runtime.actors.ZLinkActorEntryTransferEnvelope
-                                .decode(parts.get(1))
-                        : parts;
-        boolean ownsPacketParts = packetParts != parts;
-        ZLinkActorSpotRoutePackets.BoundSessionSend send;
-        try {
-            send = ZLinkActorSpotRoutePackets.decodeBoundSessionSend(packetParts);
-        } finally {
-            if (ownsPacketParts) {
-                packetParts.forEach(Message::close);
-            }
+    private void reportRoutedSendFailure(
+            String packetName,
+            RoutingId sourceRid,
+            String correlationId,
+            ZLinkFlowContext.State flow,
+            ZLinkDispatchErrorReason reason,
+            Throwable failure) {
+        if (!host.dispatchErrorsEnabled()) return;
+        try (var ignored = ZLinkFlowContext.enter(flow)) {
+            host.reportDispatchError(
+                    DispatchFailureReport.of(
+                                    ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                    ZLinkDispatchMessageKind.SEND,
+                                    reason,
+                                    ZLinkDispatchErrorAction.DROP)
+                            .packetName(packetName)
+                            .spotId(context.spotId())
+                            .sourceRid(sourceRid)
+                            .correlationId(correlationId)
+                            .error(failure));
         }
-        byte[] frameBytes = send.frame().toByteArray();
-        CompletionStage<Void> sendStage =
-                host.actorSessions()
-                        .sendBoundSession(
-                                send.actorRef(),
-                                frameBytes,
-                                () ->
-                                        host.sendActorBoundSessionWithRetry(
-                                                host.primaryNode(),
-                                                send.actorRef(),
-                                                send.actorRef().actorId(),
-                                                frameBytes,
-                                                "routed actor bound session send failed"));
-        return sendStage.whenComplete((ignored, error) -> send.close());
-    }
-
-    final CompletionStage<List<Message>> handleRoutedBoundSessionSendRequestParts(
-            List<Message> parts) {
-        return handleRoutedBoundSessionSendParts(parts)
-                .thenApply(ignored -> List.of(Message.from(new byte[0])));
-    }
-
-    final CompletionStage<Optional<Message>> handleRoutedActorPacketParts(List<Message> parts) {
-        return handleRoutedActorPacketParts(parts, Instant.now());
     }
 
     final CompletionStage<Optional<Message>> handleRoutedActorPacketParts(
@@ -793,24 +836,12 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
     }
 
-    /**
-     * Writes a successful SPOT route request reply. An envelope request gets a kind-2 envelope
-     * reply echoing the request identifiers (shared cross-language wire); a legacy raw request
-     * keeps the raw single-part reply.
-     */
+    /** Writes a kind-2 reply with the request's identity and flow fields. */
     private static void replySpotRoutePayload(
             ZLinkBackendReceived received,
             systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
             Message reply) {
-        if (requestHeader == null) {
-            received.reply(List.of(reply));
-            return;
-        }
-        Message replyHeader =
-                systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.encodeHeader(
-                        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.reply(
-                                requestHeader));
-        received.reply(List.of(replyHeader, reply));
+        received.reply(List.of(ZLinkSpotRouteMessages.encodeReplyHeader(requestHeader), reply));
     }
 
     final void closeActiveRouteReceives() {

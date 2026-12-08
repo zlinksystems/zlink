@@ -57,9 +57,7 @@ const {
 const {
   ZLinkActorLocationClaims
 } = require('../../packages/framework/dist/runtime/locations/actor-location-claims');
-const {
-  ZLinkHostServiceRelocationRuntime
-} = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
@@ -278,6 +276,7 @@ for (const variant of [
   'same-node',
   'cross-node',
   'relocated Entry',
+  'relocated Table with a cached source route',
   'safe status',
   'Spot generation',
   'target shutdown',
@@ -291,6 +290,8 @@ for (const variant of [
       const hostClock = fixedRidHostClock(t);
       const provider = new ZLinkInMemoryProviderLocationStore();
       const restored = [];
+      const cachedSourceRoute = variant === 'relocated Table with a cached source route';
+      let acceptTableJoin = !cachedSourceRoute;
       const blobs = new Map();
       const relocationStore = {
         async put(reference, bytes, retentionMs) {
@@ -358,7 +359,7 @@ for (const variant of [
         }
         configure() {}
         async onActorJoin() {
-          return { accepted: true };
+          return { accepted: acceptTableJoin };
         }
         async onJoinedActor() {}
         async onLeaveActor() {}
@@ -408,7 +409,7 @@ for (const variant of [
         const locations = builder
           .configureLocations()
           .pollingIntervalMs(OBSERVATION_INTERVAL_MS)
-          .routeCacheMaxAgeMs(0)
+          .routeCacheMaxAgeMs(cachedSourceRoute ? 15_000 : 0)
           .ownerLeaseFencingMarginMs(1);
         if (variant === 'safe status') locations.messageFollowDurationMs(SOURCE_FOLLOW_DURATION_MS);
         const mesh = builder.addRouteMesh('play').listen('tcp://127.0.0.1:0').routingId(node);
@@ -453,7 +454,7 @@ for (const variant of [
         const source = await start('source');
         const actors = source.get(nestjs.ZLINK_ACTOR_MANAGER);
         const query = source.get(nestjs.ZLINK_LOCATION_RUNTIME_QUERY);
-        await actors.create('player', 'Player').inMesh('play').submit();
+        if (!cachedSourceRoute) await actors.create('player', 'Player').inMesh('play').submit();
         let table;
         if (localTable)
           table = await source
@@ -473,6 +474,37 @@ for (const variant of [
         ) {
           assert.ok(Date.now() < deadline, 'placement publication and public peer readiness');
           await new Promise((resolve) => setTimeout(resolve, OBSERVATION_INTERVAL_MS));
+        }
+        if (cachedSourceRoute) {
+          const targetActors = target.get(nestjs.ZLINK_ACTOR_MANAGER);
+          const targetClient = target.get(nestjs.ZLINK_ACTOR_CLIENT);
+          await targetActors.create('probe', 'Player').inMesh('play').submit();
+          const warmingJoin = new Promise((resolve) => {
+            complete = resolve;
+          });
+          await targetClient.sendToActor('probe', new Move('table')).submit();
+          assert.equal((await warmingJoin).status, 'rejected');
+          acceptTableJoin = true;
+          const terminal = await source.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).relocate({
+            mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            deadlineMs: PUBLIC_OPERATION_TIMEOUT_MS
+          });
+          assert.equal(terminal.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+          assert.ok(restored.includes('Table:table'));
+          await targetActors.create('player', 'Player').inMesh('play').submit();
+          const relocatedJoin = new Promise((resolve) => {
+            complete = resolve;
+          });
+          await targetClient.sendToActor('player', new Move('table')).submit();
+          const result = await relocatedJoin;
+          assert.equal(
+            result.status,
+            'accepted',
+            `Join on target returned ${result.status} (kind ${result.kind})`
+          );
+          assert.equal(String((await targetActors.find('player')).nodeRid), 'target');
+          assert.equal(String((await targetActors.findSpot('player')).spotId), 'table');
+          return;
         }
         let owner = source;
         if (variant === 'relocated Entry') {
@@ -801,17 +833,43 @@ for (const membership of [
             : primary.objectGeneration
       });
     }
+    const primaryKey = encodeAuthorityKey('user_spot', 'table').value;
+    const actorKey = encodeAuthorityKey('actor', 'player').value;
+    const aggregateId = '12345678-1234-4123-8123-123456789abc';
+    const aggregateHex = aggregateId.replaceAll('-', '');
+    const wireRelocation = {
+      high: BigInt(`0x${aggregateHex.slice(0, 16)}`),
+      low: BigInt(`0x${aggregateHex.slice(16)}`)
+    };
+    const relocation = {
+      relocationId: aggregateId,
+      phase: 'captured',
+      sourceInventorySha256: '1'.repeat(64),
+      coordinator: { expectedStoreVersion: primary.storeVersion.value }
+    };
     const runtime = new ZLinkHostServiceRelocationRuntime({
       spotManager: () => ({}),
       locationStore: () => ({
-        async readAuthority() {
-          return primary;
+        async readAuthority(key) {
+          return key.value === primaryKey ? { ...primary, relocation } : f.snapshot;
         },
-        async listAuthorities() {
-          return {
-            kind: 'page',
-            items: [{ key: encodeAuthorityKey('actor', 'player'), snapshot: f.snapshot }]
-          };
+        async readAggregateInventory() {
+          return [
+            ...(membership === 'current' || membership === 'stale root incarnation'
+              ? [
+                  {
+                    authorityKey: actorKey,
+                    ownerTransition: 'newOwner',
+                    expectedStoreVersion: f.snapshot.storeVersion.value
+                  }
+                ]
+              : []),
+            {
+              authorityKey: primaryKey,
+              ownerTransition: 'newOwner',
+              expectedStoreVersion: primary.storeVersion.value
+            }
+          ];
         }
       })
     });
@@ -829,12 +887,13 @@ for (const membership of [
       runtime.resolveTargetParticipantInventory(
         'play',
         {
+          relocation: wireRelocation,
           object: { kind: 'userSpot', spotId: 'table', objectGeneration: primary.objectGeneration }
         },
-        { participants: [{ participantId: 1n }, root] }
+        { aggregateId, aggregateGeneration: 1n, participants: [{ participantId: 1n }, root] }
       );
     if (membership === 'current') {
-      const result = await resolve();
+      const { envelope: result } = await resolve();
       assert.equal(result.participants.length, 2);
       assert.equal(result.memberships.length, 1);
       assert.equal(result.memberships[0].spotObjectGeneration, primary.objectGeneration);
@@ -1039,13 +1098,7 @@ async function membershipFailureFixture(backend) {
           },
           () => new Date(now)
         )
-      : new ZLinkLocationStoreRepository(
-          provider,
-          () => new Date(now),
-          undefined,
-          undefined,
-          0
-        );
+      : new ZLinkLocationStoreRepository(provider, () => new Date(now), undefined, undefined, 0);
   const targets = {};
   for (const name of ['actor', 'spot']) {
     const ownerId = `${name}-owner`;
@@ -1094,7 +1147,7 @@ async function membershipFailureFixture(backend) {
   }
   async function create(kind, id, target, payload) {
     const key = { kind, globalId: id };
-    const reserved = await store.reserve({
+    const requestToReserve = {
       key,
       intent: {
         stableType: kind === 'actor' ? 'Player' : 'Table',
@@ -1106,7 +1159,25 @@ async function membershipFailureFixture(backend) {
       creatingPayload: Buffer.from('creating'),
       capacity: kind === 'actor' ? { actors: 1, spots: 0 } : { actors: 0, spots: 1 },
       actorRelocationPolicy: 'disabled'
-    });
+    };
+    // The membership tests distinguish generations across two identities. Reserve the
+    // same Actor ID once before creation so the provider issues a second incarnation.
+    if (backend === 'provider-memory' && kind === 'actor') {
+      const abandoned = await store.reserve(requestToReserve);
+      assert.equal(abandoned.kind, 'reserved');
+      assert.equal(
+        (
+          await store.abort({
+            key,
+            target,
+            reservationId: abandoned.reservationId,
+            expectedStoreVersion: abandoned.creating.storeVersion.value
+          })
+        ).kind,
+        'aborted'
+      );
+    }
+    const reserved = await store.reserve(requestToReserve);
     assert.equal(reserved.kind, 'reserved');
     const readyPayload = payload(reserved.creating.objectGeneration);
     const request = {
@@ -1185,10 +1256,9 @@ async function membershipFailureFixture(backend) {
             expectedStoreVersion: spot.storeVersion,
             ownerTransition: 'newOwner',
             authorityPayload: spot.payload,
-            membershipMutation: Buffer.alloc(0)
+            membershipMutation: Buffer.from('[]')
           }
         ],
-        inventoryDigest: Buffer.alloc(32, 7),
         targetDescriptor: { meshName: 'play', rid: targets.actor.nodeRid },
         targetDescriptorLifecycleGeneration: 7n,
         targetOwner: targets.actor.owner,
@@ -1355,6 +1425,83 @@ for (const change of [
       assert.ok(conflicts >= 1);
     } finally {
       clearTimeout(timer);
+    }
+  });
+}
+
+for (const outcome of ['stored', 'same-version conflict', 'new-version conflict']) {
+  const stored = outcome === 'stored';
+  const changed = stored || outcome === 'new-version conflict';
+  test(`membership authority observation updates the Actor route cache after ${outcome}`, async () => {
+    const f = authorityFixture();
+    const {
+      ZLinkStoreLocationResolvers
+    } = require('../../packages/framework/dist/runtime/locations/resolvers');
+    const {
+      inspectRuntime
+    } = require('../../packages/framework/dist/runtime/internal-observation');
+    let current = f.snapshot;
+    const store = {
+      async readAuthority(key) {
+        assert.deepEqual(key, encodeAuthorityKey('actor', 'player'));
+        return current;
+      },
+      async compareExchangeAuthority(_key, version, mutation) {
+        assert.equal(version.value, 'v1');
+        if (outcome === 'same-version conflict') return { kind: 'conflict', current };
+        current = { ...current, payload: mutation.payload, storeVersion: { value: 'v2' } };
+        return stored ? { ...current, kind: 'stored' } : { kind: 'conflict', current };
+      }
+    };
+    const resolver = new ZLinkStoreLocationResolvers({
+      stores: { authorityStore: store },
+      leaseTracker: {
+        async ownerTokenLeaseDeadlineMs() {
+          return performance.now() + 60_000;
+        }
+      }
+    });
+    await resolver.resolveDirectActorRoute('player');
+    const observed = [];
+    const claims = new ZLinkActorLocationClaims(
+      { currentOwnerToken: f.owner },
+      {},
+      'play',
+      store,
+      (actorId, version) => {
+        observed.push(version);
+        resolver.observeActorAuthorityVersion(actorId, version);
+      }
+    );
+    const commit = () =>
+      claims.commitMembership(
+        'Player',
+        f.actor,
+        5n,
+        'table',
+        11n,
+        framework.ZLinkSpotKind.User,
+        7n
+      );
+    if (stored) await commit();
+    else await assert.rejects(commit, /conflict/);
+    assert.deepEqual(observed, ['v1', changed ? 'v2' : 'v1']);
+    assert.deepEqual(resolver[inspectRuntime]().directActorRouteKeys, changed ? [] : ['player']);
+    const route = (await resolver.resolveDirectActorRoute('player')).route;
+    assert.equal(route.spotId, changed ? 'table' : undefined);
+    if (stored) {
+      claims.confirmAuthority('player', current);
+      assert.deepEqual(
+        resolver[inspectRuntime]().directActorRouteKeys,
+        ['player'],
+        'the same confirmed version stays cached'
+      );
+      claims.confirmAuthority('player', f.snapshot, 'unmatched-version');
+      assert.deepEqual(
+        resolver[inspectRuntime]().directActorRouteKeys,
+        ['player'],
+        'an old confirmation cannot remove the current route'
+      );
     }
   });
 }

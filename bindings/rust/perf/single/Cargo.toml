@@ -11,6 +11,9 @@ publish = false
 libc = "0.2"
 zlink = { path = "../.." }
 
+[lib]
+path = "src/common.rs"
+
 [[bin]]
 name = "perf_pair"
 path = "src/perf_pair.rs"

@@ -8,6 +8,12 @@ namespace Zlink.Framework.Contracts.Locations;
 /// </summary>
 internal interface IZLinkLocationRepository
 {
+    // Await successful observations before exposing the operation result.
+    Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
+
+    ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
     ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationWriteIntent intent,
@@ -89,6 +95,13 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<bool> CleanupDiscardedAuthorityAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot discarded,
+        ZLinkLocationOwnerToken owner,
+        CancellationToken cancellationToken = default
+    ) => throw new NotSupportedException("Discarded authority cleanup is not supported.");
+
     ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
@@ -111,11 +124,11 @@ internal interface IZLinkLocationRepository
     ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationRecovery = null,
+        ZLinkCreationAuthorityRecovery? creationTarget = null,
         CancellationToken cancellationToken = default
     ) =>
         throw new NotSupportedException(
-            creationRecovery is null
+            creationTarget is null
                 ? "Reservation lifecycle recovery is not supported."
                 : "Creation authority recovery is not supported."
         );
@@ -149,20 +162,63 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<string> SealAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkAggregateParticipant> participants,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask<IReadOnlyList<ZLinkAggregateInventory.Participant>> ReadAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        string digest,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
+    ValueTask DiscardUnclaimedAggregateInventoryAsync(
+        ZLinkAggregateFence fence,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation inventory.");
+
     ValueTask<ZLinkAggregatePrepareResult> PrepareAggregateAsync(
         ZLinkAggregatePrepareRequest request,
         CancellationToken cancellationToken = default
     );
+
+    ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(false);
 
     ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken = default
     );
 
-    ValueTask<ZLinkAggregateCommitResult> CommitAggregateForRecoveryAsync(
+    ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
-        CancellationToken cancellationToken = default
-    ) => CommitAggregateAsync(fence, cancellationToken);
+        IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
+    ) =>
+        acceptedReplies.Count == 0
+            ? CommitAggregateAsync(fence, cancellationToken)
+            : throw new NotSupportedException(
+                "This repository does not support relocation reply rows."
+            );
+
+    ValueTask<ZLinkRelocationReplyRow?> UpdateRelocationReplyAsync(
+        ZLinkRelocationReplyRow identity,
+        ZLinkRelocationReplyRow next,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
+
+    ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
+        Guid relocationId,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
 
     ValueTask<ZLinkAggregateAbortResult> AbortAggregateAsync(
         ZLinkAggregateFence fence,

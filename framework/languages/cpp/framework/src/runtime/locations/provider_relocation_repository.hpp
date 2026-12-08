@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <runtime/locations/location_repository.hpp>
@@ -65,11 +65,10 @@ class provider_relocation_repository_t final : public relocation_repository_t
         for (;;) {
             if (auto terminal = check_operation ())
                 return std::move (*terminal);
-            auto pending_put = observe_spi<blob_put_result_t> ("relocation_put", [&] {
-                return _store->put (blob_reference_t{reference},
-                                    std::span<const std::byte> (payload.data (), payload.size ()),
-                                    retention_ms);
-            });
+            auto pending_put = observe_spi<blob_put_result_t> (
+              "relocation_put", [this, &reference, &payload, retention_ms] {
+                  return _store->put (blob_reference_t{reference}, payload, retention_ms);
+              });
             auto response = detail::observe_task_result_for (
               pending_put,
               std::chrono::ceil<std::chrono::milliseconds> (operation_deadline

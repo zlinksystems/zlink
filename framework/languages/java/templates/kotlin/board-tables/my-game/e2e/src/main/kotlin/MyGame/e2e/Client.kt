@@ -20,7 +20,6 @@ private fun createConnector(endpoint: String): ZLinkStreamConnector {
             Duration.ofSeconds(MESSAGE_SECONDS),
             defaults.maxReconnectAttempts(),
             defaults.connectTimeout(),
-            defaults.maxSendPayloadSize(),
             defaults.heartbeatEnabled(),
             defaults.heartbeatInterval(),
             defaults.heartbeatTimeout(),
@@ -43,6 +42,9 @@ class Client(endpoint: String, val playerId: String, val tableId: String) {
     init {
         listOf(
                 TableView::class.java,
+                MatchQueued::class.java,
+                MatchCancelled::class.java,
+                MatchFound::class.java,
                 HandDealt::class.java,
                 HandResult::class.java,
                 ActionRejected::class.java,
@@ -68,13 +70,22 @@ class Client(endpoint: String, val playerId: String, val tableId: String) {
             }
     }
 
-    suspend fun connect(): TableView {
-        connector.kotlin().connect().await()
-        send(JoinTableRequest(playerId, tableId))
+    suspend fun connect(reconnect: Boolean = false): TableView {
+        sendJoin(reconnect)
         return next<TableView> {
             val ownSeat = it.seats.indexOfFirst { seat -> seat.playerId == playerId }
             ownSeat >= 0 && it.yourSeat == ownSeat
         }
+    }
+
+    suspend fun sendJoin(reconnect: Boolean) {
+        connector.kotlin().connect().await()
+        send(JoinTableRequest(playerId, tableId, reconnect))
+    }
+
+    suspend fun connectForMatch() {
+        connector.kotlin().connect().await()
+        send(FindMatch())
     }
 
     suspend fun sessionInfo(): SessionInfo =

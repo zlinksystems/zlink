@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTerminalProbe;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.*;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.*;
 import java.nio.file.*;
@@ -33,14 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class InstanceIntentAuthorityFollowTest {
     static JsonNode fixture() throws Exception {
-        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (root != null) {
-            Path candidate = root.resolve("framework/runtime/conformance/spot-close-v1.json");
-            if (Files.isRegularFile(candidate))
-                return new ObjectMapper().readTree(Files.readString(candidate));
-            root = root.getParent();
-        }
-        throw new IllegalStateException("spot-close-v1.json");
+        return new ObjectMapper()
+                .readTree(Files.readString(ZLinkWireFiles.conformance("spot-close-v1.json")));
     }
 
     @TestFactory
@@ -125,10 +120,8 @@ final class InstanceIntentAuthorityFollowTest {
                                 }
                             };
                     pending =
-                            (systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
-                                            .spots(runtime))
-                                    .instanceSpotCalls()
-                                    .request(
+                            ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                            runtime,
                                             spotId,
                                             "room",
                                             "mesh",
@@ -206,12 +199,7 @@ final class InstanceIntentAuthorityFollowTest {
                                     (proxy, method, args) -> {
                                         if (method.getName().equals("requestToSpot")) {
                                             attempts.incrementAndGet();
-                                            return operations.submit(
-                                                    systems.zlink.framework.runtime.internal.service
-                                                            .ZLinkServiceOperationIds.next(),
-                                                    Duration.ofSeconds(2),
-                                                    () -> CompletableFuture.failedFuture(terminal),
-                                                    ZLinkBackendReceived::close);
+                                            return CompletableFuture.failedFuture(terminal);
                                         }
                                         if (method.getReturnType() == void.class) return null;
                                         throw new AssertionError(
@@ -237,6 +225,7 @@ final class InstanceIntentAuthorityFollowTest {
                             direct,
                             null,
                             null,
+                            operations,
                             false,
                             Duration.ofSeconds(2),
                             () -> probe,
@@ -320,14 +309,27 @@ final class InstanceIntentAuthorityFollowTest {
                                 new Class<?>[] {ZLinkInternalMeshNode.class},
                                 (proxy, method, args) -> {
                                     if (enabled && method.getName().equals("requestInstanceSpot")) {
+                                        int admissionIndex = args.length - 1;
                                         int attempt = attempts.incrementAndGet();
                                         if (originalParts == null) {
                                             originalParts = args[4];
-                                            originalAdmission = args[6];
+                                            originalAdmission = args[admissionIndex];
                                         }
                                         assertSame(originalParts, args[4]);
-                                        assertSame(originalAdmission, args[6]);
-                                        Duration timeout = (Duration) args[5];
+                                        assertSame(originalAdmission, args[admissionIndex]);
+                                        Duration timeout =
+                                                ((systems.zlink.framework.runtime.internal.service
+                                                                        .ZLinkServiceOperationRegistry)
+                                                                args[5])
+                                                        .remainingTimeout(
+                                                                ((systems.zlink.framework.runtime
+                                                                                                .internal
+                                                                                                .service
+                                                                                                .ZLinkServiceOperationRegistry
+                                                                                                .Operation<
+                                                                                        ?>)
+                                                                                args[6])
+                                                                        .id());
                                         if (previousTimeout != null)
                                             assertTrue(timeout.compareTo(previousTimeout) <= 0);
                                         previousTimeout = timeout;
@@ -345,7 +347,8 @@ final class InstanceIntentAuthorityFollowTest {
                                                             .targetNodeRid());
                                         if (scenario.path("refusals").asInt() < 0
                                                 || attempt <= scenario.path("refusals").asInt()) {
-                                            ((CompletableFuture<?>) args[6]).complete(null);
+                                            ((CompletableFuture<?>) args[admissionIndex])
+                                                    .complete(null);
                                             return CompletableFuture.failedFuture(
                                                     ZLinkRequestFailureMapping.receivedFailure(
                                                             scenario.path("failureCode").asInt()

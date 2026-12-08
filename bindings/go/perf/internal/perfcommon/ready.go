@@ -40,10 +40,6 @@ func WaitUntilReady(cfg ReadyConfig) error {
 	return waitProbeReady(cfg.Ready, timeout, name)
 }
 
-func WaitConnected(monitors ...*zlink.SocketMonitor) {
-	WaitConnectedWithTimeout(SingleReadyTimeout(), monitors...)
-}
-
 func WaitConnectedWithTimeout(timeout time.Duration, monitors ...*zlink.SocketMonitor) {
 	for _, monitor := range monitors {
 		Must(WaitUntilReady(ReadyConfig{
@@ -52,14 +48,6 @@ func WaitConnectedWithTimeout(timeout time.Duration, monitors ...*zlink.SocketMo
 			Timeout:   timeout,
 		}))
 	}
-}
-
-func WaitConnectedWithActivity(
-	timeout time.Duration,
-	activity zlink.SocketTarget,
-	monitors ...*zlink.SocketMonitor,
-) {
-	Must(waitMonitorReadyWithActivity(activity, monitors, timeout))
 }
 
 func maxReadyEvents(minEvents int) int {

@@ -1,4 +1,3 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -42,7 +41,6 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
     private ZLinkCallMetadata? _metadata;
     private ZLinkOneWayCallGate _submission = new("Instance Spot send");
     private bool _instanceIntent = true;
-    private bool _exactSpotIdCall;
     private bool _meshSelected;
 
     internal ZLinkInstanceSpotSendCall(
@@ -53,7 +51,6 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
         : this(runtime, new InstanceSpotIntentAddress(string.Empty, string.Empty, spotId), message)
     {
         _instanceIntent = false;
-        _exactSpotIdCall = true;
     }
 
     public IZLinkSpotSendCall InstanceSpot()
@@ -111,7 +108,6 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
         ).Enter();
         _submission.Claim();
         var cancellationToken = runtime.ShutdownToken;
-        var submittedAt = runtime.Registration.TimeProvider.GetUtcNow();
         using var flowScope = ZLinkFlowContext.EnterCurrentOrCreate(
             ZLinkFlowOrigin.Application,
             runtime.Flow.CaptureEnabled
@@ -122,55 +118,60 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                 "InMesh is valid only for an Instance Spot intent."
             );
         ZLinkResolvedSpotHandle? handle;
-        if (_exactSpotIdCall && !_instanceIntent)
-            handle = await runtime
-                .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
-                .ConfigureAwait(false);
-        else
-            (target, handle) = await runtime
-                .ResolveInstanceSpotAsync(target, cancellationToken, _instanceIntent)
-                .ConfigureAwait(false);
-        var activationTimeout = _instanceIntent
-            ? runtime.Registration.ResolveMeshRequestTimeout(
-                runtime
-                    .ResolveActorCreationSource(
-                        string.IsNullOrEmpty(target.MeshName) ? null : target.MeshName
-                    )
-                    .Registration.SpotNodeName
-            )
-            : TimeSpan.Zero;
-        var activationDeadlineUnixMs = _instanceIntent
-            ? checked((ulong)submittedAt.Add(activationTimeout).ToUnixTimeMilliseconds())
-            : 0;
-        if (handle is null)
+        if (!_instanceIntent)
         {
-            if (!_instanceIntent)
-                throw new ZLinkFrameworkException(
+            handle =
+                await runtime
+                    .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
+                    .ConfigureAwait(false)
+                ?? throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.NotFound,
                     $"Spot '{target.SpotId}' was not found."
                 );
-            var header = ZLinkClientCallCodec.CreateEnvelope(
-                ZLinkMessageKind.Command,
-                target.MeshName,
-                ZLinkMessageNameResolver.ResolveFromMessage(message)
+        }
+        else
+        {
+            var registration = runtime.Registration;
+            var timeProvider = registration.TimeProvider;
+            var submittedAt = timeProvider.GetUtcNow();
+            var source = runtime.FindActorCreationSource(
+                string.IsNullOrEmpty(target.MeshName) ? null : target.MeshName,
+                out _
             );
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                header,
-                message,
-                runtime.Registration.Codecs
+            var sourceNodeName = source?.Registration.SpotNodeName ?? string.Empty;
+            var activationTimeout = registration.ResolveMeshRequestTimeout(sourceNodeName);
+            var activationDeadlineUnixMs = checked(
+                (ulong)submittedAt.Add(activationTimeout).ToUnixTimeMilliseconds()
             );
-            _ = await runtime
-                .ActivateInstanceSpotAsync(
-                    target,
-                    parts,
-                    request: false,
-                    activationTimeout,
-                    ZLinkCallMetadata.Encode(_metadata),
-                    cancellationToken,
-                    activationDeadlineUnixMs: activationDeadlineUnixMs
-                )
+            (target, handle) = await runtime
+                .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt: null)
                 .ConfigureAwait(false);
-            return;
+            if (handle is null)
+            {
+                var header = ZLinkClientCallCodec.CreateEnvelope(
+                    timeProvider,
+                    ZLinkMessageKind.Command,
+                    target.MeshName,
+                    ZLinkMessageNameResolver.ResolveFromMessage(message)
+                );
+                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                    header,
+                    message,
+                    registration.Codecs
+                );
+                _ = await runtime
+                    .ActivateInstanceSpotAsync(
+                        target,
+                        parts,
+                        request: false,
+                        activationTimeout,
+                        ZLinkCallMetadata.Encode(_metadata),
+                        cancellationToken,
+                        activationDeadlineUnixMs: activationDeadlineUnixMs
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
         }
 
         var call = new ZLinkRouteSpotSendCall<TMessage>(runtime, handle, message, _instanceIntent);
@@ -314,7 +315,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         while (true)
         {
             Remaining(deadline);
-            var handle = await ResolveHandleAsync(cancellationToken).ConfigureAwait(false);
+            var handle = await ResolveHandleAsync(cancellationToken, deadline)
+                .ConfigureAwait(false);
             try
             {
                 if (handle is not null)
@@ -334,6 +336,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     );
                 var activationTimeout = Remaining(deadline);
                 var header = ZLinkClientCallCodec.CreateEnvelope(
+                    runtime.Registration.TimeProvider,
                     ZLinkMessageKind.Request,
                     target.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
@@ -365,10 +368,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             }
             catch (ZLinkFrameworkException error)
                 when (_instanceIntent
-                    && error.FrameworkFailureCode
-                        is (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving
-                            or (int)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-                            or (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+                    && ZLinkSpotHandleRequestExecution.IsInstanceAuthorityRefusal(error)
                 )
             {
                 // §9 re-resolves authority within the original logical request deadline.
@@ -377,15 +377,16 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
     }
 
     private async ValueTask<ZLinkResolvedSpotHandle?> ResolveHandleAsync(
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan deadlineAt
     )
     {
-        if (_exactSpotIdCall && !_instanceIntent)
+        if (!_instanceIntent)
             return await runtime
                 .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
                 .ConfigureAwait(false);
         var resolution = await runtime
-            .ResolveInstanceSpotAsync(target, cancellationToken, _instanceIntent)
+            .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt)
             .ConfigureAwait(false);
         target = resolution.Address;
         return resolution.Handle;
@@ -464,6 +465,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
             activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
         );
         var header = ZLinkClientCallCodec.CreateEnvelope(
+            activation.TimeProvider,
             ZLinkMessageKind.Command,
             channelName,
             ZLinkMessageNameResolver.ResolveFromMessage(message),
@@ -552,6 +554,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
                 activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                activation.TimeProvider,
                 ZLinkMessageKind.Request,
                 channelName,
                 packetName,

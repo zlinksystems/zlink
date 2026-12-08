@@ -2,6 +2,8 @@
 
 import ctypes
 import errno as _errno
+import operator
+from functools import partial
 
 from ...contracts.core.routing_id import RoutingId
 from ...contracts.errors.codes import (
@@ -25,7 +27,7 @@ except ImportError:  # Extension-free installations retain the ctypes path.
     _native_extension = None
 
 
-def _native_errno():
+def _internal_errno():
     return ctypes.get_errno()
 
 
@@ -64,20 +66,20 @@ def _config_result_from_errno(err):
     return ConfigResult.INTERNAL_ERROR
 
 
-def _raise_zlink_error(error_type, result, native_errno=None):
-    if native_errno is None:
-        native_errno = lib().zlink_errno()
-    raise error_type(result, native_errno)
+def _raise_zlink_error(error_type, result, internal_errno=None):
+    if internal_errno is None:
+        internal_errno = lib().zlink_errno()
+    raise error_type(result, internal_errno)
 
 
-def _raise_result_error(error_type, result_type, rc, native_errno=None):
+def _raise_result_error(error_type, result_type, rc, internal_errno=None):
     try:
         result = result_type(int(rc))
     except ValueError:
         # Do not map an unknown native result to enum value zero. The typed
         # error preserves the raw result for forward-compatible diagnostics.
         result = int(rc)
-    _raise_zlink_error(error_type, result, native_errno)
+    _raise_zlink_error(error_type, result, internal_errno)
 
 
 def _raise_last_error():
@@ -85,14 +87,14 @@ def _raise_last_error():
     raise ZlinkError(err, err)
 
 
-def _raise_mapped_error(error_type, mapper, native_errno=None):
-    if native_errno is None:
-        native_errno = lib().zlink_errno()
-    _raise_zlink_error(error_type, mapper(int(native_errno)), int(native_errno))
+def _raise_mapped_error(error_type, mapper, internal_errno=None):
+    if internal_errno is None:
+        internal_errno = lib().zlink_errno()
+    _raise_zlink_error(error_type, mapper(int(internal_errno)), int(internal_errno))
 
 
-def _raise_config_error_from_errno(native_errno=None):
-    _raise_mapped_error(ConfigError, _config_result_from_errno, native_errno)
+def _raise_config_error_from_errno(internal_errno=None):
+    _raise_mapped_error(ConfigError, _config_result_from_errno, internal_errno)
 
 
 def _as_bytes_view(data):
@@ -115,20 +117,24 @@ def _as_bytes_view(data):
 
 
 def _send_buffer(data):
+    """Return a ctypes pointer for bytes or a byte view.
+
+    The caller normalizes the input to ``bytes`` or a ``memoryview`` first
+    (``_as_bytes_view``); other buffer types are not accepted here.
+    """
     if isinstance(data, bytes):
         size = len(data)
         if size == 0:
             return None, 0, data
         return ctypes.c_char_p(data), size, data
 
-    view = _as_bytes_view(data)
-    size = view.nbytes
+    size = data.nbytes
     if size == 0:
-        return None, 0, view
-    if view.readonly:
-        raw = view.tobytes()
+        return None, 0, data
+    if data.readonly:
+        raw = data.tobytes()
         return ctypes.c_char_p(raw), size, raw
-    return ctypes.addressof((ctypes.c_char * size).from_buffer(view)), size, view
+    return ctypes.addressof((ctypes.c_char * size).from_buffer(data)), size, data
 
 
 def _validated_int32(value, *, field="value"):
@@ -204,7 +210,26 @@ def _msg_data_ptr(msg):
 
 
 def _msg_size(msg):
+    if _native_extension is not None:
+        return _native_extension.msg_size(msg)
     return int(lib().zlink_msg_size(ctypes.byref(msg)))
+
+
+def _read_native_msg_into(get_msg, buffer, offset):
+    with memoryview(buffer) as view:
+        if view.readonly:
+            raise TypeError("read_into requires a writable buffer")
+        offset = operator.index(offset)
+        # Buffer export and offset conversion can run code that closes the part.
+        msg = get_msg()
+        size = _msg_size(msg)
+        if offset < 0 or offset > size:
+            raise ValueError("offset is outside the message")
+        count = min(view.nbytes, size - offset)
+        if count:
+            destination = ctypes.addressof(ctypes.c_char.from_buffer(view))
+            ctypes.memmove(destination, _msg_data_ptr(msg) + offset, count)
+        return count
 
 
 def _msg_refcnt(msg):
@@ -232,42 +257,34 @@ def _msg_to_bytes(msg):
     return ctypes.string_at(ptr, size)
 
 
-def _init_msg_from_buffer(msg, data, *, borrow):
-    if not borrow and _native_extension is not None:
-        source = data if isinstance(data, bytes) else _as_bytes_view(data)
-        rc, native_errno = _native_extension.msg_init_buffer(msg, source)
-        if rc != 0:
-            _raise_result_error(ConfigError, ConfigResult, rc, native_errno)
-        return None
-    ptr, size, keepalive = _send_buffer(data)
-    if borrow:
-        data_ptr = ctypes.c_void_p(ptr if isinstance(ptr, int) else ctypes.cast(ptr, ctypes.c_void_p).value or 0)
-        rc = lib().zlink_msg_init_data(ctypes.byref(msg), data_ptr, size, None, None)
+def _init_msg_from_buffer(msg, data):
+    source = data if isinstance(data, bytes) else _as_bytes_view(data)
+    if _native_extension is not None:
+        rc, internal_errno = _native_extension.msg_init_buffer(msg, source)
     else:
+        ptr, size, _keepalive = _send_buffer(source)
         rc = lib().zlink_msg_init_size(ctypes.byref(msg), size)
+        internal_errno = lib().zlink_errno() if rc != 0 else 0
         if rc == 0 and size:
             ctypes.memmove(_msg_data_ptr(msg), ptr, size)
     if rc != 0:
-        _raise_result_error(ConfigError, ConfigResult, rc, lib().zlink_errno())
-    # A copied message no longer depends on the caller buffer. Borrowed
-    # messages retain the source object until the native message is closed.
-    return keepalive if borrow else None
+        _raise_result_error(ConfigError, ConfigResult, rc, internal_errno)
 
 
 def _clone_native_msg(src):
     dst = ZlinkMsg()
     if _native_extension is not None:
-        rc, native_errno = _native_extension.msg_clone(dst, src)
-        if rc != 0:
-            _raise_result_error(ConfigError, ConfigResult, rc, native_errno)
-        return dst
-    rc = lib().zlink_msg_init(ctypes.byref(dst))
+        rc, internal_errno = _native_extension.msg_clone(dst, src)
+    else:
+        native = lib()
+        rc = native.zlink_msg_init(ctypes.byref(dst))
+        if rc == 0:
+            rc = native.zlink_msg_copy(ctypes.byref(dst), ctypes.byref(src))
+            if rc != 0:
+                native.zlink_msg_close(ctypes.byref(dst))
+        internal_errno = native.zlink_errno() if rc != 0 else 0
     if rc != 0:
-        _raise_result_error(ConfigError, ConfigResult, rc, lib().zlink_errno())
-    rc = lib().zlink_msg_copy(ctypes.byref(dst), ctypes.byref(src))
-    if rc != 0:
-        lib().zlink_msg_close(ctypes.byref(dst))
-        _raise_result_error(ConfigError, ConfigResult, rc, lib().zlink_errno())
+        _raise_result_error(ConfigError, ConfigResult, rc, internal_errno)
     return dst
 
 
@@ -307,6 +324,10 @@ class _ReceivedPartsOwner:
     def to_bytes(self, index):
         return _msg_to_bytes(self.msg(index))
 
+    def read_into(self, index, buffer, offset):
+        # Check the indexed part after the buffer exporter has run.
+        return _read_native_msg_into(partial(self.msg, index), buffer, offset)
+
     def close_part(self, index):
         if self._closed or not self._open_parts[index]:
             return
@@ -319,60 +340,6 @@ class _ReceivedPartsOwner:
             return
         _close_multipart(self._parts_ptr, self._part_count)
         self._parts_ptr = None
-        self._open_parts = [False] * self._part_count
-        self._closed = True
-
-
-class _BytesReceivedPartsOwner:
-    def __init__(self, parts):
-        self._parts = tuple(bytes(part) for part in parts)
-        self._part_count = len(self._parts)
-        self._closed = False
-        self._open_parts = [True] * self._part_count
-
-    @classmethod
-    def _from_trusted_bytes_tuple(cls, parts):
-        owner = cls.__new__(cls)
-        owner._parts = parts
-        owner._part_count = len(parts)
-        owner._closed = False
-        owner._open_parts = [True] * owner._part_count
-        return owner
-
-    def _check_open(self, index):
-        if self._closed or not self._open_parts[index]:
-            raise RuntimeError("received message is closed")
-
-    def msg(self, index):
-        self._check_open(index)
-        raise RuntimeError("received message does not own a native zlink_msg_t")
-
-    def _clone_native_part(self, index):
-        self._check_open(index)
-        return None
-
-    def size(self, index):
-        self._check_open(index)
-        return len(self._parts[index])
-
-    def data(self, index):
-        self._check_open(index)
-        return memoryview(self._parts[index])
-
-    def to_bytes(self, index):
-        self._check_open(index)
-        return self._parts[index]
-
-    def close_part(self, index):
-        if self._closed or not self._open_parts[index]:
-            return
-        self._open_parts[index] = False
-        if not any(self._open_parts):
-            self.close()
-
-    def close(self):
-        if self._closed:
-            return
         self._open_parts = [False] * self._part_count
         self._closed = True
 

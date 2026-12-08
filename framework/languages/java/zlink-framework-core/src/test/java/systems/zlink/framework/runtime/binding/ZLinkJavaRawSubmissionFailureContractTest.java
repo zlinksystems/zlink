@@ -167,14 +167,21 @@ final class ZLinkJavaRawSubmissionFailureContractTest {
                         source.inSourceTurn(
                                 () ->
                                         toSpot
-                                                ? spot.requestToSpot(
-                                                        targetRid,
-                                                        "target-spot",
-                                                        1,
-                                                        new byte[0],
-                                                        List.of(payload),
+                                                ? ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                                        source.operationRegistry(),
                                                         Duration.ofSeconds(5),
-                                                        admission)
+                                                        operation ->
+                                                                spot.requestToSpot(
+                                                                        targetRid,
+                                                                        "target-spot",
+                                                                        1,
+                                                                        target
+                                                                                .lifecycleGeneration(),
+                                                                        new byte[0],
+                                                                        List.of(payload),
+                                                                        source.operationRegistry(),
+                                                                        operation,
+                                                                        admission))
                                                 : source.spotNode()
                                                         .requestToNode(
                                                                 targetRid,

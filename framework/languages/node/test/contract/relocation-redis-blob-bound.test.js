@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { SimpleError } = require('redis');
 const { ZLinkRedisRelocationStore } = require('../../packages/framework-locations-redis/dist');
 
 for (const envelopeBytes of [23, 24]) {
@@ -18,7 +19,8 @@ for (const envelopeBytes of [23, 24]) {
       },
       async sendCommand(args) {
         commands += 1;
-        assert.equal(args[0], 'EVAL');
+        assert.equal(args[0], 'EVALSHA');
+        assert.match(args[1], /^[0-9a-f]{40}$/);
         assert.equal(args[2], '1');
         assert.equal(args[3], 'blob-bound:{zlink-relocation-v1}:blob:boundary-blob');
         assert.equal(args[4].byteLength, payload.byteLength);
@@ -48,3 +50,87 @@ for (const envelopeBytes of [23, 24]) {
     }
   });
 }
+
+test('Redis relocation forwards non-NOSCRIPT errors without submitting EVAL', async () => {
+  for (const error of [
+    new SimpleError('ERR script failed'),
+    new SimpleError('NOSCRIPTING script error'),
+    new Error('NOSCRIPT transport failure')
+  ]) {
+    const commands = [];
+    const client = {
+      isReady: true,
+      async sendCommand([command]) {
+        commands.push(command);
+        throw error;
+      }
+    };
+    const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'script-errors' });
+    try {
+      await assert.rejects(store.read({ value: 'subject' }), actual => actual === error);
+      assert.deepEqual(commands, ['EVALSHA']);
+    } finally {
+      await store.dispose();
+    }
+  }
+});
+
+test('Redis relocation does not submit EVAL after a timed-out EVALSHA', async () => {
+  const commands = [];
+  let rejectCommand;
+  const client = {
+    isReady: true,
+    sendCommand([command]) {
+      commands.push(command);
+      return new Promise((_resolve, reject) => { rejectCommand = reject; });
+    }
+  };
+  const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'script-timeout', operationTimeoutMs: 10 });
+  try {
+    await assert.rejects(store.read({ value: 'subject' }), /timed out after 10 ms/);
+    rejectCommand(new SimpleError('NOSCRIPT No matching script. Please use EVAL.'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands, ['EVALSHA']);
+  } finally {
+    await store.dispose();
+  }
+});
+
+test('Redis relocation does not submit EVAL after a canceled EVALSHA', async () => {
+  const commands = [];
+  const controller = new AbortController();
+  const reason = new Error('Canceled by the caller');
+  const client = {
+    isReady: true,
+    async sendCommand([command]) {
+      commands.push(command);
+      controller.abort(reason);
+      throw new SimpleError('NOSCRIPT No matching script. Please use EVAL.');
+    }
+  };
+  const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'script-cancellation' });
+  try {
+    await assert.rejects(store.read({ value: 'subject' }, controller.signal), error => error === reason);
+    assert.deepEqual(commands, ['EVALSHA']);
+  } finally {
+    await store.dispose();
+  }
+});
+
+test('Redis relocation defaults operation timeout to 5000 ms', async () => {
+  const client = {
+    isReady: true,
+    sendCommand() {
+      return new Promise(() => {});
+    }
+  };
+  const store = new ZLinkRedisRelocationStore({ client, keyPrefix: 'default-timeout' });
+  try {
+    await assert.rejects(
+      store.read({ value: 'subject' }),
+      /timed out after 5000 ms/
+    );
+  } finally {
+    await store.dispose();
+  }
+});

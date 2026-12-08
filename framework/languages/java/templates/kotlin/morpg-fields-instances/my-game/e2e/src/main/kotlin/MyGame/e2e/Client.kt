@@ -20,7 +20,6 @@ private fun createConnector(endpoint: String): ZLinkStreamConnector {
             Duration.ofSeconds(MESSAGE_SECONDS),
             defaults.maxReconnectAttempts(),
             defaults.connectTimeout(),
-            defaults.maxSendPayloadSize(),
             defaults.heartbeatEnabled(),
             defaults.heartbeatInterval(),
             defaults.heartbeatTimeout(),
@@ -88,6 +87,9 @@ class Client(endpoint: String, val playerId: String) {
         send(ViewRequest())
         return next<DungeonView> { it.nodeId != previousHost }
     }
+
+    suspend fun leaveDungeon(): DungeonLeft =
+        connector.kotlin().request<DungeonLeft>(LeaveDungeonRequest()).await()
 
     suspend fun sessionInfo(): SessionInfo =
         connector.kotlin().request<SessionInfo>(SessionInfoRequest()).await()

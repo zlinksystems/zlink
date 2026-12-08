@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -6,7 +7,7 @@ import {
   SERVICE_WIRE_MAGIC,
   SERVICE_WIRE_MAJOR,
   ServiceWireCommand
-} from '../../../../runtime/protocol/generated/node/service_wire_constants';
+} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { ZLinkNodeRawBindingPort } from '../../packages/framework/src/runtime/backend/node/node-raw-binding-port';
 import { EventLoopResourceStack } from '../../packages/framework/src/runtime/foundation/event-loop-resources';
 import {
@@ -55,7 +56,7 @@ test('transport gateway uses only the public binding package and retains receive
 
 test('codec consumes canonical and malformed shared fixtures', async () => {
   const fixture = JSON.parse(
-    await readFile('../../runtime/protocol/golden/service-decoder-fixtures-v1.json', 'utf8')
+    await readFile(goldenPath('service-decoder-fixtures-v1.json'), 'utf8')
   ) as Fixture;
   for (const item of fixture.canonical) {
     const decoded = wireCodec.decodeLivenessRecord(Uint8Array.from(item.bytes));

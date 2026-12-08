@@ -91,6 +91,9 @@ public interface ZLinkStreamConnector {
         Class<TPayload> payloadType,
         ZLinkStreamMessageHandler<TPayload> handler);
     AutoCloseable onRequestSending(ZLinkStreamRequestSendingHandler handler);
+    AutoCloseable onAdmissionWaiting(ZLinkStreamAdmissionWaitingHandler handler);
+    AutoCloseable onAdmissionQueued(ZLinkStreamAdmissionQueuedHandler handler);
+    AutoCloseable onAdmissionPosition(ZLinkStreamAdmissionPositionHandler handler);
     AutoCloseable onReplyReceived(ZLinkStreamReplyReceivedHandler handler);
     AutoCloseable onErrorReceived(ZLinkStreamErrorHandler handler);
     AutoCloseable onDisconnected(ZLinkStreamDisconnectedHandler handler);
@@ -181,8 +184,6 @@ public record ZLinkStreamConnectorOptions(
     Duration waitTimeout,                      // default 5s
     int maxReconnectAttempts,                  // default 3. UNLIMITED_RECONNECT_ATTEMPTS(-1)이 무제한이다
     Duration connectTimeout,                   // default 5s
-    int maxSendPayloadSize,                    // default 64 * 1024
-    int maxReceivePayloadSize,                 // default 64 * 1024
     boolean heartbeatEnabled,                  // default true
     Duration heartbeatInterval,                // default 1s
     Duration heartbeatTimeout,                 // default 5s
@@ -194,7 +195,8 @@ public record ZLinkStreamConnectorOptions(
     ZLinkStreamCompression compression,
     ZLinkStreamCompressionCodec compressionCodec,
     ZLinkStreamPacketNameResolver nameResolver, // 공통 스펙 §5.4의 name resolver 주입점
-    ZLinkStreamTypedCodec typedCodec) { // 공통 스펙 §5.4의 typed payload codec 주입점
+    ZLinkStreamTypedCodec typedCodec,
+    Duration maxAdmissionWait) { // 공통 스펙 §5.4의 typed payload codec 주입점
 
     // 공통 스펙 §6이 요구하는 무제한 reconnect를 표현하는 이름 붙인 상수다.
     public static final int UNLIMITED_RECONNECT_ATTEMPTS = -1;
@@ -324,6 +326,21 @@ Java는 결과를 `CompletionStage`로 전달한다.
 `AutoCloseable onReplyReceived(ZLinkStreamReplyReceivedHandler)`로 등록하고 반환값의 `close()`로 해제한다.
 
 ```java
+public record ZLinkStreamAdmissionWaiting(String requestPacketName, String actorId, Duration retryAfter) {}
+public interface ZLinkStreamAdmissionWaitingHandler {
+    CompletionStage<Void> handle(ZLinkStreamAdmissionWaiting event);
+}
+
+@FunctionalInterface
+public interface ZLinkStreamAdmissionQueuedHandler {
+    CompletionStage<Void> handle();
+}
+
+@FunctionalInterface
+public interface ZLinkStreamAdmissionPositionHandler {
+    CompletionStage<Void> handle(int position, int estimatedWaitMs);
+}
+
 public interface ZLinkStreamRequestSendingHandler {
     void handle(ZLinkStreamRequestSendingContext context);
 }
@@ -337,6 +354,9 @@ public interface ZLinkStreamReplyReceivedHandler {
 `requestPacketName()`, nullable `actorId()`, `succeeded()`, 성공 시
 `reply()`, 실패 시 `error()`, `elapsed()`를 읽기 전용으로 제공한다.
 metadata 검증과 hook 실패의 처리 원칙은 공통 스펙 §5.7과 §7을 따른다.
+
+
+대기열 callback의 호출 시점과 순서는 [인증 입장 제한 §3.5.7](../../../server/04-session/03-authentication-admission.ko.md#357-connector-callback-순서)이 정합니다. `position`은 1부터 시작하는 mesh 전체 순번이고 `estimatedWaitMs`는 예상 대기 시간(ms)입니다.
 
 
 ### 7.2 테스트 대기 표면
@@ -487,7 +507,6 @@ public enum ZLinkStreamErrorCode {
     REQUEST_TIMEOUT,
     CONNECT_TIMEOUT,
     FRAME_DECODE_FAILED,
-    FRAME_TOO_LARGE,
     SEND_FAILED,
     COMPRESSION_FAILED,
     TLS_VALIDATION_FAILED,
@@ -546,6 +565,9 @@ class ZLinkKotlinStreamConnector {
     inline fun <reified TPayload> messages(): Flow<ZLinkStreamMessage<TPayload>>
     fun <TPayload : Any> messages(packetName: String, payloadType: KClass<TPayload>): Flow<ZLinkStreamMessage<TPayload>>
     fun onRequestSending(handler: ZLinkStreamRequestSendingHandler): AutoCloseable
+    fun onAdmissionWaiting(handler: ZLinkStreamAdmissionWaitingHandler): AutoCloseable
+    fun onAdmissionQueued(handler: ZLinkStreamAdmissionQueuedHandler): AutoCloseable
+    fun onAdmissionPosition(handler: ZLinkStreamAdmissionPositionHandler): AutoCloseable
     fun repliesReceived(): Flow<ZLinkStreamReplyReceivedContext>
     fun errors(): Flow<ZLinkStreamError>
     fun actors(): List<ZLinkKotlinStreamActor>
@@ -675,3 +697,5 @@ Java connector는 아래 테스트를 별도 suite로 가진다.
 <!-- framework-adapter-nav:bottom:start -->
 [문서 목록](../../../../../../README.ko.md) | [이전: Java STREAM](../../../server/languages/java/interfaces/stream-session.ko.md)
 <!-- framework-adapter-nav:bottom:end -->
+
+입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.

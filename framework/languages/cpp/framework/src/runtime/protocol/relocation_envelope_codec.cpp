@@ -1,9 +1,13 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 
 #include "service_wire_pilot_codec.hpp"
 
+#include <algorithm>
+#include <set>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace zlink::framework::runtime::protocol
@@ -58,7 +62,6 @@ relocation_object_t from_generated (const generated_object_t &object)
             result.kind = relocation_object_kind_t::instance_spot;
             result.stable_type = object.primary_id;
             result.object_id = object.spot_id;
-            result.expected_authority_owner_generation = 1;
             break;
         default:
             throw service_wire_error_t ("relocation envelope object kind is invalid");
@@ -154,18 +157,54 @@ template <class operation_t> auto generated (operation_t &&operation)
     }
 }
 
+void validate_saved_work_order (const relocation_envelope_t &envelope)
+{
+    const auto unordered =
+      std::ranges::adjacent_find (envelope.saved_work, [] (const auto &left, const auto &right) {
+          return std::tie (left.participant_id, left.order)
+                 >= std::tie (right.participant_id, right.order);
+      });
+    if (unordered != envelope.saved_work.end ())
+        throw service_wire_error_t ("Relocation saved work must be ordered and unique");
+}
+
+void validate_references (const relocation_envelope_t &envelope)
+{
+    const auto has_participant = [&] (std::uint64_t id) {
+        return std::ranges::binary_search (
+          envelope.application_states, id, {},
+          &relocation_envelope_application_state_t::participant_id);
+    };
+    std::set<std::pair<std::uint64_t, std::string_view>> timers;
+    for (const auto &registration : envelope.timer_registrations) {
+        if (!has_participant (registration.participant_id))
+            throw service_wire_error_t ("Relocation timer refers to an unknown participant");
+        timers.emplace (registration.participant_id, registration.name);
+    }
+    for (const auto &tick : envelope.pending_timer_ticks)
+        if (!timers.contains ({tick.participant_id, tick.timer_name}))
+            throw service_wire_error_t ("Relocation tick refers to an unknown timer");
+    for (const auto &work : envelope.saved_work)
+        if (!has_participant (work.participant_id))
+            throw service_wire_error_t ("Relocation saved work refers to an unknown participant");
+}
+
 } // namespace
 
 std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope)
 {
+    validate_saved_work_order (envelope);
     return generated ([&] { return encode_relocation_envelope_v1 (to_generated (envelope)); });
 }
 
 relocation_envelope_t decode_relocation_envelope (std::span<const std::uint8_t> bytes)
 {
-    return generated ([&] {
+    auto result = generated ([&] {
         return from_generated (decode_relocation_envelope_v1 ({{bytes.begin (), bytes.end ()}}));
     });
+    validate_saved_work_order (result);
+    validate_references (result);
+    return result;
 }
 
 } // namespace zlink::framework::runtime::protocol

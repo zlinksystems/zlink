@@ -6,7 +6,7 @@ import type { ZLinkCodecRegistryBuilder } from '../Codecs';
 import type { ZLinkDispatchOptionsBuilder, ZLinkInboundDispatchOptions } from '../Dispatch';
 import type { ZLinkLocationOptions, ZLinkLocationStore, ZLinkRelocationStore } from '../Locations';
 import type { RoutingId, Type } from '../Common';
-import type { ZLinkWorkerOptions } from './RegistrationTypes';
+import type { ZLinkConnectTokenVerificationOptions, ZLinkWorkerOptions } from './RegistrationTypes';
 import type {
   ZLinkActorFactoryBuilder,
   ZLinkInstanceSpotFactoryBuilder,
@@ -189,6 +189,17 @@ export interface ZLinkFanoutChannelBuilder {
 }
 
 export interface ZLinkStreamNodeBuilder {
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
+  setAuthenticationAdmission(
+    packetName: string,
+    maxConcurrentAuthentications?: number,
+    authenticationRetryDelayMs?: number
+  ): this;
+  setAdmissionQueueEnabled(enabled: boolean): this;
+  setAdmissionQueueKey(key: string): this;
+  setAdmissionQueuePreviousKey(key: string): this;
+  setAdmissionQueueMeshName(meshName: string): this;
+  setAdmissionGlobalLimit(limit: number): this;
   setHeartbeat(intervalMs: number, timeoutMs: number): this;
   setIdleTimeout(timeoutMs: number): this;
   bind(endpointOrPort?: string | number): this;

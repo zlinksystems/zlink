@@ -5,6 +5,9 @@ const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const { createMeshHost } = require('./fixtures/mesh-host');
 const {
+  createSpotNodeLocationAutoConnectContext
+} = require('../../packages/framework/dist/runtime/spots/spot-node-autoconnect');
+const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
 
@@ -31,8 +34,13 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       placementWeight: 100,
       ownerId: 'owner',
       leaseGeneration: 1n,
+      descriptorRevision: 1n,
+      endpoint: 'tcp://peer',
+      channelWeights: {},
+      securityIdentity: '',
       objectCapabilities: [{ objectKind: 'user_spot', stableType: 'room' }],
       populationCapacity: {
+        actors: { active: 0, reserved: 0, limit: 1 },
         spots: { active: 0, reserved: 0, limit: 1 },
         spotTypes: [
           { objectKind: 'user_spot', stableType: 'room', active: 0, reserved: 0, limit: 1 }
@@ -42,7 +50,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
     const store = ZLinkLocationStoreRepository.prototype;
     const reservations = [];
     const leaseReads = [];
-    t.mock.method(store, 'listMeshNodes', async () => ({ items: [descriptor] }));
+    const lists = t.mock.method(store, 'listMeshNodes', async () => ({ items: [descriptor] }));
     t.mock.method(store, 'readAuthority', async () => ({ kind: 'missing' }));
     // Stop at the public Store reservation boundary: this test checks placement,
     // before factory execution and authority publication begin.
@@ -65,6 +73,15 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       registerUserSpotOperationHandler() {},
       status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n })
     });
+    const runtime = host.locationOwner.ensureRuntime('play');
+    const discovery = createSpotNodeLocationAutoConnectContext(
+      runtime,
+      host.locationOwner.currentStores,
+      {}
+    );
+    meshRuntime.locationAutoConnect = discovery;
+    const discoverySignal = new AbortController().signal;
+    await discovery.resolver.listLivePeers({ meshName: 'play' }, discoverySignal);
     const spots = host.createPublicSpotManager({});
     const create = () => spots.getOrCreate('lease-room', 'room').inMesh('play').submit();
 
@@ -86,9 +103,12 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
           error.message === 'No eligible User Spot placement target is ready.'
       );
       assert.deepEqual(reservations, []);
-      assert.equal(leaseReads.length, 1);
-      assert.equal(leaseReads[0].ownerId, 'owner');
-      assert.ok(leaseReads[0].signal instanceof AbortSignal);
+      assert.equal(lists.mock.callCount(), 2);
+      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      for (const { ownerId, signal } of leaseReads) {
+        assert.equal(ownerId, 'owner');
+        assert.ok(signal instanceof AbortSignal);
+      }
     }
   });
 }
@@ -117,19 +137,22 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       ownerId: 'owner',
       leaseGeneration: 1n,
       entrySpotId: 'entry-a',
+      descriptorRevision: 1n,
+      endpoint: 'tcp://peer',
+      channelWeights: {},
+      securityIdentity: '',
       objectCapabilities: [{ objectKind: 'actor', stableType: 'room', entryAccepted: true }],
       populationCapacity: {
+        actors: { active: 0, reserved: 0, limit: 1 },
         spots: { active: 0, reserved: 0, limit: 1 },
-        spotTypes: [
-          { objectKind: 'actor', stableType: 'room', active: 0, reserved: 0, limit: 1 }
-        ]
+        spotTypes: [{ objectKind: 'actor', stableType: 'room', active: 0, reserved: 0, limit: 1 }]
       }
     };
     const store = ZLinkLocationStoreRepository.prototype;
     const reservations = [];
     const transportCalls = [];
     const leaseReads = [];
-    t.mock.method(store, 'listMeshNodes', async () => ({ items: [descriptor] }));
+    const lists = t.mock.method(store, 'listMeshNodes', async () => ({ items: [descriptor] }));
     t.mock.method(store, 'readAuthority', async () => ({ kind: 'missing' }));
     t.mock.method(store, 'readCreationTerminal', async () => ({ kind: 'missing' }));
     // The test stops at the transport boundary, so no remote factory runs.
@@ -165,11 +188,19 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
       },
       status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n })
     });
+    const runtime = host.locationOwner.ensureRuntime('play');
+    const discovery = createSpotNodeLocationAutoConnectContext(
+      runtime,
+      host.locationOwner.currentStores,
+      {}
+    );
+    meshRuntime.locationAutoConnect = discovery;
+    const discoverySignal = new AbortController().signal;
+    await discovery.resolver.listLivePeers({ meshName: 'play' }, discoverySignal);
     host.createPublicSpotManager({});
     const { placementCreate } = host.createActorManagerOptions();
-    const create = () => placementCreate(
-      'lease-actor', 'room', false, { meshName: 'play', timeoutMs: 1000 }
-    );
+    const create = () =>
+      placementCreate('lease-actor', 'room', false, { meshName: 'play', timeoutMs: 1000 });
 
     if (leaseState === 'live') {
       await assert.rejects(create(), /Unexpected Actor transport call\./u);
@@ -189,9 +220,12 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
           error.message === "No eligible Actor placement target is ready for 'room'."
       );
       assert.deepEqual(reservations, []);
-      assert.equal(leaseReads.length, 1);
-      assert.equal(leaseReads[0].ownerId, 'owner');
-      assert.ok(leaseReads[0].signal instanceof AbortSignal);
+      assert.equal(lists.mock.callCount(), 2);
+      assert.equal(leaseReads.length, leaseState === 'replaced' ? 1 : 2);
+      for (const { ownerId, signal } of leaseReads) {
+        assert.equal(ownerId, 'owner');
+        assert.ok(signal instanceof AbortSignal);
+      }
     }
     assert.equal(transportCalls.length, leaseState === 'live' ? 1 : 0);
     if (leaseState === 'live') {

@@ -6,7 +6,7 @@ vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/zlink-systems/zlink/releases/download/cpp/v${VERSION}/zlink-cpp-${VERSION}.tar.gz"
     FILENAME "zlink-cpp-${VERSION}.tar.gz"
-    SHA512 a42caf59e5d96199ab3216f6cc93d8fba944adcf21e4aef923c82c9268d0360af3b3884a2fa8f4409b03adfe0e7634a2197ae116899e7b3005944a1c29b9476b
+    SHA512 3b9dd9d5848f7cb770fc9724d383f6438261b9b0781542ed6214296bc05cefc2598b6edf1ce61a3b290ef3e860920550891948b930986956bfe667cb2838c3f7
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 foreach(required_path CMakeLists.txt cmake/zlink_cppConfig.cmake.in src/Runtime/Core/context.cpp include/zlink.hpp LICENSE)

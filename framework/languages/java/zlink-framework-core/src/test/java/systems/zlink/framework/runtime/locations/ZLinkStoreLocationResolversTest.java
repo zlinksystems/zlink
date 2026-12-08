@@ -23,10 +23,12 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,6 +41,66 @@ import java.util.function.BiFunction;
 final class ZLinkStoreLocationResolversTest {
     private static final Instant NOW = Instant.parse("2026-07-27T00:00:00Z");
     private static final RoutingId NODE = RoutingId.from("node-a");
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(
+            strings = {"newer", "missing", "invalidate", "same"})
+    void authorityObservationGuardsLateReadyRead(String observation) {
+        for (int iteration = 0; iteration < 40; iteration++) {
+            var delayed = new CompletableFuture<Object>();
+            var reads = new AtomicInteger();
+            var old = readySpotSnapshot(5, 13, 7, 11, "opaque-z");
+            var current = readySpotSnapshot(9, 17, 7, 11, "opaque-a");
+            var store =
+                    repository(
+                            (method, arguments) ->
+                                    switch (method) {
+                                        case "read" ->
+                                                reads.incrementAndGet() == 1
+                                                        ? delayed
+                                                        : CompletableFuture.completedFuture(
+                                                                current);
+                                        case "readOwnerLease" ->
+                                                CompletableFuture.completedFuture(
+                                                        new ZLinkOwnerLeaseFound(
+                                                                new ZLinkLocationOwnerToken(
+                                                                        "owner-a", 7),
+                                                                NOW.plusSeconds(30),
+                                                                NOW));
+                                        default -> throw new UnsupportedOperationException(method);
+                                    });
+            try (var resolver =
+                    new ZLinkStoreLocationResolvers(
+                            ZLinkRegisteredLocationStores.fromUnified(store),
+                            new ZLinkLocationOptions())) {
+                var first = resolver.resolveSpot("room-a").toCompletableFuture();
+                switch (observation) {
+                    case "newer" ->
+                            resolver.resolveReadySpot("room-a", current)
+                                    .toCompletableFuture()
+                                    .join();
+                    case "same" ->
+                            resolver.resolveReadySpot("room-a", old).toCompletableFuture().join();
+                    case "missing" ->
+                            resolver.resolveReadySpot("room-a", new ZLinkAuthorityMissing(NOW))
+                                    .toCompletableFuture()
+                                    .join();
+                    case "invalidate" -> resolver.invalidateSpotRoute("room-a");
+                    default -> throw new AssertionError(observation);
+                }
+                delayed.complete(old);
+                assertEquals(5, first.join().spotGeneration());
+                var next = resolver.resolveSpot("room-a").toCompletableFuture().join();
+                assertEquals(
+                        observation.equals("same") ? 5 : 9,
+                        next.spotGeneration(),
+                        observation + " iteration=" + iteration);
+                assertEquals(
+                        observation.equals("newer") || observation.equals("same") ? 1 : 2,
+                        reads.get());
+            }
+        }
+    }
 
     @Test
     void serviceSummaryCountsExactLiveOwnersAndKeepsErrorCountZero() {
@@ -398,6 +460,420 @@ final class ZLinkStoreLocationResolversTest {
     }
 
     @Test
+    void objectLocationPagesFollowSharedFixture() throws Exception {
+        var fixture =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(
+                                java.nio.file.Files.readString(
+                                        ZLinkWireFiles.conformance(
+                                                "object-location-pages-v1.json")));
+        for (var scenario : fixture.get("cases")) {
+            var ids = new java.util.HashMap<String, String>();
+            var entries = new java.util.ArrayList<ZLinkAuthorityEntry>();
+            for (var row : fixture.get("datasets").get(scenario.get("dataset").asText())) {
+                var profile = fixture.get("profiles").get(row.get("profile").asText());
+                var id = row.get("id").asText();
+                var globalId =
+                        profile.get("idPrefix").asText() + row.get("globalIdSuffix").asText();
+                ids.put(id, globalId);
+                var kind =
+                        ZLinkPlacementObjectKind.valueOf(
+                                row.get("kind").asText().toUpperCase(java.util.Locale.ROOT));
+                var original = readySpotSnapshot();
+                var snapshot =
+                        new ZLinkAuthoritySnapshot(
+                                "v1",
+                                original.payload(),
+                                1,
+                                1,
+                                original.ownerId(),
+                                1,
+                                new ZLinkPlacementAllocation(
+                                        ZLinkPlacementAllocationState.ACTIVE,
+                                        kind,
+                                        profile.get("stableType").asText(),
+                                        new ZLinkMeshNodeDescriptorKey(
+                                                profile.get("meshName").asText(),
+                                                RoutingId.from(profile.get("nodeRid").asText())),
+                                        1,
+                                        original.allocation().capacityBundle()),
+                                original.pendingCreation(),
+                                original.storeNow());
+                entries.add(
+                        new ZLinkAuthorityEntry(
+                                kind == ZLinkPlacementObjectKind.ACTOR
+                                        ? ZLinkAuthorityKeyCodec.actor(globalId)
+                                        : ZLinkAuthorityKeyCodec.spot(globalId),
+                                snapshot));
+            }
+            var scans = new AtomicInteger();
+            var store =
+                    repository(
+                            (method, arguments) -> {
+                                if (method.equals("readOwnerLease"))
+                                    return CompletableFuture.completedFuture(
+                                            new ZLinkOwnerLeaseMissing());
+                                if (!method.equals("list"))
+                                    throw new UnsupportedOperationException(method);
+                                scans.incrementAndGet();
+                                var prefix = (String) arguments[0];
+                                assertTrue(
+                                        prefix.equals(ZLinkAuthorityKeyCodec.actorPrefix())
+                                                || prefix.equals(
+                                                        ZLinkAuthorityKeyCodec.spotPrefix()));
+                                @SuppressWarnings("unchecked")
+                                var cursor = (Optional<ZLinkAuthorityScanCursor>) arguments[1];
+                                int offset =
+                                        cursor.map(value -> Integer.parseInt(value.encoded()))
+                                                .orElse(0);
+                                var rows =
+                                        entries.stream()
+                                                .filter(entry -> entry.key().startsWith(prefix))
+                                                .toList();
+                                int end =
+                                        Math.min(
+                                                offset
+                                                        + Math.min(
+                                                                (Integer) arguments[2],
+                                                                scenario.get("storePageSize")
+                                                                        .asInt()),
+                                                rows.size());
+                                return CompletableFuture.supplyAsync(
+                                        () ->
+                                                new ZLinkAuthorityPage(
+                                                        rows.subList(offset, end),
+                                                        end < rows.size()
+                                                                ? Optional.of(
+                                                                        new ZLinkAuthorityScanCursor(
+                                                                                Integer.toString(
+                                                                                        end)))
+                                                                : Optional.empty()));
+                            });
+            var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+            try (var runtime =
+                    new ZLinkLocationRuntime(
+                            stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+                var query =
+                        new ZLinkLocationRuntimeQueryService(
+                                stores, runtime, new ZLinkLocationOptions());
+                var jsonMapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                var encodingProbe =
+                        new ZLinkLocationObjectEntry(
+                                "actor-é\"\\\b\t\n\f\r\u0001",
+                                1,
+                                "mesh-é\"\\\b\t\n\f\r\u0001",
+                                RoutingId.from("node-1"),
+                                ZLinkLocationObjectState.READY,
+                                "type-é\"\\\b\t\n\f\r\u0001");
+                assertEquals(
+                        jsonMapper.writeValueAsBytes(
+                                        Map.of(
+                                                "globalId", encodingProbe.globalId(),
+                                                "objectGeneration",
+                                                        encodingProbe.objectGeneration(),
+                                                "meshName", encodingProbe.meshName(),
+                                                "nodeRid", encodingProbe.nodeRid().toString(),
+                                                "state", encodingProbe.state().name(),
+                                                "stableType", encodingProbe.stableType()))
+                                .length,
+                        ZLinkLocationRuntimeQueryService.encodedObjectBytes(encodingProbe));
+                var filter =
+                        ZLinkLocationObjectFilter.of(
+                                ZLinkPlacementObjectKind.valueOf(
+                                        scenario.get("objectKind")
+                                                .asText()
+                                                .toUpperCase(java.util.Locale.ROOT)));
+                var all = new java.util.ArrayList<String>();
+                List<ZLinkLocationObjectEntry> previousBoundaryItems = null;
+                String previousBoundaryCursor = null;
+                String token = null;
+                for (var expected : scenario.get("expectedPages")) {
+                    var page =
+                            query.listObjectLocations(
+                                            filter,
+                                            new ZLinkPageRequest(
+                                                    scenario.get("pageSize").asInt(), token))
+                                    .toCompletableFuture()
+                                    .join();
+                    var encodedEntries =
+                            page.items().stream()
+                                    .map(
+                                            entry ->
+                                                    Map.of(
+                                                            "globalId", entry.globalId(),
+                                                            "objectGeneration",
+                                                                    entry.objectGeneration(),
+                                                            "meshName", entry.meshName(),
+                                                            "nodeRid", entry.nodeRid().toString(),
+                                                            "state", entry.state().name(),
+                                                            "stableType", entry.stableType()))
+                                    .toList();
+                    var encodedPage = new LinkedHashMap<String, Object>();
+                    encodedPage.put("items", encodedEntries);
+                    encodedPage.put("continuationToken", page.continuationToken());
+                    int actualPageBytes = jsonMapper.writeValueAsBytes(encodedPage).length;
+                    int calculatedItemsBytes =
+                            page.items().stream()
+                                    .mapToInt(ZLinkLocationRuntimeQueryService::encodedObjectBytes)
+                                    .sum();
+                    int boundaryItemsBytes =
+                            calculatedItemsBytes + 4 * 1024 * 1024 - actualPageBytes;
+                    assertTrue(
+                            ZLinkLocationRuntimeQueryService.encodedObjectPageFits(
+                                    boundaryItemsBytes,
+                                    page.items().size(),
+                                    page.continuationToken()));
+                    assertFalse(
+                            ZLinkLocationRuntimeQueryService.encodedObjectPageFits(
+                                    boundaryItemsBytes + 1,
+                                    page.items().size(),
+                                    page.continuationToken()));
+                    assertTrue(actualPageBytes <= 4 * 1024 * 1024);
+                    if (previousBoundaryItems != null
+                            && scenario.get("pageSize").asInt() == 1000
+                            && !page.items().isEmpty()
+                            && previousBoundaryItems.size() < 1000) {
+                        var candidateEntries =
+                                java.util.stream.Stream.concat(
+                                                previousBoundaryItems.stream(),
+                                                java.util.stream.Stream.of(page.items().get(0)))
+                                        .map(
+                                                entry ->
+                                                        Map.of(
+                                                                "globalId", entry.globalId(),
+                                                                "objectGeneration",
+                                                                        entry.objectGeneration(),
+                                                                "meshName", entry.meshName(),
+                                                                "nodeRid",
+                                                                        entry.nodeRid().toString(),
+                                                                "state", entry.state().name(),
+                                                                "stableType", entry.stableType()))
+                                        .toList();
+                        var candidatePage = new LinkedHashMap<String, Object>();
+                        candidatePage.put("items", candidateEntries);
+                        candidatePage.put("continuationToken", previousBoundaryCursor);
+                        assertTrue(
+                                jsonMapper.writeValueAsBytes(candidatePage).length
+                                        > 4 * 1024 * 1024);
+                    }
+                    previousBoundaryItems = page.items();
+                    previousBoundaryCursor = page.continuationToken();
+                    var expectedIds = new java.util.ArrayList<String>();
+                    expected.forEach(id -> expectedIds.add(ids.get(id.asText())));
+                    assertEquals(
+                            expectedIds.size(), page.items().size(), scenario.get("name").asText());
+                    for (int index = 0; index < expectedIds.size(); index++)
+                        assertEquals(
+                                expectedIds.get(index),
+                                page.items().get(index).globalId(),
+                                scenario.get("name").asText() + " entry " + index);
+                    all.addAll(
+                            page.items().stream().map(ZLinkLocationObjectEntry::globalId).toList());
+                    token = page.continuationToken();
+                }
+                assertNull(token, scenario.get("name").asText());
+                assertEquals(
+                        scenario.get("expectedScanCalls").asInt(),
+                        scans.get(),
+                        scenario.get("name").asText());
+                var expectedAll = new java.util.ArrayList<String>();
+                scenario.get("expectedAll").forEach(id -> expectedAll.add(ids.get(id.asText())));
+                assertEquals(expectedAll, all);
+                assertEquals(all.size(), new java.util.HashSet<>(all).size());
+            }
+        }
+    }
+
+    @Test
+    void objectQueryScansPagesRatherThanIndividualAuthorities() {
+        var entries =
+                java.util.stream.IntStream.range(0, 1000)
+                        .mapToObj(
+                                index ->
+                                        new ZLinkAuthorityEntry(
+                                                ZLinkAuthorityKeyCodec.spot("room-" + index),
+                                                readySpotSnapshot()))
+                        .toList();
+        for (int pageSize : new int[] {100, 256, 1000}) {
+            var scans = new AtomicInteger();
+            var limits = new java.util.ArrayList<Integer>();
+            var store =
+                    repository(
+                            (method, arguments) ->
+                                    switch (method) {
+                                        case "list" -> {
+                                            assertEquals(
+                                                    ZLinkAuthorityKeyCodec.spotPrefix(),
+                                                    arguments[0]);
+                                            @SuppressWarnings("unchecked")
+                                            var cursor =
+                                                    (Optional<ZLinkAuthorityScanCursor>)
+                                                            arguments[1];
+                                            int offset =
+                                                    cursor.map(
+                                                                    value ->
+                                                                            Integer.parseInt(
+                                                                                    value
+                                                                                            .encoded()))
+                                                            .orElse(0);
+                                            int limit = (Integer) arguments[2];
+                                            scans.incrementAndGet();
+                                            limits.add(limit);
+                                            int end = Math.min(offset + limit, entries.size());
+                                            yield CompletableFuture.completedFuture(
+                                                    new ZLinkAuthorityPage(
+                                                            entries.subList(offset, end),
+                                                            end < entries.size()
+                                                                    ? Optional.of(
+                                                                            new ZLinkAuthorityScanCursor(
+                                                                                    Integer
+                                                                                            .toString(
+                                                                                                    end)))
+                                                                    : Optional.empty()));
+                                        }
+                                        case "readOwnerLease" ->
+                                                CompletableFuture.completedFuture(
+                                                        new ZLinkOwnerLeaseMissing());
+                                        default -> throw new UnsupportedOperationException(method);
+                                    });
+            var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+            try (var runtime =
+                    new ZLinkLocationRuntime(
+                            stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+                var query =
+                        new ZLinkLocationRuntimeQueryService(
+                                stores, runtime, new ZLinkLocationOptions());
+                var ids = new java.util.ArrayList<String>();
+                String token = null;
+                do {
+                    var page =
+                            query.listObjectLocations(
+                                            ZLinkLocationObjectFilter.of(
+                                                    ZLinkPlacementObjectKind.USER_SPOT),
+                                            new ZLinkPageRequest(pageSize, token))
+                                    .toCompletableFuture()
+                                    .join();
+                    assertEquals(
+                            Math.min(pageSize, entries.size() - ids.size()), page.items().size());
+                    ids.addAll(
+                            page.items().stream().map(ZLinkLocationObjectEntry::globalId).toList());
+                    token = page.continuationToken();
+                    assertEquals((ids.size() + pageSize - 1) / pageSize, scans.get());
+                } while (token != null);
+                assertEquals(
+                        java.util.stream.IntStream.range(0, 1000)
+                                .mapToObj(index -> "room-" + index)
+                                .toList(),
+                        ids);
+                assertTrue(limits.stream().allMatch(limit -> limit == pageSize));
+            }
+        }
+    }
+
+    @Test
+    void objectQueryKeepsByteLimitedContinuationAtUnreturnedEntry() {
+        var original = readySpotSnapshot();
+        var stableType = "\u0001".repeat(255);
+        var descriptor =
+                new ZLinkMeshNodeDescriptorKey(
+                        "\u0001".repeat(160), RoutingId.from("\u0001".repeat(255)));
+        var allocation = original.allocation();
+        var snapshot =
+                new ZLinkAuthoritySnapshot(
+                        original.storeVersion(),
+                        original.payload(),
+                        original.objectGeneration(),
+                        original.authorityOwnerGeneration(),
+                        original.ownerId(),
+                        original.ownerLeaseGeneration(),
+                        new ZLinkPlacementAllocation(
+                                allocation.state(),
+                                allocation.objectKind(),
+                                stableType,
+                                descriptor,
+                                allocation.descriptorLifecycleGeneration(),
+                                ZLinkPlacementCapacityBundle.spot(
+                                        ZLinkPlacementObjectKind.USER_SPOT, stableType, 1)),
+                        original.pendingCreation(),
+                        original.storeNow());
+        var ids =
+                java.util.stream.IntStream.range(0, 1000)
+                        .mapToObj(index -> "\u0001".repeat(250) + String.format("%04d", index))
+                        .toList();
+        var entries =
+                ids.stream()
+                        .map(
+                                id ->
+                                        new ZLinkAuthorityEntry(
+                                                ZLinkAuthorityKeyCodec.spot(id), snapshot))
+                        .toList();
+        var store =
+                repository(
+                        (method, arguments) ->
+                                switch (method) {
+                                    case "list" -> {
+                                        @SuppressWarnings("unchecked")
+                                        var cursor =
+                                                (Optional<ZLinkAuthorityScanCursor>) arguments[1];
+                                        int offset =
+                                                cursor.map(
+                                                                value ->
+                                                                        Integer.parseInt(
+                                                                                value.encoded()))
+                                                        .orElse(0);
+                                        int end =
+                                                Math.min(
+                                                        offset
+                                                                + Math.min(
+                                                                        (Integer) arguments[2],
+                                                                        128),
+                                                        entries.size());
+                                        yield CompletableFuture.supplyAsync(
+                                                () ->
+                                                        new ZLinkAuthorityPage(
+                                                                entries.subList(offset, end),
+                                                                end < entries.size()
+                                                                        ? Optional.of(
+                                                                                new ZLinkAuthorityScanCursor(
+                                                                                        Integer
+                                                                                                .toString(
+                                                                                                        end)))
+                                                                        : Optional.empty()));
+                                    }
+                                    case "readOwnerLease" ->
+                                            CompletableFuture.completedFuture(
+                                                    new ZLinkOwnerLeaseMissing());
+                                    default -> throw new UnsupportedOperationException(method);
+                                });
+        var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+        try (var runtime =
+                new ZLinkLocationRuntime(stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+            var query =
+                    new ZLinkLocationRuntimeQueryService(
+                            stores, runtime, new ZLinkLocationOptions());
+            var filter = ZLinkLocationObjectFilter.of(ZLinkPlacementObjectKind.USER_SPOT);
+            var first =
+                    query.listObjectLocations(filter, new ZLinkPageRequest(1000, null))
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(909, first.items().size());
+            assertEquals(
+                    ids.subList(0, first.items().size()),
+                    first.items().stream().map(ZLinkLocationObjectEntry::globalId).toList());
+            assertNotNull(first.continuationToken());
+            var second =
+                    query.listObjectLocations(
+                                    filter, new ZLinkPageRequest(1000, first.continuationToken()))
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(
+                    ids.subList(first.items().size(), ids.size()),
+                    second.items().stream().map(ZLinkLocationObjectEntry::globalId).toList());
+            assertNull(second.continuationToken());
+        }
+    }
+
+    @Test
     void objectQueryContinuesPastEmptyFilteredPage() {
         var scans = new AtomicInteger();
         ZLinkLocationRepository store =
@@ -450,6 +926,209 @@ final class ZLinkStoreLocationResolversTest {
             assertEquals(1, page.items().size());
             assertNull(page.continuationToken());
             assertEquals(2, scans.get());
+        }
+    }
+
+    @Test
+    void objectQueryContinuesPastTenThousandSynchronouslyCompletedPages() {
+        var scans = new AtomicInteger();
+        ZLinkLocationRepository store =
+                repository(
+                        (method, arguments) ->
+                                switch (method) {
+                                    case "list" -> {
+                                        int index = scans.getAndIncrement();
+                                        assertEquals(
+                                                index == 0
+                                                        ? Optional.empty()
+                                                        : Optional.of(
+                                                                new ZLinkAuthorityScanCursor(
+                                                                        Integer.toString(index))),
+                                                arguments[1]);
+                                        yield CompletableFuture.completedFuture(
+                                                index < 10001
+                                                        ? new ZLinkAuthorityPage(
+                                                                List.of(),
+                                                                Optional.of(
+                                                                        new ZLinkAuthorityScanCursor(
+                                                                                Integer.toString(
+                                                                                        index
+                                                                                                + 1))))
+                                                        : new ZLinkAuthorityPage(
+                                                                List.of(
+                                                                        new ZLinkAuthorityEntry(
+                                                                                ZLinkAuthorityKeyCodec
+                                                                                        .spot(
+                                                                                                "room"),
+                                                                                readySpotSnapshot())),
+                                                                Optional.empty()));
+                                    }
+                                    case "readOwnerLease" ->
+                                            CompletableFuture.completedFuture(
+                                                    new ZLinkOwnerLeaseMissing());
+                                    default -> throw new UnsupportedOperationException(method);
+                                });
+        var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+        try (var runtime =
+                new ZLinkLocationRuntime(stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+            var query =
+                    new ZLinkLocationRuntimeQueryService(
+                            stores, runtime, new ZLinkLocationOptions());
+            var page =
+                    query.listObjectLocations(
+                                    ZLinkLocationObjectFilter.of(
+                                            ZLinkPlacementObjectKind.USER_SPOT),
+                                    ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(1, page.items().size());
+            assertNull(page.continuationToken());
+            assertEquals(10002, scans.get());
+            assertEquals("room", page.items().getFirst().globalId());
+        }
+    }
+
+    @Test
+    void objectQueryRechecksCursorReturnedForConsumedRows() throws Exception {
+        String stableType = "r".repeat(4000);
+        List<String> expected =
+                java.util.stream.IntStream.range(0, 1050)
+                        .mapToObj(index -> "room-%04d-%s".formatted(index, "%".repeat(240)))
+                        .toList();
+        List<ZLinkAuthorityEntry> entries =
+                expected.stream()
+                        .map(
+                                id ->
+                                        new ZLinkAuthorityEntry(
+                                                ZLinkAuthorityKeyCodec.spot(id),
+                                                new ZLinkAuthoritySnapshot(
+                                                        "v1",
+                                                        new byte[0],
+                                                        1,
+                                                        1,
+                                                        "owner-a",
+                                                        1,
+                                                        new ZLinkPlacementAllocation(
+                                                                ZLinkPlacementAllocationState
+                                                                        .ACTIVE,
+                                                                ZLinkPlacementObjectKind.USER_SPOT,
+                                                                stableType,
+                                                                new ZLinkMeshNodeDescriptorKey(
+                                                                        "game", NODE),
+                                                                1,
+                                                                ZLinkPlacementCapacityBundle.spot(
+                                                                        ZLinkPlacementObjectKind
+                                                                                .USER_SPOT,
+                                                                        stableType,
+                                                                        1)),
+                                                        Optional.empty(),
+                                                        NOW)))
+                        .toList();
+        Map<Integer, Integer> callsByOffset = new java.util.HashMap<>();
+        AtomicInteger requeryCalls = new AtomicInteger();
+        int[] firstRowRequeryOffset = {-1};
+        ZLinkLocationRepository store =
+                repository(
+                        (method, arguments) -> {
+                            if (method.equals("list")) {
+                                if ((Integer) arguments[2] < 1)
+                                    throw new IllegalArgumentException(
+                                            "authority scan limit must be positive");
+                                String prefix = (String) arguments[0];
+                                @SuppressWarnings("unchecked")
+                                var cursor = (Optional<ZLinkAuthorityScanCursor>) arguments[1];
+                                int offset =
+                                        cursor.map(
+                                                        value ->
+                                                                Integer.parseInt(
+                                                                        value.encoded()
+                                                                                .split(":", 2)[0]))
+                                                .orElse(0);
+                                int callCount = callsByOffset.getOrDefault(offset, 0);
+                                callsByOffset.put(offset, callCount + 1);
+                                if (callCount > 0) requeryCalls.incrementAndGet();
+                                if (callCount > 0 && (Integer) arguments[2] == 1)
+                                    firstRowRequeryOffset[0] =
+                                            firstRowRequeryOffset[0] < 0
+                                                    ? offset
+                                                    : firstRowRequeryOffset[0];
+                                List<ZLinkAuthorityEntry> rows =
+                                        entries.stream()
+                                                .filter(entry -> entry.key().startsWith(prefix))
+                                                .toList();
+                                int end =
+                                        Math.min(
+                                                offset + Math.min((Integer) arguments[2], 2),
+                                                rows.size());
+                                String next = end < rows.size() ? Integer.toString(end) : null;
+                                if (callCount > 0 && next != null) next += ":" + "c".repeat(3000);
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkAuthorityPage(
+                                                rows.subList(offset, end),
+                                                next == null
+                                                        ? Optional.empty()
+                                                        : Optional.of(
+                                                                new ZLinkAuthorityScanCursor(
+                                                                        next))));
+                            }
+                            if (method.equals("readOwnerLease"))
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkOwnerLeaseMissing());
+                            throw new UnsupportedOperationException(method);
+                        });
+        var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+        try (var runtime =
+                new ZLinkLocationRuntime(stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+            var query =
+                    new ZLinkLocationRuntimeQueryService(
+                            stores, runtime, new ZLinkLocationOptions());
+            List<String> actual = new java.util.ArrayList<>();
+            String token = null;
+            do {
+                var page =
+                        query.listObjectLocations(
+                                        ZLinkLocationObjectFilter.of(
+                                                ZLinkPlacementObjectKind.USER_SPOT),
+                                        new ZLinkPageRequest(1000, token))
+                                .toCompletableFuture()
+                                .join();
+                if (firstRowRequeryOffset[0] >= 0
+                        && token != null
+                        && Integer.parseInt(
+                                        new String(
+                                                java.util.Base64.getUrlDecoder().decode(token),
+                                                java.nio.charset.StandardCharsets.UTF_8))
+                                == firstRowRequeryOffset[0])
+                    assertEquals(
+                            expected.get(firstRowRequeryOffset[0]), page.items().get(0).globalId());
+                var wirePage = new LinkedHashMap<String, Object>();
+                wirePage.put(
+                        "items",
+                        page.items().stream()
+                                .map(
+                                        entry ->
+                                                Map.of(
+                                                        "globalId", entry.globalId(),
+                                                        "objectGeneration",
+                                                                entry.objectGeneration(),
+                                                        "meshName", entry.meshName(),
+                                                        "nodeRid", entry.nodeRid().toString(),
+                                                        "state", entry.state().name(),
+                                                        "stableType", entry.stableType()))
+                                .toList());
+                wirePage.put("continuationToken", page.continuationToken());
+                var wire =
+                        new com.fasterxml.jackson.databind.ObjectMapper()
+                                .writeValueAsBytes(wirePage);
+                assertTrue(wire.length <= 4 * 1024 * 1024);
+                actual.addAll(
+                        page.items().stream().map(ZLinkLocationObjectEntry::globalId).toList());
+                token = page.continuationToken();
+            } while (token != null);
+            assertTrue(firstRowRequeryOffset[0] >= 0);
+            assertTrue(requeryCalls.get() > 0);
+            assertEquals(expected, actual);
+            assertEquals(actual.size(), new java.util.HashSet<>(actual).size());
         }
     }
 
@@ -896,6 +1575,108 @@ final class ZLinkStoreLocationResolversTest {
                         live.rid(),
                         live.endpoint());
         assertEquals("self", ZLinkAutoConnectPlanner.decideAll(self, peers).get(0).skipReason());
+    }
+
+    @Test
+    void topologyQueryContinuesPastTenThousandSynchronouslyCompletedPages() {
+        assertSynchronousDescriptorQuery(false, 10001, 1);
+    }
+
+    @Test
+    void serviceSummaryQueryContinuesPastTenThousandSynchronouslyCompletedPages() {
+        assertSynchronousDescriptorQuery(true, 10001, 1);
+    }
+
+    @Test
+    void topologyQueryProjectsOneThousandSynchronouslyCompletedRows() {
+        assertSynchronousDescriptorQuery(false, 0, 1000);
+    }
+
+    @Test
+    void serviceSummaryQueryProjectsOneThousandSynchronouslyCompletedRows() {
+        assertSynchronousDescriptorQuery(true, 0, 1000);
+    }
+
+    private static void assertSynchronousDescriptorQuery(
+            boolean summaries, int emptyPages, int rowCount) {
+        var scans = new AtomicInteger();
+        var leaseReads = new AtomicInteger();
+        var rows =
+                java.util.stream.IntStream.range(0, rowCount)
+                        .mapToObj(
+                                index ->
+                                        meshNodeDescriptor(
+                                                "mesh",
+                                                RoutingId.from("node-" + index),
+                                                "owner-" + index))
+                        .toList();
+        var store =
+                repository(
+                        (method, arguments) ->
+                                switch (method) {
+                                    case "listMeshNodes" -> {
+                                        assertEquals("mesh", arguments[0]);
+                                        int index = scans.getAndIncrement();
+                                        var request = (ZLinkPageRequest) arguments[1];
+                                        assertEquals(1000, request.pageSize());
+                                        assertEquals(
+                                                index == 0 ? null : Integer.toString(index),
+                                                request.continuationToken());
+                                        yield CompletableFuture.completedFuture(
+                                                new ZLinkLocationPage<>(
+                                                        index < emptyPages ? List.of() : rows,
+                                                        index < emptyPages
+                                                                ? Integer.toString(index + 1)
+                                                                : null));
+                                    }
+                                    case "readOwnerLease" -> {
+                                        leaseReads.incrementAndGet();
+                                        yield CompletableFuture.completedFuture(
+                                                new ZLinkOwnerLeaseMissing());
+                                    }
+                                    default -> throw new UnsupportedOperationException(method);
+                                });
+        var stores = ZLinkRegisteredLocationStores.fromUnified(store);
+        try (var runtime =
+                new ZLinkLocationRuntime(stores, Duration.ofSeconds(30), Duration.ofSeconds(10))) {
+            var query =
+                    new ZLinkLocationRuntimeQueryService(
+                            stores, runtime, new ZLinkLocationOptions());
+            if (summaries) {
+                var result =
+                        query.listServiceSummaries(
+                                        new ZLinkLocationServiceSummaryFilter("mesh"),
+                                        new ZLinkPageRequest(1000, null))
+                                .toCompletableFuture()
+                                .join();
+                assertEquals(1, result.items().size());
+                var summary = result.items().getFirst();
+                assertEquals("mesh", summary.meshName());
+                assertEquals(rowCount, summary.totalCount());
+                assertEquals(rowCount, summary.stoppedCount());
+                assertEquals(0, summary.readyCount());
+                assertEquals(0, summary.errorCount());
+                assertEquals(NOW, summary.lastUpdatedAt());
+                assertNull(result.continuationToken());
+            } else {
+                var result =
+                        query.listTopology(
+                                        new ZLinkLocationTopologyFilter("mesh", null, null),
+                                        new ZLinkPageRequest(1000, null))
+                                .toCompletableFuture()
+                                .join();
+                assertEquals(
+                        rows.stream().map(ZLinkMeshNodeDescriptor::rid).toList(),
+                        result.items().stream().map(ZLinkLocationTopologyEntry::nodeRid).toList());
+                assertTrue(
+                        result.items().stream()
+                                .allMatch(
+                                        entry -> entry.state() == ZLinkLocationTopologyState.LOST));
+                assertNull(result.continuationToken());
+            }
+            assertEquals(emptyPages + 1, scans.get());
+            assertEquals(rowCount, leaseReads.get());
+        }
     }
 
     private static ZLinkMeshNodeDescriptor meshNodeDescriptor(

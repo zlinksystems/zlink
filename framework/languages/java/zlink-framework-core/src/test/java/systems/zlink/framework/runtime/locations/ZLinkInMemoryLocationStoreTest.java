@@ -612,7 +612,7 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     @Test
-    void entrySpotIdentityIsClaimedGloballyAndReleasedByExactOwner() throws Exception {
+    void descriptorRemovalIsFencedWhenEntrySpotIdsMatch() throws Exception {
         ZLinkInMemoryLocationStore store =
                 new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
         ZLinkLocationOwnerToken firstOwner =
@@ -644,7 +644,7 @@ class ZLinkInMemoryLocationStoreTest {
                         .get()
                         .status());
         assertEquals(
-                ZLinkLocationWriteStatus.REJECTED_CONFLICT,
+                ZLinkLocationWriteStatus.STORED,
                 store.updateMeshNode(second, ZLinkLocationWriteIntent.NEW_CLAIM)
                         .toCompletableFuture()
                         .get()
@@ -654,12 +654,7 @@ class ZLinkInMemoryLocationStoreTest {
                 store.removeMeshNode(new ZLinkMeshNodeDescriptorKey("mesh", NODE_A), firstOwner)
                         .toCompletableFuture()
                         .get());
-        assertEquals(
-                ZLinkLocationWriteStatus.STORED,
-                store.updateMeshNode(second, ZLinkLocationWriteIntent.NEW_CLAIM)
-                        .toCompletableFuture()
-                        .get()
-                        .status());
+        assertEquals(secondRid, onlyMeshNode(store).rid());
         assertEquals(
                 ZLinkLocationWriteStatus.IGNORED_STALE,
                 store.removeMeshNode(new ZLinkMeshNodeDescriptorKey("mesh", NODE_A), firstOwner)
@@ -1107,13 +1102,15 @@ class ZLinkInMemoryLocationStoreTest {
                                         .get())
                         .token();
         var oldDescriptor = meshNodeDescriptor(oldOwner, 1, "tcp://127.0.0.1:6000");
-        assertUnavailable(
-                () ->
-                        store.updateMeshNode(
-                                oldDescriptor,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM));
+        var waiting =
+                assertUnavailable(
+                        () ->
+                                store.updateMeshNode(
+                                        oldDescriptor,
+                                        systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkDescriptorWriteIntent.FixedRidNewClaim
+                                                .FIXED_RID_NEW_CLAIM));
+        assertEquals("MeshNode fixed RID claim is within its release wait", waiting.getMessage());
         monotonicNanos.addAndGet(3);
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
@@ -1324,7 +1321,8 @@ class ZLinkInMemoryLocationStoreTest {
                         8,
                         1,
                         "tcp://127.0.0.1:6101",
-                        "ready-next-entry");
+                        "ready-next-entry",
+                        ZLinkObjectMaintenancePolicyKind.DISABLED);
         store.updateMeshNode(nextDescriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
@@ -1417,12 +1415,10 @@ class ZLinkInMemoryLocationStoreTest {
                 descriptor.lifecycleGeneration(),
                 owner,
                 new byte[] {(byte) generation},
-                ZLinkPlacementCapacityBundle.actor(1),
-                new systems.zlink.framework.runtime.internal.configuration
-                        .ZLinkObjectFactoryRegistration.RelocationPolicy.Disabled());
+                ZLinkPlacementCapacityBundle.actor(1));
     }
 
-    private static void assertUnavailable(
+    private static RuntimeException assertUnavailable(
             java.util.function.Supplier<? extends java.util.concurrent.CompletionStage<?>>
                     operation) {
         var failure =
@@ -1436,6 +1432,7 @@ class ZLinkInMemoryLocationStoreTest {
                                 systems.zlink.framework.errors.ZLinkFrameworkException.class,
                                 failure)
                         .kind());
+        return failure;
     }
 
     @Test
@@ -1604,6 +1601,24 @@ class ZLinkInMemoryLocationStoreTest {
             long revision,
             String endpoint,
             String entrySpotId) {
+        return meshNodeDescriptor(
+                owner,
+                rid,
+                lifecycleGeneration,
+                revision,
+                endpoint,
+                entrySpotId,
+                ZLinkObjectMaintenancePolicyKind.SNAPSHOT);
+    }
+
+    private static ZLinkMeshNodeDescriptor meshNodeDescriptor(
+            ZLinkLocationOwnerToken owner,
+            RoutingId rid,
+            long lifecycleGeneration,
+            long revision,
+            String endpoint,
+            String entrySpotId,
+            ZLinkObjectMaintenancePolicyKind policy) {
         return new ZLinkMeshNodeDescriptor(
                 "mesh",
                 rid,
@@ -1616,8 +1631,8 @@ class ZLinkInMemoryLocationStoreTest {
                         new ZLinkObjectCapability(
                                 ZLinkPlacementObjectKind.ACTOR,
                                 "player",
-                                ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
-                                true,
+                                policy,
+                                policy == ZLinkObjectMaintenancePolicyKind.SNAPSHOT,
                                 0)),
                 ZLinkMeshNodeObjectRole.SERVER,
                 Optional.of(entrySpotId),

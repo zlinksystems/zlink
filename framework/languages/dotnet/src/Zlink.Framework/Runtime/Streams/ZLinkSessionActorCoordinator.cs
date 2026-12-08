@@ -309,7 +309,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             );
         var sessionNode = runtime.GetMeshNodeRuntime(actor.MeshName).Node;
         var sessionNodeRid = sessionNode.RoutingId;
-        var sessionOwnerNodeGeneration = sessionNode.MeshStatus().LifecycleGeneration;
+        var sessionOwnerNodeGeneration = sessionNode.LifecycleGeneration;
         if (sessionOwnerNodeGeneration == 0)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
@@ -325,27 +325,14 @@ internal sealed class ZLinkSessionActorCoordinator(
             );
         var sessionOwnerId = sessionOwner.OwnerId;
         var sessionOwnerLeaseGeneration = sessionOwner.LeaseGeneration;
-        // Session-Actor binding §5: every fence value comes from the Store's current row, never
-        // from the route cache: an Actor that returns to the same node keeps its ActorRef while
-        // its authority generation advances. When that row names another ActorRef, this
-        // ActorRef has no route.
         var rows = runtime.Services.GetService<ZLinkStoreLocationResolvers>();
-        var route = rows is null
-            ? null
-            : await rows.ReadActorRowAsync(
-                    new ZLinkActorLocationKey(actor.ActorId),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        if (
-            route is null
-            || !ActorRefsEqual(route.ActorRef, actor)
-            || sessionNode is not IZLinkBackendBoundSessionBind sender
-        )
+        if (rows is null || sessionNode is not IZLinkBackendBoundSessionBind sender)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor '{actor.ActorId}' binding route is unavailable."
             );
+        var route = await rows.ReadActorSessionBindingRowAsync(actor, cancellationToken)
+            .ConfigureAwait(false);
         var request = new ServiceWireCodec.BoundSessionBind38(
             0,
             new(bindingGeneration),
@@ -637,6 +624,24 @@ internal sealed class ZLinkSessionActorCoordinator(
             (
                 await runtime.GetOrCreateActorStateAsync(actorRef.ActorId).ConfigureAwait(false)
             ).RecordBoundSessionAccepted(actorRef.BindingToken);
+            if (header.Kind == ZlinkStreamMessageKind.Send)
+            {
+                await runtime
+                    .SubmitActorByIdAsync(
+                        actorRef.ActorId,
+                        header,
+                        payload,
+                        cancellationToken,
+                        () =>
+                            runtime.CompleteAcceptedSessionActorFrame(
+                                actorRef.ActorId,
+                                actorRef.BindingToken
+                            )
+                    )
+                    .ConfigureAwait(false);
+                acceptedFrame = false;
+                return;
+            }
             await DispatchLocalAsync(actorRef, header, payload, replyRawAsync, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -754,7 +759,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             return true;
         var local = runtime.GetMeshNodeRuntime(route.MeshName.Value).Node;
         return route.Ref.NodeRid == local.RoutingId
-            && route.TargetNodeGeneration == local.MeshStatus().LifecycleGeneration;
+            && route.TargetNodeGeneration == local.LifecycleGeneration;
     }
 
     public ValueTask NotifyActorDisconnectedAsync(
@@ -804,15 +809,24 @@ internal sealed class ZLinkSessionActorCoordinator(
             );
             try
             {
-                var reply = await runtime
+                Task? replySubmission = null;
+                await runtime
                     .SubmitActorForReplyAsync(
                         actorRef.ActorId,
                         header,
                         actorPayload,
-                        cancellationToken
+                        cancellationToken,
+                        reply =>
+                            replySubmission = replyRawAsync(header, reply, cancellationToken)
+                                .AsTask()
                     )
                     .ConfigureAwait(false);
-                await replyRawAsync(header, reply, cancellationToken).ConfigureAwait(false);
+                await (
+                    replySubmission
+                    ?? throw new InvalidOperationException(
+                        "Actor reply was not registered before turn completion."
+                    )
+                ).ConfigureAwait(false);
             }
             finally
             {
@@ -822,7 +836,13 @@ internal sealed class ZLinkSessionActorCoordinator(
         }
 
         await runtime
-            .SubmitActorByIdAsync(actorRef.ActorId, header, actorPayload, cancellationToken)
+            .SubmitActorByIdAsync(
+                actorRef.ActorId,
+                header,
+                actorPayload,
+                cancellationToken,
+                releaseIngress: null
+            )
             .ConfigureAwait(false);
     }
 

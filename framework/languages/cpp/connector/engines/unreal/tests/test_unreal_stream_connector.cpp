@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "ZLinkStreamConnector.h"
 
@@ -38,7 +38,7 @@ zlink::message_t frame (zlink::stream_connector::message_kind_t kind,
     auto encoded_header = detail::header_codec_t{}.encode (header);
     std::vector<std::uint8_t> bytes (payload.begin (), payload.end ());
     auto encoded =
-      detail::frame_codec_t::encode (encoded_header.value (), bytes, connector_options_t{});
+      detail::frame_codec_t::encode (encoded_header.value (), bytes);
     return zlink::message_t::from (
       std::string (encoded.value ().begin (), encoded.value ().end ()));
 }

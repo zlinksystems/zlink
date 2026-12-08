@@ -16,12 +16,10 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -147,8 +145,19 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
 
     @Override
     public CompletionStage<Void> sendToSpot(
-            RoutingId targetNodeRid, String spotId, long spotGeneration, List<Message> parts) {
-        return owner.sendToSpot(this, targetNodeRid, spotId, spotGeneration, new byte[0], parts);
+            RoutingId targetNodeRid,
+            String spotId,
+            long spotGeneration,
+            long targetNodeGeneration,
+            List<Message> parts) {
+        return owner.sendToSpot(
+                this,
+                targetNodeRid,
+                spotId,
+                spotGeneration,
+                targetNodeGeneration,
+                new byte[0],
+                parts);
     }
 
     @Override
@@ -156,9 +165,11 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             RoutingId targetNodeRid,
             String spotId,
             long spotGeneration,
+            long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts) {
-        return owner.sendToSpot(this, targetNodeRid, spotId, spotGeneration, metadata, parts);
+        return owner.sendToSpot(
+                this, targetNodeRid, spotId, spotGeneration, targetNodeGeneration, metadata, parts);
     }
 
     @Override
@@ -166,42 +177,22 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             RoutingId targetNodeRid,
             String spotId,
             long spotGeneration,
+            long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operations,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         return owner.requestToSpot(
                 this,
                 targetNodeRid,
                 spotId,
                 spotGeneration,
+                targetNodeGeneration,
                 metadata,
                 parts,
-                timeout,
                 operations,
-                operationId,
-                requestAdmission);
-    }
-
-    @Override
-    public CompletionStage<ZLinkBackendReceived> requestToSpot(
-            RoutingId targetNodeRid,
-            String spotId,
-            long spotGeneration,
-            byte[] metadata,
-            List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission) {
-        return owner.requestToSpot(
-                this,
-                targetNodeRid,
-                spotId,
-                spotGeneration,
-                metadata,
-                parts,
-                timeout,
+                operation,
                 requestAdmission);
     }
 

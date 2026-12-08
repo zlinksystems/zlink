@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/configuration/lifecycle.hpp>
@@ -101,6 +101,11 @@ inline bool is_valid_automatic_routing_id_prefix (std::string_view value) noexce
 /* Defined in the runtime so public option builders can defer identity
  * generation without exposing the random source in an installed header. */
 std::string new_uuid_v4 ();
+
+inline zlink::routing_id_t new_automatic_routing_id (const std::string &prefix)
+{
+    return zlink::routing_id_t::from (prefix + "-" + new_uuid_v4 ());
+}
 
 enum class handler_group_kind_t
 {

@@ -89,13 +89,14 @@
 | [build-guide.ko.md](building/build-guide.ko.md) | 빌드 방법 (CMake, 플랫폼별) |
 | [cmake-options.ko.md](building/cmake-options.ko.md) | CMake 옵션 상세 |
 | [packaging.ko.md](building/packaging.ko.md) | 릴리즈 및 패키징 |
+| [wire-module.ko.md](building/wire-module.ko.md) | `zlink-wire` 생성 모듈 가져오기, tag 고정과 갱신 |
 | [versioning.ko.md](building/versioning.ko.md) | 버전 정책(Core·binding·framework 번호 규칙, 호환, 1.0 계획) |
 | [release-pipeline.ko.md](building/release-pipeline.ko.md) | 빌드 스크립트 위치와 배포 파이프라인(워크플로우·채널·인증) 한눈에 보기 |
-| 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/building/release-accounts.ko.md`) | 공식 배포 계정/시크릿 |
+| 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/ops/release-accounts.ko.md`) | 공식 배포 계정/시크릿 |
 | [platforms.ko.md](building/platforms.ko.md) | 지원 플랫폼 및 컴파일러 |
 
 ## 라이선스 정책 (license/)
 
 | 문서 | 설명 |
 |------|------|
-| [README.ko.md](license/README.ko.md) | `core/`·`bindings/`의 MPL-2.0, 서버 Framework runtime의 zlink License 1.0, client connector·C++ `common/include/` header 전체·`shared_sample/`을 포함한 복사 사용 예제 및 `http-client`의 Apache-2.0 조건. 1.0.0 전 서버 runtime은 머신 수 제한 없이 무료이고, 1.0.0부터는 서버 한 대가 무료이며 추가 머신은 유료입니다. 0.30.0 이하 릴리스는 FSL-1.1-ALv2를 유지합니다. |
+| [README.ko.md](license/README.ko.md) | `core/`·`bindings/`의 MPL-2.0, 서버 Framework runtime의 Elastic License 2.0, client connector·C++ `common/include/` header 전체·`shared_sample/`을 포함한 복사 사용 예제 및 `http-client`의 Apache-2.0 조건. |

@@ -46,8 +46,8 @@ public sealed class SpotMessageFollowSubmitTests
         var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
         Assert.Equal(1, proxy.InvocationCount);
-        Assert.Throws<ObjectDisposedException>(() => _ = first.Size);
-        Assert.Throws<ObjectDisposedException>(() => _ = second.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(first));
+        Assert.True(MessageTestAssertions.IsDisposed(second));
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class SpotMessageFollowSubmitTests
         Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
         Assert.Equal(1, proxy.InvocationCount);
         Assert.False(proxy.TerminalToken.IsCancellationRequested);
-        Assert.Throws<ObjectDisposedException>(() => _ = message.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(message));
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public sealed class SpotMessageFollowSubmitTests
             Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, result.Status);
         }
         Assert.Equal(1, shutdownProxy.InvocationCount);
-        Assert.Throws<ObjectDisposedException>(() => _ = shutdownMessage.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(shutdownMessage));
 
         var cancelledSpot = DispatchProxy.Create<
             IMessageFollowBackendSpot,
@@ -147,7 +147,7 @@ public sealed class SpotMessageFollowSubmitTests
             cancelled.WaitAsync(TimeSpan.FromSeconds(5))
         );
         Assert.Equal(1, cancelledProxy.InvocationCount);
-        Assert.Throws<ObjectDisposedException>(() => _ = cancelledMessage.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(cancelledMessage));
     }
 
     private interface IMessageFollowBackendSpot

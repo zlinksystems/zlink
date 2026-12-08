@@ -9,9 +9,10 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
@@ -354,6 +355,7 @@ final class RouteSpotSendCall implements ZLinkSpotSendCall, Runnable {
                             address.targetNodeRid(),
                             address.spotId(),
                             address.spotGeneration(),
+                            address.targetNodeGeneration(),
                             address.authorityOwnerGeneration(),
                             address.ownerLeaseGeneration(),
                             sendParts)
@@ -380,6 +382,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     final ZLinkFrameworkMultipartView payload;
     private final Optional<String> packetName;
     private final Duration timeout;
+    private final Duration defaultTimeout;
     private final String contentType;
     private final ZLinkChannelEnvelope.PreparedNames channelNames;
     private final ZLinkChannelEnvelope.PreparedNames names;
@@ -398,6 +401,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkFrameworkMultipartView payload,
             Optional<String> packetName,
             Duration timeout,
+            Duration defaultTimeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
@@ -415,6 +419,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -436,6 +441,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkFrameworkMultipartView payload,
             Optional<String> packetName,
             Duration timeout,
+            Duration defaultTimeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
@@ -456,6 +462,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
         this.payload = payload;
         this.packetName = packetName;
         this.timeout = timeout;
+        this.defaultTimeout = defaultTimeout;
         this.contentType = contentType;
         this.channelNames = channelNames;
         this.names = names;
@@ -476,6 +483,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 Optional.of(packetName),
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -497,6 +505,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
             ZLinkFrameworkMultipartView payload,
             Optional<String> packetName,
             Duration timeout,
+            Duration defaultTimeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
@@ -514,6 +523,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -557,6 +567,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -581,6 +592,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -604,6 +616,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -627,6 +640,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -650,6 +664,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                 payload,
                 packetName,
                 timeout,
+                defaultTimeout,
                 contentType,
                 channelNames,
                 names,
@@ -663,6 +678,12 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
 
     @Override
     public <TReply> ZLinkRequestStage<TReply> submit(Class<TReply> replyType) {
+        return submit(replyType, false);
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> submit(
+            Class<TReply> replyType, boolean releaseTurn) {
+        ZLinkSuspendInvocationContext.validateSpotRequest(target, releaseTurn);
         CompletionStage<TReply> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate, this);
         if (duplicate != null)
             return ZLinkRequestStages.observe(duplicate, new CompletableFuture<>());
@@ -671,7 +692,6 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
     }
 
     private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType) {
-
         long started =
                 ZLinkRequestMetrics.durationEnabled()
                         ? runtime.nanoTime()
@@ -679,8 +699,6 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
         try (var flowScope = runtime.enterApplicationFlow()) {
             ZLinkInstanceSpotCallRuntime activation;
             try {
-                systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
-                        .rejectSameSpotWait(target);
                 activation = instanceSpots == null ? null : instanceSpots.get();
             } catch (RuntimeException | Error failure) {
                 ZLinkRequestMetrics.Series metric =
@@ -716,56 +734,28 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                                                             : ZLinkRequestMetrics.elapsed(
                                                                     started, runtime.nanoTime()),
                                                     failure));
-            CompletionStage<TReply> stage;
             try {
-                var operationFlow =
-                        systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext
-                                .current();
-                stage =
-                        SpotTransportAddressResolver.resolveForCall(
-                                        resolver, target, instanceIntent)
-                                .handle(
-                                        (address, failure) ->
-                                                systems.zlink.framework.runtime.internal.diagnostics
-                                                        .ZLinkFlowContext.call(
-                                                        operationFlow,
-                                                        () -> {
-                                                            if (failure != null) {
-                                                                return CompletableFuture
-                                                                        .<TReply>failedFuture(
-                                                                                SpotCallAddresses
-                                                                                        .unwrap(
-                                                                                                failure));
-                                                            }
-                                                            CompletionStage<TReply> submitted =
-                                                                    instanceIntent
-                                                                            ? activation == null
-                                                                                    ? CompletableFuture
-                                                                                            .failedFuture(
-                                                                                                    new ZLinkConfigurationException(
-                                                                                                            "Instance"
-                                                                                                                    + " Spot"
-                                                                                                                    + " runtime"
-                                                                                                                    + " is not"
-                                                                                                                    + " configured"))
-                                                                                    : activateRequest(
-                                                                                            activation,
-                                                                                            replyType,
-                                                                                            address)
-                                                                            : submitExisting(
-                                                                                    address,
-                                                                                    replyType);
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .ZLinkCompletionBridge
-                                                                    .forwardCancellation(
-                                                                            result, submitted);
-                                                            return !instanceIntent
-                                                                            && resolver != null
-                                                                    ? resolver.observeTerminal(
-                                                                            target, submitted)
-                                                                    : submitted;
-                                                        }))
-                                .thenCompose(java.util.function.Function.identity());
+                SpotTransportAddressResolver.request(
+                        resolver,
+                        target,
+                        instanceIntent,
+                        effectiveTimeout(),
+                        runtime::nanoTime,
+                        runtime.operations,
+                        result,
+                        (address, operation) -> {
+                            if (instanceIntent) {
+                                return activation == null
+                                        ? CompletableFuture.failedFuture(
+                                                new ZLinkConfigurationException(
+                                                        "Instance Spot runtime is not configured"))
+                                        : activateRequest(
+                                                activation, replyType, address, operation);
+                            }
+                            return resolver.observeTerminal(
+                                    target, submitExisting(address, replyType, operation));
+                        },
+                        ignored -> {});
             } catch (RuntimeException | Error failure) {
                 ZLinkRequestMetrics.complete(
                         metric,
@@ -775,45 +765,48 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         failure);
                 throw failure;
             }
-            stage.whenComplete(
-                    (value, failure) -> {
-                        if (failure == null) result.complete(value);
-                        else result.completeExceptionally(failure);
-                    });
             return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
+    }
+
+    private Duration effectiveTimeout() {
+        return timeout != null
+                ? timeout
+                : host != null ? host.get().effectiveRouteTimeout(null) : defaultTimeout;
     }
 
     private <TReply> CompletionStage<TReply> activateRequest(
             ZLinkInstanceSpotCallRuntime activation,
             Class<TReply> replyType,
-            SpotTransportAddress readyRoute) {
-        return activation
-                .request(
-                        target,
-                        stableType,
-                        selectedMesh,
-                        payload.getFirst(),
-                        packetName,
-                        contentType,
-                        metadata.values(),
-                        timeout,
-                        readyRoute,
-                        resolver,
-                        requestAdmission)
-                .thenApply(
-                        parts -> {
-                            try {
-                                return runtime.decodeSpotReply(parts, replyType);
-                            } finally {
-                                parts.forEach(Message::close);
-                            }
-                        });
+            SpotTransportAddress readyRoute,
+            ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+        return activation.request(
+                target,
+                stableType,
+                selectedMesh,
+                payload.getFirst(),
+                packetName,
+                contentType,
+                metadata.values(),
+                runtime.operations,
+                operation,
+                parts -> {
+                    try {
+                        return runtime.decodeSpotReply(parts, replyType);
+                    } finally {
+                        Message.closeAll(parts);
+                    }
+                },
+                readyRoute,
+                resolver,
+                requestAdmission);
     }
 
     private <TReply> CompletionStage<TReply> submitExisting(
-            SpotTransportAddress address, Class<TReply> replyType) {
-        UUID operationId = ZLinkServiceOperationIds.next();
+            SpotTransportAddress address,
+            Class<TReply> replyType,
+            ZLinkServiceOperationRegistry.Operation<?> operation) {
+        UUID operationId = operation.id();
         List<Message> requestParts =
                 runtime.registeredEnvelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_REQUEST,
@@ -831,11 +824,11 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         address.targetNodeRid(),
                         address.spotId(),
                         address.spotGeneration(),
+                        address.targetNodeGeneration(),
                         address.authorityOwnerGeneration(),
                         address.ownerLeaseGeneration(),
                         requestParts,
-                        timeout,
-                        operationId,
+                        operation,
                         requestAdmission);
         var decoded =
                 request.handle(
@@ -859,9 +852,7 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
 
     @Override
     public <TReply> CompletionStage<TReply> yield(Class<TReply> replyType) {
-        systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
-                .requireYieldAllowed("Spot request");
-        return ZLinkSerialExecutionQueue.yieldCurrent(submit(replyType));
+        return ZLinkSerialExecutionQueue.yieldCurrent(submit(replyType, true));
     }
 }
 

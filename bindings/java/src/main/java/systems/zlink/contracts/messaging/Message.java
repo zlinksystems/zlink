@@ -6,7 +6,10 @@ import io.netty.buffer.ByteBuf;
 
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.internal.ContractAccess;
+import systems.zlink.internal.NativeErrorCodes;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -22,14 +25,14 @@ import java.util.concurrent.ArrayBlockingQueue;
  * bounded by Java object reachability.
  *
  * <p>After a send consumes ownership or {@link #close()} releases ownership,
- * the caller must not use this object again. This includes repeated close calls
- * and identity-based metadata lookup because receive paths may reuse the Java
- * wrapper for a later native frame.
+ * reads of the payload return empty data and size zero, and submitting the
+ * message fails with {@link SubmitResult#INVALID_HANDLE}. Receive paths may
+ * reuse a wrapper after its owning receive result releases it. That release
+ * ends the lifetime of all references to the wrapper.
  */
 public final class Message implements AutoCloseable {
     private static final ContractAccess.NativeMessageAccess NATIVE_ACCESS;
 
-    private final Object scope;
     private final NativeMessageSlot ownedMsgSlot;
     private final Object msg;
     private final boolean wrapperPoolEligible;
@@ -88,6 +91,7 @@ public final class Message implements AutoCloseable {
 
             @Override
             public void transferTo(Message message, Object destination) {
+                message.requireSubmittable();
                 message.transferTo(destination);
             }
 
@@ -110,17 +114,13 @@ public final class Message implements AutoCloseable {
 
             @Override
             public Message sharedCopyOf(Message message) {
-                return Message.sharedFrom(message);
+                message.requireValidNativeOwnership();
+                return message.copyShared();
             }
 
             @Override
-            public Message prepareVectorTarget(Message message) {
-                return Message.prepareVectorTarget(message);
-            }
-
-            @Override
-            public void finishVectorMove(Message message, boolean moreFlag) {
-                message.finishVectorMove(moreFlag);
+            public Message adoptVectorPart(Object source, boolean more, boolean pooled) {
+                return Message.adoptVectorPart(source, more, pooled);
             }
 
             @Override
@@ -156,22 +156,7 @@ public final class Message implements AutoCloseable {
         NATIVE_ACCESS = ContractAccess.nativeMessageAccessForRuntime();
     }
 
-    private Message(Object scope, boolean raw) {
-        this.scope = Objects.requireNonNull(scope, "scope");
-        this.ownedMsgSlot = null;
-        this.msg = ContractAccess.nativeMessageAllocate(scope);
-        this.wrapperPoolEligible = false;
-        this.wrapperPoolOwnerThreadId = 0L;
-        this.valid = false;
-        this.closed = false;
-        this.recvArmed = false;
-        this.more = false;
-        this.cachedSize = 0;
-        this.cachedPayload = null;
-    }
-
     private Message(Object adoptedMsg) {
-        this.scope = null;
         this.ownedMsgSlot = null;
         this.msg = Objects.requireNonNull(adoptedMsg, "adoptedMsg");
         this.wrapperPoolEligible = false;
@@ -189,7 +174,6 @@ public final class Message implements AutoCloseable {
 
     private Message(NativeMessageSlot ownedMsgSlot,
                     boolean wrapperPoolEligible) {
-        this.scope = null;
         this.ownedMsgSlot = Objects.requireNonNull(ownedMsgSlot,
             "ownedMsgSlot");
         this.msg = ownedMsgSlot.handle;
@@ -208,12 +192,17 @@ public final class Message implements AutoCloseable {
         this(allocateOwnedMsgSlot());
     }
 
-    private static Message acquireReceive() {
+    private static Message acquireReceiveWrapper() {
         Message message = MessageWrapperPool.acquire();
         if (message == null) {
-            message = new Message(allocateOwnedMsgSlot(), true);
+            return new Message(allocateOwnedMsgSlot(), true);
         }
         message.closed = false;
+        return message;
+    }
+
+    private static Message acquireReceive() {
+        Message message = acquireReceiveWrapper();
         int rc = NATIVE_ACCESS.init(message.msg);
         if (rc != 0) {
             int errno = ContractAccess.nativeErrno();
@@ -225,6 +214,26 @@ public final class Message implements AutoCloseable {
         message.more = false;
         message.clearPayloadCache();
         return message;
+    }
+
+    private static Message adoptVectorPart(Object source, boolean more, boolean pooled) {
+        Message target = pooled ? acquireReceiveWrapper() : new Message(true);
+        boolean success = false;
+        try {
+            // The target owns raw header storage. Core adopts into it and
+            // resets the source before the receive vector is reused.
+            int rc = NATIVE_ACCESS.adopt(target.msg, source);
+            if (rc != ConfigResult.OK.value()) {
+                throw new ZlinkConfigException(ConfigResult.fromValue(rc), ContractAccess.nativeErrno());
+            }
+            target.finishReceive(more);
+            success = true;
+            return target;
+        } finally {
+            if (!success) {
+                target.close();
+            }
+        }
     }
 
     public Message() {
@@ -296,9 +305,12 @@ public final class Message implements AutoCloseable {
         return msg;
     }
 
-    /** Returns a new message sharing this message's native payload. */
+    /**
+     * Returns a new message sharing this message's native payload, or a new
+     * empty message if this message was consumed or closed.
+     */
     public Message copy() {
-        return sharedFrom(this);
+        return valid() ? copyShared() : new Message();
     }
 
     /** Returns a new message holding an independent copy of this payload. */
@@ -360,65 +372,34 @@ public final class Message implements AutoCloseable {
         return from(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    static Message sharedFrom(byte[] data) {
-        return sharedFrom(data, 0, data.length);
-    }
-
-    static Message sharedFrom(byte[] data, int offset, int length) {
-        Objects.requireNonNull(data, "data");
-        validateRange(data.length, offset, length, "data");
-        Message msg = new Message(ContractAccess.nativeMessageOpenSharedScope(),
-            true);
-        int rc = ContractAccess.nativeMessageInitSize(msg.msg, length);
-        if (rc != 0) {
-            int errno = ContractAccess.nativeErrno();
-            ContractAccess.nativeMessageCloseScope(msg.scope);
-            msg.closed = true;
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), errno);
-        }
-        msg.valid = true;
-        msg.recvArmed = false;
-        msg.more = false;
-        msg.cachePayload(length);
-        if (length > 0) {
-            NATIVE_ACCESS.copyFromArray(data, offset, msg.cachedPayload, 0, length);
-        }
-        return msg;
-    }
-
-    static Message sharedFrom(Message source) {
-        Objects.requireNonNull(source, "source");
-        source.requireValidNativeOwnership();
-        Message msg = new Message(ContractAccess.nativeMessageOpenSharedScope(),
-            true);
+    private Message copyShared() {
+        Message msg = new Message(true);
         int rc = ContractAccess.nativeMessageInit(msg.msg);
-        if (rc != 0) {
-            int errno = ContractAccess.nativeErrno();
-            ContractAccess.nativeMessageCloseScope(msg.scope);
-            msg.closed = true;
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), errno);
-        }
-        rc = ContractAccess.nativeMessageCopy(msg.msg, source.msg);
         if (rc != 0) {
             int errno = ContractAccess.nativeErrno();
             ZlinkConfigException failure = new ZlinkConfigException(ConfigResult.fromValue(rc), errno);
             try {
-                ContractAccess.nativeMessageClose(msg.msg);
+                msg.releaseOwnedResources();
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
-            try {
-                ContractAccess.nativeMessageCloseScope(msg.scope);
-            } catch (RuntimeException cleanupFailure) {
-                failure.addSuppressed(cleanupFailure);
-            }
-            msg.closed = true;
             throw failure;
         }
         msg.valid = true;
+        rc = ContractAccess.nativeMessageCopy(msg.msg, this.msg);
+        if (rc != 0) {
+            int errno = ContractAccess.nativeErrno();
+            ZlinkConfigException failure = new ZlinkConfigException(ConfigResult.fromValue(rc), errno);
+            try {
+                msg.close();
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
         msg.recvArmed = false;
-        msg.more = source.more;
-        msg.cachePayload(source.cachedSize);
+        msg.more = more;
+        msg.cachePayload(cachedSize);
         return msg;
     }
 
@@ -485,7 +466,7 @@ public final class Message implements AutoCloseable {
     }
 
     public int size() {
-        return valid && !closed ? cachedSize : 0;
+        return valid() ? cachedSize : 0;
     }
 
     public boolean more() {
@@ -493,24 +474,23 @@ public final class Message implements AutoCloseable {
     }
 
     public int refCount() {
-        requireValidNativeOwnership();
-        return ContractAccess.nativeMessageRefCount(msg);
+        return valid() ? ContractAccess.nativeMessageRefCount(msg) : 0;
     }
 
     Object dataSegment() {
-        return valid && !closed && cachedPayload != null
+        return valid() && cachedPayload != null
             ? cachedPayload
             : ContractAccess.nativeMessageHandleFromAddress(0L);
     }
 
     Object dataSegment(int knownSize) {
-        if (!valid || closed || knownSize <= 0 || cachedPayload == null)
+        if (!valid() || knownSize <= 0 || cachedPayload == null)
             return ContractAccess.nativeMessageHandleFromAddress(0L);
         return NATIVE_ACCESS.slice(cachedPayload, 0, knownSize);
     }
 
     Object nativeHandle() {
-        requireValidNativeOwnership();
+        requireSubmittable();
         return msg;
     }
 
@@ -561,7 +541,7 @@ public final class Message implements AutoCloseable {
     }
 
     public ByteBuffer dataBuffer() {
-        if (!valid || closed || cachedPayload == null)
+        if (!valid() || cachedPayload == null)
             return ByteBuffer.allocate(0).asReadOnlyBuffer();
         ByteBuffer base = cachedReadOnlyDataBuffer;
         if (base == null) {
@@ -694,12 +674,11 @@ public final class Message implements AutoCloseable {
      * method before filling and sending the same {@code Message} instance again.
      */
     void reset(int size) {
-        if (scope == null && ownedMsgSlot == null)
+        if (ownedMsgSlot == null)
             throw new IllegalStateException("message is not reusable");
         if (size < 0)
             throw new IllegalArgumentException("size must be >= 0");
-        if (closed || (scope != null
-            && !ContractAccess.nativeMessageScopeAlive(scope)))
+        if (closed)
             throw new IllegalStateException("message is closed");
         if (valid) {
             int closeRc = ContractAccess.nativeMessageClose(msg);
@@ -792,7 +771,7 @@ public final class Message implements AutoCloseable {
     }
 
     void copyTo(Object destination) {
-        requireValidNativeOwnership();
+        requireSubmittable();
         int rc = ContractAccess.nativeMessageInit(destination);
         if (rc != 0)
             throw new ZlinkConfigException(ConfigResult.fromValue(rc), ContractAccess.nativeErrno());
@@ -810,7 +789,7 @@ public final class Message implements AutoCloseable {
     }
 
     void moveTo(Object destination) {
-        requireValidNativeOwnership();
+        requireSubmittable();
         int rc = ContractAccess.nativeMessageMove(destination, msg);
         if (rc != 0)
             throw new ZlinkConfigException(ConfigResult.fromValue(rc), ContractAccess.nativeErrno());
@@ -819,8 +798,7 @@ public final class Message implements AutoCloseable {
         clearPayloadCache();
     }
 
-    void transferTo(Object destination) {
-        requireValidNativeOwnership();
+    private void transferTo(Object destination) {
         int rc = ContractAccess.nativeMessageInit(destination);
         if (rc != 0)
             throw new ZlinkConfigException(ConfigResult.fromValue(rc), ContractAccess.nativeErrno());
@@ -853,10 +831,9 @@ public final class Message implements AutoCloseable {
     }
 
     void resetForReuse() {
-        if (scope == null && ownedMsgSlot == null)
+        if (ownedMsgSlot == null)
             throw new IllegalStateException("message is not reusable");
-        if (closed || (scope != null
-            && !ContractAccess.nativeMessageScopeAlive(scope)))
+        if (closed)
             throw new IllegalStateException("message is closed");
         if (valid) {
             int rc = ContractAccess.nativeMessageClose(msg);
@@ -874,8 +851,7 @@ public final class Message implements AutoCloseable {
     }
 
     boolean isReusable() {
-        return !closed && (ownedMsgSlot != null
-            || (scope != null && ContractAccess.nativeMessageScopeAlive(scope)));
+        return !closed && ownedMsgSlot != null;
     }
 
     static Message adoptOwnedNative(Object nativeMsg) {
@@ -883,31 +859,6 @@ public final class Message implements AutoCloseable {
             || ContractAccess.nativeMessageAddress(nativeMsg) == 0)
             throw new IllegalArgumentException("nativeMsg is null");
         return new Message(nativeMsg);
-    }
-
-    private static Message prepareVectorTarget(Message message) {
-        Message target = message;
-        if (target == null || !target.isReusable()) {
-            target = new Message(true);
-            int initRc = ContractAccess.nativeMessageInit(target.msg);
-            if (initRc != 0) {
-                int errno = ContractAccess.nativeErrno();
-                target.releaseOwnedResources();
-                throw new ZlinkConfigException(ConfigResult.fromValue(initRc), errno);
-            }
-            target.valid = true;
-            target.recvArmed = true;
-            target.more = false;
-            target.clearPayloadCache();
-        }
-        return target;
-    }
-
-    private void finishVectorMove(boolean moreFlag) {
-        valid = true;
-        recvArmed = false;
-        more = moreFlag;
-        cachePayload((int) ContractAccess.nativeMessageSize(msg));
     }
 
     public static void closeAll(Message[] parts) {
@@ -1050,9 +1001,7 @@ public final class Message implements AutoCloseable {
     }
 
     private void releaseOwnedResources() {
-        if (scope != null && ContractAccess.nativeMessageScopeAlive(scope)) {
-            ContractAccess.nativeMessageCloseScope(scope);
-        } else if (ownedMsgSlot != null) {
+        if (ownedMsgSlot != null) {
             MessageSlotPool.release(ownedMsgSlot);
         }
         closed = true;
@@ -1063,8 +1012,15 @@ public final class Message implements AutoCloseable {
     }
 
     private void requireValidNativeOwnership() {
-        if (!valid || closed) {
+        if (!valid()) {
             throw new IllegalStateException("message is closed");
+        }
+    }
+
+    private void requireSubmittable() {
+        if (!valid()) {
+            throw new ZlinkSubmitException(SubmitResult.INVALID_HANDLE,
+                NativeErrorCodes.EFAULT);
         }
     }
 

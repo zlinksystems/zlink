@@ -193,7 +193,11 @@ type multiStreamRouteDispatch struct {
 func newMultiStreamRouteDispatch(server *zlink.StreamSocket) *multiStreamRouteDispatch {
 	return newMultiStreamRouteDispatchWithSubmit(
 		func(source zlink.RoutingID, packet *zlink.Message) (bool, error) {
-			err := perfcommon.SubmitSend(context.Background(), server.SendTo(source).MoveMessage(packet))
+			submission, err := server.SendTo(source).MoveMessage(packet).Submit(context.Background())
+			if err == nil && submission.Result() == zlink.SubmitBackpressured {
+				// PollCompletion poller owner is this socket's receive goroutine (async-execution-model).
+				err = submission.Admitted(context.Background())
+			}
 			return err == nil, err
 		},
 	)

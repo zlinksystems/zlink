@@ -2,8 +2,15 @@ import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import { isUtf8 } from 'node:buffer';
+import {
+  ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
+  ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
+  ZLinkDispatchErrorSurface,
+  ZLinkDispatchMessageKind
+} from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
+import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { channelErrorKindFromCode } from '../channels/channel-envelope';
-import { routingIdsEqual } from '../routing-id';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import {
   createZLinkRequest,
@@ -14,13 +21,11 @@ import {
 import type { ZLinkRequest } from '../../contracts/Handlers/Attributes';
 import {
   type ActorRef,
-  type RoutingId,
   type ZLinkActorClient,
   type ZLinkActorRequestCall,
   type ZLinkActorSendCall,
   type ZLinkMessageSerializer,
-  ZLinkFrameworkException,
-  ZLinkSpotKind
+  ZLinkFrameworkException
 } from '../../contracts';
 
 import { ZLINK_MAX_ACTOR_ID_BYTES } from '../../contracts/Common/CoreTypes';
@@ -47,6 +52,7 @@ import {
   type ZLinkSpotSerialTurn
 } from '../execution';
 import { remainingActorRequestTimeout, waitActorReply } from './actor-request-deadline';
+import type { ZLinkInternalActorTransportDeliveryGate } from './actor-transport-delivery-gate';
 import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
@@ -64,7 +70,6 @@ import {
   classifySubmitResult,
   requireOneWayCompletion,
   throwAlreadySubmitted,
-  ZLinkSubmitStatus,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import {
@@ -84,11 +89,6 @@ import {
   createMessageFollowId,
   type ZLinkActorMessageFollowContext
 } from './actor-message-follow-context';
-import {
-  encodeRemoteActorPacketRelayPayload,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-} from './actor-packet-relay-wire';
-import type { ZLinkActorRoutedJoinTransport } from './actor-routed-join-transport';
 
 export interface ZLinkActorClientOptions {
   readonly admission?: ZLinkRuntimeAdmissionGate;
@@ -110,17 +110,9 @@ export interface ZLinkActorClientOptions {
     onAdmitted?: () => void,
     requestOperation?: PendingOperation<unknown>
   ) => Promise<unknown> | undefined;
+  readonly dispatchErrors?: () => ZLinkDispatchErrorReporter;
   readonly sendErrorReporter?: (error: unknown) => void;
-  readonly routeTransport?: ZLinkActorRoutedJoinTransport;
-  readonly transportDeliveryGate?: () =>
-    | {
-        waitBeforeSubmit(
-          actorId: string,
-          kind: 'oneWay' | 'request',
-          signal?: AbortSignal
-        ): Promise<number | void>;
-      }
-    | undefined;
+  readonly transportDeliveryGate?: () => ZLinkInternalActorTransportDeliveryGate | undefined;
 }
 
 export class DefaultZLinkActorClient implements ZLinkActorClient {
@@ -164,12 +156,13 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     explicitPacketName: string | undefined,
     message: unknown,
     metadata: ReadonlyMap<string, string>
-  ): Promise<ZLinkSubmitResult> {
+  ): Promise<void> {
     this.options.admission?.requireCall();
     const route = await this.resolveActorRoute(actorId);
     const { meshName, actorRef: actor } = route;
     this.throwIfKnownStale(route);
     const parts = this.createPacketParts(
+      route,
       ZLinkStreamMessageKind.Send,
       undefined,
       explicitPacketName,
@@ -181,8 +174,8 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
       const messageFollow = createActorMessageFollowContext(route, parts, false);
       routeFence = actorRouteInvalidationFence(route);
       const routedActor = attachActorMessageFollowContext(actor, messageFollow);
-      const submissionCopies =
-        (await this.options.transportDeliveryGate?.()?.waitBeforeSubmit(actorId, 'oneWay')) ?? 1;
+      const delivery = this.options.transportDeliveryGate?.();
+      if (delivery !== undefined) await delivery.waitBeforeSubmit(actorId, 'oneWay');
       const handoff = this.options.handoffCapture?.(
         meshName,
         actor.actorId,
@@ -191,41 +184,14 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
         routedActor
       );
       if (handoff !== undefined) {
-        const submissions = [handoff];
-        for (let copy = 1; copy < submissionCopies; copy++) {
-          const duplicate = this.options.handoffCapture?.(
-            meshName,
-            actor.actorId,
-            parts,
-            false,
-            routedActor
-          );
-          if (duplicate !== undefined) submissions.push(duplicate);
-        }
-        await Promise.all(submissions);
-        return { status: ZLinkSubmitStatus.Submitted };
+        await handoff;
+        return;
       }
-      const node = this.requireNode(meshName);
-      if (
-        this.options.routeTransport !== undefined &&
-        !routingIdsEqual(node.status().routingId, actor.nodeRid)
-      ) {
-        await this.options.routeTransport.sendToSpot(
-          remoteActorRouteTarget(route),
-          encodeRemoteActorPacketRelayPayload({
-            actorId,
-            header: parts[0].data(),
-            payload: parts[1].data(),
-            bindingActorRef: actor,
-            actorRef: actor,
-            returnResponse: false,
-            messageFollowContext: messageFollow
-          }),
-          { packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET }
-        );
-        return { status: ZLinkSubmitStatus.Submitted };
-      }
-      return await this.submitActorSend(meshName, toBackendActorRef(actor), parts, route);
+      requireOneWayCompletion(
+        await this.submitActorSend(meshName, toBackendActorRef(actor), parts, route),
+        'Actor send',
+        ZLinkFrameworkInternalErrorKind.ActorRouteNotFound
+      );
     } catch (error) {
       throw this.mapActorFailure(actorId, error, routeFence, meshName);
     } finally {
@@ -279,6 +245,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
           const correlationId = createMessageFollowId();
           const requestSequence = BigInt(`0x${operationId.slice(16)}`);
           const parts = this.createPacketParts(
+            route,
             ZLinkStreamMessageKind.Request,
             requestSequence === 0n ? 1n : requestSequence,
             explicitPacketName,
@@ -300,10 +267,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
             const delivery = this.options
               .transportDeliveryGate?.()
               ?.waitBeforeSubmit(actorId, 'request', signal);
-            const submissionCopies =
-              delivery === undefined
-                ? 1
-                : ((await waitActorReply(delivery, actorId, requestOperation)) ?? 1);
+            if (delivery !== undefined) await waitActorReply(delivery, actorId, requestOperation);
             const handoff = this.options.handoffCapture?.(
               meshName,
               actor.actorId,
@@ -315,22 +279,8 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
               requestOperation
             );
             if (handoff !== undefined) {
-              const submissions = [handoff];
-              for (let copy = 1; copy < submissionCopies; copy++) {
-                const duplicate = this.options.handoffCapture?.(
-                  meshName,
-                  actor.actorId,
-                  parts,
-                  true,
-                  routedActor,
-                  deadlineUnixMs,
-                  onAdmitted,
-                  requestOperation
-                );
-                if (duplicate !== undefined) submissions.push(duplicate);
-              }
-              const replies = await Promise.all(submissions);
-              receiver.operationCompleted(requestOperation.id, replies[0], undefined);
+              const reply = await handoff;
+              receiver.operationCompleted(requestOperation.id, reply, undefined);
               return;
             }
             this.submitActorRequest<TReply>(
@@ -340,7 +290,6 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
               remainingActorRequestTimeout(actorId, deadlineMs),
               signal,
               route,
-              messageFollow,
               onAdmitted,
               requestOperation,
               receiver
@@ -400,7 +349,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     if (routeFence !== undefined && resolver !== undefined)
       resolver.invalidateActorRouteIfMatches(routeFence);
     if (meshName !== undefined) this.options.staleActorRefReporter?.(meshName, actorId);
-    return actorLocationStale(actorId, error);
+    return error;
   }
 
   private throwIfKnownStale(route: ZLinkResolvedActorRoute): void {
@@ -415,7 +364,8 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
   }
 
   private createPacketParts(
-    kind: ZLinkStreamMessageKind,
+    route: ZLinkResolvedActorRoute,
+    kind: ZLinkStreamMessageKind.Send | ZLinkStreamMessageKind.Request,
     requestSeq: bigint | undefined,
     explicitPacketName: string | undefined,
     message: unknown,
@@ -431,12 +381,31 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
       (correlationId === undefined
         ? ZLinkStreamHeaderFlags.None
         : ZLinkStreamHeaderFlags.HasCorrelationId);
-    const encoded = encodeFrameworkPayload(
-      message,
-      this.options.messageSerializers,
-      packetName,
-      'payload'
-    );
+    let encoded: ReturnType<typeof encodeFrameworkPayload>;
+    try {
+      encoded = encodeFrameworkPayload(message, this.options.messageSerializers, packetName);
+    } catch (error) {
+      const reporter = this.options.dispatchErrors?.();
+      if (reporter?.captureEnabled() === true) {
+        runWithOutboundFlow(reporter.flow.flowCreationEnabled(), () =>
+          reporter.report({
+            surface: ZLinkDispatchErrorSurface.SpotActor,
+            messageKind:
+              kind === ZLinkStreamMessageKind.Request
+                ? ZLinkDispatchMessageKind.ActorRequest
+                : ZLinkDispatchMessageKind.ActorSend,
+            reason: ZLinkDispatchErrorReason.PayloadEncodeFailed,
+            action: ZLinkDispatchErrorAction.FailCaller,
+            actorId: route.actorRef.actorId,
+            meshName: route.meshName,
+            packetName,
+            correlationId,
+            error
+          })
+        );
+      }
+      throw error;
+    }
     try {
       const header = encodeStreamHeader({
         kind,
@@ -489,73 +458,11 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     route: ZLinkResolvedActorRoute,
-    messageFollowContext: ZLinkActorMessageFollowContext,
     onAdmitted: (() => void) | undefined,
     requestOperation: PendingOperation<unknown>,
     destination: OperationObserver<unknown, unknown>
   ): void {
     const node = this.requireNode(meshName);
-    if (
-      this.options.routeTransport !== undefined &&
-      !routingIdsEqual(node.status().routingId, actor.nodeRid)
-    ) {
-      const relay = encodeRemoteActorPacketRelayPayload({
-        actorId: actor.actorId,
-        header: parts[0].data(),
-        payload: parts[1].data(),
-        bindingActorRef: {
-          actorId: actor.actorId,
-          objectGeneration: actor.generation,
-          meshName,
-          nodeRid: actor.nodeRid as unknown as RoutingId
-        },
-        actorRef: {
-          actorId: actor.actorId,
-          objectGeneration: actor.generation,
-          meshName,
-          nodeRid: actor.nodeRid as unknown as RoutingId
-        },
-        returnResponse: true,
-        messageFollowContext
-      });
-      this.options.routeTransport.requestToSpot(
-        remoteActorRouteTarget(route),
-        relay,
-        {
-          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-          timeoutMs,
-          signal,
-          onAdmitted,
-          requestOperation
-        },
-        {
-          operationCompleted: (id, value) => {
-            const reply = value as {
-              ok?: boolean;
-              error?: unknown;
-              errorKind?: unknown;
-              response?: TReply;
-            };
-            if (reply.ok !== true) {
-              destination.operationFailed(
-                id,
-                createInternalFrameworkException(
-                  remoteRelayErrorKind(reply.errorKind),
-                  typeof reply.error === 'string'
-                    ? reply.error
-                    : `Remote Actor request failed for '${actor.actorId}'.`
-                ),
-                undefined
-              );
-              return;
-            }
-            destination.operationCompleted(id, reply.response, undefined);
-          },
-          operationFailed: (id, error) => destination.operationFailed(id, error, undefined)
-        }
-      );
-      return;
-    }
     const completions = this.options.completionTableProvider(meshName);
     if (completions === undefined) {
       throw routeNotConnected('Actor request requires a running MeshNode completion table.');
@@ -638,24 +545,6 @@ function actorRouteInvalidationFence(
   };
 }
 
-function remoteActorRouteTarget(route: ZLinkResolvedActorRoute) {
-  if (route.enclosingSpotRoute !== undefined) {
-    return route.enclosingSpotRoute;
-  }
-  return {
-    routerChannelId: route.meshName,
-    targetNodeRid: route.actorRef.nodeRid,
-    spotId: (route.spotId ?? String(route.actorRef.nodeRid)) as unknown as RoutingId,
-    spotKind: route.spotId === undefined ? ZLinkSpotKind.Entry : ZLinkSpotKind.User,
-    targetSpotGeneration: route.spotGeneration ?? route.ownerNodeGeneration,
-    targetNodeGeneration: route.ownerNodeGeneration,
-    targetOwnerId: route.ownerId,
-    ownerLeaseGeneration: route.ownerLeaseGeneration,
-    authorityOwnerGeneration: route.authorityOwnerGeneration,
-    authorityStoreVersion: route.authorityStoreVersion
-  };
-}
-
 function createActorMessageFollowContext(
   route: ZLinkResolvedActorRoute,
   parts: readonly Message[],
@@ -689,14 +578,6 @@ function createActorMessageFollowContext(
     correlationId,
     operationId
   );
-}
-
-function remoteRelayErrorKind(value: unknown): ZLinkFrameworkInternalErrorKind {
-  return Object.values(ZLinkFrameworkInternalErrorKind).includes(
-    value as ZLinkFrameworkInternalErrorKind
-  )
-    ? (value as ZLinkFrameworkInternalErrorKind)
-    : ZLinkFrameworkInternalErrorKind.RequestFailed;
 }
 
 function requireActorId(actorId: string): void {
@@ -749,7 +630,7 @@ class DefaultZLinkActorSendCall implements ZLinkActorSendCall {
     private readonly submitter: (
       packetName: string | undefined,
       metadata: ReadonlyMap<string, string>
-    ) => Promise<ZLinkSubmitResult>,
+    ) => Promise<void>,
     private readonly message: unknown
   ) {}
 
@@ -766,14 +647,9 @@ class DefaultZLinkActorSendCall implements ZLinkActorSendCall {
   async submit(): Promise<void> {
     ensureSingleSubmit(this.executed);
     this.executed = true;
-    const result = await this.submitter(
+    await this.submitter(
       this.packet ?? resolveFrameworkPacketName(this.message, undefined, 'Actor'),
       this.selectedMetadata
-    );
-    requireOneWayCompletion(
-      result,
-      'Actor send',
-      ZLinkFrameworkInternalErrorKind.ActorRouteNotFound
     );
   }
 }
@@ -860,7 +736,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
 }
 
 function sameSpotRoute(sourceSpotId: unknown, route: ZLinkResolvedActorRoute): boolean {
-  const targetSpotId = route.enclosingSpotRoute?.spotId ?? route.spotId;
+  const targetSpotId = route.spotId;
   return targetSpotId !== undefined && String(sourceSpotId) === String(targetSpotId);
 }
 
@@ -971,6 +847,8 @@ function actorTerminalKind(result: number): ZLinkFrameworkInternalErrorKind {
       return ZLinkFrameworkInternalErrorKind.RequestProtocolError;
     case RequestResult.Rejected:
       return ZLinkFrameworkInternalErrorKind.RequestRejected;
+    case RequestResult.InvalidState:
+      return ZLinkFrameworkInternalErrorKind.InvalidOperation;
     case RequestResult.NotConnected:
       return ZLinkFrameworkInternalErrorKind.RouteNotConnected;
     //  A terminal-only conflict/busy on a remote actor reply is the target's
@@ -1005,9 +883,12 @@ function routeNotConnected(message: string, cause?: unknown): ZLinkFrameworkExce
 }
 
 function isStaleActorError(error: unknown): boolean {
+  if (!(error instanceof ZLinkFrameworkException)) return false;
+  const kind = internalFrameworkErrorKind(error);
   return (
-    error instanceof ZLinkFrameworkException &&
-    internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorLocationStale
+    kind === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
+    kind === ZLinkFrameworkInternalErrorKind.ActorRouteNotFound ||
+    kind === ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
   );
 }
 

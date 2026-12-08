@@ -40,11 +40,6 @@ final class NativeMessageRuntime {
             }
 
             @Override
-            public boolean messageScopeAlive(Object scope) {
-                return ((Arena) scope).scope().isAlive();
-            }
-
-            @Override
             public void closeMessageScope(Object scope) {
                 ((Arena) scope).close();
             }
@@ -98,6 +93,12 @@ final class NativeMessageRuntime {
             }
 
             @Override
+            public int adopt(Object destination, Object source) {
+                return NativeMessage.messageAdopt((MemorySegment) destination,
+                    (MemorySegment) source);
+            }
+
+            @Override
             public int copy(Object destination, Object source) {
                 return NativeMessageRuntime.copy((MemorySegment) destination,
                     (MemorySegment) source);
@@ -119,23 +120,10 @@ final class NativeMessageRuntime {
             }
 
             @Override
-            public void closeVector(Object parts, long count) {
-                NativeMessageRuntime.closeVector((MemorySegment) parts,
-                    count);
-            }
-
-            @Override
             public Message[] materializeVector(Object parts, long count,
-                                               Message[] reusable,
-                                               boolean closeSourceVector) {
+                                               boolean pooled) {
                 return NativeMessageRuntime.materializeVector(
-                    (MemorySegment) parts, count, reusable, closeSourceVector);
-            }
-
-            @Override
-            public Message[] materializeVectorShared(Object parts, long count) {
-                return NativeMessageRuntime.materializeVectorShared(
-                    (MemorySegment) parts, count);
+                    (MemorySegment) parts, count, pooled);
             }
 
             @Override
@@ -329,14 +317,9 @@ final class NativeMessageRuntime {
         return NativeMessage.messageRefCount(msg);
     }
 
-    static void closeVector(MemorySegment parts, long count) {
-        NativeMessage.messageVectorClose(parts, count);
-    }
-
     static Message[] materializeVector(MemorySegment partsAddr,
                                        long count,
-                                       Message[] reusable,
-                                       boolean closeSourceVector) {
+                                       boolean pooled) {
         if (partsAddr == null || partsAddr.address() == 0 || count <= 0)
             return new Message[0];
         if (count > Integer.MAX_VALUE)
@@ -345,18 +328,7 @@ final class NativeMessageRuntime {
         if (count > Long.MAX_VALUE / messageSize)
             throw new IllegalArgumentException("msg vector too large: " + count);
 
-        int outSize = (int) count;
-        Message[] out;
-        if (reusable == null || reusable.length != outSize) {
-            out = new Message[outSize];
-            if (reusable != null) {
-                System.arraycopy(reusable, 0, out, 0, Math.min(reusable.length,
-                    out.length));
-            }
-        } else {
-            out = reusable;
-        }
-
+        Message[] out = new Message[(int) count];
         int built = 0;
         boolean success = false;
         MemorySegment parts = MemorySegment.ofAddress(partsAddr.address())
@@ -364,34 +336,17 @@ final class NativeMessageRuntime {
         try {
             for (int i = 0; i < count; i++) {
                 MemorySegment src = parts.asSlice((long) i * messageSize, messageSize);
-                Message msg = ContractAccess.messagePrepareVectorTarget(out[i]);
-                out[i] = msg;
-                int rc = move((MemorySegment) ContractAccess.messageNativeHandle(msg),
-                    src);
-                if (rc != 0)
-                    throw new systems.zlink.contracts.errors.ZlinkConfigException(
-                        systems.zlink.contracts.errors.ConfigResult.fromValue(rc), Native.errno());
-                ContractAccess.messageFinishVectorMove(msg, i + 1 < count);
+                out[i] = ContractAccess.messageAdoptVectorPart(src, i + 1 < count, pooled);
                 built++;
             }
             success = true;
             return out;
         } finally {
-            if (closeSourceVector) {
-                closeVector(partsAddr, count);
-                if (!success) {
-                    resetBuilt(out, built);
-                }
-            } else if (!success) {
+            if (!success) {
                 closeRemaining(parts, built, count, messageSize);
                 Message.closeAll(out);
             }
         }
-    }
-
-    static Message[] materializeVectorShared(MemorySegment partsAddr,
-                                             long count) {
-        return materializeVector(partsAddr, count, null, false);
     }
 
     static Message materializeSingleVectorShared(MemorySegment partsAddr) {
@@ -403,37 +358,7 @@ final class NativeMessageRuntime {
         if (partsAddr == null || partsAddr.address() == 0) {
             throw new IllegalArgumentException("message vector is empty");
         }
-        Message message = ContractAccess.messagePrepareVectorTarget(null);
-        boolean moved = false;
-        try {
-            int rc = move((MemorySegment) ContractAccess.messageNativeHandle(message),
-                partsAddr);
-            if (rc != 0) {
-                throw new systems.zlink.contracts.errors.ZlinkConfigException(
-                    systems.zlink.contracts.errors.ConfigResult.fromValue(rc), Native.errno());
-            }
-            ContractAccess.messageFinishVectorMove(message, hasMore);
-            moved = true;
-            return message;
-        } finally {
-            if (!moved) {
-                try {
-                    message.close();
-                } catch (RuntimeException ignored) {
-                }
-            }
-        }
-    }
-
-    private static void resetBuilt(Message[] out, int built) {
-        for (int i = 0; i < built; i++) {
-            if (out[i] != null && ContractAccess.messageIsReusable(out[i])) {
-                try {
-                    ContractAccess.messageResetReusable(out[i]);
-                } catch (RuntimeException ignored) {
-                }
-            }
-        }
+        return ContractAccess.messageAdoptVectorPart(partsAddr, hasMore, false);
     }
 
     private static void closeRemaining(MemorySegment parts, int built,

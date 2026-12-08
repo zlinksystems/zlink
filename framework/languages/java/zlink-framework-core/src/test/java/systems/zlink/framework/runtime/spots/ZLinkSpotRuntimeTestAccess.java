@@ -1,33 +1,45 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.spots.ZLinkSpot;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -36,6 +48,10 @@ import java.util.function.UnaryOperator;
 /** Test-only access to package-owned spot runtime collaborators. */
 public final class ZLinkSpotRuntimeTestAccess {
     private ZLinkSpotRuntimeTestAccess() {}
+
+    public static void discardExecution(ZLinkSpot<?> spot) {
+        ((DefaultSpotContext) spot.context()).execution.discard();
+    }
 
     public static ThreadPoolExecutor multicastExecutor(ZLinkSpotRuntime runtime) {
         return runtime.publishers.multicastExecutor;
@@ -54,7 +70,8 @@ public final class ZLinkSpotRuntimeTestAccess {
             ScheduledExecutorService timerExecutor,
             ThreadPoolExecutor multicastExecutor,
             Executor handlerExecutor,
-            Supplier<ZLinkStateLane> timerStateLaneFactory) {
+            Supplier<ZLinkStateLane> timerStateLaneFactory,
+            Clock activationClock) {
         return new ZLinkSpotRuntime(
                 backendFactory,
                 adapterOptions,
@@ -68,7 +85,8 @@ public final class ZLinkSpotRuntimeTestAccess {
                 timerExecutor,
                 multicastExecutor,
                 handlerExecutor,
-                timerStateLaneFactory);
+                timerStateLaneFactory,
+                activationClock);
     }
 
     public static boolean actorQueuesEmpty(ZLinkSpotSerialExecutor executor) {
@@ -136,6 +154,50 @@ public final class ZLinkSpotRuntimeTestAccess {
                 targetNormalizerDecorator);
     }
 
+    static ZLinkSpotRetireControl.TargetEndpoint unusedRelocationTarget() {
+        return new ZLinkSpotRetireControl.TargetEndpoint() {
+            @Override
+            public CompletionStage<Void> stage(ZLinkSpotRetireControl.StageRequest request) {
+                return CompletableFuture.failedFuture(unexpectedTargetCall());
+            }
+
+            @Override
+            public ZLinkTargetRelocationReplies prepareCompletions(
+                    ZLinkSpotRetireControl.StageRequest request,
+                    List<byte[]> verifiedBatch,
+                    Consumer<Runnable> resubmit) {
+                throw unexpectedTargetCall();
+            }
+
+            @Override
+            public CompletionStage<Void> publish(
+                    ZLinkSpotRetireControl.StageRequest request,
+                    ZLinkTargetRelocationReplies completions) {
+                return CompletableFuture.failedFuture(unexpectedTargetCall());
+            }
+
+            @Override
+            public CompletionStage<Void> abort(ZLinkSpotRetireControl.StageRequest request) {
+                return CompletableFuture.failedFuture(unexpectedTargetCall());
+            }
+
+            private AssertionError unexpectedTargetCall() {
+                return new AssertionError("source must not act as target");
+            }
+        };
+    }
+
+    static ZLinkTargetRelocationReplies noAcceptedRelocationRequests(
+            ZLinkSpotRetireControl.StageRequest request, Consumer<Runnable> resubmit) {
+        var locations = new ZLinkInMemoryLocationStore();
+        return new ZLinkTargetRelocationReplies(
+                request,
+                new ZLinkAggregateRelocationCoordinator(locations),
+                locations,
+                resubmit,
+                List.of());
+    }
+
     public static int targetAttemptCount(Object stateMachine) {
         return ((ZLinkCanonicalRelocationStateMachine) stateMachine).targets.size();
     }
@@ -148,6 +210,10 @@ public final class ZLinkSpotRuntimeTestAccess {
                 .iterator()
                 .next()
                 .terminal();
+    }
+
+    public static boolean hasTemporarySpotIngress(Object ingressHandler, String spotId) {
+        return ((ZLinkUserSpotRetireTargetEndpoint) ingressHandler).hasTemporarySpotIngress(spotId);
     }
 
     public static Object aggregateCoordinator(Object ingressHandler) {
@@ -173,7 +239,7 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static CompletionStage<?> selectInstanceSpotTarget(
             ZLinkSpotRuntime runtime, String meshName, String stableType) {
-        return runtime.selectInstanceSpotTarget(meshName, stableType);
+        return runtime.selectInstanceSpotTarget(meshName, stableType, null);
     }
 
     public static Map<String, ZLinkInternalMeshNode> routeMeshNodesByName(
@@ -187,5 +253,44 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static ZLinkLocationRepository authorityStore(Object operationHandler) {
         return ((ZLinkUserSpotOperationHandler) operationHandler).authorityStore;
+    }
+
+    public static CompletionStage<List<Message>> requestInstanceSpot(
+            ZLinkFrameworkRuntime runtime,
+            String spotId,
+            String stableType,
+            String meshName,
+            Message payload,
+            Optional<String> packetName,
+            String contentType,
+            Map<String, String> metadata,
+            Duration timeout,
+            SpotTransportAddress readyRoute,
+            SpotTransportAddressResolver resolver,
+            CompletableFuture<Void> requestAdmission) {
+        var owner = ZLinkFrameworkRuntimeTestAccess.channels(runtime).spotRequestOperations();
+        var operation =
+                ZLinkServiceOperationRegistry.<List<Message>>prepareRequestOperation(
+                        ZLinkServiceOperationIds.next());
+        var calls = ZLinkFrameworkRuntimeTestAccess.spots(runtime).instanceSpotCalls();
+        return owner.submit(
+                operation,
+                timeout,
+                () ->
+                        calls.request(
+                                spotId,
+                                stableType,
+                                meshName,
+                                payload,
+                                packetName,
+                                contentType,
+                                metadata,
+                                owner,
+                                operation,
+                                reply -> reply,
+                                readyRoute,
+                                resolver,
+                                requestAdmission),
+                Message::closeAll);
     }
 }

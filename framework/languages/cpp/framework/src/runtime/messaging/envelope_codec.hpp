@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include <variant>
 
@@ -12,10 +12,12 @@
 
 #include <array>
 #include <chrono>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <string>
 #include <typeindex>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,7 +39,7 @@ enum class message_kind_t
 };
 
 // Internal text either borrows the retained wire header or owns decoded/created text.
-// Copies preserve that representation; public contexts materialize their string values.
+// Copying a view gives the copy its own text.
 class header_text_t
 {
   public:
@@ -142,6 +144,78 @@ struct envelope_header_storage_t
     std::optional<zlink::message_t> message;
 };
 
+// Channel metadata has value semantics. An empty header does not construct a
+// tree, whose sentinel can require a heap allocation even when it has no entries.
+class envelope_metadata_t
+{
+  public:
+    using map_t = std::map<std::string, std::string>;
+    using const_iterator = map_t::const_iterator;
+
+    envelope_metadata_t () = default;
+    template <typename Values>
+        requires std::is_same_v<std::remove_cvref_t<Values>, map_t>
+    envelope_metadata_t (Values &&values)
+    {
+        *this = std::forward<Values> (values);
+    }
+    envelope_metadata_t (std::initializer_list<map_t::value_type> values)
+    {
+        if (values.size () != 0)
+            _values.emplace (values);
+    }
+
+    template <typename Values>
+        requires std::is_same_v<std::remove_cvref_t<Values>, map_t>
+    envelope_metadata_t &operator= (Values &&values)
+    {
+        if (values.empty ())
+            _values.reset ();
+        else
+            _values = std::forward<Values> (values);
+        return *this;
+    }
+
+    bool empty () const noexcept { return !_values || _values->empty (); }
+    std::size_t size () const noexcept { return _values ? _values->size () : 0; }
+    const_iterator begin () const noexcept
+    {
+        return _values ? _values->begin () : const_iterator{};
+    }
+    const_iterator end () const noexcept { return _values ? _values->end () : const_iterator{}; }
+    const_iterator find (const std::string &key) const
+    {
+        return _values ? _values->find (key) : const_iterator{};
+    }
+    bool contains (const std::string &key) const { return find (key) != end (); }
+    const std::string &at (const std::string &key) const { return values ().at (key); }
+
+    template <typename... Args> auto emplace (Args &&...args)
+    {
+        return writable ().emplace (std::forward<Args> (args)...);
+    }
+    template <typename Key, typename Value> void insert_or_assign (Key &&key, Value &&value)
+    {
+        writable ().insert_or_assign (std::forward<Key> (key), std::forward<Value> (value));
+    }
+    std::string &operator[] (std::string key) { return writable ()[std::move (key)]; }
+    void clear () noexcept { _values.reset (); }
+
+    const map_t &values () const;
+    map_t take_values () && { return _values ? std::move (*_values) : map_t{}; }
+
+    friend bool operator== (const envelope_metadata_t &a, const envelope_metadata_t &b)
+    {
+        if (a.empty ())
+            return b.empty ();
+        return a._values == b._values;
+    }
+
+  private:
+    map_t &writable () { return _values ? *_values : _values.emplace (); }
+    std::optional<map_t> _values;
+};
+
 struct envelope_header_t
 {
     message_kind_t kind = message_kind_t::request;
@@ -150,18 +224,20 @@ struct envelope_header_t
     header_text_t content_type = zlink::detail::json_profile::content_type;
     header_text_t correlation_id;
     std::optional<header_text_t> deadline;
-    std::optional<std::string> topic;
-    std::optional<std::string> error_code;
-    std::optional<std::string> error_message;
-    std::optional<std::string> source;
-    std::map<std::string, std::string> metadata;
+    std::optional<header_text_t> topic;
+    std::optional<header_text_t> error_code;
+    std::optional<header_text_t> error_message;
+    std::optional<header_text_t> source;
+    envelope_metadata_t metadata;
     /* Optional pair (flow-correlation §3.1): always together or absent.
      * Every route/actor/spot relay preserves both values as-is. */
-    std::optional<std::string> flow_id;
+    std::optional<header_text_t> flow_id;
     std::optional<flow_origin_t> flow_origin;
     bool can_correlate_reply () const noexcept;
     envelope_header_storage_t retained_header;
 };
+
+std::string encode_request_channel_header_fields (std::string_view channel_name);
 
 class message_parts_t
 {
@@ -222,8 +298,8 @@ class envelope_codec_t
      * malformed observation fields can never fail a frame on an Off node.
      * Callers at a flow processing point pass capture_enabled(); callers that
      * never consume flow pass false. */
-    /* On rejection, the optional context retains readable base fields;
-     * metadata stays empty. Invalid JSON has no rejection context. */
+    /* On value rejection, the optional context retains readable base fields.
+     * A protobuf parse failure leaves the rejection context empty. */
     result_t<envelope_header_t>
     decode_header (const zlink::message_t &message,
                    bool capture_flow = true,
@@ -236,7 +312,9 @@ class envelope_codec_t
     decode_header (std::span<const std::byte> bytes,
                    bool capture_flow = true,
                    std::optional<envelope_header_t> *rejection_context = nullptr) const;
-    // The caller retains the input frame until it moves into the invocation.
+    // Text views borrow the encoded header bytes and remain valid while those bytes do. A copied
+    // header_text_t owns its text; do not retain an uncopied view past the input lifetime or a
+    // co_await.
     result_t<envelope_header_t>
     decode_header_view (const zlink::message_t &message,
                         bool capture_flow = true,
@@ -251,15 +329,16 @@ class envelope_codec_t
   private:
     friend class client_call_codec_t;
     zlink::message_t encode_header (const envelope_header_t &header,
-                                    std::string_view content_type) const;
+                                    std::string_view content_type,
+                                    std::array<std::string_view, 2> fixed_fields = {}) const;
     zlink::message_t encode_header (const envelope_header_t &header,
                                     const detail::request_type_plan_t &type,
-                                    const detail::prepared_header_fragment_t &channel) const;
-    protocol::application_envelope_encoder_t prepare_service_payload (
-      envelope_header_t &&header,
-      zlink::message_t body,
-      std::shared_ptr<const detail::request_type_plan_t> type,
-      std::shared_ptr<const detail::prepared_header_fragment_t> channel) const;
+                                    std::string_view channel_fields) const;
+    protocol::application_envelope_encoder_t
+    prepare_service_payload (envelope_header_t &&header,
+                             zlink::message_t body,
+                             std::shared_ptr<const detail::request_type_plan_t> type,
+                             std::shared_ptr<const std::string> channel_fields) const;
 };
 
 } // namespace zlink::framework::runtime::messaging

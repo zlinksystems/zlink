@@ -127,6 +127,13 @@ Relocation target, deadline, commit과 shutdown은
 [Host relocation flow](../../../05-location-relocation/05-host-relocation-flow.ko.md)가 정한다.
 Java는 유효하지 않은 mode·version 조합을 `IllegalArgumentException`으로 표현한다.
 
+`close()`는 `shutdown()`과 같은 종료를 시작하고 **그 종료가 끝날 때까지 기다린 뒤 반환한다** — 반환은 호출자가 기다리는
+완료 신호이고, 종료가 만드는 기록은 그 전에 계기에 넘어간다([Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)).
+runtime 문맥(Framework runtime의 handler turn·완료 callback·lane thread — 동기 `submit_sync()`가
+`InvalidOperation`인 문맥과 같다, [channel messaging](channel-messaging.ko.md))에서 `close()`를 부르면 lane을 막고
+자기 종료를 기다릴 수 있으므로 기다리지 않고 즉시 `IllegalStateException`으로 실패하며 runtime을 닫지 않는다(C++ `close()`의 완료 turn 규칙과 같다,
+[C++ 공통 runtime](../../cpp/interfaces/01-common-runtime.ko.md)). 그 문맥에서는 `shutdown()`의 `CompletionStage`를 쓴다.
+
 `ZLinkFrameworkRuntime`은 RouteMesh, ClientServer와 automatic fanout의 monitoring view를 각각 하나씩
 소유한다. 세 accessor는 runtime 수명 동안 같은 객체를 반환하며 호출할 때 새 adapter를 만들지 않는다.
 Spring starter가 제공하는 topology runtime bean도 이 accessor가 반환한 객체와 reference identity가 같다.
@@ -300,7 +307,7 @@ Java record component는 기본적으로 required며, Framework의 `@ZLinkJsonOp
 `@JsonProperty`로 wire 이름을 정해도 required 판정은 바뀌지 않는다.
 선택 component가 누락되면 primitive는 Java 기본값을 사용하고 reference는 `null`을 받는다.
 Kotlin primary-constructor property는 기본값이 없으면 required이고, 기본값을 선언하면 누락될 수 있다.
-Required nullable property는 명시적 `null`을 허용하고 누락은 거부한다.
+Nullable 선언은 [§5 표](../../../00-foundation/05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)를 따른다.
 
 | JVM DTO 선언 | Required 판정 |
 |---|---|

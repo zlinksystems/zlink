@@ -22,6 +22,13 @@ case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) IS_WINDOWS_NATIVE=1 ;;
 esac
 
+# Every outage host reads the same lease profile, including installed launchers.
+ZLINK_OUTAGE_LEASE_PROFILE="${SCRIPT_DIR}/outage-lease-profile.properties"
+if [[ "${IS_WINDOWS_NATIVE}" -eq 1 ]]; then
+  ZLINK_OUTAGE_LEASE_PROFILE="$(cygpath -m "${ZLINK_OUTAGE_LEASE_PROFILE}")"
+fi
+export ZLINK_OUTAGE_LEASE_PROFILE
+
 resolve_executable() {
   local fallback="$1"
   local candidate extension resolved
@@ -119,13 +126,14 @@ if [[ "${IS_WINDOWS_NATIVE}" -eq 1 ]]; then
 fi
 
 RUN_DIR="$(mktemp -d)"
+ACTOR_DESTROY_CONTROL_DIR=""
 PIDS=()
 REDIS_PIDS=()
 REDIS_CONTAINERS=()
 RESULTS=()
 
 stop_all() {
-  local container pid
+  local container pid keep_redis="${1:-no}"
   # Location Store must remain available until every role has finished teardown.
   for pid in "${PIDS[@]}"; do
     kill "$pid" >/dev/null 2>&1 || true
@@ -134,6 +142,7 @@ stop_all() {
     wait "$pid" >/dev/null 2>&1 || true
   done
   PIDS=()
+  [[ "${keep_redis}" == "keep-redis" ]] && return 0
   for container in "${REDIS_CONTAINERS[@]}"; do
     docker rm -f "${container}" >/dev/null 2>&1 || true
   done
@@ -150,6 +159,9 @@ stop_all() {
 cleanup() {
   local code=$?
   stop_all
+  if [[ -n "${ACTOR_DESTROY_CONTROL_DIR:-}" ]]; then
+    rm -rf "${ACTOR_DESTROY_CONTROL_DIR}"
+  fi
   if [[ "${ZLINK_CPP_CROSS_KEEP_RUN_DIR:-}" == "1" ]]; then
     echo "runDir=${RUN_DIR}"
   else
@@ -175,6 +187,10 @@ if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "java-cross" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "user-spot-join-node-java" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "user-spot-join-dotnet-java" ]] \
   && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "user-spot-join-java-node" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "actor-destroy" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != "login-admission-queue" ]] \
+  && [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" != actor-join-sealed-remote-* ]] \
   && [[ ! -x "${CPP_HOST}" ]]; then
   echo "cross-language host is missing: ${CPP_HOST}" >&2
   echo "build it with: cmake --build ${BUILD_DIR} --target zlink_cpp_cross_language_host" >&2
@@ -237,12 +253,30 @@ start_cpp() {
   PIDS+=("$!")
 }
 
+# The login admission stages run the built TestHost DLL directly.
+start_login_dotnet_host() {
+  local name="$1"
+  shift
+  local dll="${ZLINK_DOTNET_TEST_HOST_DLL:-${DOTNET_TEST_HOST%/*}/bin/Debug/net8.0/Zlink.Framework.TestHost.dll}"
+  if [[ ! -f "${dll}" ]]; then
+    echo "Build ${DOTNET_TEST_HOST} or set ZLINK_DOTNET_TEST_HOST_DLL" >&2
+    return 1
+  fi
+  dotnet "${dll}" "$@" --ready-file "${RUN_DIR}/${name}.ready" \
+    --stop-file "${RUN_DIR}/${name}.stop" >"${RUN_DIR}/${name}.log" 2>&1 &
+  PIDS+=("$!")
+}
+
 start_dotnet() {
   local name="$1"
   shift
+  local command=(dotnet run --project "${DOTNET_TEST_HOST}" --framework net8.0 --)
+  if [[ "${DOTNET_TEST_HOST}" == *.dll ]]; then
+    command=(dotnet "${DOTNET_TEST_HOST}")
+  fi
   # --framework net8.0 matches the TestHost target the Node smoke uses; the
   # stop file is the host's own graceful-stop contract.
-  dotnet run --project "${DOTNET_TEST_HOST}" --framework net8.0 -- \
+  "${command[@]}" \
     --ready-file "${RUN_DIR}/${name}.ready" \
     --stop-file "${RUN_DIR}/${name}.stop" \
     "$@" >"${RUN_DIR}/${name}.log" 2>&1 &
@@ -261,7 +295,15 @@ start_node() {
 start_node_user_spot_join() {
   local name="$1"
   shift
-  node "${NODE_USER_SPOT_JOIN_HOST}" "$@" \
+  local node_options="${NODE_OPTIONS:-}" flow_file=""
+  if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == actor-join-sealed-remote-* \
+    || "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == entry-spot-join* ]]; then
+    # The diagnostics worker inherits Node preloads.
+    node_options+=" --require \"${NODE_USER_SPOT_JOIN_HOST%/*}/user_spot_join_flow.cjs\""
+    flow_file="${RUN_DIR}/${name}.events.flow"
+  fi
+  NODE_OPTIONS="${node_options}" ZLINK_CROSS_JOIN_FLOW_FILE="${flow_file}" \
+    node "${NODE_USER_SPOT_JOIN_HOST}" "$@" \
     --ready-file "${RUN_DIR}/${name}.ready" \
     >"${RUN_DIR}/${name}.log" 2>&1 &
   PIDS+=("$!")
@@ -281,14 +323,28 @@ start_java() {
 wait_for_ready() {
   local file="$1"
   local timeout_seconds="${2:-60}"
+  local pid="${3:-}"
+  local started=$SECONDS state exit_code pid_entry
+  local -a remaining_pids=()
   local deadline=$((SECONDS + timeout_seconds))
   while ((SECONDS < deadline)); do
     if [[ -f "${file}" ]]; then
       return 0
     fi
+    state="$(ps -o stat= -p "${pid}" 2>/dev/null || true)"
+    if [[ -n "${pid}" ]] && { ! kill -0 "${pid}" 2>/dev/null || [[ "${state}" == Z* ]]; }; then
+      exit_code=0
+      wait "${pid}" >/dev/null 2>&1 || exit_code=$?
+      for pid_entry in "${PIDS[@]}"; do
+        [[ "${pid_entry}" == "${pid}" ]] || remaining_pids+=("${pid_entry}")
+      done
+      PIDS=("${remaining_pids[@]}")
+      echo "host exited before writing ready file ${file} pid=${pid} exit=${exit_code} elapsed=$((SECONDS - started))s" >&2
+      return 1
+    fi
     sleep 0.2
   done
-  echo "timed out waiting for ready file ${file}" >&2
+  echo "timed out waiting for ready file ${file} pid=${pid:-unknown} elapsed=$((SECONDS - started))s" >&2
   return 1
 }
 
@@ -296,8 +352,16 @@ wait_for_line() {
   local file="$1"
   local needle="$2"
   local timeout_seconds="${3:-30}"
+  local error_needle="${4:-}"
   local deadline=$((SECONDS + timeout_seconds))
   while ((SECONDS < deadline)); do
+    if [[ -n "${error_needle}" ]] \
+      && [[ -f "${file}" ]] \
+      && grep -qF -- "${error_needle}" "${file}"; then
+      echo "failed while waiting for '${needle}' in ${file}" >&2
+      tail -40 "${file}" >&2
+      return 1
+    fi
     if [[ -f "${file}" ]] && grep -qF -- "${needle}" "${file}"; then
       return 0
     fi
@@ -1288,6 +1352,230 @@ stage_node_source_dotnet_target_user_spot_join() {
   RESULTS+=("User-Spot Join: Node source -> .NET target (canonical actorJoin(28), admission, joined lifecycle, target-owner probe)")
 }
 
+# All outage hosts use the same run-scoped, monotonically sequenced file protocol.
+outage_command() {
+  local prefix="$1" events="$2" run_id="$3" sequence="$4" phase="$5"
+  printf '%s\t%s\t%s\n' "${run_id}" "${sequence}" "${phase}" >"${prefix}.next"
+  mv "${prefix}.next" "${prefix}.command"
+  wait_for_line "${events}" "outage-ack|run=${run_id}|seq=${sequence}|phase=${phase}" 60 \
+    "outage-error|run=${run_id}|"
+}
+
+start_cross_language_host() {
+  local language="$1" name="$2" mode="$3"
+  shift 3
+  case "${language}" in
+    node) start_node_user_spot_join "${name}" "${mode}" "$@" ;;
+    dotnet) start_dotnet "${name}" "${mode}" "$@" ;;
+    java) start_java "${name}" "${mode}" "$@" ;;
+    cpp) start_cpp "${name}" "${mode}" "$@" --ready-file "${RUN_DIR}/${name}.ready" ;;
+    *) echo "unsupported cross-language host: ${language}" >&2; return 1 ;;
+  esac
+}
+
+start_user_spot_host() {
+  local language="$1" name="$2" role="$3"
+  shift 3
+  if [[ "${language}" == node && "${role}" == source ]]; then role=join-source; fi
+  start_cross_language_host "${language}" "${name}" "user-spot-${role}" "$@"
+}
+
+stage_outage_relocation() {
+  local source="$1" target="$2" order="$3"
+  local redis_port source_port target_port run_id start_file source_prefix target_prefix
+  local source_events target_events source_rid target_rid source_sequence=0 target_sequence=0
+  local first second phase
+  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  run_id="outage-${source}-${target}-${order}-${redis_port}"
+  source_prefix="${RUN_DIR}/${run_id}.source"
+  target_prefix="${RUN_DIR}/${run_id}.target"
+  source_events="${source_prefix}.events"
+  target_events="${target_prefix}.events"
+  start_file="${RUN_DIR}/${run_id}.start"
+  source_rid="${source}-user-spot-join-source"
+  target_rid="${target}-user-spot-join-target"
+  local common=(--mesh-name cross.user-spot-join --redis-endpoint "127.0.0.1:${redis_port}"
+    --redis-key-prefix "zlink-cross-${run_id}" --spot-id cross-lang-user-spot
+    --actor-id cross-lang-user-spot-actor --outage-run-id "${run_id}" --outage-order "${order}")
+
+  start_redis "${run_id}-redis" "${redis_port}"
+  start_user_spot_host "${target}" "${run_id}-target" target "${common[@]}" \
+    --placement-weight 0 --node-rid "${target_rid}" --peer-rid "${source_rid}" \
+    --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${target_events}" \
+    --outage-control-prefix "${target_prefix}"
+  wait_for_ready "${RUN_DIR}/${run_id}-target.ready" 180
+  wait_for_line "${target_events}" 'user-spot-created|spot=cross-lang-user-spot' 30
+  start_user_spot_host "${source}" "${run_id}-source" source "${common[@]}" \
+    --node-rid "${source_rid}" --peer-rid "${target_rid}" \
+    --bind-endpoint "tcp://127.0.0.1:${source_port}" --event-file "${source_events}" \
+    --start-file "${start_file}" --outage-control-prefix "${source_prefix}"
+  wait_for_line "${source_events}" 'user-spot-source-peer-ready|ready=true' 90
+  touch "${start_file}"
+  assert_source_actor_create "${source_events}" "${source_rid}" "${target_rid}"
+
+  outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" steady
+  for phase in steady outage expired recover; do
+    outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" "${phase}"
+  done
+  first=release-descriptor; second=release-cas
+  if [[ "${order}" == cas-first ]]; then first=release-cas; second=release-descriptor; fi
+  for phase in "${first}" partial "${second}" resumed relocation; do
+    outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" "${phase}"
+  done
+  for phase in staged commit completed; do
+    if [[ "${phase}" == completed ]]; then
+      wait_for_line "${target_events}" 'user-spot-joined|actor=cross-lang-user-spot-actor' 90
+    fi
+    outage_command "${target_prefix}" "${target_events}" "${run_id}" "$((++target_sequence))" "${phase}"
+  done
+  outage_command "${source_prefix}" "${source_events}" "${run_id}" "$((++source_sequence))" completed
+  stop_all
+  RESULTS+=("Outage recovery + public relocation: ${source} -> ${target}, ${order}")
+}
+
+stage_actor_join_sealed_remote() {
+  local sender="$1" owner="$2"
+  local fixture="${REPO_ROOT}/framework/runtime/conformance/actor-join-sealed-remote-v1.json"
+  local owner_status request_timeout
+  read -r owner_status request_timeout <<<"$("${PYTHON_BIN[@]}" - "${fixture}" "${sender}" "${owner}" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    fixture = json.load(source)
+if sys.argv[2] not in fixture["senderLanguages"] or sys.argv[3] not in fixture["ownerLanguages"]:
+    sys.exit(f"unknown Actor Join cell: {sys.argv[2]} -> {sys.argv[3]}")
+print(fixture["ownerLanguages"][sys.argv[3]], fixture["expect"]["requestTimeoutMs"])
+PYTHON
+)"
+  if [[ "${owner_status}" != enabled ]]; then
+    echo "Actor Join cell ${sender} -> ${owner}: ${owner_status}" >&2
+    return 2
+  fi
+  if [[ "${sender}" == cpp || "${owner}" == cpp ]] && [[ ! -x "${CPP_HOST}" ]]; then
+    echo "cross-language host is missing: ${CPP_HOST}" >&2
+    return 1
+  fi
+
+  local redis_port setup_port sender_port owner_port
+  read -r redis_port setup_port sender_port owner_port <<<"$(free_port 4)"
+  # Node setup does not finish Join into .NET (#5046), Java, or C++;
+  # use Java setup to exercise the sealed completion contract.
+  local setup_lang=node
+  [[ "${owner}" == dotnet || "${owner}" == java || "${owner}" == cpp ]] && setup_lang=java
+  local setup_rid=${setup_lang}-user-spot-join-source
+  local sender_rid="${sender}-late-actor-sender"
+  local owner_rid="${owner}-user-spot-join-target"
+  local setup_events="${RUN_DIR}/setup.events"
+  local sender_events="${RUN_DIR}/sender.events" owner_events="${RUN_DIR}/owner.events"
+  local start_file="${RUN_DIR}/start" probe_file="${RUN_DIR}/probe"
+  local actor_id=cross-lang-user-spot-actor
+  local common=(--mesh-name cross.user-spot-join --redis-endpoint "127.0.0.1:${redis_port}"
+    --redis-key-prefix zlink-cross-sealed-join --spot-id cross-lang-user-spot --actor-id "${actor_id}")
+
+  start_redis sealed-join-redis "${redis_port}"
+  ZLINK_CROSS_FAIL_JOIN_COMPLETION=1 ZLINK_CROSS_LATE_SENDER_RID="${sender_rid}" \
+    start_user_spot_host "${owner}" owner target "${common[@]}" \
+    --placement-weight 0 --node-rid "${owner_rid}" --peer-rid "${setup_rid}" \
+    --bind-endpoint "tcp://127.0.0.1:${owner_port}" --event-file "${owner_events}"
+  wait_for_ready "${RUN_DIR}/owner.ready" 180
+  wait_for_line "${owner_events}" "user-spot-created|spot=cross-lang-user-spot"
+
+  ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS="${request_timeout}" \
+    start_user_spot_host "${sender}" sender source "${common[@]}" \
+    --node-rid "${sender_rid}" --peer-rid "${owner_rid}" \
+    --bind-endpoint "tcp://127.0.0.1:${sender_port}" --event-file "${sender_events}" --start-file "${probe_file}"
+  wait_for_line "${sender_events}" 'user-spot-source-peer-ready|ready=true' 180 'user-spot-join-failed|'
+
+  ZLINK_CROSS_JOIN_SETUP=1 start_user_spot_host "${setup_lang}" setup source "${common[@]}" \
+    --node-rid "${setup_rid}" --peer-rid "${owner_rid}" \
+    --bind-endpoint "tcp://127.0.0.1:${setup_port}" --event-file "${setup_events}" \
+    --start-file "${start_file}"
+  wait_for_line "${setup_events}" 'user-spot-source-peer-ready|ready=true' 90
+  touch "${start_file}"
+  assert_source_actor_create "${setup_events}" "${setup_rid}" "${owner_rid}"
+  wait_for_line "${setup_events}" 'user-spot-join-request-reply|accepted=true' 60
+  # The Java setup does not log command 28.
+  if [[ "${setup_lang}" == node ]]; then
+    wait_for_canonical_actor_join "${owner_events}.flow"
+  fi
+  wait_for_line "${owner_events}" "late-actor-completion-throw|actor=${actor_id}|nodeRid=${owner_rid}" 60
+  wait_for_line "${owner_events}.flow" 'error_message=cross-language Join completion failure' 15
+
+  wait_for_line "${owner_events}" "late-actor-owner-resumed|nodeRid=${owner_rid}" 60
+
+  # Send has no reply. Capture its owner terminal before permitting the request,
+  # whose sealed rejection carries the same reason.
+  local send_drop="${RUN_DIR}/send-drop.events"
+  touch "${probe_file}"
+  wait_for_line "${sender_events}" 'late-actor-send|submitted=' 15
+  "${PYTHON_BIN[@]}" - "${fixture}" "${owner_events}.flow" "${sender_rid}" "${owner}" >"${send_drop}" <<'PYTHON'
+import json
+from pathlib import Path
+import re
+import sys
+import time
+
+expect = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["expect"]
+flow_path = Path(sys.argv[2])
+sender_rid = sys.argv[3]
+# A listed owner must report its own reason; other owners only need a named reason.
+reason = expect["ownerDropReasons"].get(sys.argv[4])
+reason_field = re.compile(rf" reason={re.escape(reason) if reason else '[A-Za-z_]+'} ")
+deadline = time.monotonic() + 2
+while True:
+    flow = flow_path.read_text(encoding="utf-8").splitlines()
+    dropped = [line for line in flow if f" source_rid={sender_rid} " in line
+               and f" action={expect['sendOwnerAction']} " in line
+               and f" event={expect['ownerDropEvent']} " in line
+               and reason_field.search(line)]
+    if dropped:
+        print(*dropped, sep="\n")
+        break
+    if time.monotonic() >= deadline:
+        break
+    time.sleep(.05)
+PYTHON
+  touch "${probe_file}.request"
+  wait_for_line "${sender_events}" 'late-actor-request|kind=' 15
+  "${PYTHON_BIN[@]}" - "${fixture}" "${sender_events}" "${owner_events}" "${sender_rid}" "${send_drop}" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+expect = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["expect"]
+sender = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+owner = Path(sys.argv[3]).read_text(encoding="utf-8").splitlines()
+sender_rid = sys.argv[4]
+dropped = Path(sys.argv[5]).read_text(encoding="utf-8").splitlines()
+request, = (line for line in sender if line.startswith("late-actor-request|"))
+print(request)
+kind, elapsed = (field.split("=", 1)[1] for field in request.split("|", 4)[1:3])
+ingress = {line.split("|")[1] for line in owner
+           if line.startswith("late-actor-owner-ingress|") and f"|source={sender_rid}|" in line}
+executed = [line for line in owner
+            if line.startswith(("late-actor-send-executed|", "user-spot-probe-served|"))]
+failures = []
+if kind != expect["requestErrorKind"]:
+    failures.append(f"request returned {kind}, expected {expect['requestErrorKind']}")
+if not 0 <= int(elapsed) < expect["requestMaxElapsedMs"]:
+    failures.append(f"request elapsed {elapsed} ms, expected under {expect['requestMaxElapsedMs']} ms")
+if "late-actor-send|submitted=true" not in sender:
+    failures.append("sender did not submit the send")
+if ingress != {"kind=actorSend", "kind=actorRequest"}:
+    failures.append(f"owner did not observe both packets from {sender_rid}: {sorted(ingress)}")
+if executed:
+    failures.append(f"owner executed application handlers: {executed}")
+if not dropped:
+    failures.append("owner flow lacks the sealed Actor send drop")
+if failures:
+    sys.exit("\n".join(failures))
+print(*dropped, sep="\n")
+PYTHON
+  stop_all
+  echo "cross-language smoke stage=${ZLINK_CPP_CROSS_LANGUAGE_STAGE} result=passed"
+}
+
 # --- User-Spot JoinSpot: .NET source -> Node target, canonical actorJoin(28) --
 stage_dotnet_source_node_target_user_spot_join() {
   local redis_port source_port target_port source_endpoint target_endpoint
@@ -2062,6 +2350,225 @@ stage_dotnet_source_java_target_relocation() {
   RESULTS+=("relocation: .NET source -> Java target (JoinEntrySpot create, multi-chunk relocate, owner transition + liveness probe)")
 }
 
+# --- remote Entry Spot join: cells involving the C++ host ---
+# Spec 03-spot-actor/01-spot-model.ko.md:224-226 (an existing Actor moves to
+# another Entry Spot by application join), 05-spot-actor-membership.ko.md:329
+# (no Entry Spot or compatible target node -> Unavailable) and
+# 01-execution/01-submit-and-completion.ko.md section 5 (the request's G is
+# the target descriptor's lifecycle generation).
+#
+# A cell is "<source>-<target>": an Actor that lives on the source node joins
+# the Entry Spot of the target node. An Actor in an Entry Spot cannot move to a
+# remote Entry Spot (a repeated JoinEntrySpot is a same-node no-op, spec
+# 05-spot-actor-membership.ko.md:354), so the source node hosts a fixed User
+# Spot and the Actor first joins it from the target node, as in the User-Spot
+# Join cells. The source node (placement weight 0) then lets the Actor defer
+# JoinEntrySpot(); the only candidate is the target node. The target node is
+# then restarted (new lifecycle; same routing id except .NET, whose Object-role
+# routing id is framework assigned) and a second Actor does the same. Its
+# restart check requires the Actor's committed allocation on the new
+# lifecycle. An Unavailable terminal alone cannot prove that the request
+# never reached the binding submission boundary.
+entry_join_store_fence() {
+  local port="$1" prefix="$2" kind="$3" identity="$4" old_generation="${5:-}"
+  local client=(redis-cli -p "${port}" --raw)
+  if ((${#REDIS_CONTAINERS[@]} > 0)); then
+    client=(docker exec "${REDIS_CONTAINERS[-1]}" redis-cli --raw)
+  fi
+  "${client[@]}" EVAL '
+    local function read(logical)
+      local key = redis.call("HGET", KEYS[1], logical)
+      if not key then return nil end
+      local member = redis.call("ZREVRANGE", key, 0, 0)[1]
+      if not member or string.byte(member, 1) ~= 1 then return nil end
+      local record = cmsgpack.unpack(string.sub(member, 2))
+      if record[5] then return nil end
+      return cjson.decode(record[2])
+    end
+
+    if ARGV[1] == "actor" then
+      local row = read("authority" .. string.char(0) .. "actor" .. string.char(0) .. ARGV[2])
+      local allocation = row and row.allocation
+      if allocation and allocation.state == "active" then
+        return allocation.descriptor.routingIdHex .. " " .. allocation.descriptorLifecycleGeneration
+      end
+      return nil
+    end
+
+    local mesh = "mesh-node" .. string.char(0) .. "cross.entry-join" .. string.char(0)
+    local found = nil
+    for _, key in ipairs(redis.call("HKEYS", KEYS[1])) do
+      if string.sub(key, 1, #mesh) == mesh then
+        local row = read(key)
+        local descriptor = row and row.descriptor
+        if descriptor and descriptor.endpoint == ARGV[2]
+          and descriptor.lifecycleGeneration ~= ARGV[3] then
+          if found then return redis.error_reply("ambiguous restarted Entry Spot descriptor") end
+          found = descriptor.routingIdHex .. " " .. descriptor.lifecycleGeneration
+        end
+      end
+    end
+    return found
+  ' 1 "${prefix}:location:{zlink-location-v3}:opaque:map" "${kind}" "${identity}" "${old_generation}"
+}
+
+wait_for_entry_join_line() {
+  local file="$1" needle="$2" source_events="$3" actor="$4" phase="$5" cell="$6"
+  local deadline=$((SECONDS + 90)) failure kind
+  while ((SECONDS < deadline)); do
+    if [[ -f "${file}" ]] && grep -qF -- "${needle}" "${file}"; then
+      return 0
+    fi
+    failure="$(awk -F '|' -v actor="${actor}" '
+      $1 == "user-spot-join-failed" && $2 ~ /^kind=/ && $3 == "actor=" actor {
+        print
+        exit
+      }
+    ' "${source_events}")"
+    if [[ -n "${failure}" ]]; then
+      kind="${failure#*|kind=}"
+      kind="${kind%%|*}"
+      if [[ "${kind,,}" == unavailable ]]; then
+        kind=Unavailable
+        if [[ "${phase}" == "restart join" ]]; then
+          kind+=" without evidence of zero binding submissions"
+        fi
+      fi
+      printf 'remote Entry Spot join %s: %s: %s\n%s\n' "${cell}" \
+        "${phase}" "${kind}" "${failure}" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+  echo "remote Entry Spot join ${cell}: ${phase}: timed out waiting for '${needle}' in ${file}" >&2
+  [[ -f "${file}" ]] && tail -40 "${file}" >&2 || true
+  return 1
+}
+
+stage_entry_join_cell() {
+  local source="$1" target="$2"
+  local redis_port source_port target_port run_id start_file restart_file
+  local source_events home_events restart_events source_rid home_rid home_pid actor second
+  local redis_prefix old_fence old_generation restarted_fence actor_fence
+  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  run_id="entry-join-${source}-${target}"
+  start_file="${RUN_DIR}/${run_id}.start"
+  restart_file="${RUN_DIR}/${run_id}.restart"
+  source_events="${RUN_DIR}/${run_id}.source.events"
+  home_events="${RUN_DIR}/${run_id}.target.events"
+  restart_events="${RUN_DIR}/${run_id}.target-restarted.events"
+  source_rid="${source}-entry-join-source"
+  home_rid="${target}-entry-join-target"
+  actor="cross-lang-entry-join-actor"
+  second="${actor}-restart"
+  redis_prefix="zlink-cross-${run_id}-${redis_port}"
+  local common=(--mesh-name cross.entry-join --redis-endpoint "127.0.0.1:${redis_port}"
+    --redis-key-prefix "${redis_prefix}")
+  local source_node=() target_node=() source_peer=() target_peer=()
+  # .NET Object-role MeshNodes get their routing ID from the framework.
+  if [[ "${source}" != dotnet ]]; then
+    source_node=(--node-rid "${source_rid}")
+    target_peer=(--peer-rid "${source_rid}")
+  fi
+  if [[ "${target}" != dotnet ]]; then
+    target_node=(--node-rid "${home_rid}")
+    source_peer=(--peer-rid "${home_rid}")
+  fi
+
+  start_redis "${run_id}-redis" "${redis_port}"
+  # The source node: fixed User Spot, no placement candidate.
+  start_user_spot_host "${source}" "${run_id}-source" target "${common[@]}" \
+    --spot-id cross-lang-entry-join-spot --actor-id "${actor}" \
+    "${source_node[@]}" "${source_peer[@]}" --placement-weight 0 \
+    --bind-endpoint "tcp://127.0.0.1:${source_port}" --event-file "${source_events}" \
+    --entry-join 1 --restart-file "${restart_file}"
+  wait_for_ready "${RUN_DIR}/${run_id}-source.ready" 180 "${PIDS[-1]}"
+  wait_for_line "${source_events}" "user-spot-created|spot=cross-lang-entry-join-spot" 60
+
+  # The target node: creates both Actors on itself and moves them into the User Spot.
+  start_user_spot_host "${target}" "${run_id}-target" source "${common[@]}" \
+    --spot-id cross-lang-entry-join-spot --actor-id "${actor}" \
+    "${target_node[@]}" "${target_peer[@]}" \
+    --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${home_events}" \
+    --start-file "${start_file}" --entry-join 1
+  home_pid="${PIDS[-1]}"
+  wait_for_ready "${RUN_DIR}/${run_id}-target.ready" 180 "${home_pid}"
+  wait_for_line "${home_events}" "user-spot-source-peer-ready|ready=true" 90
+  # Only the .NET, Java and C++ User Spot nodes report that they reached the
+  # target node; a .NET target has no routing id to probe.
+  if [[ "${target}" != dotnet && "${source}" != node ]]; then
+    wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90
+  fi
+  touch "${start_file}"
+  assert_source_actor_create "${home_events}" "$([[ ${target} == dotnet ]] || echo "${home_rid}")" "${source_rid}"
+  wait_for_line "${home_events}" "user-spot-join-request-reply|accepted=true|actor=${actor}|" 90
+  wait_for_line "${source_events}" "user-spot-joined|actor=${actor}|" 90
+  wait_for_line "${source_events}" "user-spot-probe|nodeRid=" 90
+
+  # First Actor: User Spot of the source node -> Entry Spot of the target node.
+  wait_for_entry_join_line "${source_events}" "entry-join-request-reply|phase=join|accepted=true|actor=${actor}" \
+    "${source_events}" "${actor}" "first join" "${source}->${target}"
+  wait_for_entry_join_line "${home_events}" "entry-spot-joined|actor=${actor}|nodeRid=" \
+    "${source_events}" "${actor}" "first join" "${source}->${target}"
+  wait_for_entry_join_line "${source_events}" "entry-join-probe|actor=${actor}|nodeRid=" \
+    "${source_events}" "${actor}" "first join" "${source}->${target}"
+  local joined_rid probe_rid
+  joined_rid="$(sed -n "s/^entry-spot-joined|actor=${actor}|nodeRid=\\(.*\\)\$/\\1/p" "${home_events}" | head -n 1)"
+  probe_rid="$(sed -n "s/^entry-join-probe|actor=${actor}|nodeRid=\\([^|]*\\)|.*\$/\\1/p" "${source_events}" | head -n 1)"
+  if [[ -z "${joined_rid}" || "${joined_rid}" != "${probe_rid}" ]] \
+    || grep -qF "entry-join-probe|actor=${actor}|nodeRid=${probe_rid}|originRid=${probe_rid}" "${source_events}"; then
+    echo "remote Entry Spot join ${source}->${target}: joined on '${joined_rid}', owner probe answered by '${probe_rid}'" >&2
+    exit 1
+  fi
+  if grep -qF "user-spot-join-failed|kind=" "${source_events}" "${home_events}"; then
+    echo "remote Entry Spot join ${source}->${target}: a join completed as Failed" >&2
+    grep -F "user-spot-join-failed" "${source_events}" "${home_events}" >&2
+    exit 1
+  fi
+
+  # The second Actor must be in the User Spot before the target node restarts.
+  wait_for_line "${source_events}" "user-spot-joined|actor=${second}|" 90
+
+  old_fence="$(entry_join_store_fence "${redis_port}" "${redis_prefix}" actor "${actor}")"
+  if [[ ! "${old_fence}" =~ ^[[:xdigit:]]+\ ([1-9][0-9]*)$ ]]; then
+    echo "remote Entry Spot join ${source}->${target}: old allocation fence is missing" >&2
+    exit 1
+  fi
+  old_generation="${BASH_REMATCH[1]}"
+
+  # Restart the target node: a new lifecycle generation for its descriptor.
+  kill "${home_pid}" >/dev/null 2>&1 || true
+  wait "${home_pid}" >/dev/null 2>&1 || true
+  start_user_spot_host "${target}" "${run_id}-target-restarted" target "${common[@]}" \
+    --spot-id cross-lang-entry-join-spot-restarted --actor-id "${second}" \
+    "${target_node[@]}" --placement-weight 100 \
+    --bind-endpoint "tcp://127.0.0.1:${target_port}" --event-file "${restart_events}"
+  wait_for_ready "${RUN_DIR}/${run_id}-target-restarted.ready" 180 "${PIDS[-1]}"
+  wait_for_line "${restart_events}" "user-spot-created|spot=cross-lang-entry-join-spot-restarted" 60
+  restarted_fence="$(entry_join_store_fence "${redis_port}" "${redis_prefix}" descriptor \
+    "tcp://127.0.0.1:${target_port}" "${old_generation}")"
+  if [[ ! "${restarted_fence}" =~ ^[[:xdigit:]]+\ [1-9][0-9]*$ ]]; then
+    echo "remote Entry Spot join ${source}->${target}: new descriptor fence is missing" >&2
+    exit 1
+  fi
+  touch "${restart_file}"
+  wait_for_entry_join_line "${source_events}" "entry-join-request-reply|phase=restart|accepted=true|actor=${second}" \
+    "${source_events}" "${second}" "restart join" "${source}->${target}"
+
+  wait_for_entry_join_line "${restart_events}" "entry-spot-joined|actor=${second}|nodeRid=" \
+    "${source_events}" "${second}" "restart join" "${source}->${target}"
+  wait_for_line "${restart_events}" "user-spot-probe|nodeRid=" 90
+  actor_fence="$(entry_join_store_fence "${redis_port}" "${redis_prefix}" actor "${second}")"
+  if [[ "${actor_fence}" != "${restarted_fence}" ]] \
+    || grep -qF "entry-spot-joined|actor=${second}|nodeRid=" "${home_events}"; then
+    echo "remote Entry Spot join ${source}->${target}: expected restarted fence '${restarted_fence}', got '${actor_fence}'" >&2
+    exit 1
+  fi
+  local outcome="joined at generation ${restarted_fence##* } (was ${old_generation})"
+  stop_all
+  RESULTS+=("remote Entry Spot join: ${source} source -> ${target} target (join committed on the target Entry Spot, owner probe; target restart: ${outcome})")
+}
+
 run_relocation_stages() {
   stage_node_source_dotnet_target_relocation
   stage_java_source_dotnet_target_relocation
@@ -2091,6 +2598,57 @@ run_java_cross_stages() {
 }
 
 case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
+  entry-spot-join|entry-spot-join-cpp-cpp|entry-spot-join-cpp-dotnet|entry-spot-join-cpp-java|entry-spot-join-cpp-node|\
+  entry-spot-join-dotnet-cpp|entry-spot-join-java-cpp|entry-spot-join-node-cpp)
+    if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE}" == entry-spot-join ]]; then
+      for peer in cpp dotnet java node; do
+        stage_entry_join_cell cpp "${peer}"
+        if [[ "${peer}" != cpp ]]; then
+          stage_entry_join_cell "${peer}" cpp
+        fi
+      done
+    else
+      cell="${ZLINK_CPP_CROSS_LANGUAGE_STAGE#entry-spot-join-}"
+      stage_entry_join_cell "${cell%%-*}" "${cell#*-}"
+    fi
+    for result in "${RESULTS[@]}"; do echo "ok - ${result}"; done
+    echo "cross-language smoke stage=${ZLINK_CPP_CROSS_LANGUAGE_STAGE} result=passed"
+    exit 0
+    ;;
+  actor-join-sealed-remote-*-*)
+    sealed_cell="${ZLINK_CPP_CROSS_LANGUAGE_STAGE#actor-join-sealed-remote-}"
+    stage_actor_join_sealed_remote "${sealed_cell%%-*}" "${sealed_cell#*-}"
+    exit 0
+    ;;
+  actor-destroy)
+    # shellcheck source=framework/languages/cpp/cross-language/actor_destroy_stage.sh
+    source "${SCRIPT_DIR}/actor_destroy_stage.sh"
+    stage_actor_destroy
+    exit
+    ;;
+  login-admission)
+    source "${SCRIPT_DIR}/login_admission.sh"
+    stage_login_admission
+    exit 0
+    ;;
+  login-admission-queue)
+    source "${SCRIPT_DIR}/login_admission_queue.sh"
+    stage_login_admission_queue
+    exit 0
+    ;;
+  outage-relocation-node-dotnet-descriptor-first|outage-relocation-node-dotnet-cas-first|\
+  outage-relocation-dotnet-java-descriptor-first|outage-relocation-dotnet-java-cas-first|\
+  outage-relocation-java-cpp-descriptor-first|outage-relocation-java-cpp-cas-first|\
+  outage-relocation-cpp-node-descriptor-first|outage-relocation-cpp-node-cas-first)
+    outage_stage="${ZLINK_CPP_CROSS_LANGUAGE_STAGE#outage-relocation-}"
+    outage_source="${outage_stage%%-*}"
+    outage_stage="${outage_stage#*-}"
+    outage_target="${outage_stage%%-*}"
+    stage_outage_relocation "${outage_source}" "${outage_target}" "${outage_stage#*-}"
+    for result in "${RESULTS[@]}"; do echo "ok - ${result}"; done
+    echo "cross-language smoke stage=${ZLINK_CPP_CROSS_LANGUAGE_STAGE} result=passed"
+    exit 0
+    ;;
   client-server-metadata)
     stage_client_server_metadata
     for result in "${RESULTS[@]}"; do echo "ok - ${result}"; done
@@ -2345,6 +2903,13 @@ stage_dotnet_source_cpp_target_user_spot_join
 stage_cpp_source_node_target_user_spot_join
 stage_java_source_cpp_target_user_spot_join
 stage_cpp_source_java_target_user_spot_join
+for outage_order in descriptor-first cas-first; do
+  stage_outage_relocation node dotnet "${outage_order}"
+  stage_outage_relocation dotnet java "${outage_order}"
+  stage_outage_relocation java cpp "${outage_order}"
+  # cpp -> node runs only as its own stage until the C++ source stops running
+  # requests after relocation commit: https://github.com/zlink-systems/zlink/issues/4730
+done
 # All four remote Actor-create cells are now part of the default run. The
 # three C++ requester cells passed after #763 removed requester-side duplicate
 # completion; the .NET requester -> Java target control cell also passes.
@@ -2352,6 +2917,14 @@ stage_cpp_source_dotnet_target_remote_actor_create
 stage_cpp_source_node_target_remote_actor_create
 stage_cpp_source_java_target_remote_actor_create
 stage_dotnet_source_java_target_remote_actor_create
+# Login admission (#4546): every server language against the raw wire probe and
+# every connector language. The stage fails the run when any cell fails.
+source "${SCRIPT_DIR}/login_admission.sh"
+stage_login_admission
+RESULTS+=("login admission: C++/.NET/Java/Node servers x (wire probe + four connectors)")
+source "${SCRIPT_DIR}/login_admission_queue.sh"
+stage_login_admission_queue
+RESULTS+=("login admission queue: cross-language server x connector matrix")
 
 for result in "${RESULTS[@]}"; do
   echo "ok - ${result}"

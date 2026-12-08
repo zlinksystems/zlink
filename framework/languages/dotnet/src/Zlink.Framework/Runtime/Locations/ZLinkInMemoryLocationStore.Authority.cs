@@ -74,35 +74,34 @@ internal sealed partial class ZLinkInMemoryLocationStore
         return MatchesLiveOwnerLease(token, now) ? null : ZLinkFrameworkErrorKind.Unavailable;
     }
 
-    public ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+    public async ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken = default
     )
     {
         ValidateAuthorityKey(key);
         cancellationToken.ThrowIfCancellationRequested();
-        var releaseWaitObservation = _ownerLeaseReleaseWait.Capture(key.Value);
-        return _lane.RunAsync<ZLinkAuthorityReadResult>(() =>
-        {
-            if (!_authorities.TryGetValue(key.Value, out var snapshot))
+
+        var result = await _lane
+            .RunAsync<ZLinkAuthorityReadResult>(() =>
             {
-                _ownerLeaseReleaseWait.ForgetIfUnchanged(key.Value, releaseWaitObservation);
-                return new ZLinkAuthorityReadResult.Missing(_time.GetUtcNow());
-            }
-            _ownerLeaseReleaseWait.ForgetIfTokenChanged(
-                key.Value,
-                new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration)
-            );
-            return new ZLinkAuthorityReadResult.Found(
-                snapshot with
-                {
-                    StoreNow = _time.GetUtcNow(),
-                }
-            );
-        });
+                if (!_authorities.TryGetValue(key.Value, out var snapshot))
+                    return new ZLinkAuthorityReadResult.Missing(_time.GetUtcNow());
+                return new ZLinkAuthorityReadResult.Found(
+                    snapshot with
+                    {
+                        StoreNow = _time.GetUtcNow(),
+                    }
+                );
+            })
+            .ConfigureAwait(false);
+        if (AuthorityObservedAsync is { } observed)
+            await observed(key, (result as ZLinkAuthorityReadResult.Found)?.Snapshot.StoreVersion)
+                .ConfigureAwait(false);
+        return result;
     }
 
-    public ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+    public async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
         ZLinkAuthorityMutation mutation,
@@ -113,240 +112,259 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedStoreVersion);
         ArgumentNullException.ThrowIfNull(mutation);
         cancellationToken.ThrowIfCancellationRequested();
-        return _lane.RunAsync<ZLinkAuthorityCompareExchangeResult>(() =>
-        {
-            var now = _time.GetUtcNow();
-            _authorities.TryGetValue(key.Value, out var current);
-            if (
-                current is null
-                || current.Allocation.State != ZLinkPlacementAllocationState.Active
-                || !string.Equals(
-                    current.StoreVersion,
-                    expectedStoreVersion,
-                    StringComparison.Ordinal
-                )
-                || IsAuthorityInPreparedAggregate(key)
-            )
+        var result = await _lane
+            .RunAsync<ZLinkAuthorityCompareExchangeResult>(() =>
             {
-                return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                var now = _time.GetUtcNow();
+                _authorities.TryGetValue(key.Value, out var current);
+                if (
                     current is null
-                        ? new ZLinkAuthorityReadResult.Missing(now)
-                        : new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                );
-            }
-
-            if (mutation is ZLinkAuthorityMutation.Restore restore)
-            {
-                ValidateAuthorityPayload(restore.Payload);
-                if (
-                    string.IsNullOrWhiteSpace(restore.ExpectedOwner.OwnerId)
-                    || restore.ExpectedOwner.LeaseGeneration <= 0
+                    || current.Allocation.State != ZLinkPlacementAllocationState.Active
+                    || !string.Equals(
+                        current.StoreVersion,
+                        expectedStoreVersion,
+                        StringComparison.Ordinal
+                    )
+                    || !mutation.MatchesRelocationToRemove(current)
+                    || IsAuthorityInPreparedAggregate(key)
                 )
-                    throw new ArgumentOutOfRangeException(nameof(mutation));
+                {
+                    return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                        current is null
+                            ? new ZLinkAuthorityReadResult.Missing(now)
+                            : new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                    );
+                }
+
+                if (mutation is ZLinkAuthorityMutation.Restore restore)
+                {
+                    ValidateAuthorityPayload(restore.Payload);
+                    if (
+                        string.IsNullOrWhiteSpace(restore.ExpectedOwner.OwnerId)
+                        || restore.ExpectedOwner.LeaseGeneration <= 0
+                    )
+                        throw new ArgumentOutOfRangeException(nameof(mutation));
+                    if (
+                        current.OwnerId != restore.ExpectedOwner.OwnerId
+                        || current.OwnerLeaseGeneration != restore.ExpectedOwner.LeaseGeneration
+                    )
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        );
+                    if (
+                        MembershipCommitFailure(restore.Payload, current, now) is
+                        { } restoreMembershipFailure
+                    )
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        )
+                        {
+                            MembershipFailure = restoreMembershipFailure,
+                        };
+                    if (!CanIncrement(_authorityRevision))
+                        return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
+                    var restored = current with
+                    {
+                        StoreVersion = Next(ref _authorityRevision).ToString(),
+                        Payload = restore.Payload.ToArray(),
+                        Relocation = restore.ApplyRelocation(current),
+                        StoreNow = now,
+                    };
+                    _authorities[key.Value] = restored;
+                    return new ZLinkAuthorityCompareExchangeResult.Stored(restored);
+                }
+
+                if (mutation is ZLinkAuthorityMutation.Delete)
+                {
+                    if (
+                        !MatchesLiveOwnerLease(
+                            new ZLinkLocationOwnerToken(
+                                current.OwnerId,
+                                current.OwnerLeaseGeneration
+                            ),
+                            now
+                        )
+                    )
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        );
+                    if (!CanIncrement(_authorityRevision))
+                        return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
+                    var version = Next(ref _authorityRevision).ToString();
+                    AdjustAllocationCapacity(_activePlacementCapacity, current.Allocation, -1);
+                    _authorities.Remove(key.Value);
+                    return new ZLinkAuthorityCompareExchangeResult.Deleted(version, now);
+                }
+
+                var put = (ZLinkAuthorityMutation.Put)mutation;
+                ValidateAuthorityPayload(put.Payload);
+                ZLinkAuthorityMutation.Validate(put);
                 if (
-                    current.OwnerId != restore.ExpectedOwner.OwnerId
-                    || current.OwnerLeaseGeneration != restore.ExpectedOwner.LeaseGeneration
+                    put.GenerationTransition == ZLinkAuthorityGenerationTransition.NewOwner
+                    && !IsAllocationCapacityValid(
+                        put.TargetAllocation!.ObjectKind,
+                        put.TargetAllocation.StableType,
+                        put.TargetAllocation.Capacity
+                    )
+                )
+                    throw new ArgumentException(
+                        "The authority allocation is inconsistent.",
+                        nameof(mutation)
+                    );
+                if (!ZLinkAuthorityMutation.MatchesPreservedOwner(current, put))
+                    return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                        new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                    );
+                var needsOwner =
+                    put.GenerationTransition == ZLinkAuthorityGenerationTransition.NewOwner;
+                var requiredOwner =
+                    put.TargetOwner
+                    ?? new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration);
+                if (
+                    put.GenerationTransition == ZLinkAuthorityGenerationTransition.Preserve
+                    && put.TargetOwner is not null
+                    && (
+                        !_meshNodes.Rows.TryGetValue(
+                            ZLinkLocationKeyCodec.EncodeMeshNodeKey(current.Allocation.Descriptor),
+                            out var descriptor
+                        ) || !ZLinkAuthorityMutation.MatchesPreservedDescriptor(current, descriptor)
+                    )
                 )
                     return new ZLinkAuthorityCompareExchangeResult.Conflict(
                         new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
                     );
-                if (
-                    MembershipCommitFailure(restore.Payload, current, now) is
-                    { } restoreMembershipFailure
-                )
+                if (!MatchesLiveOwnerLease(requiredOwner, now))
+                {
+                    return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                        current is null
+                            ? new ZLinkAuthorityReadResult.Missing(now)
+                            : new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                    )
+                    {
+                        MembershipFailure = ZLinkFrameworkErrorKind.Unavailable,
+                    };
+                }
+                if (MembershipCommitFailure(put.Payload, current, now) is { } membershipFailure)
                     return new ZLinkAuthorityCompareExchangeResult.Conflict(
                         new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
                     )
                     {
-                        MembershipFailure = restoreMembershipFailure,
+                        MembershipFailure = membershipFailure,
                     };
-                if (!CanIncrement(_authorityRevision))
-                    return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
-                var restored = current with
+                var nextAllocation = current.Allocation;
+                var nextObjectGeneration = current.ObjectGeneration;
+                var nextAuthorityOwnerGeneration = current.AuthorityOwnerGeneration;
+                if (needsOwner)
                 {
-                    StoreVersion = Next(ref _authorityRevision).ToString(),
-                    Payload = restore.Payload.ToArray(),
-                    StoreNow = now,
-                };
-                _authorities[key.Value] = restored;
-                return new ZLinkAuthorityCompareExchangeResult.Stored(restored);
-            }
-
-            if (mutation is ZLinkAuthorityMutation.Delete)
-            {
-                if (
-                    !MatchesLiveOwnerLease(
-                        new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration),
-                        now
-                    )
-                )
-                    return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                        new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                    var targetAllocation = put.TargetAllocation!;
+                    var targetDescriptorExists = _meshNodes.Rows.TryGetValue(
+                        ZLinkLocationKeyCodec.EncodeMeshNodeKey(targetAllocation.Descriptor),
+                        out var targetDescriptor
                     );
-                if (!CanIncrement(_authorityRevision))
-                    return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
-                var version = Next(ref _authorityRevision).ToString();
-                AdjustAllocationCapacity(_activePlacementCapacity, current.Allocation, -1);
-                _authorities.Remove(key.Value);
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(
-                    key.Value,
-                    new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration)
-                );
-                return new ZLinkAuthorityCompareExchangeResult.Deleted(version, now);
-            }
-
-            var put = (ZLinkAuthorityMutation.Put)mutation;
-            ValidateAuthorityPayload(put.Payload);
-            ZLinkAuthorityMutation.Validate(put);
-            if (
-                put.GenerationTransition == ZLinkAuthorityGenerationTransition.NewOwner
-                && !IsAllocationCapacityValid(
-                    put.TargetAllocation!.ObjectKind,
-                    put.TargetAllocation.StableType,
-                    put.TargetAllocation.Capacity
-                )
-            )
-                throw new ArgumentException(
-                    "The authority allocation is inconsistent.",
-                    nameof(mutation)
-                );
-            if (!ZLinkAuthorityMutation.MatchesPreservedOwner(current, put))
-                return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                    new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                );
-            var needsOwner =
-                put.GenerationTransition == ZLinkAuthorityGenerationTransition.NewOwner;
-            var requiredOwner =
-                put.TargetOwner
-                ?? new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration);
-            if (
-                put.GenerationTransition == ZLinkAuthorityGenerationTransition.Preserve
-                && put.TargetOwner is not null
-                && (
-                    !_meshNodes.Rows.TryGetValue(
-                        ZLinkLocationKeyCodec.EncodeMeshNodeKey(current.Allocation.Descriptor),
-                        out var descriptor
-                    ) || !ZLinkAuthorityMutation.MatchesPreservedDescriptor(current, descriptor)
-                )
-            )
-                return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                    new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                );
-            if (!MatchesLiveOwnerLease(requiredOwner, now))
-            {
-                return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                    current is null
-                        ? new ZLinkAuthorityReadResult.Missing(now)
-                        : new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                )
-                {
-                    MembershipFailure = ZLinkFrameworkErrorKind.Unavailable,
-                };
-            }
-            if (MembershipCommitFailure(put.Payload, current, now) is { } membershipFailure)
-                return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                    new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                )
-                {
-                    MembershipFailure = membershipFailure,
-                };
-            var nextAllocation = current.Allocation;
-            var nextObjectGeneration = current.ObjectGeneration;
-            var nextAuthorityOwnerGeneration = current.AuthorityOwnerGeneration;
-            if (needsOwner)
-            {
-                var targetAllocation = put.TargetAllocation!;
-                if (
-                    targetAllocation.ObjectKind != current.Allocation.ObjectKind
-                    || !StringComparer.Ordinal.Equals(
-                        targetAllocation.StableType,
-                        current.Allocation.StableType
-                    )
-                    || targetAllocation.Capacity != current.Allocation.Capacity
-                    || !TryGetEligibleTarget(
-                        targetAllocation.Descriptor,
-                        targetAllocation.DescriptorLifecycleGeneration,
-                        requiredOwner,
-                        targetAllocation.ObjectKind,
-                        targetAllocation.StableType,
-                        now,
-                        out _,
-                        requireNewPlacementEligibility: false
-                    )
-                )
-                {
-                    return new ZLinkAuthorityCompareExchangeResult.Conflict(
-                        new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
-                    );
-                }
-
-                if (put.TargetAuthorityOwnerGeneration == 0)
-                {
-                    var highWater = Math.Max(
-                        _authorityOwnerGeneration,
-                        checked((long)current.AuthorityOwnerGeneration)
-                    );
-                    if (!CanIncrement(highWater))
-                        return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
-                    nextAuthorityOwnerGeneration = checked((ulong)(highWater + 1));
-                }
-                else
-                {
                     if (
-                        put.TargetAuthorityOwnerGeneration <= current.AuthorityOwnerGeneration
-                        || put.TargetAuthorityOwnerGeneration > long.MaxValue
+                        targetAllocation.ObjectKind != current.Allocation.ObjectKind
+                        || !StringComparer.Ordinal.Equals(
+                            targetAllocation.StableType,
+                            current.Allocation.StableType
+                        )
+                        || targetAllocation.Capacity != current.Allocation.Capacity
+                        || !targetDescriptorExists
                     )
                     {
                         return new ZLinkAuthorityCompareExchangeResult.Conflict(
                             new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
                         );
                     }
-                    nextAuthorityOwnerGeneration = put.TargetAuthorityOwnerGeneration;
-                }
-                nextAllocation = targetAllocation;
-            }
-            if (put.GenerationTransition == ZLinkAuthorityGenerationTransition.Reincarnate)
-            {
-                if (
-                    !CanIncrement(_authorityObjectGeneration)
-                    || !CanIncrement(_authorityOwnerGeneration)
-                )
-                    return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
-                nextObjectGeneration = checked((ulong)(_authorityObjectGeneration + 1));
-                nextAuthorityOwnerGeneration = checked((ulong)(_authorityOwnerGeneration + 1));
-            }
-            if (!CanIncrement(_authorityRevision))
-                return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
 
-            var owner =
-                put.TargetOwner
-                ?? new ZLinkLocationOwnerToken(current!.OwnerId, current.OwnerLeaseGeneration);
-            var stored = new ZLinkAuthoritySnapshot(
-                Next(ref _authorityRevision).ToString(),
-                put.Payload.ToArray(),
-                nextObjectGeneration,
-                nextAuthorityOwnerGeneration,
-                owner.OwnerId,
-                owner.LeaseGeneration,
-                nextAllocation,
-                current.ReservedCreation,
-                now
-            );
-            _authorityObjectGeneration = Math.Max(
-                _authorityObjectGeneration,
-                checked((long)nextObjectGeneration)
-            );
-            _authorityOwnerGeneration = Math.Max(
-                _authorityOwnerGeneration,
-                checked((long)nextAuthorityOwnerGeneration)
-            );
-            if (needsOwner)
-            {
-                MoveAuthorityAllocationCapacity(current.Allocation, nextAllocation);
-            }
-            _authorities[key.Value] = stored;
-            return new ZLinkAuthorityCompareExchangeResult.Stored(stored);
-        });
+                    if (
+                        targetAllocation.Descriptor != current.Allocation.Descriptor
+                        && !HasPlacementCapacity(targetDescriptor, targetAllocation.Capacity)
+                    )
+                    {
+                        return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                            new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                        );
+                    }
+
+                    if (put.TargetAuthorityOwnerGeneration == 0)
+                    {
+                        var highWater = Math.Max(
+                            _authorityOwnerGeneration,
+                            checked((long)current.AuthorityOwnerGeneration)
+                        );
+                        if (!CanIncrement(highWater))
+                            return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
+                        nextAuthorityOwnerGeneration = checked((ulong)(highWater + 1));
+                    }
+                    else
+                    {
+                        if (
+                            put.TargetAuthorityOwnerGeneration <= current.AuthorityOwnerGeneration
+                            || put.TargetAuthorityOwnerGeneration > long.MaxValue
+                        )
+                        {
+                            return new ZLinkAuthorityCompareExchangeResult.Conflict(
+                                new ZLinkAuthorityReadResult.Found(current with { StoreNow = now })
+                            );
+                        }
+                        nextAuthorityOwnerGeneration = put.TargetAuthorityOwnerGeneration;
+                    }
+                    nextAllocation = targetAllocation;
+                }
+                if (put.GenerationTransition == ZLinkAuthorityGenerationTransition.Reincarnate)
+                {
+                    if (
+                        !CanIncrement(_authorityObjectGeneration)
+                        || !CanIncrement(_authorityOwnerGeneration)
+                    )
+                        return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
+                    nextObjectGeneration = checked((ulong)(_authorityObjectGeneration + 1));
+                    nextAuthorityOwnerGeneration = checked((ulong)(_authorityOwnerGeneration + 1));
+                }
+                if (!CanIncrement(_authorityRevision))
+                    return new ZLinkAuthorityCompareExchangeResult.GenerationExhausted();
+
+                var owner =
+                    put.TargetOwner
+                    ?? new ZLinkLocationOwnerToken(current!.OwnerId, current.OwnerLeaseGeneration);
+                var stored = new ZLinkAuthoritySnapshot(
+                    Next(ref _authorityRevision).ToString(),
+                    put.Payload.ToArray(),
+                    nextObjectGeneration,
+                    nextAuthorityOwnerGeneration,
+                    owner.OwnerId,
+                    owner.LeaseGeneration,
+                    nextAllocation,
+                    current.ReservedCreation,
+                    now
+                )
+                {
+                    Relocation = put.ApplyRelocation(current),
+                };
+                _authorityObjectGeneration = Math.Max(
+                    _authorityObjectGeneration,
+                    checked((long)nextObjectGeneration)
+                );
+                _authorityOwnerGeneration = Math.Max(
+                    _authorityOwnerGeneration,
+                    checked((long)nextAuthorityOwnerGeneration)
+                );
+                if (needsOwner)
+                {
+                    MoveAuthorityAllocationCapacity(current.Allocation, nextAllocation);
+                }
+                _authorities[key.Value] = stored;
+                return new ZLinkAuthorityCompareExchangeResult.Stored(stored);
+            })
+            .ConfigureAwait(false);
+        if (AuthorityObservedAsync is { } observed)
+        {
+            if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
+                await observed(key, stored.Snapshot.StoreVersion).ConfigureAwait(false);
+            else if (result is ZLinkAuthorityCompareExchangeResult.Deleted)
+                await observed(key, null).ConfigureAwait(false);
+        }
+        return result;
     }
 
     public ValueTask<ZLinkAuthorityScanResult> ListAuthoritiesAsync(
@@ -419,25 +437,8 @@ internal sealed partial class ZLinkInMemoryLocationStore
         {
             var now = _time.GetUtcNow();
             RemoveExpiredCreationTerminals(now);
-            if (
-                request.ObjectKind
-                    is ZLinkPlacementObjectKind.UserSpot
-                        or ZLinkPlacementObjectKind.InstanceSpot
-                && Zlink.Framework.Runtime.Spots.ZLinkUserSpotAuthorityPayloadCodec.TryGetSpotId(
-                    request.Key,
-                    out var spotId
-                )
-                && _entrySpotIdClaims.ContainsKey(spotId)
-            )
-                return new ZLinkObjectReserveResult.Conflict(
-                    new ZLinkAuthorityReadResult.Missing(now)
-                );
             if (_authorities.TryGetValue(request.Key.Value, out var existing))
             {
-                _ownerLeaseReleaseWait.ForgetIfTokenChanged(
-                    request.Key.Value,
-                    new ZLinkLocationOwnerToken(existing.OwnerId, existing.OwnerLeaseGeneration)
-                );
                 if (
                     existing.Allocation.ObjectKind != request.ObjectKind
                     || existing.Allocation.StableType != request.StableType
@@ -448,8 +449,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
                         request.Key,
                         existing,
                         now,
-                        request.Key,
-                        request.ObjectRelocationPolicy
+                        new ZLinkCreationAuthorityRecovery(
+                            request.TargetDescriptor,
+                            request.TargetNodeLifecycleGeneration
+                        )
                     )
                 )
                     return existing.Allocation.State == ZLinkPlacementAllocationState.Active
@@ -458,8 +461,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
                             new ZLinkAuthorityReadResult.Found(existing)
                         );
             }
-            else
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(request.Key.Value, null);
             if (
                 !MatchesLiveTarget(
                     request.TargetDescriptor,
@@ -538,7 +539,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         });
     }
 
-    public ValueTask<ZLinkObjectCommitResult> CommitAsync(
+    public async ValueTask<ZLinkObjectCommitResult> CommitAsync(
         ZLinkObjectReservation reservation,
         ReadOnlyMemory<byte> readyPayload,
         CancellationToken cancellationToken = default
@@ -547,58 +548,73 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ArgumentNullException.ThrowIfNull(reservation);
         ValidateAuthorityPayload(readyPayload);
         cancellationToken.ThrowIfCancellationRequested();
-        return _lane.RunAsync<ZLinkObjectCommitResult>(() =>
-        {
-            if (
-                !_authorityReservations.TryGetValue(reservation.ReservationVersion, out var state)
-                || state.Reservation != reservation
-            )
-                return new ZLinkObjectCommitResult.Stale();
-            if (state.Status == ReservationStatus.Created)
-                return new ZLinkObjectCommitResult.AlreadyCommitted(state.Snapshot!);
-            if (
-                state.Status
-                    is ReservationStatus.Aborted
-                        or ReservationStatus.Rejected
-                        or ReservationStatus.Failed
-                || !_authorities.TryGetValue(reservation.Key.Value, out var current)
-                || current.StoreVersion != reservation.StoreVersion
-                || current.Allocation.State != ZLinkPlacementAllocationState.Reserved
-            )
-                return new ZLinkObjectCommitResult.Stale();
-            var now = _time.GetUtcNow();
-            if (
-                !MatchesLiveTarget(
-                    reservation.TargetDescriptor,
-                    reservation.TargetNodeLifecycleGeneration,
-                    reservation.TargetOwner,
-                    now
-                )
-            )
-                return new ZLinkObjectCommitResult.Stale();
-            if (!CanIncrement(_authorityRevision))
-                return new ZLinkObjectCommitResult.GenerationExhausted();
-
-            if (MembershipCommitFailure(readyPayload, current, now) is not null)
-                return new ZLinkObjectCommitResult.Stale();
-            var stored = current with
+        var result = await _lane
+            .RunAsync<ZLinkObjectCommitResult>(() =>
             {
-                StoreVersion = Next(ref _authorityRevision).ToString(),
-                Payload = readyPayload.ToArray(),
-                Allocation = current.Allocation with
+                if (
+                    !_authorityReservations.TryGetValue(
+                        reservation.ReservationVersion,
+                        out var state
+                    )
+                    || state.Reservation != reservation
+                )
+                    return new ZLinkObjectCommitResult.Stale();
+                if (state.Status == ReservationStatus.Created)
+                    return new ZLinkObjectCommitResult.AlreadyCommitted(state.Snapshot!);
+                if (
+                    state.Status
+                        is ReservationStatus.Aborted
+                            or ReservationStatus.Rejected
+                            or ReservationStatus.Failed
+                    || !_authorities.TryGetValue(reservation.Key.Value, out var current)
+                    || current.StoreVersion != reservation.StoreVersion
+                    || current.Allocation.State != ZLinkPlacementAllocationState.Reserved
+                )
+                    return new ZLinkObjectCommitResult.Stale();
+                var now = _time.GetUtcNow();
+                if (
+                    !MatchesLiveTarget(
+                        reservation.TargetDescriptor,
+                        reservation.TargetNodeLifecycleGeneration,
+                        reservation.TargetOwner,
+                        now
+                    )
+                )
+                    return new ZLinkObjectCommitResult.Stale();
+                if (!CanIncrement(_authorityRevision))
+                    return new ZLinkObjectCommitResult.GenerationExhausted();
+
+                if (MembershipCommitFailure(readyPayload, current, now) is not null)
+                    return new ZLinkObjectCommitResult.Stale();
+                var stored = current with
                 {
-                    State = ZLinkPlacementAllocationState.Active,
-                },
-                ReservedCreation = null,
-                StoreNow = now,
-            };
-            AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
-            AdjustAllocationCapacity(_activePlacementCapacity, stored.Allocation, 1);
-            _authorities[reservation.Key.Value] = stored;
-            state.Status = ReservationStatus.Created;
-            state.Snapshot = stored;
-            return new ZLinkObjectCommitResult.Committed(stored);
-        });
+                    StoreVersion = Next(ref _authorityRevision).ToString(),
+                    Payload = readyPayload.ToArray(),
+                    Allocation = current.Allocation with
+                    {
+                        State = ZLinkPlacementAllocationState.Active,
+                    },
+                    ReservedCreation = null,
+                    StoreNow = now,
+                };
+                AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
+                AdjustAllocationCapacity(_activePlacementCapacity, stored.Allocation, 1);
+                _authorities[reservation.Key.Value] = stored;
+                state.Status = ReservationStatus.Created;
+                state.Snapshot = stored;
+                return new ZLinkObjectCommitResult.Committed(stored);
+            })
+            .ConfigureAwait(false);
+        if (AuthorityObservedAsync is { } observed)
+        {
+            if (result is ZLinkObjectCommitResult.Committed committed)
+                await observed(reservation.Key, committed.Snapshot.StoreVersion)
+                    .ConfigureAwait(false);
+            else if (result is ZLinkObjectCommitResult.AlreadyCommitted committedBefore)
+                await observed(reservation.Key, committedBefore.Snapshot.StoreVersion)
+                    .ConfigureAwait(false);
+        }
+        return result;
     }
 
     public ValueTask<ZLinkObjectCreationCompleteResult> CompleteCreationAsync(
@@ -737,7 +753,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
     public ValueTask<bool> ReleaseEndedReservationAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,
-        ZLinkCreationAuthorityRecovery? creationRecovery = null,
+        ZLinkCreationAuthorityRecovery? creationTarget = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -745,54 +761,72 @@ internal sealed partial class ZLinkInMemoryLocationStore
         return _lane.RunAsync(() =>
             _authorities.TryGetValue(key.Value, out var current)
             && current.StoreVersion == expectedStoreVersion
-            && TryReleaseEndedReservation(
-                key,
-                current,
-                _time.GetUtcNow(),
-                creationRecovery is null ? null : key,
-                creationRecovery?.RelocationPolicy
-            )
+            && TryReleaseEndedReservation(key, current, _time.GetUtcNow(), creationTarget)
         );
     }
+
+    public ValueTask<bool> CleanupDiscardedAuthorityAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot discarded,
+        ZLinkLocationOwnerToken owner,
+        CancellationToken cancellationToken = default
+    ) =>
+        ZLinkAuthorityCleanup.CleanupDiscardedAsync(
+            this,
+            (snapshot, ct) =>
+                _lane.RunAsync(() =>
+                    _authorities.TryGetValue(key.Value, out var current)
+                    && current.StoreVersion == snapshot.StoreVersion
+                    && TryReleaseEndedReservation(key, current, _time.GetUtcNow(), discarded: true)
+                ),
+            key,
+            discarded,
+            owner,
+            cancellationToken
+        );
 
     private bool TryReleaseEndedReservation(
         ZLinkAuthorityKey key,
         ZLinkAuthoritySnapshot current,
         DateTimeOffset now,
-        ZLinkAuthorityKey? creationKey = null,
-        byte? creationRelocationPolicy = null
+        ZLinkCreationAuthorityRecovery? creationTarget = null,
+        bool discarded = false
     )
     {
+        var actorClosing = ZLinkActorAuthorityPayloadCodec.IsClosing(current);
         if (
             (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
-                    ? creationKey is null
+                    ? creationTarget is null && !discarded && !actorClosing
                     : current.ReservedCreation is null
             ) || IsAuthorityInPreparedAggregate(key)
         )
             return false;
         var active = current.Allocation.State == ZLinkPlacementAllocationState.Active;
-        if (active && ZLinkRelocationAuthorityPayloadCodec.TryDecode(current.Payload.Span, out _))
+        if (
+            active
+            && (
+                current.Relocation is not null
+                || ZLinkRelocationAuthorityPayloadCodec.TryDecode(current.Payload.Span, out _)
+            )
+        )
             return false;
         var descriptorKey = ZLinkLocationKeyCodec.EncodeMeshNodeKey(current.Allocation.Descriptor);
         var owner = new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration);
-        _ownerLeaseReleaseWait.ForgetIfTokenChanged(key.Value, owner);
         var ownerLive = MatchesLiveOwnerLease(owner, now);
-        if (active && ownerLive)
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(key.Value, owner);
         var releaseWaitElapsed = true;
         if (active)
         {
             if (ownerLive)
                 return false;
-            if (creationRelocationPolicy != ZLinkObjectRelocationRegistration.DisabledPolicy)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    current.Allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot
-                    && ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var unavailableSpotId)
-                        ? $"User Spot '{unavailableSpotId}' owner lease is not live."
-                        : "Object owner lease is unavailable.",
-                    ZLinkRetryAdvice.RetryAfterStateChange
+            if (!discarded && !actorClosing && creationTarget is { } target)
+                ZLinkAuthorityCleanup.RequireDisabledCreationPolicy(
+                    key,
+                    current.Allocation,
+                    target.TargetNodeLifecycleGeneration,
+                    _meshNodes.Rows.GetValueOrDefault(
+                        ZLinkLocationKeyCodec.EncodeMeshNodeKey(target.TargetDescriptor)
+                    )
                 );
         }
         else if (
@@ -802,68 +836,30 @@ internal sealed partial class ZLinkInMemoryLocationStore
         )
             return false;
         List<KeyValuePair<string, ZLinkAuthoritySnapshot>> members = [];
-        string? endedUserSpotId = null;
-        if (active)
-        {
-            if (current.Allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot)
-            {
-                if (
-                    !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                        current.Payload.Span,
-                        out var spot
-                    )
-                    || spot.State != ZLinkUserSpotAuthorityState.Ready
-                )
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        "User Spot is not steady Ready."
-                    );
-                endedUserSpotId = spot.SpotId;
-            }
-            else if (
-                current.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-                && (
-                    !ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                        current.Payload.Span,
-                        out var spot
-                    )
-                    || spot.State != ZLinkInstanceSpotAuthorityState.Ready
-                    || spot.ActivationRecovery is not null
-                )
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "Instance Spot is not steady Ready."
-                );
-            else if (
-                current.Allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
-                && !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(current.Payload.Span)
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    "Actor is not steady Ready.",
-                    ZLinkRetryAdvice.RetryAfterStateChange
-                );
-        }
-        if (active && !ownerLive)
-            _ownerLeaseReleaseWait.Observe(key.Value, owner);
-        if (endedUserSpotId is not null)
-            members = EndedUserSpotMembers(key, current, endedUserSpotId, now);
-        if (active)
-        {
-            releaseWaitElapsed = _ownerLeaseReleaseWait.HasElapsed(
-                key.Value,
-                owner,
-                _ownerLeaseFencingMargin
+        var endedUserSpotId = active
+            ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current)
+            : null;
+        var requiresReleaseWait = active && !actorClosing;
+        if (requiresReleaseWait && !ownerLive)
+            _ownerLeaseReleaseWait.Observe(owner);
+        if (endedUserSpotId is not null && !discarded && creationTarget is { } spotTarget)
+            members = EndedUserSpotMembers(
+                key,
+                current,
+                endedUserSpotId,
+                spotTarget.TargetDescriptor,
+                now
             );
-            foreach (var (memberKey, member) in members)
+        if (requiresReleaseWait)
+        {
+            releaseWaitElapsed = _ownerLeaseReleaseWait.HasElapsed(owner, _ownerLeaseFencingMargin);
+            foreach (var (_, member) in members)
                 releaseWaitElapsed &= _ownerLeaseReleaseWait.HasElapsed(
-                    memberKey,
                     new ZLinkLocationOwnerToken(member.OwnerId, member.OwnerLeaseGeneration),
                     _ownerLeaseFencingMargin
                 );
         }
-        if (active && !releaseWaitElapsed)
+        if (!releaseWaitElapsed)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "The Location owner lease release wait has not elapsed.",
@@ -875,15 +871,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
             -1
         );
         _authorities.Remove(key.Value);
-        _ownerLeaseReleaseWait.ForgetIfTokenMatches(key.Value, owner);
         foreach (var (memberKey, member) in members)
         {
             AdjustAllocationCapacity(_activePlacementCapacity, member.Allocation, -1);
             _authorities.Remove(memberKey);
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(
-                memberKey,
-                new ZLinkLocationOwnerToken(member.OwnerId, member.OwnerLeaseGeneration)
-            );
         }
         if (
             !active
@@ -900,11 +891,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
     // ended-owner member: steady Ready, not in an aggregate, activated, and
     // its owner lease invalid. The release must fit one provider batch; the
     // key set mirrors the provider repository batch (authority, owner,
-    // descriptor and capacity records).
+    // source and factory target descriptors, and capacity records).
     private List<KeyValuePair<string, ZLinkAuthoritySnapshot>> EndedUserSpotMembers(
         ZLinkAuthorityKey spotKey,
         ZLinkAuthoritySnapshot spot,
         string spotId,
+        ZLinkMeshNodeDescriptorKey targetDescriptor,
         DateTimeOffset now
     )
     {
@@ -914,6 +906,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             "authority:" + spotKey.Value,
             "owner:" + spot.OwnerId,
             "descriptor:" + ZLinkLocationKeyCodec.EncodeMeshNodeKey(spot.Allocation.Descriptor),
+            "descriptor:" + ZLinkLocationKeyCodec.EncodeMeshNodeKey(targetDescriptor),
             "capacity:" + ZLinkLocationKeyCodec.EncodeMeshNodeKey(spot.Allocation.Descriptor),
         };
         foreach (var entry in _authorities)
@@ -932,6 +925,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             if (
                 authority.Allocation.State != ZLinkPlacementAllocationState.Active
                 || IsAuthorityInPreparedAggregate(new ZLinkAuthorityKey(entry.Key))
+                || authority.Relocation is not null
                 || !ZLinkActorAuthorityPayloadCodec.IsSteadyReady(authority.Payload.Span)
             )
                 throw new ZLinkFrameworkException(
@@ -943,17 +937,15 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 authority.OwnerId,
                 authority.OwnerLeaseGeneration
             );
-            _ownerLeaseReleaseWait.ForgetIfTokenChanged(entry.Key, owner);
             if (MatchesLiveOwnerLease(owner, now))
             {
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(entry.Key, owner);
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     "User Spot still has a member with a live owner lease.",
                     ZLinkRetryAdvice.RetryAfterStateChange
                 );
             }
-            _ownerLeaseReleaseWait.Observe(entry.Key, owner);
+            _ownerLeaseReleaseWait.Observe(owner);
             members.Add(entry);
             batchKeys.Add("authority:" + entry.Key);
             batchKeys.Add("owner:" + authority.OwnerId);
@@ -1003,10 +995,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             Next(ref _authorityRevision);
             AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
             _authorities.Remove(reservation.Key.Value);
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(
-                reservation.Key.Value,
-                new ZLinkLocationOwnerToken(current.OwnerId, current.OwnerLeaseGeneration)
-            );
             state.Status = ReservationStatus.Aborted;
             return new ZLinkObjectAbortResult.Aborted();
         });
@@ -1022,19 +1010,33 @@ internal sealed partial class ZLinkInMemoryLocationStore
         return _lane.RunAsync<ZLinkAggregatePrepareResult>(() =>
         {
             var fence = new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration);
+            var representative = Representative(request.Participants);
             if (_authorityAggregates.TryGetValue(fence, out var existing))
             {
-                return
-                    (existing.Status is AggregateStatus.Prepared or AggregateStatus.Committed)
-                    && AggregateRequestsEqual(existing.Request, request)
-                    ? new ZLinkAggregatePrepareResult.AlreadyPrepared(fence)
-                    {
-                        TargetAuthorityOwnerGenerations = existing.TargetAuthorityOwnerGenerations,
-                    }
-                    : new ZLinkAggregatePrepareResult.Conflict();
+                var current = _authorities.GetValueOrDefault(representative.Key.Value);
+                if (
+                    existing.Status is AggregateStatus.Aborted
+                    || !AggregateRequestsEqual(existing.Request, request)
+                    || (
+                        request.Relocation is not null
+                        || current?.Relocation?.RelocationId == fence.AggregateId
+                    )
+                        && !ReconcileAggregateAttempt(
+                            existing,
+                            representative,
+                            current,
+                            request.Relocation
+                        )
+                )
+                    return new ZLinkAggregatePrepareResult.Conflict();
+                return new ZLinkAggregatePrepareResult.AlreadyPrepared(fence)
+                {
+                    TargetAuthorityOwnerGenerations = existing.TargetAuthorityOwnerGenerations,
+                };
             }
             if (
-                request.Participants.Any(participant =>
+                !ZLinkAuthorityRelocation.IsInitialAggregateAttempt(request.Relocation)
+                || request.Participants.Any(participant =>
                     !_authorities.TryGetValue(participant.Key.Value, out var current)
                     || current.StoreVersion != participant.ExpectedStoreVersion
                 )
@@ -1089,9 +1091,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner
                         ? checked((ulong)Next(ref _authorityOwnerGeneration))
                         : current.AuthorityOwnerGeneration;
+                if (request.Relocation is { } relocation)
+                    _authorities[participant.Key.Value] = current with { Relocation = relocation };
             }
             _authorityAggregates[fence] = new AggregateState(
-                CloneAggregateRequest(request),
+                CloneAggregateRequest(request with { Relocation = null }),
                 AggregateStatus.Prepared,
                 targetAuthorityOwnerGenerations
             );
@@ -1118,8 +1122,16 @@ internal sealed partial class ZLinkInMemoryLocationStore
     public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken = default
+    ) => CommitAggregateAsync(fence, [], cancellationToken);
+
+    public ValueTask<ZLinkAggregateCommitResult> CommitAggregateAsync(
+        ZLinkAggregateFence fence,
+        IReadOnlyList<ZLinkRelocationCompletionEntry> acceptedReplies,
+        CancellationToken cancellationToken,
+        ZLinkAggregateCommitAttempt? attempt = null
     )
     {
+        ArgumentNullException.ThrowIfNull(acceptedReplies);
         cancellationToken.ThrowIfCancellationRequested();
         return _lane.RunAsync<ZLinkAggregateCommitResult>(() =>
         {
@@ -1128,7 +1140,19 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 || aggregate.Status == AggregateStatus.Aborted
             )
                 return ZLinkAggregateCommitResult.Stale;
-            if (aggregate.Status == AggregateStatus.Committed)
+            var representative = Representative(aggregate.Request.Participants);
+            var committed = aggregate.Status == AggregateStatus.Committed;
+            if (
+                attempt.HasValue && attempt.Value.RepresentativeKey != representative.Key
+                || !ZLinkAuthorityRelocation.MatchesAggregateCommitAttempt(
+                    _authorities.GetValueOrDefault(representative.Key.Value)?.Relocation,
+                    fence.AggregateId,
+                    attempt?.Generation,
+                    committed
+                )
+            )
+                return ZLinkAggregateCommitResult.Stale;
+            if (committed)
                 return ZLinkAggregateCommitResult.AlreadyCommitted;
 
             if (_authorityRevision > long.MaxValue - aggregate.Request.Participants.Count)
@@ -1140,39 +1164,75 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 )
             )
                 return ZLinkAggregateCommitResult.Stale;
-            var now = _time.GetUtcNow();
-            if (
-                !MatchesLiveTarget(
-                    aggregate.Request.TargetDescriptor,
-                    aggregate.Request.TargetDescriptorLifecycleGeneration,
-                    aggregate.Request.TargetOwner,
-                    now
-                )
-            )
-                return ZLinkAggregateCommitResult.Stale;
 
-            if (
-                aggregate.Request.Participants.Any(participant =>
-                    MembershipCommitFailure(
-                        participant.AuthorityPayload,
-                        _authorities[participant.Key.Value],
-                        now,
-                        aggregate.Request
-                    )
-                        is not null
-                )
-            )
-                return ZLinkAggregateCommitResult.Stale;
-
-            foreach (var participant in aggregate.Request.Participants)
+            var replyRows = new List<ZLinkRelocationReplyRow>(acceptedReplies.Count);
+            var replyKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in acceptedReplies)
             {
+                var row = new ZLinkRelocationReplyRow(
+                    fence.AggregateId,
+                    aggregate.Request.TargetOwner,
+                    entry with
+                    {
+                        Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+                        Reply = "",
+                    }
+                );
+                if (!replyKeys.Add(row.Key.Value))
+                    throw new ZLinkRelocationDataLostException(
+                        "Relocation contains a duplicate captured request."
+                    );
+                if (
+                    row.Encode().Length > ZLinkRelocationReplyRow.MaximumBytes
+                    || System.Text.Encoding.UTF8.GetByteCount(row.Key.Value)
+                        > ZLinkLocationStoreLimits.MaximumKeyBytes
+                )
+                    throw new ZLinkRelocationReplyBatchLimitException();
+                if (
+                    _relocationReplies.TryGetValue(row.Key.Value, out var existing)
+                    && existing.ExpiresAt > _time.GetUtcNow()
+                )
+                    return ZLinkAggregateCommitResult.Stale;
+                replyRows.Add(row);
+            }
+            var now = _time.GetUtcNow();
+            if (!MatchesLiveOwnerLease(aggregate.Request.TargetOwner, now))
+                return ZLinkAggregateCommitResult.Stale;
+
+            var participants = aggregate.Request.Participants;
+            var committedPayloads = new byte[participants.Count][];
+            for (var index = 0; index < participants.Count; index++)
+            {
+                var participant = participants[index];
+                var current = _authorities[participant.Key.Value];
+                var payload = ZLinkAggregateParticipantPayload.Commit(
+                    current.Allocation.ObjectKind,
+                    participant.OwnerTransition,
+                    participant.AuthorityPayload.Span,
+                    aggregate.Request.TargetOwner,
+                    aggregate.Request.TargetDescriptor,
+                    aggregate.Request.TargetDescriptorLifecycleGeneration
+                );
+                if (MembershipCommitFailure(payload, current, now, aggregate.Request) is not null)
+                    return ZLinkAggregateCommitResult.Stale;
+                committedPayloads[index] = payload;
+            }
+
+            for (var index = 0; index < participants.Count; index++)
+            {
+                var participant = participants[index];
                 var current = _authorities[participant.Key.Value];
                 var changesOwner =
                     participant.OwnerTransition == ZLinkAuthorityGenerationTransition.NewOwner;
                 var stored = current with
                 {
                     StoreVersion = Next(ref _authorityRevision).ToString(),
-                    Payload = participant.AuthorityPayload.ToArray(),
+                    Payload = committedPayloads[index],
+                    Relocation =
+                        current.Relocation is { } relocation
+                        && relocation.RelocationId == fence.AggregateId
+                            ? relocation.ProjectCommitted()
+                            : current.Relocation,
                     AuthorityOwnerGeneration = changesOwner
                         ? aggregate.TargetAuthorityOwnerGenerations[participant.Key]
                         : current.AuthorityOwnerGeneration,
@@ -1201,6 +1261,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 }
                 _authorities[participant.Key.Value] = stored;
             }
+            foreach (var row in replyRows)
+                _relocationReplies[row.Key.Value] = (
+                    row,
+                    now + ZLinkRelocationReplyRow.ActiveRetention
+                );
             aggregate.Status = AggregateStatus.Committed;
             return ZLinkAggregateCommitResult.Committed;
         });
@@ -1313,13 +1378,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
         var actorActive = PlacementCapacityUsage(
             _activePlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var actorReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             ZLinkPlacementObjectKind.Actor
         );
         var spotKinds = new[]
@@ -1327,16 +1390,10 @@ internal sealed partial class ZLinkInMemoryLocationStore
             ZLinkPlacementObjectKind.UserSpot,
             ZLinkPlacementObjectKind.InstanceSpot,
         };
-        var spotActive = PlacementCapacityUsage(
-            _activePlacementCapacity,
-            descriptorKey,
-            descriptor.LifecycleGeneration,
-            spotKinds
-        );
+        var spotActive = PlacementCapacityUsage(_activePlacementCapacity, descriptorKey, spotKinds);
         var spotReserved = PlacementCapacityUsage(
             _pendingPlacementCapacity,
             descriptorKey,
-            descriptor.LifecycleGeneration,
             spotKinds
         );
         if (
@@ -1365,7 +1422,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             return false;
         var typeKey = new PlacementCapacityKey(
             descriptorKey,
-            descriptor.LifecycleGeneration,
             spotType.ObjectKind,
             spotType.StableType
         );
@@ -1381,14 +1437,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
     private static long PlacementCapacityUsage(
         IReadOnlyDictionary<PlacementCapacityKey, long> counters,
         ZLinkMeshNodeDescriptorKey descriptor,
-        ulong lifecycleGeneration,
         params ZLinkPlacementObjectKind[] objectKinds
     ) =>
         counters
             .Where(pair =>
-                pair.Key.Descriptor == descriptor
-                && pair.Key.DescriptorLifecycleGeneration == lifecycleGeneration
-                && objectKinds.Contains(pair.Key.ObjectKind)
+                pair.Key.Descriptor == descriptor && objectKinds.Contains(pair.Key.ObjectKind)
             )
             .Sum(static pair => pair.Value);
 
@@ -1411,6 +1464,63 @@ internal sealed partial class ZLinkInMemoryLocationStore
             aggregate.Status == AggregateStatus.Prepared
             && aggregate.Request.Participants.Any(participant => participant.Key == key)
         );
+
+    private static ZLinkAggregateParticipant Representative(
+        IReadOnlyList<ZLinkAggregateParticipant> participants
+    ) =>
+        participants[
+            ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(participants, static p => p.Key)
+        ];
+
+    public ValueTask<bool> ReplacePreparedAggregateAttemptAsync(
+        ZLinkAggregateFence fence,
+        ZLinkAuthorityKey representative,
+        string expectedStoreVersion,
+        ZLinkAuthorityRelocation relocation,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _lane.RunAsync(() =>
+        {
+            if (
+                !_authorityAggregates.TryGetValue(fence, out var aggregate)
+                || aggregate.Status != AggregateStatus.Prepared
+                || !_authorities.TryGetValue(representative.Value, out var current)
+                || current.StoreVersion != expectedStoreVersion
+            )
+                return false;
+            var participant = Representative(aggregate.Request.Participants);
+            return participant.Key == representative
+                && ReconcileAggregateAttempt(aggregate, participant, current, relocation);
+        });
+    }
+
+    private bool ReconcileAggregateAttempt(
+        AggregateState aggregate,
+        ZLinkAggregateParticipant representative,
+        ZLinkAuthoritySnapshot? current,
+        ZLinkAuthorityRelocation? requested
+    )
+    {
+        if (
+            !ZLinkAuthorityRelocation.TryReconcilePreparedAttempt(
+                current?.Relocation,
+                requested,
+                out var replacement
+            )
+        )
+            return false;
+        if (replacement is null)
+            return true;
+        if (
+            aggregate.Status != AggregateStatus.Prepared
+            || current!.StoreVersion != representative.ExpectedStoreVersion
+        )
+            return false;
+        _authorities[representative.Key.Value] = current with { Relocation = replacement };
+        return true;
+    }
 
     private bool AggregateCapacityMatchesParticipants(
         ZLinkAggregatePrepareRequest request,
@@ -1494,18 +1604,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     internal ValueTask<(long Pending, long Active)> GetPlacementCapacityUsageAsync(
         ZLinkMeshNodeDescriptorKey descriptor,
-        ulong descriptorLifecycleGeneration,
         ZLinkPlacementObjectKind objectKind,
         string stableType
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stableType);
-        var key = new PlacementCapacityKey(
-            descriptor,
-            descriptorLifecycleGeneration,
-            objectKind,
-            stableType
-        );
+        var key = new PlacementCapacityKey(descriptor, objectKind, stableType);
         return _lane.RunAsync<(long Pending, long Active)>(() =>
         {
             return (
@@ -1541,7 +1645,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 counters,
                 new PlacementCapacityKey(
                     allocation.Descriptor,
-                    allocation.DescriptorLifecycleGeneration,
                     spotType.ObjectKind,
                     spotType.StableType
                 ),
@@ -1566,10 +1669,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             counters[key] = next;
 
         var encoded = ZLinkLocationKeyCodec.EncodeMeshNodeKey(key.Descriptor);
-        if (
-            _meshNodes.Rows.TryGetValue(encoded, out var descriptor)
-            && descriptor.LifecycleGeneration == key.DescriptorLifecycleGeneration
-        )
+        if (_meshNodes.Rows.TryGetValue(encoded, out var descriptor))
             _meshNodes.Rows[encoded] = WithCurrentPlacementCapacity(descriptor);
     }
 
@@ -1809,18 +1909,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     private readonly record struct PlacementCapacityKey(
         ZLinkMeshNodeDescriptorKey Descriptor,
-        ulong DescriptorLifecycleGeneration,
         ZLinkPlacementObjectKind ObjectKind,
         string StableType
     )
     {
         internal static PlacementCapacityKey From(ZLinkPlacementAllocation allocation) =>
-            new(
-                allocation.Descriptor,
-                allocation.DescriptorLifecycleGeneration,
-                allocation.ObjectKind,
-                allocation.StableType
-            );
+            new(allocation.Descriptor, allocation.ObjectKind, allocation.StableType);
     }
 
     private enum ReservationStatus

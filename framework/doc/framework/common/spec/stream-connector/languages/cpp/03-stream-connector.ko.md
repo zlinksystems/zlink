@@ -115,6 +115,16 @@ struct reply_received_context_t {
     std::optional<error_t> error;
     std::chrono::milliseconds elapsed;
 };
+struct admission_waiting_context_t {
+    std::string request_packet_name;
+    std::optional<std::string> actor_id;
+    std::chrono::milliseconds retry_after{0};
+};
+subscription_t on_admission_waiting(
+    std::function<void(const admission_waiting_context_t&)> handler);
+subscription_t on_admission_queued(std::function<void()> handler);
+subscription_t on_admission_position(
+    std::function<void(std::int32_t position, std::chrono::milliseconds estimated_wait)> handler);
 subscription_t on_request_sending(
     std::function<void(request_sending_context_t&)> callback);
 subscription_t on_reply_received(
@@ -307,7 +317,6 @@ enum class error_code_t
     request_timeout,
     connect_timeout,
     frame_decode_failed,
-    frame_too_large,
     send_failed,
     compression_failed,
     tls_validation_failed,
@@ -392,8 +401,7 @@ struct connector_options_t {
     std::chrono::milliseconds wait_timeout{5000};
     heartbeat_options_t heartbeat;
     reconnect_options_t reconnect;
-    std::size_t max_send_payload_size = 64 * 1024;
-    std::size_t max_receive_payload_size = 64 * 1024;
+    std::optional<std::chrono::milliseconds> max_admission_wait;
     bool skip_server_certificate_validation = false;
     dispatch_mode_t dispatch_mode = dispatch_mode_t::manual;
     compression_t compression = compression_t::lz4;
@@ -440,3 +448,9 @@ Unreal plugin, Godot GDExtension, Axmol adapter는 `connector_t`를 private 구�
 
 C++ connector의 공개 동작은 `test_cpp_stream_connector`가 검증한다. 언어별 계약 문서의 존재와
 테스트 helper 인터페이스는 `test_cpp_framework_target_contract`의 `TH-CP-01` 게이트가 검증한다.
+
+입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.
+
+`on_admission_queued`는 인자 없이 호출합니다. `on_admission_position`은 순번을 `std::int32_t`로,
+예상 대기를 `std::chrono::milliseconds`로 전달합니다. 등록과 호출 순서는
+[인증 입장 제한 §3.5.7](../../../server/04-session/03-authentication-admission.ko.md#357-connector-callback-순서)을 따릅니다.

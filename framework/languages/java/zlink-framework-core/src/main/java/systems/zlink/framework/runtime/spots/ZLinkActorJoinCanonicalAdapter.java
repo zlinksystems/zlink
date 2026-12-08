@@ -9,6 +9,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -16,8 +17,13 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -100,6 +106,80 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         prepared -> executeSource(lane, goal, timeout, restoreDeadline, prepared));
     }
 
+    @Override
+    public CompletionStage<Void> awaitTargetPublication(
+            ZLinkBackendActorRef actor, long deadlineNanos) {
+        Lane lane = lanes.get(actor.nodeRid());
+        return lane == null
+                ? CompletableFuture.completedFuture(null)
+                : awaitTargetPublication(lane, actor, deadlineNanos, null);
+    }
+
+    private CompletionStage<Void> awaitTargetPublication(
+            Lane lane, ZLinkBackendActorRef actor, long deadlineNanos, UUID missingAttempt) {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            "Prior relocation publication did not settle before the Join deadline."));
+        }
+        return lane.source()
+                .readActorAuthority(actor.actorId(), () -> System.nanoTime() - deadlineNanos >= 0)
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
+                                    || snapshot.objectGeneration() != actor.generation()
+                                    || !snapshot.allocation()
+                                            .descriptor()
+                                            .rid()
+                                            .equals(actor.nodeRid())
+                                    || snapshot.relocation() == null
+                                    || !snapshot.relocation().targetPublicationPending()) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            var relocationId = snapshot.relocation().relocationId();
+                            if (relocationId.equals(missingAttempt)) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "Prior relocation has no local publication attempt."));
+                            }
+                            var terminal = lane.client().targetPublication(relocationId);
+                            CompletionStage<Void> wait =
+                                    terminal.map(
+                                                    signal ->
+                                                            waitForPublication(
+                                                                    signal, deadlineNanos))
+                                            .orElseGet(
+                                                    () -> CompletableFuture.completedFuture(null));
+                            return wait.thenCompose(
+                                    ignored ->
+                                            awaitTargetPublication(
+                                                    lane, actor, deadlineNanos, relocationId));
+                        });
+    }
+
+    private static CompletableFuture<Void> waitForPublication(
+            CompletableFuture<Void> signal, long deadlineNanos) {
+        return ZLinkExecutionSubmission.orTimeout(
+                        signal.copy(),
+                        Math.max(0L, deadlineNanos - System.nanoTime()),
+                        java.util.concurrent.TimeUnit.NANOSECONDS)
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = unwrap(failure);
+                            if (cause instanceof java.util.concurrent.TimeoutException) {
+                                return CompletableFuture.failedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "Prior relocation publication did not settle before the Join deadline.",
+                                                cause));
+                            }
+                            return CompletableFuture.failedFuture(cause);
+                        });
+    }
+
     private CompletionStage<Submission> executeSource(
             Lane lane,
             Goal goal,
@@ -131,14 +211,20 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                 prepared.relayCapturedIngress(lane.client(), timeout, settlement),
                         timeout,
                         restoreDeadline,
-                        prepared.metrics)
+                        prepared.metrics,
+                        failure -> reportStopDeadline(goal, prepared.stageRequest(), failure))
                 .handle(
                         (settlement, failure) -> {
                             if (failure != null) return abortSource(attempt, unwrap(failure), null);
                             CompletionStage<Void> cleanup =
                                     settlement
                                             .thenCompose(outcome -> settleSource(attempt, outcome))
-                                            .thenApply(ignored -> null);
+                                            .handle(
+                                                    (ignored, settleFailure) -> {
+                                                        if (settleFailure == null) return null;
+                                                        throw releaseFailedSettlement(
+                                                                attempt, unwrap(settleFailure));
+                                                    });
                             return CompletableFuture.completedFuture(
                                     new Submission(
                                             new ZLinkBackendActorRef(
@@ -148,6 +234,32 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                             cleanup));
                         })
                 .thenCompose(outcome -> outcome);
+    }
+
+    private void reportStopDeadline(
+            Goal goal,
+            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkAuthorityUnsettledAtStopException failure) {
+        var trace = spots.dispatchErrors.flow().beginDispatchError();
+        if (trace == null) return;
+        var fence = request.fence();
+        trace.trace(
+                ZLinkMessageFlowEvent.dispatchError(
+                        ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                        ZLinkDispatchMessageKind.ACTOR_REQUEST,
+                        "JoinSpot",
+                        null,
+                        null,
+                        fence.aggregateId() + "/attempt/" + fence.aggregateGeneration(),
+                        request.sourceNodeRid().toString(),
+                        goal.targetSpotId().toString(),
+                        goal.sourceActor().actorId(),
+                        request.meshName(),
+                        request.targetNodeRid().toString(),
+                        ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                        ZLinkDispatchErrorAction.REPLY_ERROR,
+                        failure.kind().name(),
+                        failure.getMessage()));
     }
 
     @Override
@@ -219,8 +331,20 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         SourceLeave leave =
                 new SourceLeave(actor, actor == null ? null : spots.localActorSpotSurface(actor));
         return ZLinkRelocationHandOff.completeSourceCleanup(
+                        prepared.metrics.telemetryHost(),
                         List.of(prepared::cleanupLocal, prepared::discardInitialAfterCommit))
                 .thenApply(ignored -> leave);
+    }
+
+    /**
+     * Releases the ledger of a unit whose settlement failed. It does not abort: the abort path may
+     * call the Store, which a unit past the host stop deadline must not do (host relocation flow
+     * section 14).
+     */
+    private CompletionException releaseFailedSettlement(SourceAttempt attempt, Throwable cause) {
+        sources.remove(attempt.goal().sourceActor().actorId(), attempt);
+        attempt.committed().completeExceptionally(cause);
+        return new CompletionException(cause);
     }
 
     /** Restores the source: a failure before relay readiness or a won Preserve fence. */
@@ -254,9 +378,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                             .thenCompose(leave -> notifySourceLeft(attempt, leave))
                             .exceptionally(
                                     failure -> {
-                                        LOGGER.log(
+                                        ZLinkTelemetryOwner.log(
+                                                spots.telemetryHost(),
+                                                LOGGER,
                                                 Level.WARNING,
-                                                "Actor Join authority-loss cleanup failed:",
+                                                () -> "Actor Join authority-loss cleanup failed:",
                                                 unwrap(failure));
                                         return null;
                                     });
@@ -280,14 +406,20 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             //  attempted the same object is evicted first — newest
             //  attempt wins (spec 15 §4.2 "같은 object의 relocation
             //  temporary queue는 하나만 존재한다").
-            actors.resolveActorFactoryType(admission.actorType());
-            prewarm.register(
-                    admission.relocationId(),
-                    admission.actorId(),
-                    admission.objectGeneration(),
-                    evicted -> {});
-            spots.scheduleRelocationCleanup(
-                    Instant.now().plus(admission.timeout()),
+            try {
+                actors.resolveActorFactoryType(admission.actorType());
+                prewarm.register(
+                        admission.relocationId(),
+                        admission.actorId(),
+                        admission.objectGeneration(),
+                        () -> requireTargetExecution(admission.targetSpot()),
+                        evicted -> {});
+            } catch (RuntimeException | Error failure) {
+                admissions.remove(admission.relocationId(), admission);
+                throw failure;
+            }
+            spots.scheduleActorJoinPreparationExpiry(
+                    admission.preparationDeadline(),
                     () -> prewarm.expire(admission.relocationId()));
         }
     }
@@ -304,24 +436,76 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             }
             return;
         }
-        actors.resolveActorFactoryType(admission.actorType());
-        prewarm.register(
-                admission.relocationId(),
-                admission.actorId(),
-                admission.objectGeneration(),
-                evicted -> {});
-        spots.scheduleRelocationCleanup(
-                Instant.now().plus(admission.timeout()),
+        try {
+            actors.resolveActorFactoryType(admission.actorType());
+            prewarm.register(
+                    admission.relocationId(),
+                    admission.actorId(),
+                    admission.objectGeneration(),
+                    () -> requireTargetExecution(admission.targetSpot()),
+                    evicted -> {});
+        } catch (RuntimeException | Error failure) {
+            canonicalAdmissions.remove(admission.relocationId(), admission);
+            throw failure;
+        }
+        spots.scheduleActorJoinPreparationExpiry(
+                admission.preparationDeadline(),
                 () -> prewarm.expire(admission.relocationId()));
     }
 
-    CompletionStage<Void> beginTarget(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return prewarm.begin(relocationId, terminal, superseded);
+    private static void requireTargetExecution(Object targetSpot) {
+        Objects.requireNonNull(SpotDispatchLine.from(targetSpot), "target Spot context")
+                .requireExecution();
     }
 
-    CompletionStage<Void> endTarget(UUID relocationId) {
-        return prewarm.releaseAsync(relocationId);
+    @Override
+    public CompletionStage<Void> discardTargetJoins(Object targetSpot) {
+        return CompletableFuture.allOf(
+                java.util.stream.Stream.concat(
+                                canonicalAdmissions.values().stream()
+                                        .filter(admission -> admission.targetSpot() == targetSpot)
+                                        .map(CanonicalAdmission::relocationId),
+                                admissions.values().stream()
+                                        .filter(admission -> admission.targetSpot() == targetSpot)
+                                        .map(Admission::relocationId))
+                        .distinct()
+                        .map(prewarm::discard)
+                        .map(CompletionStage::toCompletableFuture)
+                        .toArray(CompletableFuture[]::new));
+    }
+
+    CompletionStage<Void> discardUnclaimedForShutdown() {
+        return prewarm.discardUnclaimedForShutdown();
+    }
+
+    ZLinkStateLane preparationLane() {
+        return prewarm.stateLane();
+    }
+
+    Instant preparationTime() {
+        return spots.actorJoinPreparationTime();
+    }
+
+    CompletionStage<Boolean> beginTarget(
+            UUID relocationId,
+            Instant arrivedAt,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        return prewarm.begin(
+                relocationId,
+                arrivedAt,
+                () -> {
+                    CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
+                    if (canonical != null) return canonical.preparationDeadline();
+                    Admission admission = admissions.get(relocationId);
+                    return admission == null ? null : admission.preparationDeadline();
+                },
+                terminal,
+                superseded);
+    }
+
+    CompletionStage<Void> endTarget(UUID relocationId, CompletionStage<Void> terminal) {
+        return prewarm.releaseAsync(relocationId, terminal);
     }
 
     /**
@@ -444,7 +628,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         candidate.targetSpot(),
                         candidate.joined(),
                         reply,
-                        candidate.timeout());
+                        candidate.preparationDeadline());
         Admission previous = admissions.putIfAbsent(relocationId, claimed);
         if (previous != null
                 && (!previous.operationId().equals(claimed.operationId())
@@ -509,12 +693,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         return Optional.of(admission);
     }
 
-    ZLinkSpotRetireControl.TargetProfile applyTargetProfile(
-            ZLinkSpotRetireControl.StageRequest request, long defaultActorSpotGeneration) {
+    Optional<ZLinkSpotRetireControl.TargetProfile> admittedTargetProfile(
+            ZLinkSpotRetireControl.StageRequest request) {
         Admission admission = admissions.get(request.fence().aggregateId());
-        if (admission == null) {
-            return new ZLinkSpotRetireControl.TargetProfile(request, defaultActorSpotGeneration, 1);
-        }
+        if (admission == null) return Optional.empty();
         if (!admission.actorId().equals(request.participants().getFirst().objectId())) {
             throw new IllegalStateException(
                     "canonical Actor Join target admission fence conflicts");
@@ -538,11 +720,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         request.relocationPayload(),
                         request.participants(),
                         request.sessionRoutes());
-        long targetSpotGeneration =
-                ((systems.zlink.framework.spots.ZLinkSpot<?>) admission.targetSpot())
-                        .context()
-                        .objectGeneration();
-        return new ZLinkSpotRetireControl.TargetProfile(profiled, targetSpotGeneration, 2);
+        SpotDispatchLine target =
+                Objects.requireNonNull(SpotDispatchLine.from(admission.targetSpot()));
+        return Optional.of(
+                new ZLinkSpotRetireControl.TargetProfile(
+                        profiled, target.objectGeneration(), target.spotKind()));
     }
 
     CompletionStage<Void> notifyTargetJoined(
@@ -550,15 +732,47 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         ZLinkActorRuntime.PreparedTransferredActor prepared = prepared(staged);
         ZLinkActor actor = prepared.actor();
         try {
-            actors.markRelocatedActorJoined(
-                    actor,
-                    prepared.actorRef(),
-                    admission.targetSpotId(),
-                    (systems.zlink.framework.spots.ZLinkSpot<?>) admission.targetSpot());
-            return Objects.requireNonNull(
-                    admission.joined().apply(actor), "target OnJoined callback returned null");
+            SpotDispatchLine target =
+                    Objects.requireNonNull(SpotDispatchLine.from(admission.targetSpot()));
+            if (target.spotKind() == 1)
+                actors.markJoinedEntrySpot(actor, prepared.actorRef(), target.nodeRid());
+            else
+                actors.markRelocatedActorJoined(
+                        actor,
+                        prepared.actorRef(),
+                        admission.targetSpotId(),
+                        (systems.zlink.framework.spots.ZLinkSpot<?>) admission.targetSpot());
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
+        }
+        CompletionStage<Void> joined;
+        try {
+            joined =
+                    Objects.requireNonNull(
+                            admission.joined().apply(actor),
+                            "target OnJoined callback returned null");
+        } catch (RuntimeException | Error failure) {
+            reportTargetJoinedFailure(actor, failure);
+            return CompletableFuture.completedFuture(null);
+        }
+        return joined.handle(
+                (ignored, failure) -> {
+                    if (failure != null) reportTargetJoinedFailure(actor, unwrap(failure));
+                    return null;
+                });
+    }
+
+    private void reportTargetJoinedFailure(ZLinkActor actor, Throwable failure) {
+        if (spots.dispatchErrorsEnabled()) {
+            spots.reportDispatchError(
+                    DispatchFailureReport.of(
+                                    ZLinkDispatchErrorSurface.ACTOR_RELOCATION,
+                                    ZLinkDispatchMessageKind.CONTROL,
+                                    ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                                    ZLinkDispatchErrorAction.DROP)
+                            .packetName("OnJoinedActor")
+                            .actorId(actor.context().actorId())
+                            .error(failure));
         }
     }
 
@@ -568,7 +782,12 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             long targetAuthorityOwnerGeneration) {
         Lane lane = lanes.get(request.targetNodeRid());
         if (lane == null) {
-            LOGGER.warning("Actor Join source leave submission has no target lane");
+            ZLinkTelemetryOwner.log(
+                    spots.telemetryHost(),
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "Actor Join source leave submission has no target lane",
+                    null);
             return CompletableFuture.completedFuture(null);
         }
         var left =
@@ -585,14 +804,24 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                     .handle(
                             (ignored, failure) -> {
                                 if (failure != null) {
-                                    LOGGER.warning(
-                                            "Actor Join source leave submission failed: "
-                                                    + unwrap(failure));
+                                    ZLinkTelemetryOwner.log(
+                                            spots.telemetryHost(),
+                                            LOGGER,
+                                            Level.WARNING,
+                                            () ->
+                                                    "Actor Join source leave submission failed: "
+                                                            + unwrap(failure),
+                                            null);
                                 }
                                 return null;
                             });
         } catch (RuntimeException failure) {
-            LOGGER.warning("Actor Join source leave submission failed: " + failure);
+            ZLinkTelemetryOwner.log(
+                    spots.telemetryHost(),
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "Actor Join source leave submission failed: " + failure,
+                    null);
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -633,7 +862,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                             : ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
             completion = new ZLinkActorJoinCompletion.Failed(admission.operationId(), kind);
         }
-        return actors.invokeActorLifecycle(actor, () -> actor.onJoinCompleted(completion));
+        return actors.deliverActorJoinCompletion(prepared, completion);
     }
 
     private static boolean sameCanonicalAdmission(
@@ -723,7 +952,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     record PreviousMembership(String spotId, long spotGeneration) {
         PreviousMembership {
-            if (spotId == null || spotId.isBlank() || spotGeneration <= 0) {
+            if (spotId == null || spotId.isBlank() || spotGeneration == 0) {
                 throw new IllegalArgumentException("previous Actor membership is invalid");
             }
         }

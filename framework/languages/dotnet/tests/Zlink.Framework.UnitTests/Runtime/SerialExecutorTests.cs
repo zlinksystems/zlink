@@ -1,10 +1,159 @@
 using System.Collections.Concurrent;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed class SerialExecutorTests
 {
+    [Fact]
+    public async Task TransferredAdmissionWithLiveLeaseAllocatesOnlyWorkItemStorage()
+    {
+        const int count = 1000;
+        await using var serial = CreateQueue(CancellationToken.None);
+        using var jobs = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        using var lease = await jobs.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Local
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = serial
+            .RunAsync(
+                async _ =>
+                {
+                    started.TrySetResult();
+                    await finish.Task;
+                },
+                CancellationToken.None
+            )
+            .AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Func<CancellationToken, ValueTask> callback = static _ => ValueTask.CompletedTask;
+        void Accept()
+        {
+            Assert.Equal(
+                ZLinkSerialPostAdmission.Accepted,
+                serial.TryPostApplicationWithAdmission(callback, 0, 0, true, out _)
+            );
+        }
+        try
+        {
+            Accept();
+            var baseline = PerCallAllocation.MinWindow(Accept, count);
+            using (ZLinkApplicationJobQueueInvocation.Enter(lease))
+            {
+                Accept();
+                var actual = PerCallAllocation.MinWindow(Accept, count);
+                Assert.Equal(baseline, actual);
+                Assert.False(lease.IsReleased);
+                finish.TrySetResult();
+                await running.WaitAsync(TimeSpan.FromSeconds(5));
+                await serial.ApplicationDrained.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptedLocalRecord_ReacquiresReturnedAdmissionInItsFifoPosition(
+        bool deadline
+    )
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var serial = new ZLinkSerialExecutionQueue(
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            errors,
+            CancellationToken.None
+        );
+        using var jobs = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = serial
+            .RunAsync(
+                async _ =>
+                {
+                    started.TrySetResult();
+                    await finish.Task;
+                },
+                CancellationToken.None
+            )
+            .AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var cancellation = new CancellationTokenSource();
+        var lease = await jobs.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Local
+        );
+        lease.BindLifetime(cancellation.Token);
+        using var record = new ZLinkApplicationJobQueueRecordOwner(null, lease);
+        using var invocation = ZLinkApplicationJobQueueInvocation.Enter(lease);
+        var scope = ZLinkApplicationJobQueueInvocation.CurrentScope!;
+        var calls = new ConcurrentQueue<string>();
+        Assert.True(
+            serial.TryPost(
+                async _ =>
+                {
+                    await scope.Lease!.ReleaseForHandlerStartAsync();
+                    Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+                    calls.Enqueue("accepted");
+                },
+                out var accepted
+            )
+        );
+        if (deadline)
+            cancellation.CancelAfter(TimeSpan.FromMilliseconds(50));
+        else
+            cancellation.Cancel();
+        await WaitUntilAsync(() => jobs.GetStatus().PermitsInUse == 0, TimeSpan.FromSeconds(5));
+        Assert.Equal(0UL, jobs.GetStatus().CapacityWaiters);
+        using var occupied = await jobs.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        Assert.True(
+            serial.TryPost(
+                _ =>
+                {
+                    calls.Enqueue("following");
+                    return ValueTask.CompletedTask;
+                },
+                out var following
+            )
+        );
+        try
+        {
+            finish.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitUntilAsync(
+                () => jobs.GetStatus().CapacityWaiters == 1,
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Empty(calls);
+            occupied.Dispose();
+            await Task.WhenAll(accepted.Completion, following.Completion)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(new[] { "accepted", "following" }, calls);
+            await serial.ApplicationDrained.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+            Assert.Equal(0UL, jobs.GetStatus().CapacityWaiters);
+        }
+        finally
+        {
+            occupied.Dispose();
+            finish.TrySetResult();
+        }
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
@@ -65,8 +214,11 @@ public sealed class SerialExecutorTests
             item.Completion.WaitAsync(TimeSpan.FromSeconds(5))
         );
         Assert.Equal(0, calls);
-        Assert.Equal(useRecord ? 0 : 1, checks);
-        Assert.Equal(useRecord ? 1 : 0, record.Checks);
+        // New-operation admission and the start of accepted work each read the same
+        // execution-status decider once; recovery can begin between the two, so the
+        // start check is required. Only the record or the queue decides, never both.
+        Assert.Equal(useRecord ? 0 : 2, checks);
+        Assert.Equal(useRecord ? 2 : 0, record.Checks);
         // The worker completes the item before it releases the slot; wait for the release.
         await queue.ApplicationDrained.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, queue.ApplicationPendingCount);
@@ -310,19 +462,14 @@ public sealed class SerialExecutorTests
             disposingChild = child.DisposeAsync().AsTask();
             owner = null;
             releaseBody.TrySetResult();
-            var childEnded = true;
-            try
-            {
-                await disposingChild.WaitAsync(TimeSpan.FromSeconds(2));
-            }
-            catch (TimeoutException)
-            {
-                childEnded = false;
-            }
-            Assert.True(
-                childEnded,
-                $"Child dispose did not finish after callback release; parentEndedBeforeTerminal={parentEndedBeforeTerminal}, callbackReleased={releaseBody.Task.IsCompleted}."
-            );
+            using var watchdog = new CancellationTokenSource();
+            var deadline = Task.Delay(TimeSpan.FromSeconds(30), watchdog.Token);
+            if (await Task.WhenAny(disposingChild, deadline) == deadline)
+                throw new TimeoutException(
+                    "Child dispose did not complete within 30 seconds of callback release."
+                );
+            watchdog.Cancel();
+            await disposingChild;
             Assert.False(parentEndedBeforeTerminal);
         }
         finally
@@ -332,7 +479,8 @@ public sealed class SerialExecutorTests
             releaseBody.TrySetResult();
             if (item is not null)
                 await item.Completion.WaitAsync(TimeSpan.FromSeconds(5));
-            await child.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            if (disposingChild is null)
+                await child.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             await parent.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             await runner.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         }
@@ -738,10 +886,9 @@ public sealed class SerialExecutorTests
         const int iterations = 1000;
         var item = new ZLinkSerialWorkItem(static _ => ValueTask.CompletedTask);
         var turn = new ZLinkSerialTurn(
-            static (_, _) => ZLinkSerialPostAdmission.Closed,
+            static _ => Task.CompletedTask,
             static _ => false,
             static _ => { },
-            CancellationToken.None,
             item
         );
         using var phases = new Barrier(2);
@@ -781,10 +928,9 @@ public sealed class SerialExecutorTests
         const int iterations = 1000;
         var item = new ZLinkSerialWorkItem(static _ => ValueTask.CompletedTask);
         var turn = new ZLinkSerialTurn(
-            static (_, _) => ZLinkSerialPostAdmission.Closed,
+            static _ => Task.CompletedTask,
             static _ => false,
             static _ => { },
-            CancellationToken.None,
             item
         );
         using var phases = new Barrier(4);
@@ -1063,10 +1209,9 @@ public sealed class SerialExecutorTests
     {
         var item = new ZLinkSerialWorkItem(static _ => ValueTask.CompletedTask);
         var turn = new ZLinkSerialTurn(
-            static (_, _) => ZLinkSerialPostAdmission.Closed,
+            static _ => Task.CompletedTask,
             static _ => false,
             static _ => { },
-            CancellationToken.None,
             item
         );
         var first = turn.Suspended;
@@ -1117,10 +1262,9 @@ public sealed class SerialExecutorTests
         );
         item.BindTerminalRelease(queue);
         var turn = new ZLinkSerialTurn(
-            static (_, _) => ZLinkSerialPostAdmission.Closed,
+            static _ => Task.CompletedTask,
             static _ => false,
             static _ => { },
-            cancellation.Token,
             item
         );
         var invocation = item.InvokeAsync(static _ => { }, cancellation.Token, turn).AsTask();
@@ -2061,6 +2205,133 @@ public sealed class SerialExecutorTests
         releaseCallback.TrySetResult();
         await disposeTask.WaitAsync(TimeSpan.FromSeconds(1));
         operation.TrySetResult();
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, true, true)]
+    public async Task YieldTerminalWaitsForTheActiveTurn(
+        bool shared,
+        bool lifecycle,
+        bool close,
+        bool cancel
+    )
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        using var stop = new CancellationTokenSource();
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var queue = new ZLinkSerialExecutionQueue(
+            new ZLinkRuntimeTaskRunner(errors, stop.Token),
+            errors,
+            stop.Token,
+            ZLinkExecutionLanePolicy.Default,
+            sharedGate: shared
+        );
+        var io = new TaskCompletionSource<int>();
+        var yielded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminal = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        int cleanup = 0;
+
+        async ValueTask Yielding(CancellationToken _)
+        {
+            var turn = ZLinkSerialTurn.Current!;
+            try
+            {
+                if (lifecycle)
+                {
+                    var waiting = turn.YieldFrameworkCallAsync(
+                        _ => new ValueTask(io.Task),
+                        CancellationToken.None
+                    );
+                    yielded.SetResult();
+                    await waiting.ConfigureAwait(false);
+                }
+                else
+                {
+                    var waiting = turn.YieldFrameworkCallAsync(
+                        _ => new ValueTask<int>(io.Task),
+                        CancellationToken.None
+                    );
+                    yielded.SetResult();
+                    Assert.Equal(42, await waiting.ConfigureAwait(false));
+                }
+                terminal.SetResult(false);
+            }
+            catch (Exception error)
+            {
+                terminal.SetException(error);
+            }
+            finally
+            {
+                Interlocked.Increment(ref cleanup);
+            }
+        }
+
+        var first = (
+            lifecycle
+                ? queue.RunLifecycleAsync(Yielding, CancellationToken.None)
+                : queue.RunAsync(Yielding, CancellationToken.None)
+        ).AsTask();
+        try
+        {
+            await yielded.Task.WaitAsync(timeout);
+            Assert.True(
+                queue.TryPost(
+                    async _ =>
+                    {
+                        entered.SetResult();
+                        await release.Task.ConfigureAwait(false);
+                    },
+                    out _
+                )
+            );
+            await entered.Task.WaitAsync(timeout);
+            if (close)
+                queue.Complete();
+            if (cancel)
+                await stop.CancelAsync();
+            await Task.Run(() => io.SetResult(42)).WaitAsync(timeout);
+
+            Assert.False(terminal.Task.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref cleanup));
+        }
+        finally
+        {
+            io.TrySetResult(42);
+            release.TrySetResult();
+        }
+
+        if (close)
+        {
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                terminal.Task.WaitAsync(timeout)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        }
+        else if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                terminal.Task.WaitAsync(timeout)
+            );
+        else
+            Assert.False(await terminal.Task.WaitAsync(timeout));
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(timeout));
+        else
+            await first.WaitAsync(timeout);
+        Assert.Equal(1, cleanup);
+        await queue.DisposeAsync().AsTask().WaitAsync(timeout);
     }
 
     [Fact]

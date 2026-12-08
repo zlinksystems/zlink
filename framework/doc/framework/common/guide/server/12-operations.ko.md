@@ -627,8 +627,8 @@ component 이벤트 스트림을 제공한다. Host termination은 framework run
 
     ```cpp
     // 노드·peer·channel의 immutable 현재 상태
-    auto snapshot = mesh_runtime.snapshot ("game.room");
-    const bool ready = mesh_runtime.is_ready ("game.room");
+    const auto snapshot = mesh_runtime.snapshot ("game.room");
+    const bool ready = snapshot->is_ready;
 
     // state/peer 전이가 순서대로 온다. capacity를 넘기면 느린 관찰자는 건너뛴다.
     auto observation = mesh_runtime.observe (
@@ -767,6 +767,37 @@ runtime은 component snapshot을 제공하지만 별도 termination authority나
 host lifecycle 상태(preparing · serving · relocating · relocated · draining ·
 stopped · error)을 그대로 관측한다. 표기는 언어를 따른다. Status의 relocation·termination 결과는 해당 operation의 terminal 결과와 같아야 한다.
 수치로 보려면 [런타임 메트릭](#2-런타임-메트릭)의 `zlink.host.*` 계기를 사용한다.
+
+#### 8.1.1 요청 수락 전 Serving 대기 {#wait-for-serving}
+
+응용에서 요청을 받기 전에 runtime 상태를 구독하고 `Serving`을 확인한다. 구독의 첫 상태에는
+등록 시점의 상태가 반영되므로 이미 `Serving`이면 다음 전이를 기다릴 필요가 없다. 첫 상태도
+더 최근 snapshot과 합쳐질 수 있다. 업무에 필요한 component readiness는
+[운영 호출과 readiness 연결](#5-운영-호출과-readiness-연결)에서 함께 확인한다.
+
+`Serving`을 확인하면 시작 대기를 끝내고 해당 관찰을 종료한다. 먼저 `Error` 또는 `Stopped`를
+관찰하거나, 관찰이 실패하거나 취소되거나 상태를 확인하기 전에 끝나면 요청 수락을 시작하지 않는다.
+관찰을 취소해도 runtime과 다른 구독은 계속 동작한다.
+
+=== "C#/.NET"
+
+    `ObserveAsync(cancellationToken)`의 `Status.State`를 `ZLinkFrameworkRuntimeState.Serving`과 비교한다. 확인하면 `await foreach`를 끝내고, 대기를 중단하려면 token을 취소한다. 열거 중 예외는 시작 대기 실패로 처리한다.
+
+=== "C++"
+
+    `observe(capacity, observer)`의 callback에서 `status.state`를 `framework_runtime_state_t::serving`과 비교한다. 대기가 끝나면 반환된 observation handle의 소유권을 해제한다.
+
+=== "Java"
+
+    `observe()`가 반환한 `Flow.Publisher`를 구독한다. `onNext`에서 `status().state()`를 `ZLinkFrameworkRuntimeState.SERVING`과 비교하고, 확인하거나 대기를 취소할 때 `Flow.Subscription.cancel()`을 호출한다. `onError`와 `Serving` 전의 `onComplete`는 시작 대기 실패로 처리한다.
+
+=== "Kotlin"
+
+    `observe().asFlow()`에서 `status().state()`를 `ZLinkFrameworkRuntimeState.SERVING`과 비교한다. 확인하거나 대기를 취소할 때 수집을 끝낸다. 수집 중 예외는 시작 대기 실패로 처리한다.
+
+=== "Node/TypeScript"
+
+    `observe(signal)`의 `status.state`를 `ZLinkFrameworkRuntimeState.Serving`과 비교한다. 확인하면 `for await`를 끝내고, 대기를 중단하려면 `AbortSignal`로 취소를 전달한다. 비동기 반복 중 rejection은 시작 대기 실패로 처리한다.
 
 ### 8.2 같은 RoutingId로 재시작
 

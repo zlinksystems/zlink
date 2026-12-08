@@ -51,6 +51,6 @@ namespace Systems.Zlink.Stream.Connector.Contracts
     {
         ReadOnlyMemory<byte> Compress(ReadOnlyMemory<byte> payload);
 
-        ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload, int maxDecompressedPayloadSize);
+        ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload);
     }
 }

@@ -1,8 +1,11 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
+#include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
+#include "../support/network_probe_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -17,6 +20,7 @@
 #include "runtime/diagnostics/topology_projection.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "test_completion_poller_driver.hpp"
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
@@ -32,6 +36,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <future>
 #include <fstream>
 #include <memory>
@@ -76,35 +81,10 @@ namespace client_server = zlink::framework::runtime::client_server;
 namespace protocol = zlink::framework::runtime::protocol;
 using namespace std::chrono_literals;
 
-namespace
-{
-
-std::vector<std::uint8_t> bytes (const std::string &value)
-{
-    return {value.begin (), value.end ()};
-}
-
-struct network_probe_message_t
-{
-    static constexpr const char *packet_name = "metadata.send";
-};
-
-}
-
-template <> struct zlink::json::dto_traits<network_probe_message_t>
-{
-    static constexpr auto fields = std::tuple{};
-};
+using namespace zlink::framework::test;
 
 namespace
 {
-
-struct network_probe_handler_t
-{
-    using message_type = network_probe_message_t;
-
-    void handle (const network_probe_message_t &) {}
-};
 
 struct slow_send_handler_t
 {
@@ -435,7 +415,30 @@ bool verify_same_owner_blocking_public_api_repro ()
     return same_owner_started == 20 && raw_channel_started == 20;
 }
 
-void verify_gated_owner_control ()
+bool same_owner_probe_requires_multiple_workers ()
+{
+    // Match handler_registry.cpp's application worker limit: both use available_processor_count().
+    return zlink::framework::runtime::available_processor_count () < 2;
+}
+
+void report_same_owner_probe_skipped ()
+{
+    std::fprintf (stdout,
+                  "SKIP same-owner regression: available_processor_count() < 2; "
+                  "the probe requires multiple application workers.\n");
+    std::fflush (stdout);
+}
+
+bool gated_owner_failure (const std::string &message,
+                          int iteration = -1,
+                          const char *actor_id = "-")
+{
+    std::fprintf (stderr, "gated owner check failed: iteration=%d actor_id=%s %s\n", iteration,
+                  actor_id, message.c_str ());
+    return false;
+}
+
+bool verify_gated_owner_control ()
 {
     auto location_store =
       std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
@@ -467,18 +470,20 @@ void verify_gated_owner_control ()
     char *arguments[] = {program, nullptr};
     std::atomic_int app_exit_code{-1};
     std::thread app_thread ([&] { app_exit_code.store (app.run (1, arguments)); });
+    zlink::framework::test::scope_exit_t stop_app ([&] {
+        app.stop ();
+        app_thread.join ();
+    });
     const auto deadline = std::chrono::steady_clock::now () + 10s;
     while (!app.is_ready () && app_exit_code.load () == -1
            && std::chrono::steady_clock::now () < deadline)
         std::this_thread::sleep_for (1ms);
     if (!app.is_ready ()) {
         const auto state = static_cast<int> (app.runtime_state ());
-        app.request_stop ();
-        app_thread.join ();
-        std::fprintf (stderr, "gated owner app readiness failed: state=%d exit=%d\n", state,
-                      app_exit_code.load ());
+        stop_app.run ();
+        return gated_owner_failure ("app readiness failed: state=" + std::to_string (state)
+                                    + " exit=" + std::to_string (app_exit_code.load ()));
     }
-    assert (app.is_ready ());
 
     int second_started_while_first_blocked = 0;
     for (int i = 0; i < 20; ++i) {
@@ -491,9 +496,38 @@ void verify_gated_owner_control ()
                                .timeout (5s)
                                .async ()
                                .result ();
-        assert (
-          created
-          && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ()));
+        if (!created
+            || !std::holds_alternative<zlink::framework::actor_create_created_t> (
+              created.value ())) {
+            if (!created) {
+                if (const auto *error = created.error ()) {
+                    return gated_owner_failure (
+                      "Actor creation failed: error_kind="
+                        + std::to_string (static_cast<int> (created.error_kind ()))
+                        + " what=" + error->what (),
+                      i, actor_id_text.c_str ());
+                }
+                try {
+                    std::rethrow_exception (created.exception ());
+                }
+                catch (const std::exception &error) {
+                    return gated_owner_failure (
+                      std::string ("Actor creation failed: error_kind=<none> what=")
+                        + error.what (),
+                      i, actor_id_text.c_str ());
+                }
+                catch (...) {
+                    return gated_owner_failure (
+                      "Actor creation failed: error_kind=<none> what=<unknown exception>", i,
+                      actor_id_text.c_str ());
+                }
+            }
+            return gated_owner_failure (
+              std::holds_alternative<zlink::framework::actor_create_existing_t> (created.value ())
+                ? "Actor creation returned actor_create_existing_t"
+                : "Actor creation returned actor_create_rejected_t",
+              i, actor_id_text.c_str ());
+        }
         auto first =
           client
             .request (zlink::framework::actor_id_t (actor_id_text), same_owner_probe_request_t{1})
@@ -501,7 +535,13 @@ void verify_gated_owner_control ()
             .async<int> ();
         {
             std::unique_lock lock (state->mutex);
-            assert (state->changed.wait_for (lock, 5s, [&] { return state->first_entered; }));
+            if (!state->changed.wait_for (lock, 5s, [&] { return state->first_entered; })) {
+                state->release_first = true;
+                lock.unlock ();
+                state->changed.notify_all ();
+                return gated_owner_failure ("first handler did not enter", i,
+                                            actor_id_text.c_str ());
+            }
         }
         auto second =
           client
@@ -517,15 +557,19 @@ void verify_gated_owner_control ()
         state->changed.notify_all ();
         const auto first_result = first.result_for (5s);
         const auto second_result = second.result_for (5s);
-        assert (first_result && first_result->value () == 1);
-        assert (second_result && second_result->value () == 2);
+        if (!first_result || !*first_result || first_result->value () != 1)
+            return gated_owner_failure ("first handler did not return 1", i,
+                                        actor_id_text.c_str ());
+        if (!second_result || !*second_result || second_result->value () != 2)
+            return gated_owner_failure ("second handler did not return 2", i,
+                                        actor_id_text.c_str ());
     }
     std::fprintf (stdout, "gated owner B before release: %d/20\n",
                   second_started_while_first_blocked);
     std::fflush (stdout);
-    app.stop ();
-    app_thread.join ();
-    assert (second_started_while_first_blocked == 0);
+    if (second_started_while_first_blocked != 0)
+        return gated_owner_failure ("second handler entered before first handler release");
+    return true;
 }
 
 struct budget_owner_send_t
@@ -876,16 +920,19 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                             const auto payload = std::string (4096, static_cast<char> ('0' + id));
                             auto body =
                               zlink::message_t::from_json (overlap_send_t{id, fail, payload});
+                            zlink::framework::runtime::messaging::envelope_header_t envelope;
+                            envelope.kind =
+                              request
+                                ? zlink::framework::runtime::messaging::message_kind_t::request
+                                : zlink::framework::runtime::messaging::message_kind_t::command;
+                            envelope.channel_name = "overlap";
+                            envelope.message_name = request ? "overlap.request" : "overlap.send";
+                            envelope.content_type = "application/json";
+                            envelope.correlation_id = std::to_string (id);
                             const auto header =
-                              nlohmann::json{
-                                {"formatMarker", 242},
-                                {"kind", request ? 1 : 3},
-                                {"channelName", "overlap"},
-                                {"messageName", request ? "overlap.request" : "overlap.send"},
-                                {"contentType", "application/json"},
-                                {"correlationId", std::to_string (id)},
-                                {"metadata", nlohmann::json::object ()}}
-                                .dump ();
+                              std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                             .encode_header (envelope)
+                                             .to_string ());
                             if (request)
                                 result.emplace (await_overlap_wire_reply (
                                   batch.source.request ()
@@ -1279,32 +1326,46 @@ await_metadata_wire_reply (zlink::async_result_t<std::vector<zlink::message_t>> 
     co_return co_await std::move (pending);
 }
 
-std::vector<std::string> invalid_metadata_headers (bool request = false,
-                                                   bool metadata_first = false)
+std::vector<std::string> invalid_metadata_headers (bool request = false)
 {
-    std::ifstream input (ZLINK_CLIENT_SERVER_METADATA_FIXTURE_PATH);
-    assert (input.good ());
-    const auto fixture = nlohmann::json::parse (input);
-    std::vector<std::string> headers;
-    for (const auto &test : fixture.at ("cases")) {
-        if (test.at ("valid").get<bool> ())
-            continue;
-        nlohmann::json header = {{"formatMarker", 242},
-                                 {"kind", request ? 1 : 3},
-                                 {"channelName", "metadata"},
-                                 {"messageName", request ? "metadata.request" : "metadata.send"},
-                                 {"correlationId", "malformed-metadata"},
-                                 {"contentType", "application/json"}};
-        const auto metadata = test.contains ("receivedEncoded")
-                                ? test.at ("receivedEncoded").get<std::string> ()
-                                : test.at ("metadata").dump ();
-        auto encoded = header.dump ();
-        encoded.pop_back ();
-        headers.push_back (metadata_first
-                             ? "{\"metadata\":" + metadata + "," + encoded.substr (1) + "}"
-                             : encoded + ",\"metadata\":" + metadata + "}");
+    using wire_t = zlink::framework::channel::v1::ChannelHeader;
+    std::vector<std::string> result;
+    const auto make = [&] {
+        wire_t header;
+        header.set_kind (request ? zlink::framework::channel::v1::REQUEST
+                                 : zlink::framework::channel::v1::COMMAND);
+        header.set_channel_name ("metadata");
+        header.set_message_name (request ? "metadata.request" : "metadata.send");
+        header.set_content_type ("application/json");
+        if (request)
+            header.set_correlation_id ("malformed-metadata");
+        return header;
+    };
+    {
+        auto header = make ();
+        auto *first = header.add_metadata ();
+        first->set_key ("tenant-id");
+        first->set_value ("one");
+        auto *second = header.add_metadata ();
+        second->set_key ("tenant-id");
+        second->set_value ("two");
+        result.push_back (header.SerializeAsString ());
     }
-    return headers;
+    {
+        auto header = make ();
+        auto *entry = header.add_metadata ();
+        entry->set_key ("");
+        entry->set_value ("empty key");
+        result.push_back (header.SerializeAsString ());
+    }
+    {
+        auto header = make ();
+        auto *entry = header.add_metadata ();
+        entry->set_key ("tenant-id");
+        entry->set_value (std::string (1100, 'x'));
+        result.push_back (header.SerializeAsString ());
+    }
+    return result;
 }
 
 void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
@@ -1337,8 +1398,15 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
       .message (zlink::message_t::from (
         protocol::encode_liveness (protocol::command::livenessAck, liveness.probe_id)))
       .async ();
-    const std::string valid =
-      R"({"formatMarker":242,"kind":3,"channelName":"metadata","messageName":"metadata.send","contentType":"application/json","metadata":{"tenant-id":"tenant-42"}})";
+    zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
+    valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
+    valid_envelope.channel_name = "metadata";
+    valid_envelope.message_name = "metadata.send";
+    valid_envelope.content_type = "application/json";
+    valid_envelope.metadata = {{"tenant-id", "tenant-42"}};
+    const auto valid = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                      .encode_header (valid_envelope)
+                                      .to_string ());
     for (const auto &bad : invalid_metadata_headers ()) {
         const auto previous = metadata_send_handler_t::calls.load (std::memory_order_acquire);
         (void) source.send ()
@@ -1356,8 +1424,13 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
         assert (metadata_send_handler_t::calls.load (std::memory_order_acquire) == previous + 1);
         assert (metadata_send_handler_t::received.load ());
     }
-    const std::string valid_request =
-      R"({"formatMarker":242,"kind":1,"channelName":"metadata","messageName":"metadata.request","correlationId":"valid-metadata","contentType":"application/json","metadata":{"tenant-id":"tenant-42"}})";
+    auto valid_request_envelope = valid_envelope;
+    valid_request_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::request;
+    valid_request_envelope.message_name = "metadata.request";
+    valid_request_envelope.correlation_id = "valid-metadata";
+    const auto valid_request = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                              .encode_header (valid_request_envelope)
+                                              .to_string ());
     const auto response =
       await_metadata_wire_reply (source.request ()
                                    .message (zlink::message_t::from (valid_request))
@@ -1372,8 +1445,8 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
         response.value ().front (), false);
     assert (reply_header && reply_header.value ().metadata.empty ());
     assert (nlohmann::json::parse (response.value ()[1].to_string ()) == "tenant-42");
-    for (const bool first : {false, true}) {
-        for (const auto &bad_request : invalid_metadata_headers (true, first)) {
+    {
+        for (const auto &bad_request : invalid_metadata_headers (true)) {
             const auto calls = metadata_request_handler_t::calls.load ();
             const auto rejected =
               await_metadata_wire_reply (source.request ()
@@ -1456,8 +1529,15 @@ void verify_invalid_metadata_is_a_protocol_error ()
       source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
-    const std::string valid =
-      R"({"formatMarker":242,"kind":3,"channelName":"metadata","messageName":"metadata.send","contentType":"application/json","metadata":{"tenant-id":"tenant-42"}})";
+    zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
+    valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
+    valid_envelope.channel_name = "metadata";
+    valid_envelope.message_name = "metadata.send";
+    valid_envelope.content_type = "application/json";
+    valid_envelope.metadata = {{"tenant-id", "tenant-42"}};
+    const auto valid = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                      .encode_header (valid_envelope)
+                                      .to_string ());
     (void) source.send ()
       .message (zlink::message_t::from (valid))
       .message (zlink::message_t::from ("{}"))
@@ -1565,8 +1645,14 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     }
     assert (admitted == client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
-    const std::string header =
-      R"({"formatMarker":242,"kind":3,"channelName":"receive-turn","messageName":"receive-turn.send","contentType":"application/json","metadata":{}})";
+    zlink::framework::runtime::messaging::envelope_header_t receive_header;
+    receive_header.kind = zlink::framework::runtime::messaging::message_kind_t::command;
+    receive_header.channel_name = "receive-turn";
+    receive_header.message_name = "receive-turn.send";
+    receive_header.content_type = "application/json";
+    const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                       .encode_header (receive_header)
+                                       .to_string ());
     for (std::size_t index = 0; index < queued_records; ++index) {
         const auto submitted = source.send ()
                                  .message (zlink::message_t::from (header))
@@ -1752,8 +1838,15 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
     pump (client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
 
-    const std::string header =
-      R"({"formatMarker":242,"kind":1,"channelName":"closed-reply","messageName":"closed.request","correlationId":"closed-reply-test","contentType":"application/json"})";
+    zlink::framework::runtime::messaging::envelope_header_t closed_header;
+    closed_header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
+    closed_header.channel_name = "closed-reply";
+    closed_header.message_name = "closed.request";
+    closed_header.correlation_id = "closed-reply-test";
+    closed_header.content_type = "application/json";
+    const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                       .encode_header (closed_header)
+                                       .to_string ());
     auto pending = source.request ()
                      .message (zlink::message_t::from (header))
                      .message (zlink::message_t::from ("{}"))
@@ -1823,8 +1916,15 @@ void verify_sealed_client_server_rejects_request ()
     assert (admission.result ());
 
     server.mailbox ().close ();
-    const std::string header =
-      R"({"formatMarker":242,"kind":1,"channelName":"sealed-request","messageName":"sealed.request","correlationId":"sealed-request-test","contentType":"application/json"})";
+    zlink::framework::runtime::messaging::envelope_header_t sealed_header;
+    sealed_header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
+    sealed_header.channel_name = "sealed-request";
+    sealed_header.message_name = "sealed.request";
+    sealed_header.correlation_id = "sealed-request-test";
+    sealed_header.content_type = "application/json";
+    const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                       .encode_header (sealed_header)
+                                       .to_string ());
     auto pending = await_metadata_wire_reply (source.request ()
                                                 .message (zlink::message_t::from (header))
                                                 .message (zlink::message_t::from ("{}"))
@@ -2089,8 +2189,6 @@ void verify_client_server_runtime_projection_and_observation ()
 
     auto app = zlink::framework::app_t::create ();
     app.add_zlink_framework ([endpoint] (zlink::framework::zlink_framework_options_t &options) {
-        options.add_location_store (
-          std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.add_client_server_channel ("client-server-runtime-unit")
           .client ()
           .connect (endpoint);
@@ -2188,6 +2286,63 @@ void verify_listener_status_is_not_configured (zlink::framework::framework_runti
             return;
     }
     throw std::runtime_error ("listener status after stop did not return NotConfigured");
+}
+
+// Spec client-server-channel §3.3: a manual endpoint needs no Location Store, and the
+// client still sends hello and waits for admit (wire-protocol, ClientServer admission).
+void verify_manual_client_without_location_store_is_admitted_and_answered ()
+{
+    auto server = zlink::framework::app_t::create ();
+    server.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+        options.handlers ().group ("no-store-manual").add<other_owner_request_handler_t> ();
+        options.add_client_server_channel ("no-store-manual")
+          .server ()
+          .listen ()
+          .add_handler_group ("no-store-manual");
+    });
+    auto server_provider = server.advanced ().services ().build_provider ();
+    assert (!server_provider.get<zlink::framework::location_repository_t> ());
+    char server_program[] = "client-server-no-store-server";
+    char *server_arguments[] = {server_program, nullptr};
+    std::thread server_thread ([&] { (void) server.run (1, server_arguments); });
+    auto &server_runtime = server_provider.get_required<zlink::framework::framework_runtime_t> ();
+    const auto deadline = std::chrono::steady_clock::now () + 10s;
+    std::optional<zlink::framework::listener_status_t> status;
+    while (!status && std::chrono::steady_clock::now () < deadline) {
+        try {
+            status = server_runtime.listener_status (
+              zlink::framework::listener_kind_t::client_server, "no-store-manual");
+        }
+        catch (const zlink::framework::framework_exception_t &) {
+            std::this_thread::sleep_for (1ms);
+        }
+    }
+    assert (status.has_value ());
+    const auto endpoint = status->endpoint;
+
+    auto client = zlink::framework::app_t::create ();
+    client.add_zlink_framework ([endpoint] (zlink::framework::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("no-store-manual").client ().connect (endpoint);
+    });
+    auto client_provider = client.advanced ().services ().build_provider ();
+    assert (!client_provider.get<zlink::framework::location_repository_t> ());
+    auto &runtime = client_provider.get_required<zlink::framework::client_server_runtime_t> ();
+    auto &channels = client_provider.get_required<zlink::framework::channel_client_t> ();
+    char client_program[] = "client-server-no-store-client";
+    char *client_arguments[] = {client_program, nullptr};
+    std::thread client_thread ([&] { (void) client.run (1, client_arguments); });
+    while (!runtime.is_ready ("no-store-manual") && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    // Ready means the hello/admit handshake completed.
+    assert (runtime.is_ready ("no-store-manual"));
+    auto reply = channels.request_to_channel ("no-store-manual", other_owner_request_t{})
+                   .async<std::string> ();
+    const auto result = reply.result_for (10s);
+    assert (result && result->value () == "other");
+    client.stop ();
+    client_thread.join ();
+    server.stop ();
+    server_thread.join ();
 }
 
 void verify_public_listener_status_reports_bound_endpoint ()
@@ -2720,12 +2875,21 @@ int main (int argc, char **argv)
         verify_client_server_owner_gate_and_budget ();
         return 0;
     }
+    if (argc == 2 && std::string (argv[1]) == "--manual-client-without-store") {
+        verify_manual_client_without_location_store_is_admitted_and_answered ();
+        return 0;
+    }
     if (argc == 2 && std::string (argv[1]) == "--same-owner-gated-control") {
-        verify_gated_owner_control ();
+        if (!verify_gated_owner_control ())
+            return 1;
         assert (zlink::framework::test::same_owner_claim_controls ());
         return 0;
     }
     if (argc == 2 && std::string (argv[1]) == "--same-owner-regression") {
+        if (same_owner_probe_requires_multiple_workers ()) {
+            report_same_owner_probe_skipped ();
+            return 77;
+        }
         const bool independent = verify_same_owner_blocking_public_api_repro ();
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
         assert (independent && controls);
@@ -2736,8 +2900,14 @@ int main (int argc, char **argv)
         return 0;
     }
     {
-        const bool independent = verify_same_owner_blocking_public_api_repro ();
-        verify_gated_owner_control ();
+        const bool skip_same_owner_probe = same_owner_probe_requires_multiple_workers ();
+        if (skip_same_owner_probe)
+            report_same_owner_probe_skipped ();
+        const bool independent = skip_same_owner_probe
+                                   ? true
+                                   : verify_same_owner_blocking_public_api_repro ();
+        if (!verify_gated_owner_control ())
+            return 1;
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
         assert (independent && controls);
     }
@@ -2767,6 +2937,7 @@ int main (int argc, char **argv)
     verify_client_server_terminal_errors_preserve_public_boundaries ();
     verify_unready_request_fails_admission_and_reply_with_one_cause ();
     verify_client_server_runtime_projection_and_observation ();
+    verify_manual_client_without_location_store_is_admitted_and_answered ();
     verify_public_listener_status_reports_bound_endpoint ();
     verify_listener_status_during_stop_reads_record_or_not_configured ();
     return 0;

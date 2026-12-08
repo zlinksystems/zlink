@@ -186,6 +186,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 docker rm -f zlink-tutorial-node-redis 2>$null | Out-Null
+# Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
+$global:LASTEXITCODE = 0
 ```
 
 ## IDE에서 실행

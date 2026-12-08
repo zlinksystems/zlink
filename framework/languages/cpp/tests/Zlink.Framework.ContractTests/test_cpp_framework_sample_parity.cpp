@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../../samples/Bingo/Server/Configuration/sample_names.hpp"
 #include "../../samples/Bingo/Server/Configuration/sample_topology.hpp"
@@ -27,6 +27,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <zlink/codecs/protobuf.hpp>
 
 #include <gtest/gtest.h>
@@ -53,16 +54,12 @@ using zlink::framework::tests::read_text_file;
 
 std::filesystem::path cpp_language_root ()
 {
-    auto path = std::filesystem::path (__FILE__).lexically_normal ();
-    while (!path.empty () && path.filename () != "cpp") {
-        path = path.parent_path ();
-    }
-    return path;
+    return zlink::framework::test::cpp_source_root ();
 }
 
 std::filesystem::path repository_root ()
 {
-    return cpp_language_root ().parent_path ().parent_path ().parent_path ();
+    return zlink::framework::test::repository_root ();
 }
 
 bool has_suffix (const std::filesystem::path &path, const std::string &suffix)
@@ -485,14 +482,25 @@ TEST (CppFrameworkSampleParity, BingoRoomClosesAfterItsLastActorLeaves)
                       / "samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/"
                         "bingo_room_spot.hpp");
 
-    EXPECT_NE (room.find ("if (actors.empty () && observers.empty ())"), std::string::npos)
-      << "Bingo room must close only after both player and observer occupancy are empty";
-    EXPECT_NE (room.find ("_context->close ()"), std::string::npos)
-      << "Bingo room must request spot closure after its last actor leaves";
-    // Close is a lifecycle item queued behind the running OnLeaveActor
-    // (handler turn and execution gate §7), as in the .NET and Node samples.
-    EXPECT_EQ (room.find ("co_await _context->close ()"), std::string::npos)
-      << "Bingo OnLeaveActor must request Close without awaiting its own lifecycle successor";
+    const auto close_handler = read_text_file (
+      cpp_language_root ()
+      / "samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/Handlers/"
+        "bingo_room_close_timer_handler.hpp");
+
+    EXPECT_NE (room.find ("if (actors.empty () && observers.empty () && !_close_timer)"),
+               std::string::npos)
+      << "Bingo room must schedule closure once, after both player and observer occupancy "
+         "are empty";
+    EXPECT_NE (room.find ("add_timer<bingo_room_close_timer_handler_t>"), std::string::npos)
+      << "Bingo OnLeaveActor must hand closure to a timer handler turn";
+    // A Spot must not call its own close inside its lifecycle callback
+    // (handler turn and execution gate, lifecycle self-close row).
+    EXPECT_EQ (room.find ("_context->close ()"), std::string::npos)
+      << "Bingo lifecycle callbacks must not close their own Spot";
+    EXPECT_NE (close_handler.find ("spot.context ().close ()"), std::string::npos)
+      << "Bingo close timer handler must request spot closure";
+    EXPECT_EQ (close_handler.find ("co_await spot.context ().close ()"), std::string::npos)
+      << "Bingo close timer handler must not await its own Spot's closure";
 }
 
 TEST (CppFrameworkSampleParity, BingoFinalCleanupGuardsRelocationAfterClose)
@@ -1704,7 +1712,7 @@ TEST (CppFrameworkSampleParity, SampleActorDestroyFlowStaysInEntrySpot)
 {
     const auto cpp_root = cpp_language_root ();
     const auto stream_host =
-      read_text_file (cpp_root / "framework/src/runtime/streams/stream_host_service.cpp");
+      read_text_file (cpp_root / "framework/src/runtime/streams/stream_host_session.cpp");
     EXPECT_NE (stream_host.find ("session_actor_manager_access_t::disconnect"), std::string::npos)
       << "framework stream host must detach session actor bindings on disconnect";
     struct sample_lifecycle_case_t

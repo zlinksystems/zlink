@@ -2,9 +2,8 @@ use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::error::{CloseError, RecvError, RecvResult};
-use crate::message::{Message, RoutingId};
-use crate::messaging_operations::{Empty, ReplyOp, SendOp};
+use crate::contracts::errors::errors::{CloseError, RecvError, RecvResult};
+use crate::contracts::messaging::message::{Message, RoutingId};
 
 /// Opaque capability for replying to one ROUTER request.
 #[derive(Clone)]
@@ -71,8 +70,8 @@ pub struct Received {
     route: Option<ReceivedRoute>,
     reply_token: Option<ReplyToken>,
     route_generation: u64,
-    receive_scratch: Vec<Message>,
-    native_receive_scratch: Vec<crate::ffi::zlink_msg_t>,
+    pub(crate) receive_scratch: Vec<Message>,
+    pub(crate) native_receive_scratch: crate::internal::NativeReceiveScratch,
 }
 
 impl Default for Received {
@@ -90,14 +89,8 @@ impl Received {
             reply_token: None,
             route_generation: 0,
             receive_scratch: Vec::new(),
-            native_receive_scratch: Vec::new(),
+            native_receive_scratch: crate::internal::NativeReceiveScratch::default(),
         }
-    }
-
-    pub(crate) fn receive_scratch(
-        &mut self,
-    ) -> (&mut Vec<Message>, &mut Vec<crate::ffi::zlink_msg_t>) {
-        (&mut self.receive_scratch, &mut self.native_receive_scratch)
     }
 
     pub(crate) fn replace_received_parts(&mut self, routing_id: Option<RoutingId>) {
@@ -137,6 +130,37 @@ impl Received {
     pub fn routing_id(&self) -> Option<&RoutingId> {
         self.routing_id.as_ref()
     }
+    /// Builds a reply. Submitting it requires a received request context.
+    pub fn reply(&self) -> crate::ReplyOp<crate::Empty> {
+        use crate::contracts::messaging::operations::ReplyOpStorage;
+        match self.reply_target() {
+            Some((routed, owner, routing_id, token)) => {
+                ReplyOpStorage::router_reply_op(routed, owner, routing_id, token)
+            }
+            None => crate::ReplyOp {
+                inner: Err(missing_context()),
+                _state: std::marker::PhantomData,
+            },
+        }
+    }
+
+    /// Builds a send addressed to the source of this envelope.
+    pub fn send(&self) -> crate::SendOp<crate::Empty, crate::Targeted> {
+        use crate::contracts::messaging::operations::SendOpStorage;
+        match self.send_target() {
+            Some((_, Some(routed), owner, routing_id)) => {
+                SendOpStorage::routed_send_op(routed, owner, routing_id)
+            }
+            Some((handle, None, owner, routing_id)) => {
+                SendOpStorage::stream_send_to_op(handle, owner, routing_id)
+            }
+            None => crate::SendOp {
+                inner: Err(missing_context()),
+                _state: std::marker::PhantomData,
+            },
+        }
+    }
+
     pub fn reply_token(&self) -> Option<ReplyToken> {
         self.reply_token.clone()
     }
@@ -153,18 +177,15 @@ impl Received {
     pub fn first_part(&self) -> Result<&Message, RecvError> {
         self.parts.first().ok_or_else(recv_state_error)
     }
-    pub fn single_part(self) -> Result<Message, RecvError> {
-        self.single_part_or_error()
-    }
-    pub fn single_part_or_error(mut self) -> Result<Message, RecvError> {
-        if self.parts.len() != 1 {
+    /// Consumes the envelope and returns its only part, transferring ownership.
+    /// Returns a receive error unless it holds exactly one part.
+    pub fn single_part_or_throw(mut self) -> Result<Message, RecvError> {
+        if !self.is_single_part() {
             return Err(recv_state_error());
         }
-        Ok(std::mem::take(&mut self.parts)
-            .into_iter()
-            .next()
-            .expect("single part"))
+        Ok(self.parts.pop().expect("exactly one part"))
     }
+
     pub fn into_parts(mut self) -> Vec<Message> {
         std::mem::take(&mut self.parts)
     }
@@ -173,12 +194,6 @@ impl Received {
             part.close_now();
         }
         Ok(())
-    }
-    pub fn reply(&self) -> ReplyOp<Empty> {
-        crate::received_operations::received_reply(self)
-    }
-    pub fn send(&self) -> SendOp<Empty> {
-        crate::received_operations::received_send(self)
     }
 
     pub(crate) fn set_stream_send_context(
@@ -226,5 +241,9 @@ impl Received {
 }
 
 pub(crate) fn recv_state_error() -> RecvError {
-    RecvError::new(RecvResult::Busy, libc::EINVAL)
+    RecvError::new(RecvResult::InvalidState, libc::EINVAL)
+}
+
+fn missing_context() -> crate::SubmitError {
+    crate::SubmitError::new(crate::SubmitResult::InvalidArgument, libc::EINVAL)
 }

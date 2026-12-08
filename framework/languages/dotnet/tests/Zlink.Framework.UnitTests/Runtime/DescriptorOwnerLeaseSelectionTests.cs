@@ -261,7 +261,11 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var time = new ManualTimeProvider();
         var node = new CapturingSpotNode();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node, locationTimeProvider: time);
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            locationTimeProvider: time,
+            entrySpotType: typeof(AcceptingProbeEntrySpot)
+        );
         try
         {
             var store = RequireLocationStore(runtime);
@@ -297,7 +301,11 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         var time = new ManualTimeProvider();
         var node = new CapturingSpotNode();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node, locationTimeProvider: time);
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            locationTimeProvider: time,
+            entrySpotType: typeof(AcceptingProbeEntrySpot)
+        );
         try
         {
             var actor = RegisterProbeActor(runtime, actorRef);
@@ -335,6 +343,9 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var store = RequireLocationStore(runtime);
+            var local = await ReadLocalEntryDescriptorAsync(store, node.RoutingId);
+            await RenewEntryDescriptorAsync(store, local with { PlacementWeight = 0 });
+            await ObserveEntryDiscoveryAsync(runtime);
             _ = await PublishCandidateAsync(
                 store,
                 corruptOwnerId,
@@ -405,7 +416,8 @@ public sealed partial class EntrySpotActorDispatchTests
             "expired-ready-spot-owner",
             RoutingId.From("expired-ready-spot-node"),
             TimeSpan.FromSeconds(1),
-            userSpot: true
+            userSpot: true,
+            userSpotRelocationPolicy: ZLinkObjectRelocationRegistration.RecreatePolicy
         );
         try
         {
@@ -521,6 +533,18 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
             fixture.Time.Advance(TimeSpan.FromSeconds(15));
+            var wrongType = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await manager
+                    .GetOrCreate(fixture.ObjectId, fixture.StableType + "-other")
+                    .InMesh("entry")
+                    .Timeout(JoinDecisionRequestTimeout)
+                    .Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.TypeMismatch, wrongType.Kind);
+            Assert.Equal(
+                previous.StoreVersion,
+                (await ReadAuthorityAsync(fixture.Store, fixture.AuthorityKey)).StoreVersion
+            );
             // Location runtime §6.1 permits explicit creation after conditional release.
             var result = await manager
                 .GetOrCreate(fixture.ObjectId, fixture.StableType)
@@ -908,7 +932,8 @@ public sealed partial class EntrySpotActorDispatchTests
         RoutingId ownerNodeRid,
         TimeSpan leaseTtl,
         bool userSpot,
-        bool corruptExpiry = false
+        bool corruptExpiry = false,
+        byte? userSpotRelocationPolicy = null
     )
     {
         var time = new ManualTimeProvider();
@@ -925,7 +950,20 @@ public sealed partial class EntrySpotActorDispatchTests
                     corruptStore = new(inner, ZLinkProviderLocationRepository.OwnerKey(ownerId))
                 : null,
             locationTimeProvider: time,
-            joinTimeProvider: time
+            joinTimeProvider: time,
+            configureNode: registration =>
+            {
+                if (userSpotRelocationPolicy is { } targetPolicy)
+                {
+                    var stableType = typeof(EmptyUserSpot).FullName!;
+                    registration.SpotRelocations[stableType] = registration.SpotRelocations[
+                        stableType
+                    ] with
+                    {
+                        PolicyKind = targetPolicy,
+                    };
+                }
+            }
         );
         try
         {

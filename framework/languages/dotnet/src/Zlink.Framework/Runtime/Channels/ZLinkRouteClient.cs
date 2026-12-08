@@ -63,13 +63,22 @@ internal sealed class ZLinkChannelRequestTerminalTrace(
 
 internal sealed class ZLinkRouteClient(ZLinkFrameworkRuntime runtime) : IZLinkRouteClient
 {
+    private readonly ZLinkEnvelopeCodec.PreparedEncoding _commandPrefix = new();
+    private readonly ZLinkEnvelopeCodec.PreparedEncoding _requestPrefix = new();
+
     public IZLinkSendCall SendToNode<TMessage>(
         string meshName,
         RoutingId targetNodeRid,
         TMessage message
     )
     {
-        return new ZLinkRouteSendCall<TMessage>(runtime, meshName, targetNodeRid, message);
+        return new ZLinkRouteSendCall<TMessage>(
+            runtime,
+            meshName,
+            targetNodeRid,
+            message,
+            _commandPrefix
+        );
     }
 
     public IZLinkRequestCall RequestToNode<TRequest>(
@@ -78,17 +87,23 @@ internal sealed class ZLinkRouteClient(ZLinkFrameworkRuntime runtime) : IZLinkRo
         TRequest request
     )
     {
-        return new ZLinkRouteRequestCall<TRequest>(runtime, meshName, targetNodeRid, request);
+        return new ZLinkRouteRequestCall<TRequest>(
+            runtime,
+            meshName,
+            targetNodeRid,
+            request,
+            _requestPrefix
+        );
     }
 
     public IZLinkSendCall SendToChannel<TMessage>(string channelName, TMessage message)
     {
-        return new ZLinkChannelSendCall<TMessage>(runtime, channelName, message);
+        return new ZLinkChannelSendCall<TMessage>(runtime, channelName, message, _commandPrefix);
     }
 
     public IZLinkRequestCall RequestToChannel<TRequest>(string channelName, TRequest request)
     {
-        return new ZLinkChannelRequestCall<TRequest>(runtime, channelName, request);
+        return new ZLinkChannelRequestCall<TRequest>(runtime, channelName, request, _requestPrefix);
     }
 }
 
@@ -104,7 +119,8 @@ internal sealed class ZLinkSpotClient(ZLinkFrameworkRuntime runtime) : IZLinkSpo
 internal sealed class ZLinkChannelSendCall<TMessage>(
     ZLinkFrameworkRuntime runtime,
     string channelName,
-    TMessage message
+    TMessage message,
+    ZLinkEnvelopeCodec.PreparedEncoding prefix
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -140,10 +156,12 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
             runtime.IsClientServerClientChannel(channelName)
         );
         var header = ZLinkClientCallCodec.CreateEnvelope(
+            runtime.Registration.TimeProvider,
             ZLinkMessageKind.Command,
             channelName,
             ZLinkMessageNameResolver.ResolveFromMessage(message),
-            metadata: selected.Header
+            metadata: selected.Header,
+            encoding: prefix
         );
         metadata = selected.Frame;
         return ZLinkClientCallCodec.EncodeEnvelopeParts(
@@ -157,7 +175,8 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
 internal sealed class ZLinkChannelRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     string channelName,
-    TRequest request
+    TRequest request,
+    ZLinkEnvelopeCodec.PreparedEncoding prefix
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -222,11 +241,13 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
                 runtime.IsClientServerClientChannel(channelName)
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                runtime.Registration.TimeProvider,
                 ZLinkMessageKind.Request,
                 channelName,
                 packetName,
                 timeout,
-                metadata: headerMetadata
+                metadata: headerMetadata,
+                encoding: prefix
             );
             terminal?.SetCorrelation(header.CorrelationId);
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
@@ -271,7 +292,8 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
     ZLinkFrameworkRuntime runtime,
     string meshName,
     RoutingId targetNodeRid,
-    TMessage message
+    TMessage message,
+    ZLinkEnvelopeCodec.PreparedEncoding? prefix = null
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -342,9 +364,11 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
     private IReadOnlyList<Message> EncodePayloadParts()
     {
         var header = ZLinkClientCallCodec.CreateEnvelope(
+            runtime.Registration.TimeProvider,
             ZLinkMessageKind.Command,
             meshName,
-            _messageName
+            _messageName,
+            encoding: prefix
         );
         return ZLinkClientCallCodec.EncodeEnvelopeParts(
             header,
@@ -358,7 +382,8 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     string meshName,
     RoutingId targetNodeRid,
-    TRequest request
+    TRequest request,
+    ZLinkEnvelopeCodec.PreparedEncoding prefix
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -430,10 +455,12 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
                 packetName
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                runtime.Registration.TimeProvider,
                 ZLinkMessageKind.Request,
                 meshName,
                 packetName,
-                timeout
+                timeout,
+                encoding: prefix
             );
             terminal?.SetCorrelation(header.CorrelationId);
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
@@ -527,6 +554,7 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
         _submission.Claim();
         var snapshot = target.Snapshot;
         var header = ZLinkClientCallCodec.CreateEnvelope(
+            runtime.Registration.TimeProvider,
             ZLinkMessageKind.Command,
             snapshot.RouterChannelId,
             ZLinkMessageNameResolver.ResolveFromMessage(message)
@@ -559,10 +587,23 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
                 ZLinkFrameworkErrorKind.NotFound
             );
         }
-        catch (ZLinkFrameworkException error)
-            when (ZLinkSpotHandleRequestExecution.IsStaleRoute(error))
+        catch (Exception error)
         {
-            target.InvalidateRoute();
+            if (instanceIntent)
+                runtime.ReportInstanceSpotFailure(
+                    snapshot.RouterChannelId,
+                    snapshot.NodeRid,
+                    snapshot.SpotId,
+                    null,
+                    false,
+                    header.MessageName,
+                    error
+                );
+            if (
+                error is ZLinkFrameworkException frameworkError
+                && ZLinkSpotHandleRequestExecution.IsStaleRoute(frameworkError)
+            )
+                await target.InvalidateRouteAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -652,6 +693,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                     _timeout
                     ?? runtime.Registration.ResolveMeshRequestTimeout(snapshot.RouterChannelId);
                 var header = ZLinkClientCallCodec.CreateEnvelope(
+                    runtime.Registration.TimeProvider,
                     ZLinkMessageKind.Request,
                     snapshot.RouterChannelId,
                     packetName,
@@ -662,31 +704,52 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                     request,
                     runtime.Registration.Codecs
                 );
-                var reply = await runtime
-                    .RequestToSpotViaRouterChannelAsync(
-                        snapshot.RouterChannelId,
-                        snapshot.NodeRid,
-                        snapshot.SpotId,
-                        (ulong)snapshot.Generation,
-                        snapshot.NodeGeneration,
-                        snapshot.AuthorityOwnerGeneration,
-                        snapshot.OwnerLeaseGeneration,
-                        parts,
-                        timeout,
-                        cancellationToken,
-                        ZLinkCallMetadata.Encode(_metadata),
-                        ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, instanceIntent),
-                        requestAdmission: requestAdmission
-                    )
-                    .ConfigureAwait(false);
-                return ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
-                    reply,
-                    "SPOT route request reply is empty.",
-                    "SPOT route request failed for '{0}'.",
-                    runtime.Registration.Codecs,
-                    runtime.Flow.CaptureEnabled,
-                    packetName
-                );
+                try
+                {
+                    var reply = await runtime
+                        .RequestToSpotViaRouterChannelAsync(
+                            snapshot.RouterChannelId,
+                            snapshot.NodeRid,
+                            snapshot.SpotId,
+                            (ulong)snapshot.Generation,
+                            snapshot.NodeGeneration,
+                            snapshot.AuthorityOwnerGeneration,
+                            snapshot.OwnerLeaseGeneration,
+                            parts,
+                            timeout,
+                            cancellationToken,
+                            ZLinkCallMetadata.Encode(_metadata),
+                            ZLinkServiceWireCodec.CreateInstanceReadyRoute(
+                                snapshot,
+                                instanceIntent
+                            ),
+                            requestAdmission: requestAdmission
+                        )
+                        .ConfigureAwait(false);
+                    return ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
+                        reply,
+                        "SPOT route request reply is empty.",
+                        "SPOT route request failed for '{0}'.",
+                        runtime.Registration.Codecs,
+                        runtime.Flow.CaptureEnabled,
+                        packetName
+                    );
+                }
+                catch (Exception failure)
+                {
+                    if (instanceIntent)
+                        runtime.ReportInstanceSpotFailure(
+                            snapshot.RouterChannelId,
+                            snapshot.NodeRid,
+                            snapshot.SpotId,
+                            null,
+                            true,
+                            packetName,
+                            failure,
+                            requestAdmission
+                        );
+                    throw;
+                }
             },
             cancellationToken
         );

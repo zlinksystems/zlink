@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <sw/redis++/redis++.h>
@@ -33,6 +33,17 @@ class AsyncRedis : public Redis
             completion.set_exception (std::current_exception ());
         }
         return result;
+    }
+
+    template <typename T, typename TKeyIterator, typename TArgIterator, typename TCallback>
+    void evalsha (const std::string &sha1,
+                  TKeyIterator keys_begin,
+                  TKeyIterator keys_end,
+                  TArgIterator args_begin,
+                  TArgIterator args_end,
+                  TCallback callback)
+    {
+        eval<T> (sha1, keys_begin, keys_end, args_begin, args_end, std::move (callback));
     }
 
     template <typename T, typename TKeyIterator, typename TArgIterator, typename TCallback>

@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 
 function executionPolicy(runtime, owner) {
   return {
@@ -118,6 +119,85 @@ async function scenario(t, provider, retention = false) {
       };
     }
   };
+}
+
+for (const queued of [false, true]) {
+  test(`Entry Spot timer waits for owner admission to reopen (queued=${queued})`, async (t) => {
+    let activation;
+    t.after(() => activation?.dispose());
+    const s = await scenario(t, false, true);
+    const admission = new ZLinkRuntimeAdmissionGate(() => s.runtime.ownerLeaseUsable);
+    admission.setExecutionRuntime(() => s.runtime);
+    t.mock.method(performance, 'now', s.clock.now);
+    t.mock.method(Date, 'now', s.clock.utcNow);
+    t.mock.method(global, 'setTimeout', s.clock.setTimeout);
+    t.mock.method(global, 'clearTimeout', s.clock.clearTimeout);
+    class Entry {}
+    activation = new internal.ZLinkEntrySpotActivation({
+      admission,
+      entrySpotType: Entry,
+      nativeSpot: { routingId: 'entry', setDispatchHandler() {}, async dispose() {} },
+      nodeRid: 'node',
+      spotNodeName: 'mesh',
+      detachedTaskRunner: { runDetached(_name, task) { void task(); } }
+    });
+    await activation.create();
+    await activation.configure();
+    await activation.initialize();
+
+    const ticks = [];
+    class Tick {
+      handle(_spot, tick) {
+        ticks.push(tick);
+      }
+    }
+    await activation.context.addTimer('entry-lease', 100, Tick);
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    s.advance(200);
+    await flush();
+    assert.equal(ticks.length, 1);
+
+    if (queued) {
+      let enter;
+      let release;
+      const entered = new Promise((resolve) => {
+        enter = resolve;
+      });
+      const held = activation.serialExecutor.execute(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+            enter();
+          })
+      );
+      try {
+        await entered;
+        const execute = activation.serialExecutor.execute.bind(activation.serialExecutor);
+        const enqueue = t.mock.method(activation.serialExecutor, 'execute', execute);
+        s.advance(300);
+        await flush();
+        assert.equal(enqueue.mock.callCount(), 1);
+        s.fail();
+        assert.equal(await s.runtime.renewOwnerLeaseOnce(), false);
+        s.setNow(1000);
+      } finally {
+        release();
+      }
+      await held;
+    } else {
+      s.fail();
+      assert.equal(await s.runtime.renewOwnerLeaseOnce(), false);
+      s.advance(1000);
+    }
+    assert.equal(s.runtime.ownerLeaseUsable, false);
+    await flush();
+    assert.equal(ticks.length, 1, 'closed owner admission must hold the due tick');
+
+    s.lease.renewOwnerLease = (...args) => s.store.renewOwnerLease(...args);
+    assert.equal(await s.runtime.renewOwnerLeaseOnce(), true);
+    await flush();
+    assert.equal(ticks.length, 2, 'reopening delivers the pending tick once');
+  });
 }
 
 for (const provider of [false, true]) {
@@ -323,29 +403,41 @@ for (const provider of [false, true]) {
       s.fail();
       await s.runtime.renewOwnerLeaseOnce();
       const cutoff = retention ? 1300 : 1000;
+      let schedulerNow = 0;
+      t.mock.method(performance, 'now', () => schedulerNow);
       s.advance(cutoff - 1);
       await serial.execute(() => {
         calls++;
+        // Exhaust the scheduler time budget before the next turn.
+        schedulerNow = 20;
       });
       assert.equal(calls, 1);
-      let finish;
-      const running = serial.execute(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          })
-      );
-      for (let i = 0; i < 10 && finish === undefined; i++) await Promise.resolve();
-      assert.equal(typeof finish, 'function');
-      const queued = serial.execute(() => {
-        calls++;
+
+      let enter;
+      const entered = new Promise((resolve) => {
+        enter = resolve;
       });
-      const refused = assert.rejects(queued);
-      s.advance(cutoff);
-      assert.equal(discarded, 1, 'latch cleanup does not wait for the running turn');
-      finish();
-      await running;
-      await refused;
+      let finish;
+      const held = new Promise((resolve) => {
+        finish = resolve;
+      });
+      const running = serial.execute(() => {
+        enter();
+        return held;
+      });
+      let refused;
+      try {
+        await Promise.race([entered, running]);
+        const queued = serial.execute(() => {
+          calls++;
+        });
+        refused = assert.rejects(queued, { kind: internal.ZLinkFrameworkErrorKind.NotFound });
+        s.advance(cutoff);
+        assert.equal(discarded, 1, 'latch cleanup does not wait for the running turn');
+      } finally {
+        finish();
+        await Promise.all([running, refused]);
+      }
       assert.equal(calls, 1);
       s.lease.renewOwnerLease = (...args) => s.store.renewOwnerLease(...args);
       await s.runtime.renewOwnerLeaseOnce();
@@ -468,6 +560,12 @@ async function objectScenario(t, provider, mode, providerResolver, statefulAdmis
       actorFactories: new Map([['Player', { create: (context) => new Player(context) }]]),
       actorMeshNameProvider: () => 'mesh',
       actorCreatedNodeRidProvider: () => 'node',
+      nativeActorNode: {
+        actorLookup: () => undefined,
+        createActor: (actorId) => ({ nodeRid: 'node', actorId, generation: 7n }),
+        status: () => ({ routingId: 'node', lifecycleGeneration: 1n }),
+        async destroyActor() {}
+      },
       locationLifecycle: lifecycle,
       admission,
       discardActorActivation: (actor, error) => spots.discardActorActivation(actor, error)
@@ -1552,20 +1650,23 @@ for (const provider of [false, true]) {
 
 test('a yielded turn waits for the same gate to reopen', async () => {
   let allowed = true,
-    wake,
     complete,
-    signalYielded;
+    signalYielded,
+    signalPaused;
   const source = new Promise((resolve) => {
     complete = resolve;
   });
   const yielded = new Promise((resolve) => {
     signalYielded = resolve;
   });
+  const paused = new Promise((resolve) => {
+    signalPaused = resolve;
+  });
   const barrier = new internal.ZLinkExecutionBarrier();
   barrier.setExecutionPolicy(() => ({
     executionDecision: (_owner, onWake) => {
       if (allowed) return 'allowed';
-      wake = onWake;
+      signalPaused(onWake);
       return 'paused';
     },
     executionFailure: () => assert.fail('a pause is not a loss')
@@ -1581,7 +1682,7 @@ test('a yielded turn waits for the same gate to reopen', async () => {
   await yielded;
   allowed = false;
   complete();
-  await new Promise((resolve) => setImmediate(resolve));
+  const wake = await Promise.race([paused, pending]);
   assert.equal(calls, 0);
   assert.equal(typeof wake, 'function');
   allowed = true;

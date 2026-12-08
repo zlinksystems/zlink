@@ -51,6 +51,153 @@ const fixture = JSON.parse(
   )
 );
 
+for (const row of [
+  ...fixture.joinFailureCases,
+  {
+    name: 'closing-resolution-after-activation-removal',
+    target: 'closing',
+    warmRoute: false,
+    errorKind: 'NotFound',
+    removeAfterResolution: true
+  }
+]) {
+  test(`deferred Join failure contract: ${row.name}`, async () => {
+    const {
+      ZLinkAuthoritySpotRouteResolver
+    } = require('../../packages/framework/dist/runtime/locations/resolvers');
+    const {
+      runActorHandlerWithDeferredJoins
+    } = require('../../packages/framework/dist/runtime/actors/actor-join-deferred-scope');
+    const owner = await createOwner({ authority: 'Ready', holdOnClosing: true });
+    const ready = await owner.store.readAuthority(encodeAuthorityKey('user_spot', owner.spotId));
+    let replay = false;
+    let sourceReads = 0;
+    const readHeld = deferred();
+    const releaseRead = deferred();
+    let holdClosingRead = false;
+    const resolver = new ZLinkAuthoritySpotRouteResolver(
+      {
+        readAuthority: async (key, signal) => {
+          sourceReads++;
+          const snapshot = replay ? ready : await owner.store.readAuthority(key, signal);
+          if (holdClosingRead) {
+            holdClosingRead = false;
+            readHeld.resolve();
+            await releaseRead.promise;
+          }
+          return snapshot;
+        }
+      },
+      (mesh) => mesh,
+      undefined,
+      { ownerTokenLeaseDeadlineMs: async () => performance.now() + 60_000 }
+    );
+    const target = row.target === 'missing' ? 'missing-room' : owner.spotId;
+    if (row.warmRoute) {
+      if (row.target === 'missing') {
+        await assert.rejects(
+          resolver.resolve(target),
+          (error) => error.kind === framework.ZLinkFrameworkErrorKind.NotFound
+        );
+      } else {
+        assert.equal((await resolver.resolve(target)).spotId, target);
+      }
+    }
+    const actorRef = { actorId: 'join-failure-player', nodeRid: NODE_RID, generation: 1n };
+    const node = {
+      status: () => ({ routingId: NODE_RID, lifecycleGeneration: 1n }),
+      createActor: () => actorRef,
+      actorLookup: () => ({
+        actor: actorRef,
+        spotId: NODE_RID,
+        spotGeneration: 1n,
+        membershipEpoch: 1n
+      }),
+      entrySpot: () => ({ routingId: NODE_RID }),
+      restoreActorAuthority() {
+        throw new Error('a refused Join must preserve source membership');
+      },
+      joinActorSpot() {
+        throw new Error('same-node Join must use membership admission');
+      }
+    };
+    const completion = deferred();
+    const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
+      node,
+      spotRouteResolver: resolver,
+      completionTableProvider: () => undefined,
+      localSpotJoin: (...args) => owner.manager.admitActorJoin(...args),
+      reportSourceLeaveError(error) {
+        throw error;
+      }
+    });
+    const actors = new framework.DefaultZLinkActorManager(
+      {
+        actorMeshNameProvider: () => MESH,
+        nativeActorNode: node,
+        actorFactories: new Map([
+          [
+            'player',
+            {
+              create: (context) => ({
+                context,
+                onJoinCompleted(result) {
+                  completion.resolve(result);
+                }
+              })
+            }
+          ]
+        ]),
+        joinCoordinator: coordinator
+      },
+      detachedTaskRunner
+    );
+    const created = await actors.getOrCreate(actorRef.actorId, 'player').submit();
+    assert.equal(created.status, 'created');
+    const actor = await actors.findActor(actorRef.actorId);
+    const closing = owner.spots.close(owner.ref);
+    try {
+      await owner.closingEntered.promise;
+      assert.equal(await owner.authority(), 'Closing');
+      holdClosingRead = row.removeAfterResolution === true;
+      if (row.target !== 'closing') {
+        owner.finishClosing.resolve();
+        assert.equal(await closing, true);
+        replay = row.target === 'absent';
+      }
+      assert.equal(
+        (await actors.getOrCreate(actorRef.actorId, 'player').submit()).status,
+        'existing'
+      );
+      const readsBeforeJoin = sourceReads;
+      const joining = runActorHandlerWithDeferredJoins(() =>
+        actor.context.joinSpot(target).defer()
+      );
+      if (row.removeAfterResolution) {
+        await readHeld.promise;
+        owner.finishClosing.resolve();
+        await closing;
+        releaseRead.resolve();
+      }
+      await joining;
+      const result = await completion.promise;
+      if (row.warmRoute && row.target !== 'missing') assert.equal(sourceReads, readsBeforeJoin);
+      else assert.ok(sourceReads > readsBeforeJoin);
+      assert.equal(result.status, 'failed');
+      const actual = Object.keys(framework.ZLinkFrameworkErrorKind).find(
+        (key) => framework.ZLinkFrameworkErrorKind[key] === result.kind
+      );
+      console.log(`4510 ${row.name} expected=${row.errorKind} actual=${actual}`);
+      assert.equal(actual, row.errorKind);
+    } finally {
+      replay = false;
+      releaseRead.resolve();
+      owner.finishClosing.resolve();
+      await closing;
+    }
+  });
+}
+
 const MESH = 'mesh';
 const NODE_RID = 'node-a';
 const OWNER_LIVENESS = `${MESH}:${NODE_RID}:1:owner-a:1`;
@@ -175,6 +322,14 @@ async function createOwner(given) {
   coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker: { isOwnerTokenLive: async (token) => ownerLive(token) },
+    joinPendingClose: (record, signal) =>
+      manager.joinCloseOperation(
+        record.target.spotId,
+        record.target.objectGeneration,
+        record.target.authorityOwnerGeneration,
+        signal,
+        record.target.expectedStoreVersion
+      ),
     target: async () => ({
       meshName: MESH,
       nodeRid: NODE_RID,
@@ -232,6 +387,7 @@ async function createOwner(given) {
     RoomSpot,
     store: base,
     manager,
+    coordinator,
     spots,
     spotId,
     live,
@@ -255,6 +411,114 @@ async function outcome(operation) {
   } catch (error) {
     return errorKindName(error) ?? 'failure';
   }
+}
+
+for (const scenario of [
+  'local-second-close',
+  'remote-target-command',
+  'remote-stale-store-version'
+]) {
+  test(`Close registration release before terminal result (${scenario}, 40 runs)`, async () => {
+    const outcomes = [];
+    for (let iteration = 1; iteration <= 40; iteration += 1) {
+      const released = deferred();
+      const continueClose = deferred();
+      const owner = await createOwner({});
+      const closeAuthority = await owner.store.readAuthority(
+        encodeAuthorityKey('user_spot', owner.ref.spotId)
+      );
+      owner.manager.setCloseResultSettlingForTest(async () => {
+        released.resolve();
+        await continueClose.promise;
+      });
+      const activation = owner.manager.resolveRelocationActivation(MESH, owner.ref.spotId);
+      const first = activation.spot.context.close();
+      try {
+        const hook = await Promise.race([
+          released.promise.then(() => ({ kind: 'released' })),
+          first.then(
+            (result) => ({ kind: 'first-close', result }),
+            (error) => ({ kind: 'first-close', error })
+          )
+        ]);
+        if (hook.kind !== 'released') {
+          assert.fail(
+            `first Close ended before the result-settling hook: ${String(
+              'result' in hook ? hook.result : hook.error
+            )}`
+          );
+        }
+        const second =
+          scenario === 'local-second-close'
+            ? activation.spot.context.close()
+            : (async () => {
+                const remoteClose = () =>
+                  owner.coordinator.handleRemoteClose(
+                    {
+                      kind: 'userSpotClose',
+                      correlation: BigInt(iteration),
+                      operation: { high: 0n, low: BigInt(iteration) },
+                      sourceNodeRid: 'remote-source',
+                      sourceNodeGeneration: 1n,
+                      target: {
+                        spotId: owner.ref.spotId,
+                        objectGeneration: owner.ref.objectGeneration,
+                        targetNodeRid: owner.ref.nodeRid,
+                        targetNodeGeneration: 1n,
+                        authorityOwnerGeneration: closeAuthority.authorityOwnerGeneration,
+                        expectedStoreVersion:
+                          scenario === 'remote-stale-store-version'
+                            ? String(BigInt(closeAuthority.storeVersion.value) + 2n)
+                            : closeAuthority.storeVersion.value
+                      },
+                      deadlineUnixMs: BigInt(Date.now() + 10_000)
+                    },
+                    (spot, beginAuthority, signal) =>
+                      owner.manager.closeUserWithAuthority(
+                        spot.meshName,
+                        spot.spotId,
+                        beginAuthority,
+                        signal
+                      ),
+                    undefined,
+                    (spot) => owner.manager.isSpotClosing(spot.meshName, spot.spotId)
+                  );
+                if (scenario !== 'remote-stale-store-version') return await remoteClose();
+                try {
+                  await remoteClose();
+                  return 'unexpected-success';
+                } catch (error) {
+                  return (
+                    Object.keys(framework.ZLinkFrameworkInternalErrorKind).find(
+                      (name) =>
+                        framework.ZLinkFrameworkInternalErrorKind[name] ===
+                        framework.internalFrameworkErrorKind(error)
+                    ) ?? 'failure'
+                  );
+                }
+              })();
+        continueClose.resolve();
+        const [ownerResult, secondResult] = await Promise.all([first, second]);
+        outcomes.push({ scenario, iteration, ownerResult, secondResult });
+      } finally {
+        continueClose.resolve();
+        await first;
+      }
+    }
+    for (const row of outcomes) {
+      process.stdout.write(
+        `${row.scenario}\t${row.iteration}\t${row.ownerResult}\t${row.secondResult}\n`
+      );
+    }
+    assert.deepEqual(
+      outcomes.map((row) => row.ownerResult),
+      Array(40).fill(true)
+    );
+    assert.deepEqual(
+      outcomes.map((row) => row.secondResult),
+      Array(40).fill(scenario === 'remote-stale-store-version' ? 'SpotMoving' : true)
+    );
+  });
 }
 
 const scenarios = {

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
@@ -13,10 +14,6 @@ namespace Zlink.Framework.Runtime.Actors;
 
 internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : IZLinkActorManager
 {
-    private long _nextPlacementSelection;
-    private readonly IZLinkMeshNodeLocationResolver? _locationResolver =
-        runtime.Services.GetService<IZLinkMeshNodeLocationResolver>()
-        ?? runtime.Services.GetService<ZLinkStoreLocationResolvers>();
     private readonly ZLinkOwnerLeaseTracker? _leaseTracker =
         runtime.Services.GetService<ZLinkOwnerLeaseTracker>();
 
@@ -42,9 +39,14 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 )
         );
 
-    public async ValueTask<ActorRef?> FindAsync(
+    public ValueTask<ActorRef?> FindAsync(
         string actorId,
         CancellationToken cancellationToken = default
+    ) => ZLinkCompletionDispatcher.DeliverLifecycle(FindCoreAsync(actorId, cancellationToken));
+
+    private async ValueTask<ActorRef?> FindCoreAsync(
+        string actorId,
+        CancellationToken cancellationToken
     )
     {
         using var operation = runtime.EnterOperationalRead();
@@ -88,9 +90,14 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         );
     }
 
-    public async ValueTask<SpotRef?> FindSpotAsync(
+    public ValueTask<SpotRef?> FindSpotAsync(
         string actorId,
         CancellationToken cancellationToken = default
+    ) => ZLinkCompletionDispatcher.DeliverLifecycle(FindSpotCoreAsync(actorId, cancellationToken));
+
+    private async ValueTask<SpotRef?> FindSpotCoreAsync(
+        string actorId,
+        CancellationToken cancellationToken
     )
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
@@ -130,9 +137,14 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         );
     }
 
-    public async ValueTask<bool> DestroyAsync(
+    public ValueTask<bool> DestroyAsync(
         ActorRef actor,
         CancellationToken cancellationToken = default
+    ) => ZLinkCompletionDispatcher.DeliverLifecycle(DestroyCoreAsync(actor, cancellationToken));
+
+    private async ValueTask<bool> DestroyCoreAsync(
+        ActorRef actor,
+        CancellationToken cancellationToken
     )
     {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
@@ -141,7 +153,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         if (store is null)
         {
             if (
-                !runtime.TryGetCreatedActorState(actor.ActorId, out var state)
+                !runtime.TryGetActorState(actor.ActorId, out var state)
+                || state.IsDispatchBlocked && !state.IsTeardownPending
                 || state.NativeActorRef is not { } current
                 || state.Actor is not { } instance
             )
@@ -177,13 +190,35 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
             || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
-            || authority.State != ZLinkActorAuthorityState.Ready
+            || authority.State
+                is not (ZLinkActorAuthorityState.Ready or ZLinkActorAuthorityState.Closing)
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor '{actor.ActorId}' is moving.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+
+        if (
+            authority.State == ZLinkActorAuthorityState.Closing
+            && !await HasLiveOwnerAsync(snapshot, cancellationToken).ConfigureAwait(false)
+        )
+        {
+            if (
+                await store
+                    .ReleaseEndedReservationAsync(
+                        authorityKey,
+                        snapshot.StoreVersion,
+                        cancellationToken: cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
+                return true;
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actor.ActorId}' Closing authority could not be released."
+            );
+        }
 
         // MeshName and NodeRid in ActorRef are route snapshots. Exact destroy
         // fences the logical incarnation by ActorId + ObjectGeneration and
@@ -197,7 +232,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var source = runtime.ResolveActorCreationSource(authority.MeshName);
         if (authority.NodeRid == source.Node.RoutingId)
         {
-            var local = await source
+            return await source
                 .DestroyActorLocalAsync(
                     new ActorDestroyOperation(
                         1,
@@ -207,63 +242,95 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         snapshot.AuthorityOwnerGeneration,
                         checked((ulong)snapshot.OwnerLeaseGeneration)
                     ),
+                    snapshot,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            return local.Completion?.Destroyed
-                ?? throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actor.ActorId}' local destroy did not produce a terminal result.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
         }
 
-        return await source
-            .Node.DestroyActorRemoteAsync(
-                currentRef.ToBackend(),
-                authority.NodeGeneration,
-                snapshot.AuthorityOwnerGeneration,
-                checked((ulong)snapshot.OwnerLeaseGeneration),
-                runtime.Registration.DefaultRequestTimeout,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(runtime.Registration.DefaultRequestTimeout);
+        try
+        {
+            await source
+                .Node.SendActorDestroyAsync(
+                    currentRef.ToBackend(),
+                    authority.NodeGeneration,
+                    snapshot.AuthorityOwnerGeneration,
+                    checked((ulong)snapshot.OwnerLeaseGeneration),
+                    deadline.Token
+                )
+                .ConfigureAwait(false);
+
+            var waitAttempt = 0;
+            while (true)
+            {
+                var observed = await store
+                    .ReadAuthorityAsync(authorityKey, deadline.Token)
+                    .ConfigureAwait(false);
+                if (
+                    observed is not ZLinkAuthorityReadResult.Found current
+                    || current.Snapshot.ObjectGeneration > actor.ObjectGeneration
+                )
+                    return true;
+
+                if (
+                    current.Snapshot.ObjectGeneration == actor.ObjectGeneration
+                    && ZLinkActorAuthorityPayloadCodec.IsClosing(current.Snapshot)
+                    && await TryReleaseObservedClosingAsync(
+                            store,
+                            authorityKey,
+                            current.Snapshot,
+                            deadline.Token
+                        )
+                        .ConfigureAwait(false)
+                )
+                    return true;
+
+                await DelayAuthorityObservationAsync(waitAttempt++, deadline.Token)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException failure)
+            when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                $"Remote Actor destroy exceeded its deadline for '{actor.ActorId}'.",
+                ZLinkRetryAdvice.RetryAfterBackoff,
+                failure
+            );
+        }
     }
 
-    private async ValueTask<ZLinkActorCreateResult> SubmitAsync(
-        string actorId,
-        string actorType,
-        bool createOnly,
-        string? meshName,
-        ZLinkMessage createRequest,
-        TimeSpan timeout,
+    private static async ValueTask<bool> TryReleaseObservedClosingAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot snapshot,
         CancellationToken cancellationToken
     )
     {
         try
         {
-            return await SubmitCoreAsync(
-                    actorId,
-                    actorType,
-                    createOnly,
-                    meshName,
-                    createRequest,
-                    timeout,
-                    cancellationToken
+            return await store
+                .ReleaseEndedReservationAsync(
+                    key,
+                    snapshot.StoreVersion,
+                    cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (ZLinkFrameworkException failure)
+            when (failure.Kind == ZLinkFrameworkErrorKind.Unavailable
+                && failure.RetryAdvice == ZLinkRetryAdvice.RetryAfterStateChange
+            )
         {
-            throw CreateActorCreationUnavailableException(actorId);
-        }
-        catch (TimeoutException error) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw CreateActorCreationUnavailableException(actorId, error);
+            // The repository observed the ended lease and owns the release wait.
+            return false;
         }
     }
 
-    private async ValueTask<ZLinkActorCreateResult> SubmitCoreAsync(
+    private async ValueTask<ZLinkActorCreateResult> SubmitAsync(
         string actorId,
         string actorType,
         bool createOnly,
@@ -277,6 +344,52 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
+        var submission = SubmitCoreAsync(
+                actorId,
+                actorType,
+                createOnly,
+                meshName,
+                createRequest,
+                timeout,
+                deadlineAt,
+                started,
+                deadline.Token,
+                cancellationToken
+            )
+            .AsTask();
+        _ = submission.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+        try
+        {
+            return await submission.WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error is OperationCanceledException or TimeoutException
+                && deadline.IsCancellationRequested
+                && !cancellationToken.IsCancellationRequested
+            )
+        {
+            throw CreateActorCreationDeadlineException(actorId, error);
+        }
+    }
+
+    private async ValueTask<ZLinkActorCreateResult> SubmitCoreAsync(
+        string actorId,
+        string actorType,
+        bool createOnly,
+        string? meshName,
+        ZLinkMessage createRequest,
+        TimeSpan timeout,
+        DateTimeOffset deadlineAt,
+        long started,
+        CancellationToken deadlineToken,
+        CancellationToken cancellationToken
+    )
+    {
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         var source = runtime.ResolveActorCreationSource(meshName);
         var store =
@@ -287,13 +400,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             );
         var selectedMesh =
             source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
-        var placementEligible = await ListCreationCandidatesAsync(
-                selectedMesh,
-                actorType,
-                deadline.Token
-            )
-            .ConfigureAwait(false);
-        var eligible = FilterRouteReadyCandidates(source, placementEligible);
         var encoded = createRequest.Encode(runtime.Registration.Codecs);
         var applicationPayload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
             ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
@@ -303,56 +409,53 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var applicationHash = System.Security.Cryptography.SHA256.HashData(applicationPayload);
         var contentReference = ZLinkInlineCreationIntentCodec.Encode(applicationPayload);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
-        var reservationRefreshAttempt = 0;
+        var resolver =
+            runtime.Services.GetService<ZLinkStoreLocationResolvers>()
+            ?? throw new ZLinkConfigurationException(
+                "Actor creation requires the live MeshNode resolver."
+            );
+        var excluded = new HashSet<(RoutingId Rid, ulong Generation)>();
         var joinRetryAttempt = 0;
         while (true)
         {
-            var target = ZLinkWeightedSelector.Select(
-                eligible,
-                static candidate => candidate.PlacementWeight,
-                ref _nextPlacementSelection
-            );
-            if (target is null && placementEligible.Count == 0 && reservationRefreshAttempt == 0)
-            {
-                //  The Entry Spot condition selects only where a new Actor is
-                //  created; GetOrCreate still returns an Actor that is
-                //  already Ready (Actor model §6.3).
-                if (
-                    !createOnly
-                    && await store.ReadAuthorityAsync(key, deadline.Token).ConfigureAwait(false)
-                        is ZLinkAuthorityReadResult.Found current
-                    && await JoinExistingAsync(
-                            store,
-                            key,
-                            actorId,
-                            actorType,
-                            current.Snapshot,
-                            deadline.Token
-                        )
-                        .ConfigureAwait(false)
-                        is { } existingActor
-                )
-                    return existingActor;
+            ZLinkMeshNodeDescriptor? target = null;
+            async ValueTask<ZLinkMeshNodeDescriptor?> SelectTargetAsync() =>
+                target ??= await resolver
+                    .SelectPlacementAsync(
+                        selectedMesh,
+                        ZLinkPlacementObjectKind.Actor,
+                        actorType,
+                        source.Node,
+                        excluded,
+                        deadlineToken
+                    )
+                    .ConfigureAwait(false);
+
+            if (
+                await store.ReadAuthorityAsync(key, deadlineToken).ConfigureAwait(false)
+                    is ZLinkAuthorityReadResult.Found current
+                && await JoinExistingAsync(
+                        store,
+                        key,
+                        actorId,
+                        actorType,
+                        createOnly,
+                        current.Snapshot,
+                        SelectTargetAsync,
+                        deadlineToken
+                    )
+                    .ConfigureAwait(false)
+                    is { } existingActor
+            )
+                return existingActor;
+
+            target = await SelectTargetAsync().ConfigureAwait(false);
+            if (target is null)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"No compatible Actor target is available for '{actorType}'.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            }
-            if (target is null)
-            {
-                var backoffMilliseconds = 1 << Math.Min(reservationRefreshAttempt++, 6);
-                await Task.Delay(TimeSpan.FromMilliseconds(backoffMilliseconds), deadline.Token)
-                    .ConfigureAwait(false);
-                placementEligible = await ListCreationCandidatesAsync(
-                        selectedMesh,
-                        actorType,
-                        deadline.Token
-                    )
-                    .ConfigureAwait(false);
-                eligible = FilterRouteReadyCandidates(source, placementEligible);
-                continue;
-            }
             var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
             var creating = ZLinkActorAuthorityPayloadCodec.Encode(
                 new ZLinkActorAuthorityPayload(
@@ -382,20 +485,19 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         target.LifecycleGeneration,
                         owner,
                         creating,
-                        new ZLinkCapacityVector(1, 0, null),
-                        source.Registration.ActorFactories.TryGetValue(
-                            actorType,
-                            out var relocation
-                        )
-                            ? relocation.Relocation.PolicyKind
-                            : null
+                        new ZLinkCapacityVector(1, 0, null)
                     ),
-                    deadline.Token
+                    deadlineToken
                 )
                 .ConfigureAwait(false);
-            if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
+            if (
+                reserve
+                is ZLinkObjectReserveResult.PlacementCapacityExhausted
+                    or ZLinkObjectReserveResult.Conflict
+                    (ZLinkAuthorityReadResult.Missing)
+            )
             {
-                eligible.Remove(target);
+                excluded.Add((target.Rid, target.LifecycleGeneration));
                 continue;
             }
             if (reserve is ZLinkObjectReserveResult.TypeMismatch)
@@ -403,61 +505,30 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkFrameworkErrorKind.TypeMismatch,
                     $"Actor '{actorId}' is not registered as '{actorType}'."
                 );
-            if (reserve is ZLinkObjectReserveResult.AlreadyExists existing)
+            var competing = reserve switch
             {
-                if (createOnly)
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.AlreadyExists,
-                        $"Actor '{actorId}' already exists."
-                    );
-                var joined = await JoinExistingAsync(
-                        store,
-                        key,
-                        actorId,
-                        actorType,
-                        existing.Current,
-                        deadline.Token
-                    )
-                    .ConfigureAwait(false);
-                if (joined is not null)
-                    return joined;
-                await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadline.Token)
-                    .ConfigureAwait(false);
-                continue;
-            }
-            if (
-                !createOnly
-                && reserve
-                    is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Found found)
-            )
+                ZLinkObjectReserveResult.AlreadyExists existing => existing.Current,
+                ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Found found) =>
+                    found.Snapshot,
+                _ => null,
+            };
+            if (competing is not null)
             {
                 var joined = await JoinExistingAsync(
                         store,
                         key,
                         actorId,
                         actorType,
-                        found.Snapshot,
-                        deadline.Token
+                        createOnly,
+                        competing,
+                        SelectTargetAsync,
+                        deadlineToken
                     )
                     .ConfigureAwait(false);
                 if (joined is not null)
                     return joined;
-                await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadline.Token)
+                await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadlineToken)
                     .ConfigureAwait(false);
-                continue;
-            }
-            if (reserve is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
-            {
-                var backoffMilliseconds = 1 << Math.Min(reservationRefreshAttempt++, 6);
-                await Task.Delay(TimeSpan.FromMilliseconds(backoffMilliseconds), deadline.Token)
-                    .ConfigureAwait(false);
-                placementEligible = await ListCreationCandidatesAsync(
-                        selectedMesh,
-                        actorType,
-                        deadline.Token
-                    )
-                    .ConfigureAwait(false);
-                eligible = FilterRouteReadyCandidates(source, placementEligible);
                 continue;
             }
             if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
@@ -495,30 +566,22 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     ZLinkFrameworkDebugLog.SpotDiscovery(
                         $"actor_create_local actor={actorId} target={target.Rid} generation={target.LifecycleGeneration}"
                     );
-                    try
-                    {
-                        var local = await source
-                            .CreateActorLocalAsync(
-                                actorId,
-                                actorType,
-                                fence,
-                                creationOperation.Value,
-                                deadlineUnixMs,
-                                deadline.Token
-                            )
-                            .ConfigureAwait(false);
-                        return DecodeRemoteResult(local.Completion, local.Reply);
-                    }
-                    catch (OperationCanceledException error)
-                        when (!cancellationToken.IsCancellationRequested)
-                    {
-                        throw CreateActorCreationDeadlineException(actorId, error);
-                    }
+                    var local = await source
+                        .CreateActorLocalAsync(
+                            actorId,
+                            actorType,
+                            fence,
+                            creationOperation.Value,
+                            deadlineUnixMs,
+                            deadlineToken
+                        )
+                        .ConfigureAwait(false);
+                    return DecodeRemoteResult(local.Completion, local.Reply);
                 }
 
                 var remaining = timeout - Stopwatch.GetElapsedTime(started);
-                if (remaining <= TimeSpan.Zero)
-                    throw CreateActorCreationUnavailableException(actorId);
+                if (remaining <= TimeSpan.Zero || deadlineToken.IsCancellationRequested)
+                    throw CreateActorCreationDeadlineException(actorId);
                 // The mesh durable sender keeps this reservation's encoded
                 // OperationId until a terminal or the original deadline.
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -575,7 +638,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             //  The target cannot host this creation in the host run generation
             //  the requester selected (Location runtime §7): exclude it and
             //  choose another candidate before the deadline.
-            eligible.Remove(target);
+            excluded.Add((target.Rid, target.LifecycleGeneration));
         }
     }
 
@@ -589,17 +652,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 FrameworkFailureCode: (int)
                     ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
             };
-
-    private static ZLinkFrameworkException CreateActorCreationUnavailableException(
-        string actorId,
-        Exception? innerException = null
-    ) =>
-        new(
-            ZLinkFrameworkErrorKind.Unavailable,
-            $"Actor '{actorId}' creation was not admitted before its deadline.",
-            ZLinkRetryAdvice.RetryAfterBackoff,
-            innerException
-        );
 
     private static MeshOperationId CreateOperationId()
     {
@@ -633,107 +685,59 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             innerException
         );
 
-    //  A compatible/live target: serving, a server, placeable, has an Entry
-    //  Spot, and advertises the Actor type. Capacity is a separate axis so an
-    //  no eligible target can host a new Actor, so the caller sees Unavailable.
-    //  Joins and relocations of an existing Actor use this condition.
-    internal static bool IsCompatibleCandidate(
-        ZLinkMeshNodeDescriptor candidate,
-        string actorType
-    ) => FindActorCapability(candidate, actorType) is not null;
-
-    //  The one new-Actor creation candidate filter: a compatible target whose
-    //  registered Entry Spot type accepts the Actor type (Actor model §6.3).
-    private static bool IsCreationCandidate(ZLinkMeshNodeDescriptor candidate, string actorType) =>
-        FindActorCapability(candidate, actorType) is { EntryAccepted: true };
-
-    private static ZLinkObjectCapability? FindActorCapability(
-        ZLinkMeshNodeDescriptor candidate,
-        string actorType
-    ) =>
-        candidate.State == ZLinkFrameworkRuntimeState.Serving
-        && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
-        && candidate.PlacementWeight > 0
-        && candidate.EntrySpotId is not null
-            ? candidate.ObjectCapabilities.FirstOrDefault(capability =>
-                capability.ObjectKind == ZLinkPlacementObjectKind.Actor
-                && string.Equals(capability.StableType, actorType, StringComparison.Ordinal)
-            )
-            : null;
-
-    private async ValueTask<List<ZLinkMeshNodeDescriptor>> ListCreationCandidatesAsync(
-        string meshName,
-        string actorType,
-        CancellationToken cancellationToken
-    ) =>
-        (await ListLiveMeshNodesAsync(meshName, cancellationToken).ConfigureAwait(false))
-            .Where(candidate => IsCreationCandidate(candidate, actorType))
-            .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
-            .ToList();
-
-    private static bool HasActorCapacity(ZLinkMeshNodeDescriptor candidate) =>
-        candidate.Capacity.Actors.Limit == 0
-        || candidate.Capacity.Actors.Active + (long)candidate.Capacity.Actors.Reserved
-            < candidate.Capacity.Actors.Limit;
-
-    internal static bool IsEligibleCandidate(ZLinkMeshNodeDescriptor candidate, string actorType) =>
-        IsCompatibleCandidate(candidate, actorType) && HasActorCapacity(candidate);
-
-    private static List<ZLinkMeshNodeDescriptor> FilterRouteReadyCandidates(
-        ZLinkSpotNodeRuntime source,
-        IReadOnlyList<ZLinkMeshNodeDescriptor> candidates,
-        IReadOnlySet<ZLinkMeshNodeTargetAvailability.PeerEpoch>? unavailablePeerEpochs = null
-    ) =>
-        ZLinkMeshNodeTargetAvailability
-            .FilterAdmitted(
-                source.Node.RoutingId,
-                candidates,
-                source.Node.MeshPeers(),
-                unavailablePeerEpochs
-            )
-            .ToList();
-
-    private ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
-        string meshName,
-        CancellationToken cancellationToken
-    )
-    {
-        if (_locationResolver is null)
-            throw new ZLinkConfigurationException(
-                "Actor creation requires the live MeshNode resolver."
-            );
-        return _locationResolver.ListLiveMeshNodesAsync(meshName, cancellationToken);
-    }
-
     private async ValueTask<ZLinkActorCreateResult?> JoinExistingAsync(
         IZLinkLocationRepository store,
         ZLinkAuthorityKey key,
         string actorId,
         string actorType,
+        bool createOnly,
         ZLinkAuthoritySnapshot current,
+        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
         CancellationToken cancellationToken
     )
     {
+        var waitAttempt = 0;
         while (true)
         {
-            //  A lost owner ends the operation here, for the same reason the
-            //  User Spot join does: the authority record stays put and no
-            //  other node takes the Actor over
-            //  (05-location-relocation/06-failure-failover-policy §4.2, §4.4).
-            //  `null` stays reserved for "the record moved on".
-            if (!await HasLiveOwnerAsync(current, cancellationToken).ConfigureAwait(false))
+            var matchesType =
+                current.Allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
+                && string.Equals(
+                    current.Allocation.StableType,
+                    actorType,
+                    StringComparison.Ordinal
+                );
+            if (
+                matchesType
+                && !await HasLiveOwnerAsync(current, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                await ZLinkAuthorityCleanup
+                    .ReleaseEndedAuthorityForCreationAsync(
+                        store,
+                        key,
+                        current,
+                        selectTarget,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                var ownerRead = await store
+                    .ReadAuthorityAsync(key, cancellationToken)
+                    .ConfigureAwait(false);
+                if (ownerRead is not ZLinkAuthorityReadResult.Found reobserved)
+                    return null;
+                if (reobserved.Snapshot.StoreVersion != current.StoreVersion)
+                {
+                    current = reobserved.Snapshot;
+                    continue;
+                }
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"Actor '{actorId}' owner lease is not live.",
                     ZLinkRetryAdvice.RetryAfterStateChange
                 );
+            }
             if (
-                current.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
-                || !string.Equals(
-                    current.Allocation.StableType,
-                    actorType,
-                    StringComparison.Ordinal
-                )
+                !matchesType
                 || !ZLinkActorAuthorityPayloadCodec.TryDecode(
                     current.Payload.Span,
                     out var authority
@@ -742,6 +746,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.TypeMismatch,
                     $"Actor '{actorId}' does not use type '{actorType}'."
+                );
+            if (createOnly)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.AlreadyExists,
+                    $"Actor '{actorId}' already exists."
                 );
             if (
                 current.Allocation.State == ZLinkPlacementAllocationState.Active
@@ -755,14 +764,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         authority.NodeRid
                     )
                 );
-            if (authority.State != ZLinkActorAuthorityState.Creating)
+            if (
+                authority.State
+                is not (ZLinkActorAuthorityState.Creating or ZLinkActorAuthorityState.Closing)
+            )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"Actor '{actorId}' creation state is invalid.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
 
-            await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken)
+            await DelayJoinRetryAsync(actorId, waitAttempt++, cancellationToken)
                 .ConfigureAwait(false);
             var read = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
             if (read is ZLinkAuthorityReadResult.Found next)
@@ -864,7 +876,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         );
         var reply = terminal.ReplyParts is null
             ? Array.Empty<Message>()
-            : terminal.ReplyParts.Select(static part => Message.From(part.Span)).ToArray();
+            : ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
         return DecodeRemoteResult(completion, reply);
     }
 
@@ -887,21 +899,27 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
     //  owner) nor reclaim (recovery-required fence) previously spun through
     //  reserve->join->null with no log and no backoff until the caller's
     //  deadline. Trace and back off so the cycle is visible and cheap.
-    private static async ValueTask DelayJoinRetryAsync(
+    private static ValueTask DelayJoinRetryAsync(
         string actorId,
         int attempt,
         CancellationToken cancellationToken
     )
     {
         ZLinkFrameworkDebugLog.SpotDiscovery($"actor_join_retry actor={actorId} attempt={attempt}");
-        var backoffMilliseconds = 1 << Math.Min(attempt, 8);
-        await Task.Delay(TimeSpan.FromMilliseconds(backoffMilliseconds), cancellationToken)
-            .ConfigureAwait(false);
+        return DelayAuthorityObservationAsync(attempt, cancellationToken);
     }
+
+    private static ValueTask DelayAuthorityObservationAsync(
+        int attempt,
+        CancellationToken cancellationToken
+    ) => new(Task.Delay(TimeSpan.FromMilliseconds(1 << Math.Min(attempt, 8)), cancellationToken));
 }
 
 internal abstract class ZLinkActorCreateCallBase
 {
+    private readonly TimeSpan _defaultTimeout;
+    private readonly string _yieldOperation;
+    private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private readonly Func<
         string?,
         ZLinkMessage,
@@ -916,6 +934,8 @@ internal abstract class ZLinkActorCreateCallBase
     private int _submitted;
 
     protected ZLinkActorCreateCallBase(
+        TimeSpan defaultTimeout,
+        string yieldOperation,
         Func<
             string?,
             ZLinkMessage,
@@ -925,6 +945,8 @@ internal abstract class ZLinkActorCreateCallBase
         > submit
     )
     {
+        _defaultTimeout = defaultTimeout;
+        _yieldOperation = yieldOperation;
         _submit = submit;
     }
 
@@ -961,17 +983,24 @@ internal abstract class ZLinkActorCreateCallBase
         _timeout = timeout;
     }
 
-    protected ValueTask<ZLinkActorCreateResult> SubmitAsync(
-        TimeSpan defaultTimeout,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<ZLinkActorCreateResult> Async(CancellationToken cancellationToken = default) =>
+        ZLinkCompletionDispatcher.DeliverLifecycle(SubmitAsync(cancellationToken));
+
+    public ValueTask<ZLinkActorCreateResult> Yield(CancellationToken cancellationToken = default) =>
+        ZLinkCompletionDispatcher.DeliverLifecycle(
+            ZLinkApplicationExecutionContext
+                .RequireYieldTurn(_turn, _yieldOperation)
+                .YieldFrameworkCallAsync(SubmitAsync, cancellationToken)
+        );
+
+    private ValueTask<ZLinkActorCreateResult> SubmitAsync(CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref _submitted, 1) != 0)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 "The Actor create call was already submitted."
             );
-        return _submit(_meshName, _request, _timeout ?? defaultTimeout, cancellationToken);
+        return _submit(_meshName, _request, _timeout ?? _defaultTimeout, cancellationToken);
     }
 
     private static void Duplicate(string option) =>
@@ -990,10 +1019,8 @@ internal sealed class ZLinkActorCreateCall(
         CancellationToken,
         ValueTask<ZLinkActorCreateResult>
     > submit
-) : ZLinkActorCreateCallBase(submit), IZLinkActorCreateCall
+) : ZLinkActorCreateCallBase(defaultTimeout, "Actor creation", submit), IZLinkActorCreateCall
 {
-    private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
-
     public IZLinkActorCreateCall InMesh(string meshName)
     {
         SetMesh(meshName);
@@ -1017,17 +1044,6 @@ internal sealed class ZLinkActorCreateCall(
         SetTimeout(timeout);
         return this;
     }
-
-    public ValueTask<ZLinkActorCreateResult> Async(CancellationToken cancellationToken = default) =>
-        SubmitAsync(defaultTimeout, cancellationToken);
-
-    public ValueTask<ZLinkActorCreateResult> Yield(CancellationToken cancellationToken = default) =>
-        ZLinkApplicationExecutionContext
-            .RequireYieldTurn(_turn, "Actor creation")
-            .YieldFrameworkCallAsync(
-                token => SubmitAsync(defaultTimeout, token),
-                cancellationToken
-            );
 }
 
 internal sealed class ZLinkActorGetOrCreateCall(
@@ -1039,10 +1055,10 @@ internal sealed class ZLinkActorGetOrCreateCall(
         CancellationToken,
         ValueTask<ZLinkActorCreateResult>
     > submit
-) : ZLinkActorCreateCallBase(submit), IZLinkActorGetOrCreateCall
+)
+    : ZLinkActorCreateCallBase(defaultTimeout, "Actor get-or-create", submit),
+        IZLinkActorGetOrCreateCall
 {
-    private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
-
     public IZLinkActorGetOrCreateCall InMesh(string meshName)
     {
         SetMesh(meshName);
@@ -1066,15 +1082,4 @@ internal sealed class ZLinkActorGetOrCreateCall(
         SetTimeout(timeout);
         return this;
     }
-
-    public ValueTask<ZLinkActorCreateResult> Async(CancellationToken cancellationToken = default) =>
-        SubmitAsync(defaultTimeout, cancellationToken);
-
-    public ValueTask<ZLinkActorCreateResult> Yield(CancellationToken cancellationToken = default) =>
-        ZLinkApplicationExecutionContext
-            .RequireYieldTurn(_turn, "Actor get-or-create")
-            .YieldFrameworkCallAsync(
-                token => SubmitAsync(defaultTimeout, token),
-                cancellationToken
-            );
 }

@@ -6,9 +6,9 @@ import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinEntrySpotResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
@@ -58,6 +58,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.ReadyRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.ReceiveRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -331,7 +333,21 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                                         0,
                                         2),
                                 List.of(
-                                        Message.from(packetName.getBytes(StandardCharsets.UTF_8)),
+                                        ZLinkChannelEnvelope.encodeHeader(
+                                                new ZLinkChannelEnvelope.Header(
+                                                        ZLinkChannelEnvelope.KIND_COMMAND,
+                                                        channelName,
+                                                        packetName,
+                                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        Map.of(),
+                                                        null,
+                                                        null)),
                                         Message.from(
                                                 jsonPayload.getBytes(StandardCharsets.UTF_8)))));
     }
@@ -583,7 +599,9 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<List<Message>, ?> replyDecoder,
                         CompletableFuture<Void> requestAdmission) {
             return requestReply(
                     CompletableFuture.failedFuture(
@@ -675,6 +693,13 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                     0,
                     0,
                     System.currentTimeMillis());
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            return topology.finish(status().state());
         }
 
         @Override
@@ -960,16 +985,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                                         Optional.empty(),
                                         Optional.empty(),
                                         routeReply)),
-                        requestAdmission);
-            }
-            if (isRoutedBoundSessionSendRequest(parts)) {
-                return requestReply(
-                        CompletableFuture.completedFuture(
-                                new ZLinkBackendReceived(
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        List.of())),
                         requestAdmission);
             }
             Message reply = jsonStringMessage("reply");
@@ -1272,28 +1287,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
-        public CompletionStage<ZLinkBackendActorJoinEntrySpotResult> joinActorEntrySpot(
-                ZLinkBackendActorRef actor,
-                RoutingId targetNodeRid,
-                Message request,
-                Duration timeout) {
-            record("joinActorEntrySpot." + actor.actorId() + "." + targetNodeRid);
-            return CompletableFuture.completedFuture(
-                    new ZLinkBackendActorJoinEntrySpotResult(
-                            ZLinkBackendRequestResult.OK,
-                            0,
-                            new ZLinkBackendActorRef(
-                                    targetNodeRid, actor.actorId(), actor.generation()),
-                            targetNodeRid,
-                            targetNodeRid.toString(),
-                            1,
-                            0,
-                            List.of(
-                                    Message.from(
-                                            "entry-joined".getBytes(StandardCharsets.UTF_8)))));
-        }
-
-        @Override
         public CompletionStage<Void> destroyActor(ZLinkBackendActorRef actor, Duration timeout) {
             record("destroyActor." + actor.actorId());
             owner.actors.remove(actor.actorId());
@@ -1451,6 +1444,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 String channelName,
                 RoutingId targetNodeRid,
                 String targetSpotId,
+                long targetNodeGeneration,
                 List<Message> parts,
                 Duration timeout,
                 CompletableFuture<Void> requestAdmission) {
@@ -1508,9 +1502,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                     rejectedPayload.close();
                 }
             }
-            if (isRoutedBoundSessionSendRequest(parts)) {
-                return requestReply(CompletableFuture.completedFuture(List.of()), requestAdmission);
-            }
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
@@ -1541,33 +1532,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     }
 
     private static final class FakeSpot extends FakeBackendObject implements ZLinkBackendSpot {
-        @Override
-        public CompletionStage<ZLinkBackendReceived> requestToSpot(
-                RoutingId targetNodeRid,
-                String spotId,
-                long spotGeneration,
-                byte[] metadata,
-                List<Message> parts,
-                Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
-                java.util.UUID operationId,
-                CompletableFuture<Void> requestAdmission) {
-            return operations.submit(
-                    operationId,
-                    timeout,
-                    () ->
-                            requestToSpot(
-                                    targetNodeRid,
-                                    spotId,
-                                    spotGeneration,
-                                    metadata,
-                                    parts,
-                                    timeout,
-                                    requestAdmission),
-                    ZLinkBackendReceived::close);
-        }
-
         private final FakeZLinkBackendAdapterFactory owner;
         private String routingId;
         private final Deque<ZLinkBackendActorJoinRequest> actorJoins = new ArrayDeque<>();
@@ -1786,7 +1750,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public CompletionStage<Void> sendToSpot(
-                RoutingId targetNodeRid, String spotId, long spotGeneration, List<Message> parts) {
+                RoutingId targetNodeRid,
+                String spotId,
+                long spotGeneration,
+                long targetNodeGeneration,
+                List<Message> parts) {
             record("sendToSpot." + targetNodeRid + "." + spotId + "." + firstPart(parts));
             return CompletableFuture.completedFuture(null);
         }
@@ -1796,10 +1764,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 RoutingId targetNodeRid,
                 String spotId,
                 long spotGeneration,
+                long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts) {
             owner.captureApplicationMetadata(metadata);
-            return sendToSpot(targetNodeRid, spotId, spotGeneration, parts);
+            return sendToSpot(targetNodeRid, spotId, spotGeneration, targetNodeGeneration, parts);
         }
 
         @Override
@@ -1807,9 +1776,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 RoutingId targetNodeRid,
                 String spotId,
                 long spotGeneration,
+                long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts,
-                Duration timeout,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission) {
             owner.captureApplicationMetadata(metadata);
 
@@ -1999,6 +1970,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public ZLinkBackendActorBindOperation bindActor(
+                RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+            return bindActor(sessionRid, actor);
+        }
+
+        @Override
+        public ZLinkBackendActorBindOperation bindActor(
                 RoutingId sessionRid, ZLinkBackendActorRef actor) {
             record("bindActor." + actor.actorId());
             return timeout -> CompletableFuture.completedFuture(null);
@@ -2117,12 +2094,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     private static boolean isRoutedActorJoinRequest(List<Message> parts) {
         return parts.size() >= 2
                 && ZLinkActorSpotRoutePackets.JOIN_SPOT_PACKET_NAME.equals(firstPart(parts));
-    }
-
-    private static boolean isRoutedBoundSessionSendRequest(List<Message> parts) {
-        return parts.size() >= 1
-                && ZLinkActorSpotRoutePackets.BOUND_SESSION_SEND_PACKET_NAME.equals(
-                        firstPart(parts));
     }
 
     private static List<Message> copyMessages(List<Message> parts) {

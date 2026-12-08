@@ -68,7 +68,10 @@ internal sealed record ZLinkAuthoritySnapshot(
     ZLinkPlacementAllocation Allocation,
     ZLinkReservedObjectCreation? ReservedCreation,
     DateTimeOffset StoreNow
-);
+)
+{
+    internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+}
 
 internal abstract record ZLinkAuthorityReadResult
 {
@@ -116,17 +119,32 @@ internal abstract record ZLinkAuthorityMutation
 {
     private protected ZLinkAuthorityMutation() { }
 
+    internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+    internal bool ClearRelocation { get; init; }
+
+    internal bool MatchesRelocationToRemove(ZLinkAuthoritySnapshot current) =>
+        !ClearRelocation
+        || Relocation is null
+        || Relocation.RelocationId == current.Relocation?.RelocationId;
+
+    internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? ApplyRelocation(
+        ZLinkAuthoritySnapshot current
+    ) => ClearRelocation ? null : Relocation ?? current.Relocation;
+
     public sealed record Put(
         ReadOnlyMemory<byte> Payload,
         ZLinkAuthorityGenerationTransition GenerationTransition,
         ZLinkLocationOwnerToken? TargetOwner,
         ZLinkPlacementAllocation? TargetAllocation,
         ulong TargetAuthorityOwnerGeneration = 0
-    ) : ZLinkAuthorityMutation;
+    ) : ZLinkAuthorityMutation
+    {
+        internal IReadOnlyList<ZLinkRelocationCompletionEntry> AcceptedReplies { get; init; } = [];
+    }
 
     /// <summary>
-    /// Replaces only the opaque payload after matching the exact store version
-    /// and owner token. The current owner lease need not still be live.
+    /// Updates payload and relocation progress after matching the exact store
+    /// version and owner token. The current owner lease need not still be live.
     /// </summary>
     public sealed record Restore(
         ReadOnlyMemory<byte> Payload,
@@ -219,11 +237,13 @@ internal sealed record ZLinkObjectReservationRequest(
     ulong TargetNodeLifecycleGeneration,
     ZLinkLocationOwnerToken TargetOwner,
     ReadOnlyMemory<byte> CreatingPayload,
-    ZLinkCapacityVector Capacity,
-    byte? ObjectRelocationPolicy = null
+    ZLinkCapacityVector Capacity
 );
 
-internal sealed record ZLinkCreationAuthorityRecovery(byte? RelocationPolicy);
+internal readonly record struct ZLinkCreationAuthorityRecovery(
+    ZLinkMeshNodeDescriptorKey TargetDescriptor,
+    ulong TargetNodeLifecycleGeneration
+);
 
 internal sealed record ZLinkObjectReservation(
     ZLinkAuthorityKey Key,
@@ -367,9 +387,17 @@ internal sealed record ZLinkAggregatePrepareRequest(
     ZLinkCapacityVector Capacity,
     ZLinkLocationOwnerToken TargetOwner,
     bool AllowPreparingTarget = false
-);
+)
+{
+    internal ZLinkAuthorityRelocation? Relocation { get; init; }
+}
 
 internal readonly record struct ZLinkAggregateFence(Guid AggregateId, ulong AggregateGeneration);
+
+internal readonly record struct ZLinkAggregateCommitAttempt(
+    ZLinkAuthorityKey RepresentativeKey,
+    ulong Generation
+);
 
 internal abstract record ZLinkAggregatePrepareResult
 {
@@ -426,7 +454,11 @@ internal abstract record ZLinkRelocationReadResult
 {
     private protected ZLinkRelocationReadResult() { }
 
-    public sealed record Found(ReadOnlyMemory<byte> Payload) : ZLinkRelocationReadResult;
+    public sealed record Found(
+        ReadOnlyMemory<byte> Payload,
+        DateTimeOffset ExpiresAt = default,
+        DateTimeOffset StoreNow = default
+    ) : ZLinkRelocationReadResult;
 
     public sealed record Missing : ZLinkRelocationReadResult;
 }

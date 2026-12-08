@@ -2,9 +2,16 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const { goldenPath } = require('../../scripts/wire-paths');
 const path = require('node:path');
 const test = require('node:test');
-const { createClient } = require('redis');
+const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
+const {
+  aggregateDescriptor,
+  aggregateRequest,
+  createReadyUserSpot,
+  userSpotCapacity
+} = require('./helpers/location-aggregate-fixture');
 const framework = require('../../packages/framework/dist');
 const redisLocations = require('../../packages/framework-locations-redis/dist');
 const frameworkInternal = require('../../packages/framework/dist/internal');
@@ -12,6 +19,12 @@ const {
   decodeAuthorityKey,
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  decodeServiceReadySpotAuthority
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 // Mirrors location-store-repository.ts's authorityKey(): the public opaque
 // record preimage is `authority\0{actor|spot}\0{Id}`
@@ -231,6 +244,55 @@ test('redis Store serializes concurrent first-use connection', async (t) => {
   }
 });
 
+test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH', async (t) => {
+  const fixture = await redisFixture(t);
+  if (fixture === undefined) return;
+  const prefix = testPrefix('script-cache');
+  const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
+  const subject = key('script-cache/subject');
+  const put = bytes => store.write({
+    conditions: [], mutations: [{ kind: 'put', key: subject, bytes }]
+  });
+  const scriptCalls = async () => {
+    const stats = await fixture.client.info('commandstats');
+    return {
+      eval: Number(/^cmdstat_eval:calls=(\d+)/m.exec(stats)?.[1] ?? 0),
+      evalsha: Number(/^cmdstat_evalsha:calls=(\d+)/m.exec(stats)?.[1] ?? 0)
+    };
+  };
+  const assertCalls = async (phase, before, expected) => {
+    const after = await scriptCalls();
+    const calls = { eval: after.eval - before.eval, evalsha: after.evalsha - before.evalsha };
+    t.diagnostic(`${phase}: EVAL=${calls.eval}, EVALSHA=${calls.evalsha}`);
+    assert.deepEqual(calls, expected, phase);
+  };
+
+  try {
+    assert.equal((await put(Buffer.from('initial'))).kind, 'applied');
+    const warm = await scriptCalls();
+    for (let index = 0; index < 3; index += 1) {
+      assert.equal((await put(Buffer.from(`warm-${index}`))).kind, 'applied');
+    }
+    await assertCalls('warm cache', warm, { eval: 0, evalsha: 3 });
+
+    await fixture.client.scriptFlush('SYNC');
+    const cold = await scriptCalls();
+    const payload = Buffer.from([0, 255, 17]);
+    assert.equal((await put(payload)).kind, 'applied');
+    await assertCalls('after SCRIPT FLUSH', cold, { eval: 1, evalsha: 1 });
+    assert.equal(await fixture.client.get(`${prefix}:{zlink-location-v3}:opaque:sequence`), '5');
+    assert.deepEqual(Buffer.from((await store.read(subject)).value.bytes), payload);
+
+    const rewarmed = await scriptCalls();
+    assert.equal((await put(payload)).kind, 'applied');
+    await assertCalls('repopulated cache', rewarmed, { eval: 0, evalsha: 1 });
+  } finally {
+    await store.dispose();
+    await cleanup(fixture.client, prefix);
+    await fixture.client.quit();
+  }
+});
+
 test('redis prefix scan excludes unrelated index records from its page work', async t => {
   const fixture = await redisFixture(t);
   if (!fixture) return;
@@ -360,7 +422,7 @@ test('redis Location Store persists and validates a 10,100-participant inventory
   const inventory = new frameworkInternal.ZLinkAggregateInventoryStore(store);
   const aggregateId = '33333333-3333-4333-8333-333333333333';
   const participants = Array.from({ length: 10_100 }, (_, index) => ({
-    authorityKey: key(`actor:${index.toString().padStart(5, '0')}`),
+    authorityKey: encodeAuthorityKey('actor', index.toString().padStart(5, '0')),
     expectedStoreVersion: version(`version-${index}`),
     ownerTransition: 'newOwner',
     authorityPayload: Buffer.from(`authority-${index}`),
@@ -370,7 +432,6 @@ test('redis Location Store persists and validates a 10,100-participant inventory
     aggregateId: { value: aggregateId },
     aggregateGeneration: 1n,
     participants,
-    inventoryDigest: Buffer.alloc(32, 7),
     targetDescriptor: { meshName: 'play', rid: 'node-b' },
     targetDescriptorLifecycleGeneration: 2n,
     capacity: {
@@ -382,17 +443,17 @@ test('redis Location Store persists and validates a 10,100-participant inventory
   };
 
   try {
-    await inventory.store(request);
+    const digest = Buffer.from(await inventory.store(request), 'hex');
     const restored = await inventory.read(
       {
         aggregateId: request.aggregateId,
         aggregateGeneration: request.aggregateGeneration
       },
-      request.inventoryDigest
+      digest
     );
     assert.equal(restored.length, 10_100);
-    assert.equal(restored[0].authorityKey, 'actor:00000');
-    assert.equal(restored[10_099].authorityKey, 'actor:10099');
+    assert.equal(restored[0].authorityKey, 'zla1:a:5:00000');
+    assert.equal(restored[10_099].authorityKey, 'zla1:a:5:10099');
 
     const logicalPrefix =
       `zlink:v11:aggregate-inventory:${aggregateId}:1:`;
@@ -438,7 +499,7 @@ test('redis Location Store persists and validates a 10,100-participant inventory
           aggregateId: request.aggregateId,
           aggregateGeneration: request.aggregateGeneration
         },
-        request.inventoryDigest
+        digest
       ),
       /checksum|Invalid inventory page/
     );
@@ -651,21 +712,31 @@ test('redis-backed aggregate prepare commit and abort converge across repository
       assert.equal(moved.kind, 'snapshot');
       assert.equal(moved.ownerId, targetOwner.token.ownerId);
       assert.equal(moved.objectGeneration, snapshots[index].objectGeneration);
-      assert.ok(
-        moved.authorityOwnerGeneration
-          > snapshots[index].authorityOwnerGeneration
-      );
-      assert.equal(moved.authorityOwnerGeneration, BigInt(index + 3));
-      assert.equal(
-        Buffer.from(moved.payload).toString(),
-        `relocated-room-${index.toString().padStart(2, '0')}`
+      assert.ok(moved.authorityOwnerGeneration > snapshots[index].authorityOwnerGeneration);
+      assert.equal(moved.authorityOwnerGeneration, 2n);
+      assert.deepEqual(
+        decodeServiceReadySpotAuthority(moved.payload),
+        {
+          kind: 'user_spot',
+          state: 'ready',
+          operationKind: 0,
+          stableType: 'lobby',
+          spotId: `room-${index.toString().padStart(2, '0')}`,
+          ownerId: targetOwner.token.ownerId,
+          ownerLeaseGeneration: targetOwner.token.leaseGeneration,
+          ownerMeshName: 'play',
+          ownerNodeRid: 'target-node',
+          ownerNodeGeneration: 1n
+        }
       );
     }
-    const authorityOwnerCounter = await providerA.read({
-      value: 'zlink:v11:authority-owner-counter'
-    });
-    assert.equal(authorityOwnerCounter.kind, 'found');
-    assert.deepEqual(Buffer.from(authorityOwnerCounter.value.bytes), Buffer.from('5'));
+    for (let index = 0; index < request.participants.length; index++) {
+      const authorityOwnerCounter = await providerA.read({
+        value: `zlink:v12:authority-owner-counter\0spot\0room-${index.toString().padStart(2, '0')}`
+      });
+      assert.equal(authorityOwnerCounter.kind, 'found');
+      assert.deepEqual(Buffer.from(authorityOwnerCounter.value.bytes), Buffer.from('3'));
+    }
 
     const abortSnapshot = await createReadyUserSpot(
       source,
@@ -697,16 +768,19 @@ test('redis-backed aggregate prepare commit and abort converge across repository
     );
     assert.equal(retained.kind, 'snapshot');
     assert.equal(retained.ownerId, sourceOwner.token.ownerId);
-    assert.equal(retained.storeVersion.value, abortSnapshot.storeVersion.value);
     const retainedRow = await providerA.read({
       value: authorityPreimage(abortRequest.participants[0].authorityKey)
     });
     assert.equal(retainedRow.kind, 'found');
     if (retainedRow.kind === 'found') {
+      // Location runtime §3.4 omits visibleStoreVersion after progress is cleared.
+      assert.equal(retained.storeVersion.value, retainedRow.value.version.value);
+      assert.notEqual(retained.storeVersion.value, abortSnapshot.storeVersion.value);
       const retainedRecord = JSON.parse(
         Buffer.from(retainedRow.value.bytes).toString('utf8')
       );
       assert.equal(retainedRecord.aggregate, undefined);
+      assert.equal(Object.hasOwn(retainedRecord, 'visibleStoreVersion'), false);
     }
 
     const damagedSnapshot = await createReadyUserSpot(
@@ -1045,28 +1119,32 @@ test('in-memory aggregate prepare, commit, and abort converge across repository 
   assert.equal(foreignPrepared.kind, 'prepared');
   if (foreignPrepared.kind !== 'prepared') return;
   const foreignSourceCapacityKey = {
-    value: 'zlink:v11:capacity:memory-play:memory-source-node'
+    value: `zlink:v12:capacity\0memory-play\0${Buffer.from('memory-source-node').toString('hex')}\0spots\0active`
   };
   const foreignSourceCapacity = await provider.read(foreignSourceCapacityKey);
   assert.equal(foreignSourceCapacity.kind, 'found');
   if (foreignSourceCapacity.kind !== 'found') return;
-  assert.equal((await provider.write({
-    conditions: [{
-      kind: 'version',
-      key: foreignSourceCapacityKey,
-      expected: foreignSourceCapacity.value.version
-    }],
-    mutations: [{ kind: 'delete', key: foreignSourceCapacityKey }]
-  })).kind, 'applied');
-  assert.deepEqual(
-    await recovery.commitAggregate(foreignPrepared.fence),
-    { kind: 'committed' }
+  assert.equal(
+    (
+      await provider.write({
+        conditions: [
+          {
+            kind: 'version',
+            key: foreignSourceCapacityKey,
+            expected: foreignSourceCapacity.value.version
+          }
+        ],
+        mutations: [{ kind: 'delete', key: foreignSourceCapacityKey }]
+      })
+    ).kind,
+    'applied'
   );
-  const foreignMoved = await recovery.readAuthority(
-    foreignRequest.participants[0].authorityKey
-  );
-  assert.equal(foreignMoved.kind, 'snapshot');
-  assert.equal(foreignMoved.ownerId, targetOwner.token.ownerId);
+  await assert.rejects(recovery.commitAggregate(foreignPrepared.fence), {
+    kind: frameworkInternal.ZLinkFrameworkErrorKind.DataLost
+  });
+  const retained = await recovery.readAuthority(foreignRequest.participants[0].authorityKey);
+  assert.equal(retained.kind, 'snapshot');
+  assert.equal(retained.ownerId, sourceOwner.token.ownerId);
 });
 
 test('redis opaque Relocation Store uses Framework-issued immutable references', async (t) => {
@@ -1134,10 +1212,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
   const golden = JSON.parse(fs.readFileSync(
-    path.join(
-      __dirname, '..', '..', '..', '..',
-      'runtime', 'protocol', 'golden', 'store-record-v1.json'
-    ),
+    goldenPath('store-record-v1.json'),
     'utf8'
   ));
   const vector = golden.valueVectors.genericOpaqueRecord.find(
@@ -1182,16 +1257,22 @@ test('redis-backed repository writes the golden canonical authority allocation e
     );
     assert.ok(objectCounter);
     assert.ok(authorityOwnerCounter);
+    const idCounter = (counter) =>
+      key(counter.logicalKey.replace('zlink:v11:', 'zlink:v12:') + '\0actor\0user:42');
     const seededCounters = await store.write({
       conditions: [
-        { kind: 'missing', key: key(objectCounter.logicalKey) },
-        { kind: 'missing', key: key(authorityOwnerCounter.logicalKey) }
+        { kind: 'missing', key: idCounter(objectCounter) },
+        { kind: 'missing', key: idCounter(authorityOwnerCounter) }
       ],
       mutations: [
-        { kind: 'put', key: key(objectCounter.logicalKey), bytes: Buffer.from(objectCounter.issuedValue) },
         {
           kind: 'put',
-          key: key(authorityOwnerCounter.logicalKey),
+          key: idCounter(objectCounter),
+          bytes: Buffer.from(objectCounter.issuedValue)
+        },
+        {
+          kind: 'put',
+          key: idCounter(authorityOwnerCounter),
           bytes: Buffer.from(authorityOwnerCounter.issuedValue)
         }
       ]
@@ -1218,7 +1299,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       BigInt(authorityOwnerCounter.issuedValue)
     );
     for (const counter of [objectCounter, authorityOwnerCounter]) {
-      const read = await store.read(key(counter.logicalKey));
+      const read = await store.read(idCounter(counter));
       assert.equal(read.kind, 'found');
       assert.deepEqual(
         Buffer.from(read.value.bytes),
@@ -1236,7 +1317,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
     assert.equal(committed.kind, 'committed');
 
     // Read the opaque row written by reserve()/commit(), rather than injecting
-    // fixture bytes into the provider. Dynamic Store-wide generations and the
+    // fixture bytes into the provider. Dynamic ID generations and the
     // lease token are intentionally compared by type; every fixed envelope
     // field must match the authoritative golden allocation exactly.
     const read = await store.read(key(authorityPreimage(authorityKey)));
@@ -1457,8 +1538,7 @@ for (const liveMember of [false, true]) {
         },
         target,
         creatingPayload: Buffer.from('creating'),
-        capacity: userSpotCapacity(1),
-        actorRelocationPolicy: 'disabled'
+        capacity: userSpotCapacity(1)
       });
       const reserved = await repository.reserve(spotRequest(old));
       if (reserved.kind !== 'reserved') throw new Error('Spot reservation failed');
@@ -1490,8 +1570,7 @@ for (const liveMember of [false, true]) {
         },
         target: memberTarget,
         creatingPayload: Buffer.from('creating'),
-        capacity: { actors: 1, spots: 0 },
-        actorRelocationPolicy: 'disabled'
+        capacity: { actors: 1, spots: 0 }
       };
       const member = await repository.reserve(actorRequest);
       if (member.kind !== 'reserved') throw new Error('member reservation failed');
@@ -1576,9 +1655,7 @@ for (const liveMember of [false, true]) {
 test('redis-backed production repository writes the golden canonical descriptor bodies', async (t) => {
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
-  const golden = JSON.parse(fs.readFileSync(path.join(
-    __dirname, '..', '..', '..', '..', 'runtime', 'protocol', 'golden', 'store-record-v1.json'
-  ), 'utf8'));
+  const golden = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
   const prefix = testPrefix('golden-descriptor-conformance');
   const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
   const repository = testLocationRepository(store);
@@ -1661,109 +1738,6 @@ test('redis-backed production repository rejects an authority envelope without r
   }
 });
 
-function aggregateDescriptor(target, limit) {
-  return {
-    meshName: target.meshName,
-    rid: target.nodeRid,
-    lifecycleGeneration: target.nodeLifecycleGeneration,
-    descriptorRevision: 1n,
-    endpoint: `tcp://${target.nodeRid}`,
-    objectRole: framework.ZLinkObjectRole.Server,
-    placementWeight: 100,
-    populationCapacity: {
-      actors: { active: 0, reserved: 0, limit: 0 },
-      spots: { active: 0, reserved: 0, limit },
-      spotTypes: [{
-        objectKind: 'user_spot',
-        stableType: 'lobby',
-        active: 0,
-        reserved: 0,
-        limit
-      }]
-    },
-    activationConcurrency: { active: 0, limit },
-    channelWeights: {},
-    applicationVersion: 1n,
-    spotTypes: ['lobby'],
-    objectCapabilities: [{
-      objectKind: 'user_spot',
-      stableType: 'lobby',
-      policy: 'snapshot',
-      hasSnapshotAdapter: true,
-      limit
-    }],
-    state: framework.ZLinkFrameworkRuntimeState.Serving,
-    securityIdentity: String(target.nodeRid),
-    ownerId: target.owner.ownerId,
-    leaseGeneration: target.owner.leaseGeneration,
-    updatedAt: new Date()
-  };
-}
-
-async function createReadyUserSpot(repository, spotId, target) {
-  const capacity = userSpotCapacity(1);
-  const reserved = await repository.reserve({
-    key: { kind: 'user_spot', globalId: spotId },
-    intent: {
-      stableType: 'lobby',
-      requestContentReference: `request:${spotId}`,
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
-    },
-    target,
-    creatingPayload: Buffer.from(`creating-${spotId}`),
-    capacity
-  });
-  assert.equal(reserved.kind, 'reserved');
-  if (reserved.kind !== 'reserved') throw new Error('reservation failed');
-  const committed = await repository.commit({
-    key: { kind: 'user_spot', globalId: spotId },
-    reservationId: reserved.reservationId,
-    expectedStoreVersion: reserved.creating.storeVersion.value,
-    target,
-    readyPayload: Buffer.from(`ready-${spotId}`)
-  });
-  assert.equal(committed.kind, 'committed');
-  if (committed.kind !== 'committed') throw new Error('commit failed');
-  return committed.ready;
-}
-
-function aggregateRequest(
-  aggregateId,
-  generation,
-  snapshots,
-  target,
-  spotIds = snapshots.map((_, index) =>
-    snapshots.length === 1
-      ? 'room-abort'
-      : `room-${index.toString().padStart(2, '0')}`)
-) {
-  const participants = snapshots.map((snapshot, index) => {
-    const spotId = spotIds[index];
-    return {
-      authorityKey: encodeAuthorityKey('user_spot', spotId),
-      expectedStoreVersion: snapshot.storeVersion,
-      ownerTransition: 'newOwner',
-      authorityPayload: Buffer.from(`relocated-${spotId}`),
-      membershipMutation: Buffer.from(`membership-${spotId}`)
-    };
-  }).sort((left, right) =>
-    left.authorityKey.value.localeCompare(right.authorityKey.value));
-  return {
-    aggregateId,
-    aggregateGeneration: generation,
-    participants,
-    inventoryDigest: Buffer.alloc(32, 9),
-    targetDescriptor: {
-      meshName: target.meshName,
-      rid: target.nodeRid
-    },
-    targetDescriptorLifecycleGeneration: target.nodeLifecycleGeneration,
-    capacity: userSpotCapacity(snapshots.length),
-    targetOwner: target.owner
-  };
-}
-
 function aggregateCommitterPlan(aggregateId, snapshot, spotId, target) {
   const key = encodeAuthorityKey('user_spot', spotId);
   return {
@@ -1783,13 +1757,24 @@ function aggregateCommitterPlan(aggregateId, snapshot, spotId, target) {
       }],
       memberships: []
     },
-    participants: [{
-      key,
-      expected: snapshot,
-      ownerTransition: 'newOwner',
-      authorityPayload: Buffer.from(`relocated-${spotId}`),
-      membershipMutation: Buffer.alloc(0)
-    }],
+    participants: [
+      {
+        key,
+        expected: snapshot,
+        ownerTransition: 'newOwner',
+        authorityPayload: encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: 'lobby',
+          spotId,
+          ownerId: snapshot.ownerId,
+          ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+          ownerMeshName: snapshot.allocation.descriptor.meshName,
+          ownerNodeRid: snapshot.allocation.descriptor.rid,
+          ownerNodeGeneration: snapshot.allocation.descriptorLifecycleGeneration
+        }),
+        membershipMutation: Buffer.from('[]')
+      }
+    ],
     targetDescriptor: { meshName: target.meshName, rid: target.nodeRid },
     targetDescriptorLifecycleGeneration: target.nodeLifecycleGeneration,
     capacity: userSpotCapacity(1),
@@ -1834,49 +1819,9 @@ function runAggregateCrashProcess(
   assert.equal(result.status, expectedExitCode, result.stderr);
 }
 
-function userSpotCapacity(count) {
-  return {
-    actors: 0,
-    spots: count,
-    spotType: {
-      objectKind: 'user_spot',
-      stableType: 'lobby',
-      count
-    }
-  };
-}
-
 async function redisFixture(t) {
-  const candidates = [
-    process.env.ZLINK_REDIS_LOCATION_ENDPOINT,
-    process.env.ZLINK_REDIS_TEST_ENDPOINT,
-    '127.0.0.1:16379',
-    '127.0.0.1:6379'
-  ].filter(Boolean);
-  for (const endpoint of candidates) {
-    const url = endpoint.startsWith('redis://') ? endpoint : `redis://${endpoint}`;
-    const client = createClient({
-      url,
-      socket: { connectTimeout: 300, reconnectStrategy: false }
-    });
-    client.on('error', () => {});
-    try {
-      await Promise.race([
-        client.connect(),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Redis probe timeout')), 500)
-        )
-      ]);
-      await client.ping();
-      return { url, client };
-    } catch {
-      try {
-        if (client.isOpen) await client.disconnect();
-      } catch {}
-    }
-  }
-  t.skip('Redis is not reachable.');
-  return undefined;
+  const client = await connectTestRedis(t);
+  return client === undefined ? undefined : { url: testRedisUrl, client };
 }
 
 async function cleanup(client, prefix) {
@@ -2120,4 +2065,341 @@ test('immediately resolved reservation Abort Conflict terminates at the original
     { kind: framework.ZLinkFrameworkErrorKind.DeadlineExceeded }
   );
   assert.ok(attempts > 0);
+});
+
+for (const transition of ['preserve', 'newOwner']) {
+  for (const outcome of ['abort', 'commit']) {
+    test(`shared aggregate authority ${transition} ${outcome} preserves preparation visibility and clears progress`, async () => {
+      const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+      const repository = testLocationRepository(provider);
+      const sourceOwner = await repository.claimOwnerLease('shared-source', 60_000);
+      const targetOwner = await repository.claimOwnerLease('shared-target', 60_000);
+      const sourceDescriptor = {
+        meshName: 'shared',
+        nodeRid: 'source',
+        nodeLifecycleGeneration: 1n,
+        owner: sourceOwner.token
+      };
+      const target = {
+        meshName: 'shared',
+        nodeRid: 'target',
+        nodeLifecycleGeneration: 1n,
+        owner: targetOwner.token
+      };
+      for (const descriptor of [sourceDescriptor, target]) {
+        await repository.updateMeshNode(
+          aggregateDescriptor(descriptor, 4),
+          frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+        );
+      }
+      const source = transition === 'preserve' ? target : sourceDescriptor;
+      const ready = await createReadyUserSpot(repository, 'shared-room', source);
+      const authorityKey = encodeAuthorityKey('user_spot', 'shared-room');
+      const rowKey = { value: authorityPreimage(authorityKey) };
+      const before = await provider.read(rowKey);
+      const initialRecord = JSON.parse(Buffer.from(before.value.bytes).toString());
+      assert.equal(Object.hasOwn(initialRecord, 'aggregate'), false);
+      assert.equal(Object.hasOwn(initialRecord, 'visibleStoreVersion'), false);
+      const request = aggregateRequest(
+        { value: '47304730-4730-4730-8730-473047304730' },
+        9007199254740993n,
+        [ready],
+        target,
+        ['shared-room']
+      );
+      request.participants[0].ownerTransition = transition;
+      if (transition === 'preserve') request.capacity = { actors: 0, spots: 0 };
+      const prepared = await repository.prepareAggregate(request);
+      assert.equal(prepared.kind, 'prepared');
+      const stored = await provider.read(rowKey);
+      const record = JSON.parse(Buffer.from(stored.value.bytes).toString());
+      assert.deepEqual(
+        Object.keys(record.aggregate).sort(),
+        [
+          'aggregateId',
+          'aggregateGeneration',
+          'index',
+          'expectedStoreVersion',
+          'ownerTransition',
+          'targetAuthorityOwnerGeneration',
+          'authorityPayloadSha256',
+          'membershipMutationSha256'
+        ].sort()
+      );
+      assert.equal(record.aggregate.aggregateId, request.aggregateId.value);
+      assert.equal(record.aggregate.aggregateGeneration, '9007199254740993');
+      assert.equal(record.aggregate.index, 0);
+      assert.equal(record.aggregate.expectedStoreVersion, ready.storeVersion.value);
+      assert.equal(record.aggregate.ownerTransition, transition);
+      assert.match(record.aggregate.targetAuthorityOwnerGeneration, /^[1-9][0-9]*$/);
+      assert.equal(
+        record.aggregate.authorityPayloadSha256,
+        createHash('sha256').update(request.participants[0].authorityPayload).digest('hex')
+      );
+      assert.equal(
+        record.aggregate.membershipMutationSha256,
+        createHash('sha256').update(request.participants[0].membershipMutation).digest('hex')
+      );
+      assert.equal(record.visibleStoreVersion, ready.storeVersion.value);
+      assert.notEqual(stored.value.version.value, ready.storeVersion.value);
+      const aggregateRow = await provider.read({
+        value: `zlink:v11:aggregate:${request.aggregateId.value}:9007199254740993`
+      });
+      assert.equal(aggregateRow.kind, 'found');
+      const preparing = await repository.readAuthority(authorityKey);
+      assert.deepEqual(preparing.payload, ready.payload);
+      assert.equal(preparing.storeVersion.value, ready.storeVersion.value);
+      assert.equal(
+        (
+          await repository.compareExchangeAuthority(authorityKey, ready.storeVersion, {
+            kind: 'put',
+            payload: Buffer.from('must-conflict'),
+            generationTransition: 'preserve'
+          })
+        ).kind,
+        'conflict'
+      );
+      if (process.env.ZLINK_TEST_JAVA_AUTHORITY_CLASSPATH) {
+        const java = spawnSync(
+          'java',
+          [
+            '--class-path',
+            process.env.ZLINK_TEST_JAVA_AUTHORITY_CLASSPATH,
+            path.join(__dirname, 'fixtures/AuthorityRecordRoundTrip.java')
+          ],
+          { input: stored.value.bytes, encoding: 'utf8' }
+        );
+        assert.equal(java.status, 0, java.stderr);
+        const javaRecord = JSON.parse(java.stdout);
+        assert.deepEqual(javaRecord.aggregate, record.aggregate);
+        assert.equal(javaRecord.visibleStoreVersion, record.visibleStoreVersion);
+        assert.equal(
+          (
+            await provider.write({
+              conditions: [{ kind: 'version', key: rowKey, expected: stored.value.version }],
+              mutations: [{ kind: 'put', key: rowKey, bytes: Buffer.from(java.stdout) }]
+            })
+          ).kind,
+          'applied'
+        );
+        const javaVisible = await testLocationRepository(provider).readAuthority(authorityKey);
+        assert.equal(javaVisible.storeVersion.value, ready.storeVersion.value);
+        assert.deepEqual(javaVisible.payload, ready.payload);
+        console.log(`Java authority codec -> Node ${transition} ${outcome}: read and update`);
+      }
+      const recovered = testLocationRepository(provider);
+      const result =
+        outcome === 'abort'
+          ? await recovered.abortAggregate(prepared.fence)
+          : await recovered.commitAggregate(prepared.fence);
+      assert.equal(result.kind, outcome === 'abort' ? 'aborted' : 'committed');
+      const finalized = await provider.read(rowKey);
+      const finalRecord = JSON.parse(Buffer.from(finalized.value.bytes).toString());
+      assert.equal(Object.hasOwn(finalRecord, 'aggregate'), false);
+      assert.equal(Object.hasOwn(finalRecord, 'visibleStoreVersion'), false);
+      const visible = await recovered.readAuthority(authorityKey);
+      assert.equal(visible.storeVersion.value, finalized.value.version.value);
+      assert.deepEqual(
+        visible.payload,
+        outcome === 'abort'
+          ? ready.payload
+          : transition === 'preserve'
+            ? request.participants[0].authorityPayload
+            : encodeServiceUserSpotAuthorityPayload({
+                ...decodeServiceReadySpotAuthority(request.participants[0].authorityPayload),
+                ownerId: request.targetOwner.ownerId,
+                ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+                ownerMeshName: request.targetDescriptor.meshName,
+                ownerNodeRid: request.targetDescriptor.rid,
+                ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+              })
+      );
+      assert.equal(
+        visible.ownerId,
+        outcome === 'commit' && transition === 'newOwner'
+          ? target.owner.ownerId
+          : source.owner.ownerId
+      );
+      assert.equal(
+        (
+          await recovered.compareExchangeAuthority(authorityKey, visible.storeVersion, {
+            kind: 'put',
+            payload: Buffer.from('updated'),
+            generationTransition: 'preserve'
+          })
+        ).kind,
+        'stored'
+      );
+    });
+  }
+}
+
+for (const state of ['preparing', 'prepared', 'committed', 'aborted']) {
+  test(`aggregate ${state} exposes the correct authority store version`, async () => {
+    const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+    const repository = testLocationRepository(provider);
+    const owner = await repository.claimOwnerLease('version-owner', 60_000);
+    const target = {
+      meshName: 'version',
+      nodeRid: 'node',
+      nodeLifecycleGeneration: 1n,
+      owner: owner.token
+    };
+    await repository.updateMeshNode(
+      aggregateDescriptor(target, 4),
+      frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+    );
+    const ready = await createReadyUserSpot(repository, 'version-room', target);
+    const key = encodeAuthorityKey('user_spot', 'version-room');
+    const request = aggregateRequest(
+      { value: '48304830-4830-4830-8830-483048304830' },
+      1n,
+      [ready],
+      target,
+      ['version-room']
+    );
+    request.participants[0].ownerTransition = 'preserve';
+    request.capacity = { actors: 0, spots: 0 };
+    assert.equal((await repository.prepareAggregate(request)).kind, 'prepared');
+    const rowKey = { value: authorityPreimage(key) };
+    const row = await provider.read(rowKey);
+    assert.notEqual(row.value.version.value, ready.storeVersion.value);
+    const aggregateKey = { value: `zlink:v11:aggregate:${request.aggregateId.value}:1` };
+    const aggregate = await provider.read(aggregateKey);
+    const value = JSON.parse(Buffer.from(aggregate.value.bytes).toString());
+    value.state = state;
+    await provider.write({
+      conditions: [],
+      mutations: [{ kind: 'put', key: aggregateKey, bytes: Buffer.from(JSON.stringify(value)) }]
+    });
+    const snapshot = await repository.readAuthority(key);
+    assert.equal(
+      snapshot.storeVersion.value,
+      state === 'preparing' || state === 'prepared'
+        ? ready.storeVersion.value
+        : row.value.version.value
+    );
+    if (state === 'aborted') {
+      assert.deepEqual(
+        { ...snapshot, storeVersion: ready.storeVersion, storeNow: ready.storeNow },
+        ready
+      );
+      assert.equal(
+        (
+          await repository.compareExchangeAuthority(key, ready.storeVersion, {
+            kind: 'put',
+            payload: Buffer.from('stale'),
+            generationTransition: 'preserve'
+          })
+        ).kind,
+        'conflict'
+      );
+      assert.equal(
+        (
+          await repository.compareExchangeAuthority(key, snapshot.storeVersion, {
+            kind: 'put',
+            payload: Buffer.from('updated'),
+            generationTransition: 'preserve'
+          })
+        ).kind,
+        'stored'
+      );
+    }
+  });
+}
+
+test('committed aggregate projects target and physical version with prepared relocation', async () => {
+  const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const repository = testLocationRepository(provider);
+  const sourceOwner = await repository.claimOwnerLease('projection-source', 60_000);
+  const targetOwner = await repository.claimOwnerLease('projection-target', 60_000);
+  const source = {
+    meshName: 'projection',
+    nodeRid: 'source',
+    nodeLifecycleGeneration: 1n,
+    owner: sourceOwner.token
+  };
+  const target = {
+    meshName: 'projection',
+    nodeRid: 'target',
+    nodeLifecycleGeneration: 1n,
+    owner: targetOwner.token
+  };
+  await repository.updateMeshNode(
+    aggregateDescriptor(source, 4),
+    frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+  );
+  await repository.updateMeshNode(
+    aggregateDescriptor(target, 4),
+    frameworkInternal.ZLinkLocationWriteIntent.NewClaim
+  );
+  const ready = await createReadyUserSpot(repository, 'projection-room', source);
+  const key = encodeAuthorityKey('user_spot', 'projection-room');
+  const request = aggregateRequest(
+    { value: '48304830-4830-4830-8830-483048304831' },
+    1n,
+    [ready],
+    target,
+    ['projection-room']
+  );
+  const prepared = await repository.prepareAggregate(request);
+  assert.equal(prepared.kind, 'prepared');
+  const rowKey = { value: authorityPreimage(key) };
+  const row = await provider.read(rowKey);
+  const record = JSON.parse(Buffer.from(row.value.bytes).toString());
+  const fence = {
+    nodeRid: '736f75726365',
+    nodeGeneration: '1',
+    ownerId: 'projection-source',
+    ownerLeaseGeneration: '1'
+  };
+  const targetFence = {
+    nodeRid: '746172676574',
+    nodeGeneration: '1',
+    ownerId: 'projection-target',
+    ownerLeaseGeneration: '1'
+  };
+  record.aggregate.relocation = {
+    relocationId: request.aggregateId.value,
+    phase: 'prepared',
+    source: fence,
+    target: { ...targetFence, attemptGeneration: '1' },
+    coordinator: { ...fence, expectedStoreVersion: ready.storeVersion.value },
+    sourceInventorySha256: '0'.repeat(64),
+    applicationVersion: '1'
+  };
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: rowKey, bytes: Buffer.from(JSON.stringify(record)) }]
+  });
+  const physical = await provider.read(rowKey);
+  const aggregateKey = { value: `zlink:v11:aggregate:${request.aggregateId.value}:1` };
+  const aggregate = await provider.read(aggregateKey);
+  const value = JSON.parse(Buffer.from(aggregate.value.bytes).toString());
+  value.state = 'committed';
+  await provider.write({
+    conditions: [],
+    mutations: [{ kind: 'put', key: aggregateKey, bytes: Buffer.from(JSON.stringify(value)) }]
+  });
+  const snapshot = await repository.readAuthority(key);
+  assert.equal(snapshot.storeVersion.value, physical.value.version.value);
+  assert.equal(snapshot.ownerId, targetOwner.token.ownerId);
+  assert.equal(snapshot.relocation.phase, 'committed');
+  assert.equal(snapshot.relocation.target.ownerId, targetOwner.token.ownerId);
+  const sourceAuthority = decodeServiceReadySpotAuthority(request.participants[0].authorityPayload);
+  const projectedPayload = encodeServiceUserSpotAuthorityPayload({
+    ...sourceAuthority,
+    ownerId: request.targetOwner.ownerId,
+    ownerLeaseGeneration: request.targetOwner.leaseGeneration,
+    ownerMeshName: request.targetDescriptor.meshName,
+    ownerNodeRid: request.targetDescriptor.rid,
+    ownerNodeGeneration: request.targetDescriptorLifecycleGeneration
+  });
+  assert.deepEqual(snapshot.payload, projectedPayload);
+  assert.equal((await repository.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
+  const normalized = await provider.read(rowKey);
+  const normalizedRecord = JSON.parse(Buffer.from(normalized.value.bytes).toString());
+  assert.equal(normalizedRecord.aggregate.aggregateId, undefined);
+  assert.equal(normalizedRecord.aggregate.relocation.phase, 'prepared');
+  assert.deepEqual(Buffer.from(normalizedRecord.payload, 'base64'), projectedPayload);
 });

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include <stdexcept>
@@ -21,17 +21,21 @@ class committed_authority_fixture_t final : public runtime::stateful::authority_
             return std::nullopt;
         return _committed;
     }
-    runtime::stateful::authority_publish_result_t publish (const runtime::stateful::object_ref_t &,
-                                                           const runtime::stateful::object_ref_t &,
-                                                           location_owner_token_t,
-                                                           object_creation_target_t,
-                                                           std::string,
-                                                           std::uint32_t,
-                                                           runtime::stateful::inventory_digest_t,
-                                                           std::vector<std::byte>,
-                                                           std::string,
-                                                           runtime::protocol::relocation_id_t,
-                                                           location_owner_token_t) override
+    runtime::stateful::authority_publish_result_t
+    publish (const runtime::stateful::object_ref_t &,
+             const runtime::stateful::object_ref_t &,
+             location_owner_token_t,
+             object_creation_target_t,
+             std::string,
+             std::uint32_t,
+             runtime::stateful::inventory_digest_t,
+             std::string,
+             runtime::protocol::relocation_id_t,
+             location_owner_token_t,
+             const runtime::protocol::relocation_prepare_t *,
+             const std::optional<runtime::stateful::actor_relocation_spot_t> &,
+             std::vector<std::byte>,
+             std::span<const zlink::framework::store_put_t>) override
     {
         throw std::logic_error ("confirmed authority fixture does not publish");
     }

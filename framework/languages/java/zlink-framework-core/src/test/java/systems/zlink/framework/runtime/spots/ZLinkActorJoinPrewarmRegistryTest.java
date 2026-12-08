@@ -2,15 +2,24 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -25,6 +34,138 @@ import java.util.concurrent.atomic.AtomicReference;
 final class ZLinkActorJoinPrewarmRegistryTest {
     private static final String ACTOR_ID = "actor-a";
     private static final long OBJECT_GENERATION = 7L;
+
+    @Test
+    void cutoffInsideRegistrationStartsDiscardWithoutReenteringTheRegistryOwner() {
+        for (var mode : systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.values()) {
+            try (var fixture =
+                    new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest
+                            .Fixture(false, true)) {
+                var queue =
+                        new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
+                                Runnable::run,
+                                systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
+                var serials =
+                        new ZLinkSpotSerialExecutor(
+                                queue, Runnable::run, Runnable::run, mode, false);
+                var registry = new ZLinkActorJoinPrewarmRegistry();
+                var id = UUID.randomUUID();
+                var execution =
+                        fixture.runtime.executionAsync(
+                                () -> null,
+                                () -> true,
+                                ignored ->
+                                        java.util.concurrent.CompletableFuture.completedFuture(
+                                                null),
+                                () -> null,
+                                () ->
+                                        serials.discardApplications()
+                                                .thenCompose(ignored -> registry.discard(id)));
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, execution);
+                execution.ready().toCompletableFuture().join();
+                fixture.failRenewal();
+                fixture.now.set(fixture.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+                assertThrows(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        () ->
+                                registry.register(
+                                        id,
+                                        ACTOR_ID,
+                                        OBJECT_GENERATION,
+                                        () -> serials.requireExecution(true),
+                                        ignored -> {}));
+                execution.discardAsync().toCompletableFuture().join();
+                assertTrue(registry.isEmpty());
+                serials.closeAsync().toCompletableFuture().join();
+            }
+        }
+    }
+
+    @Test
+    void registrationAfterTheDiscardTurnUsesTheExistingExecutionOwnerInBothModes() {
+        for (var mode : systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.values()) {
+            try (var fixture =
+                    new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest
+                            .Fixture(false, true)) {
+                var queue =
+                        new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
+                                Runnable::run,
+                                systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
+                var serials =
+                        new ZLinkSpotSerialExecutor(
+                                queue, Runnable::run, Runnable::run, mode, false);
+                var execution = fixture.runtime.execution(() -> true, () -> {});
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, execution);
+                var registry = new ZLinkActorJoinPrewarmRegistry();
+                var id = UUID.randomUUID();
+                execution.discardAsync().toCompletableFuture().join();
+                registry.discard(id).toCompletableFuture().join();
+                assertThrows(
+                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                        () ->
+                                registry.register(
+                                        id,
+                                        ACTOR_ID,
+                                        OBJECT_GENERATION,
+                                        () -> serials.requireExecution(true),
+                                        ignored -> {}));
+                assertTrue(registry.isEmpty());
+                serials.closeAsync().toCompletableFuture().join();
+            }
+        }
+    }
+
+    @Test
+    void discardWaitsForTheAcceptedTargetTerminalAndPropagatesCleanupFailure() throws Exception {
+        for (boolean fail : new boolean[] {false, true}) {
+            var registry = new ZLinkActorJoinPrewarmRegistry();
+            UUID id = UUID.randomUUID();
+            var aborts = new java.util.concurrent.atomic.AtomicInteger();
+            var aborted = new java.util.concurrent.CompletableFuture<Void>();
+            var terminal = new java.util.concurrent.CompletableFuture<Void>();
+            registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+            registry.begin(
+                            id, Instant.EPOCH, () -> Instant.MAX,
+                            terminal,
+                            () -> {
+                                aborts.incrementAndGet();
+                                aborted.complete(null);
+                            })
+                    .toCompletableFuture()
+                    .join();
+            var discarded = registry.discard(id).toCompletableFuture();
+            aborted.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, aborts.get());
+            assertFalse(discarded.isDone(), "accepted target still owns its Store publication");
+            assertTrue(registry.find(id).isPresent());
+            registry.releaseAsync(id, terminal).toCompletableFuture().join();
+            if (fail) {
+                var failure = new IllegalStateException("target cleanup failed");
+                terminal.completeExceptionally(failure);
+                assertSame(
+                        failure,
+                        assertThrows(
+                                        java.util.concurrent.CompletionException.class,
+                                        discarded::join)
+                                .getCause());
+            } else {
+                terminal.complete(null);
+                discarded.join();
+            }
+            assertTrue(registry.isEmpty());
+        }
+    }
+
+    @Test
+    void discardReleasesAnAdmissionThatHasNoAcceptedTargetOwner() {
+        List<UUID> released = new ArrayList<>();
+        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        UUID id = UUID.randomUUID();
+        registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        registry.discard(id).toCompletableFuture().join();
+        assertTrue(registry.isEmpty());
+        assertEquals(List.of(id), released);
+    }
 
     @Test
     void journalFactoryRunsOnlyAfterTheIngressOwnerAccepts() {
@@ -65,13 +206,20 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         var stageAbort = new java.util.concurrent.atomic.AtomicInteger();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(old, terminal, ownerAbort::incrementAndGet).toCompletableFuture().join();
+        registry.begin(
+                        old,
+                        Instant.EPOCH,
+                        () -> Instant.MAX,
+                        terminal,
+                        ownerAbort::incrementAndGet)
+                .toCompletableFuture()
+                .join();
         registry.completeMigration(old, ignored -> {}, () -> {}, stageAbort::incrementAndGet);
         registry.register(UUID.randomUUID(), ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         assertEquals(1, ownerAbort.get());
         assertEquals(0, stageAbort.get());
         assertFalse(terminal.isDone(), "the accepted restore still owns terminal completion");
-        registry.releaseAsync(old).toCompletableFuture().join();
+        registry.releaseAsync(old, terminal).toCompletableFuture().join();
         terminal.complete(null);
     }
 
@@ -83,16 +231,66 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(old, terminal, () -> {}).toCompletableFuture().join();
+        registry.begin(
+                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                .toCompletableFuture()
+                .join();
         resources.put(old, old);
         registry.register(replacement, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         assertTrue(resources.containsKey(old), "the accepted target owns its bound admission");
         // Recovery may finish its claim after the old queue was evicted.
         resources.put(old, old);
-        registry.releaseAsync(old).toCompletableFuture().join();
+        registry.releaseAsync(old, terminal).toCompletableFuture().join();
         terminal.complete(null);
         assertFalse(resources.containsKey(old), "terminal cleanup includes the late claim");
         assertTrue(registry.find(replacement).isPresent());
+    }
+
+    @Test
+    void prepareAtDeadlineCannotTakeOverOrReleaseAnEarlierOwner() {
+        var registry = new ZLinkActorJoinPrewarmRegistry();
+        UUID id = UUID.randomUUID();
+        var deadline = Instant.EPOCH.plusSeconds(1);
+        var owner = new CompletableFuture<Void>();
+        var late = new CompletableFuture<Void>();
+        var reservation = registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
+        var rejected =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                registry.begin(id, deadline, () -> deadline, late, () -> {})
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause()).kind());
+
+        registry.begin(id, deadline.minusNanos(1), () -> deadline, owner, () -> {})
+                .toCompletableFuture()
+                .join();
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        registry.begin(id, deadline, () -> deadline, late, () -> {})
+                                .toCompletableFuture()
+                                .join());
+        registry.releaseAsync(id, late).toCompletableFuture().join();
+        registry.expire(id).toCompletableFuture().join();
+        assertSame(reservation, registry.find(id).orElseThrow());
+        registry.releaseAsync(id, owner).toCompletableFuture().join();
+        assertTrue(registry.find(id).isEmpty());
+
+        // Expiry removes the reservation on the lane before releasing its admission.
+        var afterRemoval =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                registry.begin(id, deadline, () -> deadline, late, () -> {})
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(ZLinkFrameworkException.class, afterRemoval.getCause()).kind());
     }
 
     @Test
@@ -113,11 +311,14 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID id = UUID.randomUUID();
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(id, terminal, () -> {}).toCompletableFuture().join();
+        registry.begin(
+                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                .toCompletableFuture()
+                .join();
         registry.expire(id).toCompletableFuture().join();
         assertTrue(registry.find(id).isPresent());
         assertTrue(released.isEmpty());
-        registry.releaseAsync(id).toCompletableFuture().join();
+        registry.releaseAsync(id, terminal).toCompletableFuture().join();
         terminal.complete(null);
         assertTrue(registry.isEmpty());
         assertEquals(List.of(id), released);
@@ -130,8 +331,11 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID id = UUID.randomUUID();
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(id, terminal, () -> {}).toCompletableFuture().join();
-        registry.releaseAsync(id).toCompletableFuture().join();
+        registry.begin(
+                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                .toCompletableFuture()
+                .join();
+        registry.releaseAsync(id, terminal).toCompletableFuture().join();
         terminal.completeExceptionally(new IllegalStateException("restore failed"));
         registry.expire(id).toCompletableFuture().join();
         assertTrue(registry.isEmpty());
@@ -146,10 +350,13 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(old, terminal, () -> {}).toCompletableFuture().join();
+        registry.begin(
+                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                .toCompletableFuture()
+                .join();
         registry.register(replacement, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         assertTrue(registry.find(old).isEmpty());
-        registry.releaseAsync(old).toCompletableFuture().join();
+        registry.releaseAsync(old, terminal).toCompletableFuture().join();
         terminal.complete(null);
         assertTrue(registry.find(replacement).isPresent());
         assertEquals(List.of(old), released);
@@ -221,7 +428,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
 
         //  OnActorJoin returned Rejected: the target cleans up the
         //  temporary queue and factory preparation in the same handling.
-        registry.releaseAsync(relocationId).toCompletableFuture().join();
+        registry.releaseAsync(relocationId, null).toCompletableFuture().join();
 
         assertFalse(registry.find(relocationId).isPresent());
         assertTrue(registry.isEmpty());
@@ -250,7 +457,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                         new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
                                 new byte[] {1}, null, failed::set));
 
-        registry.releaseAsync(relocationId).toCompletableFuture().join();
+        registry.releaseAsync(relocationId, null).toCompletableFuture().join();
 
         assertTrue(failed.get() instanceof IllegalStateException);
     }
@@ -326,7 +533,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         //  (DisableRelocation/capacity/compat failure): the caller's
         //  Restore-validity timer fires this same release once the
         //  preparation validity window elapses.
-        registry.releaseAsync(relocationId).toCompletableFuture().join();
+        registry.releaseAsync(relocationId, null).toCompletableFuture().join();
 
         assertFalse(registry.find(relocationId).isPresent());
         assertTrue(registry.isEmpty());

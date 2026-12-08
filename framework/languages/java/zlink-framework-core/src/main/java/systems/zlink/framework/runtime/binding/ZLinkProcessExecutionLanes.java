@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 
 import java.util.Objects;
@@ -7,39 +8,37 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/** Process-wide infrastructure and application lanes shared by all topologies. */
+/** Process-wide application lanes shared by all topologies. */
 final class ZLinkProcessExecutionLanes {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkProcessExecutionLanes.class.getName());
-    private static final ScheduledExecutorService DEADLINES =
-            Executors.newSingleThreadScheduledExecutor(
-                    Thread.ofVirtual().name("zlink-jvm-service-deadline").factory());
     private static final ExecutorService APPLICATION =
             Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("zlink-jvm-application-dispatch-", 0).factory());
 
     private ZLinkProcessExecutionLanes() {}
 
-    static ScheduledExecutorService deadlines() {
-        return DEADLINES;
+    static Executor applicationLane() {
+        return applicationLane(null);
     }
 
-    static Executor applicationLane() {
-        return new SerialLane(APPLICATION);
+    static Executor applicationLane(ZLinkTelemetryOwner.Host telemetryHost) {
+        return new SerialLane(APPLICATION, telemetryHost);
     }
 
     private static final class SerialLane implements Executor {
         private final Executor executor;
+        private final ZLinkTelemetryOwner.Host telemetryHost;
         private final ConcurrentLinkedQueue<Runnable> pending = new ConcurrentLinkedQueue<>();
         private final AtomicBoolean draining = new AtomicBoolean();
 
-        private SerialLane(Executor executor) {
+        private SerialLane(Executor executor, ZLinkTelemetryOwner.Host telemetryHost) {
             this.executor = executor;
+            this.telemetryHost = telemetryHost;
         }
 
         @Override
@@ -80,7 +79,12 @@ final class ZLinkProcessExecutionLanes {
                     try {
                         command.run();
                     } catch (RuntimeException failure) {
-                        LOGGER.log(Level.SEVERE, "application dispatch failed", failure);
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.SEVERE,
+                                () -> "application dispatch failed",
+                                failure);
                     }
                 }
             } finally {

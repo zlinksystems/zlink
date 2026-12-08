@@ -22,9 +22,15 @@ bindings/rust/target/doc/zlink/index.html
 - Domain objects (`Message`, error types, enums)
 - FFI internals (`zlink::ffi`) are private and excluded
 
-The current approved crate payload contains the Core 0.17.0 ABI with the 0.17.0
-Linux x86_64 runtime. Other target triples fail during build until a matching native
+This crate version targets the Core 1.26.0 ABI and Linux x86_64 runtime. Other target triples fail during build until a matching native
 runtime has passed the Core package provenance and clean-consumer checks.
+
+## Single-part receive
+
+`Received::single_part_or_throw(self)` and `TopicMessage::single_part_or_throw(self)`
+consume the envelope and transfer its only part as `Result<Message, RecvError>`.
+An empty envelope or a multipart payload returns `RecvResult::InvalidState`.
+Read any metadata you need before consuming the envelope.
 
 ## DONTWAIT SEND/REQUEST and WRITABLE
 
@@ -34,7 +40,7 @@ runtime has passed the Core package provenance and clean-consumer checks.
   `SubmitResult::Backpressured` with `EAGAIN` and a nonzero wait token. Core
   retains the token, user context, and target, but never the payload.
 - Once the target can accept another attempt, Core enqueues
-  `CompletionKind::Writable` and wakes pollers with `POLLOUT`. WRITABLE grants
+  a WRITABLE record and wakes pollers with `POLLOUT`. WRITABLE grants
   one retry; it is not notification that the original SEND succeeded.
 - ROUTER and STREAM sends to a routing ID that has no route fail as
   `SubmitResult::NotConnected` without a wait token.
@@ -47,9 +53,9 @@ completion records through NO_DATA after `POLLOUT`, matches the token, user
 context, and routed target, then resubmits that packet. A repeated backpressure
 result arms the new token and repeats the same state transition. After REQUEST
 admission, its reply stage waits for the existing REQUEST reply or terminal
-completion. Async REQUEST requires a public `POLLCOMPLETION` owner before
-submission. An ownerless SEND may complete immediately, but if it encounters
-backpressure its submit fails immediately with `SubmitResult::InvalidState`.
+completion. Async SEND and REQUEST require a public `POLLCOMPLETION` owner
+before submission. Without an owner, the binding returns
+`SubmitResult::InvalidState` before calling Core.
 The binding never creates a background completion thread.
 
 Registering a socket with a public `Poller` for `POLLCOMPLETION` gives
@@ -59,11 +65,9 @@ without a public owner drains its own completion on the calling thread.
 Register a `SocketMonitor` with `Poller::add_monitor`; monitors accept only `POLLIN` and are drained with `recv_with_flags(RecvFlags::DONT_WAIT)` after readiness.
 REQUEST admission can use the same WRITABLE path. A successful REQUEST FINAL
 reserves a different nonzero completion ID and then completes with its reply or
-terminal result through `CompletionKind::Request` and `POLLCOMPLETION`.
+terminal result through `POLLCOMPLETION`.
 
-`CompletionKind::Send` remains public with ABI value `1`, but it is reserved:
-ordinary SEND success never produces that record. `CompletionKind::Request`
-is `2`, and `CompletionKind::Writable` is `3`. PUB/XPUB publish remains a
+PUB/XPUB publish remains a
 synchronous one-shot and produces neither SEND nor WRITABLE completions;
 `SendFlags::DONT_WAIT` backpressure is returned as `SubmitError` with
 `SubmitResult::Backpressured` and native `EAGAIN`.
@@ -90,3 +94,55 @@ using sockets.
   policy.
 - raw sockets: `CONNECTION_READY` event counting
 - SPOT: explicit benchmark barrier protocol; no separate service-event gate
+
+## Single socket performance
+
+Run one short matrix against a released Core from the repository root.
+
+```bash
+bindings/rust/perf/run_benchmarks.sh --core-version 1.28.0 \
+  --pattern ALL --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
+```
+
+Each pattern, transport, size, and run starts a fresh benchmark process. One
+application thread creates and operates both sockets. Both sockets set SNDHWM
+and RCVHWM to 0 before bind or connect. The case fails on nonzero HWM readback
+unless manual socket overrides are enabled. A refused submission fails the case.
+
+After both sockets report `CONNECTION_READY`, PUBSUB waits for subscription
+propagation. Every pattern then runs the same batches for a fixed 1,000 ms
+warmup and an active window of 5 seconds by default. Each batch sends N
+messages and drains N receives. Request/reply submits N_rr requests, handles
+N_rr requests on the replier, then completes N_rr replies on the requester. The thread
+finishes the current batch when the active window closes. Throughput and
+reference latency use valid messages received or replies completed before the
+deadline. Official payloads have two parts, the metric payload and an empty
+tail. The runner excludes malformed messages from the metrics and fails the
+case if the active window yields zero valid measurements.
+
+`--batch N` overrides `PERF_SINGLE_BATCH` for both pattern types.
+See [single perf policy §1.1.3](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+for batch defaults and supported REQREP sizes.
+See [§7.1](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout) for
+`PERF_TRANSPORT_TRANSITION_MS` and the WebSocket-to-inproc cooldown.
+
+`--duration` overrides `PERF_SINGLE_DURATION_SECONDS`. The
+`SOCKET_OPTIONS` line and the saved report record the HWM readback and the
+effective N or N_rr for each case. Use `--part-count 1` for a direct-send
+diagnostic.
+
+Diagnostic HWM and buffer flags require
+`PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. `--hwm` defaults to 0 and
+provides the fallback for `--send-hwm` and `--recv-hwm`. Their environment
+equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`, and
+`PERF_SINGLE_RCVHWM`. Rust supports the OS buffer default (`-1`) for
+`--buf`, `--sndbuf`, and `--rcvbuf`. `PERF_SINGLE_SNDTIMEO_MS` and
+`PERF_SINGLE_RCVTIMEO_MS` accept positive milliseconds and use the defaults in
+[single perf policy §7.2](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
+Every receive that starts after the active deadline is bounded by the receive
+timeout budget measured from the active deadline, including the first receive
+of an in-flight batch. Receives during warmup and the active window wait
+indefinitely, subject to the runner's case timeout. Request/reply uses the
+[Core default request timeout](../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+PUBSUB defaults to a 1,000 ms settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and can override the
+batch finish receive timeout with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.

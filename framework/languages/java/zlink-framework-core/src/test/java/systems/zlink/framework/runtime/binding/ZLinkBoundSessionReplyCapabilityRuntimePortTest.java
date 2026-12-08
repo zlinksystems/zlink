@@ -103,13 +103,17 @@ final class ZLinkBoundSessionReplyCapabilityRuntimePortTest {
             try (Message create = Message.from("create")) {
                 actor = actorNode.spotNode().createActor("reply-capability-actor", create);
             }
-            actorNode.spotNode().rememberActorAuthority(actor, 73, 1);
-            sessionNode.spotNode().rememberActorAuthority(actor, 73, 1);
+            actorNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 73, 1, actorNode.lifecycleGeneration());
+            sessionNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 73, 1, actorNode.lifecycleGeneration());
 
             originalSession.startSessionService();
             replacementSession.startSessionService();
             originalSession
-                    .bindActor(sessionRid, actor, 1)
+                    .bindActor(sessionRid, actor, 1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -135,7 +139,7 @@ final class ZLinkBoundSessionReplyCapabilityRuntimePortTest {
 
             List<ZLinkBackendActorReceived> frames = accepted.get(1, TimeUnit.SECONDS);
             replacementSession
-                    .bindActor(sessionRid, actor, 2)
+                    .bindActor(sessionRid, actor, 2, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);

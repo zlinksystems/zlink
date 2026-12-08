@@ -5,7 +5,7 @@
 STREAM session, Actor binding과 relay는 JVM Framework runtime이 소유한다. Application에는 session lifecycle,
 typed packet·push와 Actor binding 결과만 공개하며 transport frame과 binding 구현은 노출하지 않는다.
 
-Session bind는 `ActorRef`를 한 번 제출한다. Active Message Follow route가 없으면 `NOT_FOUND`,
+Session bind는 `ActorRef`를 한 번 제출한다. Active Message Follow route가 없으면 `UNAVAILABLE`,
 generation이 다르면 `INVALID_OPERATION`, pre-commit seal 중이면 `UNAVAILABLE`이다. Framework는 Store에서
 새 ref를 찾아 hidden retry하지 않는다. `enableActorDispatch()`는 MeshName을 받지 않으며 startup에 Object
 Client 또는 Server role과 Location Store가 필요하다.
@@ -74,6 +74,10 @@ public interface systems.zlink.framework.streams.ZLinkSessionClient {
  public abstract systems.zlink.framework.streams.ZLinkSessionSendCall send(java.lang.Object);
  public abstract systems.zlink.framework.streams.ZLinkSessionReplyCall reply(java.lang.Object);
 }
+public record systems.zlink.framework.streams.ZLinkConnectTokenClaims(long clientId, java.lang.String spotAddress, java.time.Instant issuedAt, byte[] applicationData);
+public interface systems.zlink.framework.streams.ZLinkConnectTokens {
+ public abstract java.util.Optional<systems.zlink.framework.streams.ZLinkConnectTokenClaims> tryVerify(byte[], long);
+}
 public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.lang.String sessionId();
  public abstract java.util.Optional<systems.zlink.contracts.core.RoutingId> routingId();
@@ -81,6 +85,7 @@ public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.util.Optional<java.lang.String> remoteAddr();
  public abstract systems.zlink.framework.streams.ZLinkSessionClient client();
  public abstract systems.zlink.framework.streams.ZLinkSessionActors actors();
+ public default systems.zlink.framework.streams.ZLinkConnectTokens connectTokens();
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> close();
 }
 public interface systems.zlink.framework.streams.ZLinkSessionPacketDispatcher<TSessionContext extends systems.zlink.framework.streams.ZLinkSessionContext> {
@@ -101,11 +106,22 @@ public interface systems.zlink.framework.streams.ZLinkStreamCompressionCodec {
 }
 public final class systems.zlink.framework.streams.ZLinkStreamError extends java.lang.Record {
  public systems.zlink.framework.streams.ZLinkStreamError(systems.zlink.framework.streams.ZLinkStreamSessionError, java.lang.String);
+ public systems.zlink.framework.streams.ZLinkStreamError(systems.zlink.framework.streams.ZLinkStreamSessionError, java.lang.String, java.util.Optional<systems.zlink.framework.streams.ZLinkDisconnectReason>);
  public final java.lang.String toString();
  public final int hashCode();
  public final boolean equals(java.lang.Object);
  public systems.zlink.framework.streams.ZLinkStreamSessionError error();
  public java.lang.String message();
+ public java.util.Optional<systems.zlink.framework.streams.ZLinkDisconnectReason> disconnectReason();
+}
+public final class systems.zlink.framework.streams.ZLinkDisconnectReason extends java.lang.Enum<systems.zlink.framework.streams.ZLinkDisconnectReason> {
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason UNKNOWN;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason HANDSHAKE_FAILED;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason TRANSPORT_ERROR;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason CONTEXT_TERMINATED;
+ public static systems.zlink.framework.streams.ZLinkDisconnectReason[] values();
+ public static systems.zlink.framework.streams.ZLinkDisconnectReason valueOf(java.lang.String);
+ public int value();
 }
 public final class systems.zlink.framework.streams.ZLinkStreamSessionError extends java.lang.Enum<systems.zlink.framework.streams.ZLinkStreamSessionError> {
  public static final systems.zlink.framework.streams.ZLinkStreamSessionError INTERNAL;
@@ -137,8 +153,17 @@ failure로 완료한다. Caller는 별도 reply·retry를 하지 않는다. One-
 capability가 없으므로 admission만 반환한다. Handshake failure는 session 생성 전 runtime monitoring에만
 기록되며 `onError(...)`에 전달하지 않는다.
 
+`ZLinkStreamError`의 canonical constructor는 세 번째 component로 `disconnectReason`을 받으며 `null`을 받지 않는다. 두 인자 constructor는 `Optional.empty()`로 위임하는 호환 overload다. `ZLinkDisconnectReason.value()`는 ordinal이 아니라 Core 원값을 반환한다: `UNKNOWN`=0, `HANDSHAKE_FAILED`=3, `TRANSPORT_ERROR`=4, `CONTEXT_TERMINATED`=5 ([Core monitoring §3.2](../../../../../../../../../core/doc/spec/core/06-monitoring.ko.md#32-value와-flags)).
+
 Send·reply call의 대기 종료는 [Submit과 completion §7](../../../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)을, 반환한 stage의 `cancel(false)`는
 [Cancellation과 shutdown §1](../../../01-execution/03-cancellation-and-shutdown.ko.md#1-협력적-cancellation)을 따른다.
+
+`ZLinkSessionContext.connectTokens()`와 `ZLinkConnectTokens.tryVerify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
+같은 계약의 Java 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+Java 관례에 맞춘 차이만 정한다. 성공하면 claims를 담은 `Optional`을, 실패하면 `Optional.empty()`를 돌려준다.
+`connectTokens()`는 default 구현이 항상 `Optional.empty()`를 돌려주는 검증기를 반환하므로 기존 `ZLinkSessionContext` 구현체는
+깨지지 않는다. `clientId`와 `protocolId`는 uint64 전체 비트를 `long`에 그대로 담는다(부호 없는 값으로 해석한다).
+`byte[]` 키와 응용 데이터는 호출 경계에서 복사한다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
 
 ## STREAM codec public signature
 

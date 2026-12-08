@@ -13,14 +13,14 @@ public sealed partial class StreamConnectorTests
     private static readonly TimeSpan EndingWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    ///     Stream-connector spec §9, §12: a frame or header decode failure and a frame over the
-    ///     receive limit end the connection with close reason ProtocolError, and a transport
+    ///     Stream-connector spec §9, §12: a frame or header decode failure and a frame whose body cannot
+    ///     fit in memory end the connection with close reason ProtocolError, and a transport
     ///     read failure ends it with TransportError. The pending request fails with
     ///     Disconnected whatever ended the connection; the cause stays in the close reason.
     /// </summary>
     [Theory]
     [InlineData("decode", ZlinkStreamCloseReason.ProtocolError)]
-    [InlineData("too-large", ZlinkStreamCloseReason.ProtocolError)]
+    [InlineData("unrepresentable-length", ZlinkStreamCloseReason.ProtocolError)]
     [InlineData("read-failure", ZlinkStreamCloseReason.TransportError)]
     public async Task AReceiveFailureEndsTheConnectionWithTheReasonDecidedWhereItOccurs(
         string failure,
@@ -55,11 +55,11 @@ public sealed partial class StreamConnectorTests
                 case "decode":
                     connection.Deliver(ZlinkStreamFrameCodec.Encode([0xFF, 0xFF, 0xFF, 0xFF], []));
                     break;
-                case "too-large":
+                case "unrepresentable-length":
                     var prefix = new byte[ZlinkStreamFrameCodec.PrefixSize];
                     BinaryPrimitives.WriteUInt32BigEndian(
                         prefix.AsSpan(2, 4),
-                        (uint)connector.Options.MaxReceivePayloadSize + 1
+                        uint.MaxValue
                     );
                     connection.Deliver(prefix);
                     break;
@@ -79,6 +79,62 @@ public sealed partial class StreamConnectorTests
         {
             await connector.DisposeAsync().AsTask().WaitAsync(EndingWait);
         }
+    }
+
+    /// <summary>
+    ///     Stream-connector spec §9: a transport read failure ends the connection before its
+    ///     error is published. While the Immediate error handler runs, the connector is not
+    ///     connected and a Request fails with Disconnected without a write to the ended
+    ///     transport. The ending publishes one error.
+    /// </summary>
+    [Fact]
+    public async Task AReadFailureEndsTheConnectionBeforeItsErrorHandlerRuns()
+    {
+        var connection = new ScriptedConnection { FailWriteNumber = 1 };
+        var connector = CreateConnectorOn(connection, ZlinkStreamDispatchMode.Immediate);
+        var seen = new TaskCompletionSource<(ZlinkStreamError Error, bool Connected)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var release = new ManualResetEventSlim();
+        var errors = 0;
+        connector.OnErrorReceived(
+            (error, _) =>
+            {
+                Interlocked.Increment(ref errors);
+                if (seen.TrySetResult((error, connector.IsConnected)))
+                    release.Wait(EndingWait);
+                return ValueTask.CompletedTask;
+            }
+        );
+        try
+        {
+            await connector.Connect.Async();
+            connection.FailRead(new IOException("The connection was reset."));
+            var first = await seen.Task.WaitAsync(EndingWait);
+
+            var request = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+                await connector
+                    .Request(EndingPayload())
+                    .PacketName("next")
+                    .Timeout(TimeSpan.FromSeconds(30))
+                    .Async()
+                    .AsTask()
+                    .WaitAsync(EndingWait)
+            );
+
+            Assert.Equal(ZlinkStreamErrorCode.Disconnected, first.Error.Code);
+            Assert.False(first.Connected);
+            Assert.Equal(ZlinkStreamErrorCode.Disconnected, request.Error.Code);
+            Assert.Equal(0, connection.WriteAttempts);
+            Assert.Equal(ZlinkStreamCloseReason.TransportError, connector.CloseReason);
+        }
+        finally
+        {
+            release.Set();
+            await connector.DisposeAsync().AsTask().WaitAsync(EndingWait);
+        }
+
+        Assert.Equal(1, Volatile.Read(ref errors));
     }
 
     /// <summary>
@@ -449,62 +505,6 @@ public sealed partial class StreamConnectorTests
     }
 
     /// <summary>
-    ///     Stream-connector spec §4.7, §9: the decompressed payload is compared with the receive
-    ///     limit too. Over it is FrameTooLarge, which ends the connection with ProtocolError, and
-    ///     the pending request fails with Disconnected.
-    /// </summary>
-    [Fact]
-    public async Task ADecompressedPayloadOverTheReceiveLimitEndsTheConnection()
-    {
-        var connection = new ScriptedConnection();
-        var connector = new ZlinkStreamConnector(
-            new ZlinkStreamConnectorOptions
-            {
-                Endpoint = new Uri("tcp://127.0.0.1:1"),
-                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
-                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
-                DispatchMode = ZlinkStreamDispatchMode.Immediate,
-                MaxReceivePayloadSize = 1024,
-            },
-            _ => ValueTask.FromResult<IZlinkStreamConnection>(connection)
-        );
-        var errors = new ConcurrentQueue<ZlinkStreamErrorCode>();
-        connector.OnErrorReceived(
-            (error, _) =>
-            {
-                errors.Enqueue(error.Code);
-                return ValueTask.CompletedTask;
-            }
-        );
-        try
-        {
-            await connector.Connect.Async();
-            var request = connector
-                .Request(EndingPayload())
-                .PacketName("pending")
-                .Timeout(TimeSpan.FromSeconds(30))
-                .Async()
-                .AsTask();
-            await connection.WaitForWritesAsync(1);
-
-            var compressed = ZlinkStreamLz4PayloadCodec.Compress(new byte[4096]).ToArray();
-            Assert.True(compressed.Length <= 1024);
-            connection.Deliver(PushFrame("too.large", compressed, compressed: true));
-
-            var error = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
-                await request.WaitAsync(EndingWait)
-            );
-            Assert.Equal(ZlinkStreamErrorCode.Disconnected, error.Error.Code);
-            Assert.Equal(ZlinkStreamCloseReason.ProtocolError, connector.CloseReason);
-            Assert.Contains(ZlinkStreamErrorCode.FrameTooLarge, errors);
-        }
-        finally
-        {
-            await connector.DisposeAsync().AsTask().WaitAsync(EndingWait);
-        }
-    }
-
-    /// <summary>
     ///     Stream-connector spec §10: a packet stays in the receive queue until a handler or a
     ///     wait takes it, so a handler registered after the packet arrived receives it. The
     ///     handlers are decided when the packet is dispatched.
@@ -708,6 +708,8 @@ public sealed partial class StreamConnectorTests
         public int FailWriteNumber { get; init; }
 
         public IReadOnlyCollection<ZlinkStreamFrame> Written => _written;
+
+        public int WriteAttempts => Volatile.Read(ref _writeCount);
 
         public void Deliver(byte[] bytes) => _inbound.Writer.TryWrite(bytes);
 

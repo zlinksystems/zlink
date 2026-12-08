@@ -1,7 +1,13 @@
+const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
+const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: barrier } = require('node:timers/promises');
 const zlink = require('@zlink-systems/zlink');
+const {
+  encodeChannelHeader,
+  decodeChannelHeader: decodeProtobufChannelHeader
+} = require('./helpers/protobuf-channel-header');
 const framework = require('../../packages/framework/dist/internal');
 const {
   RequestRuntime
@@ -141,10 +147,10 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             },
             { answer: 42 }
           );
-          const header = JSON.parse(encoded[0].toString('utf8'));
+          const header = decodeProtobufChannelHeader(encoded[0]);
           header.contentType = CONTENT_TYPE;
           const messages = [
-            zlink.Message.from(codec === 'malformed' ? '{' : JSON.stringify(header)),
+            zlink.Message.from(codec === 'malformed' ? '{' : encodeChannelHeader(header)),
             zlink.Message.from('answer')
           ];
           const closes = [0, 0];
@@ -915,9 +921,9 @@ for (const boundary of ['source', 'router', 'bridge']) {
             },
             { answer: 42 }
           );
-          const header = JSON.parse(parts[0].toString());
+          const header = decodeProtobufChannelHeader(parts[0]);
           header.contentType = CONTENT_TYPE;
-          parts[0] = Buffer.from(JSON.stringify(header));
+          parts[0] = encodeChannelHeader(header);
         }
         const messages = parts.map((part) => zlink.Message.from(part));
         const originals = messages.map((message) => ({ close: message.close, data: message.data }));
@@ -1552,7 +1558,8 @@ for (const publicResult of ['submit', 'yield']) {
             assert.deepEqual(result.value, { answer: 42 });
           } else if (['cancel', 'shutdown-custom', 'codec'].includes(terminalMode))
             assert.equal(result.error, reason);
-          else if (terminal === 'malformed') assert.ok(result.error instanceof SyntaxError);
+          else if (terminal === 'malformed')
+            assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.ProtocolError);
           else if (terminalMode === 'deadline')
             assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
           else if (terminalMode === 'shutdown')
@@ -2986,7 +2993,8 @@ for (const shared of [false, true]) {
           } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
           const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
           const {
-            RequestResult, ZLinkBackendResultError
+            RequestResult,
+            ZLinkBackendResultError
           } = require('../../packages/framework/dist/runtime/backend/runtime-values');
           let now = 1000;
           t.mock.method(performance, 'now', () => now);
@@ -3091,7 +3099,11 @@ for (const shared of [false, true]) {
               requests?.close();
             }
             if (terminal === 'lifecycle') {
-              assert.equal(intentRemoved, undefined, 'ready submission has no admission intent observer');
+              assert.equal(
+                intentRemoved,
+                undefined,
+                'ready submission has no admission intent observer'
+              );
               submitted.fail(new ZLinkBackendResultError('request', RequestResult.NotConnected));
             }
             if (terminal === 'deadline') {
@@ -3144,6 +3156,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
       let now = 1000;
       let preserves = 0;
+      let settlingSource = false;
       t.mock.method(performance, 'now', () => now);
       t.mock.timers.enable({ apis: ['setTimeout'] });
       const requests = new RequestRuntime();
@@ -3314,7 +3327,9 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
           descriptorLifecycleGeneration: 6n
         }
       };
+      const authorityStore = relocationAuthorityStore(() => sourceAuthority)();
       const runtime = new ZLinkHostServiceRelocationRuntime({
+        spotManager: () => undefined,
         requests,
         meshNode: () => backend,
         registration: {
@@ -3331,18 +3346,19 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
         },
         liveDescriptors: async () => [target],
         locationStore: () => ({
-          readAuthority: async () => (targetCommitted ? targetAuthority : sourceAuthority),
+          ...authorityStore,
+          readAuthority: async (key) =>
+            targetCommitted ? targetAuthority : authorityStore.readAuthority(key),
           readOwnerLease: async () => ({
             kind: 'found',
             token: { ownerId: 'source-owner', leaseGeneration: 3n },
             leaseExpiresAt: new Date(Date.now() + 60_000),
             storeNow: new Date()
           }),
-          compareExchangeAuthority: async (_key, expected, mutation) => {
-            assert.equal(expected, sourceAuthority.storeVersion);
+          compareExchangeAuthority: async (key, expected, mutation) => {
             assert.equal(mutation.generationTransition, 'preserve');
-            preserves++;
-            return { ...sourceAuthority, kind: 'stored' };
+            if (settlingSource) preserves++;
+            return authorityStore.compareExchangeAuthority(key, expected, mutation);
           }
         }),
         actorTransfer: {
@@ -3362,6 +3378,15 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
           detachRelocationSource() {},
           async completeCoreRelocationSource() {}
         })
+      });
+      const settleSourceAuthority = runtime.settleSourceAuthority.bind(runtime);
+      t.mock.method(runtime, 'settleSourceAuthority', async (...args) => {
+        settlingSource = true;
+        try {
+          return await settleSourceAuthority(...args);
+        } finally {
+          settlingSource = false;
+        }
       });
       try {
         const caller = observe(
@@ -3515,15 +3540,20 @@ for (const shared of [false, true]) {
             finish,
             correlation;
           const raw = {
-            setServiceIngress() {},
-            reserveLocalIngress: () => permit.promise
+            ...sessionBindingControlPorts(),
+            setServiceIngress() {}
           };
           const runtime = withTestSessionOwners(
             new ServiceStatefulRuntime(raw, 'source', 7n, undefined, requests)
           );
           const actor = runtime.createActor('local-actor').ref;
           if (kind === 'boundSessionClose')
-            await runtime.bindSession('session', actor, 50, async () => true).promise;
+            assert.equal(
+              (await runtime.bindSession('session', actor, 50, async () => true).promise)
+                .terminalResult,
+              RequestResult.Ok
+            );
+          raw.reserveLocalIngress = () => permit.promise;
           const decode = wire.decodeStatefulReply;
           t.mock.method(wire, 'decodeStatefulReply', (...args) => {
             codecCalls++;
@@ -3695,9 +3725,9 @@ for (const destinationMode of [false, true]) {
       },
       { answer: 42 }
     ).map((part) => (typeof part === 'string' ? Buffer.from(part) : part));
-    const header = JSON.parse(parts[0].toString());
+    const header = decodeProtobufChannelHeader(parts[0]);
     header.contentType = CONTENT_TYPE;
-    parts[0] = Buffer.from(JSON.stringify(header));
+    parts[0] = encodeChannelHeader(header);
     const payload = Buffer.alloc(4 + parts.reduce((size, part) => size + 4 + part.length, 0));
     payload.writeUInt32BE(parts.length, 0);
     let offset = 4;

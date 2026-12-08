@@ -80,13 +80,13 @@ if dealer.recv(&mut received, RecvFlags::NONE)? {
 | `reply_token()` | `Option<ReplyToken>`, reply 가능할 때만 존재하는 opaque socket-owned one-shot capability |
 | `parts()` | `&[Message]`, 이 envelope이 담은 모든 message part |
 | `first_part() -> Result<&Message, RecvError>` | 소유권 이전 없이 첫 part |
-| `single_part()` / `single_part_or_error()` | 동등 — 둘 다 `self`를 소비하고 `Result<Message, RecvError>`를 반환, 정확히 하나가 아니면 error |
+| `single_part_or_throw()` | `self`를 소비하고 `Result<Message, RecvError>`를 반환, part가 정확히 하나가 아니면(빈 결과 포함) `InvalidState` error |
 | `into_parts() -> Vec<Message>` | `self`를 소비하며 모든 part의 소유권을 이전 |
 | `close(self) -> Result<(), CloseError>` | `self`를 소비, 소유한 모든 part를 닫음 |
 | `reply()` | 공유 `ReplyOp<Empty>` builder를 시작; opaque reply token이 있는 envelope에서만 유효 |
-| `send()` | 공유 `SendOp<Empty>` builder를 시작, 이 envelope이 포착한 source route로 향함 |
+| `send() -> SendOp<Empty, Targeted>` | 이 envelope의 source route를 대상으로 송신 builder를 시작 |
 
-**Completion result.** 모든 member는 동기다. 여러 메서드(`single_part`,
+**Completion result.** 모든 member는 동기다. 여러 메서드(`single_part_or_throw`,
 `into_parts`, `close`)가 `self`를 값으로 받아 envelope을 소비한다 —
 Rust의 소유권 시스템이 컴파일 타임에 소비된 `Received`가 재사용될 수
 없음을 강제한다, 소비 후 재사용이 런타임 계약일 뿐인 다른 언어와 다르다.
@@ -94,7 +94,7 @@ Rust의 소유권 시스템이 컴파일 타임에 소비된 `Received`가 재�
 **선택 기준.** message마다 새로 생성하는 대신 receive loop 전체에서(`&mut`
 로) `Received` 하나를 재사용한다. 소비하지 않는 조회엔 `first_part()`를,
 envelope 자체가 더 이상 필요 없고 part를 꺼내야 할 땐
-`single_part()`/`into_parts()`를 사용한다.
+`single_part_or_throw()`/`into_parts()`를 사용한다.
 
 ---
 
@@ -119,7 +119,7 @@ member는 `Received`의 형태를 그대로 반영한다.
 | `topic() -> &str` | 이 publish가 전송된 topic |
 | `routing_id()` | `Option<&RoutingId>`, publisher의 routing id, receive 경로가 제공할 때만 존재 |
 | `parts()` | `&[Message]`, 이 publish가 담은 모든 message part |
-| `first_part()` / `single_part()` / `single_part_or_error()` / `into_parts()` / `close(self)` | `Received`와 같은 형태 |
+| `first_part()` / `single_part_or_throw()` / `into_parts()` / `close(self)` | `Received`와 같은 형태 |
 
 **Completion result.** 동기다. `Received`와 같은 소비/비소비 member
 구분이다.
@@ -179,24 +179,24 @@ category를 참고한다.
 
 ## Send / request / reply operation-builder 형태
 
-모든 socket type의 `send`/`publish`/`request`/`reply` 진입점(Sockets
-category)이 part를 누적하고 terminal submit에 도달하기 위해 반환하는
-**typestate 기반** fluent builder. 지금까지 다룬 다른 모든 언어(builder
-단계마다 별개의 interface/class 타입을 사용하는, 예:
-`SendOperation`/`SendSubmitOperation`)와 달리, Rust는 단계 전환을
-컴파일러가 정적으로 추적하는 zero-sized marker 타입(`Empty`, `Ready`)으로
-매개변수화된 단일 제네릭 타입(`SendOp<State>`,
-`RequestOp<State>`, `ReplyOp<State>`)으로 표현한다. 각
-`impl SendOp<Empty> { ... }`/`impl SendOp<Ready> { ... }` block은 그
-단계에서 유효한 메서드만 노출한다.
+소켓의 `send`, `publish`, `request`, `reply`는 메시지 part를 추가하고 제출하는
+builder를 반환한다. 크기가 0인 타입 `Empty`와 `Ready`가 builder의 단계를 나타낸다.
+첫 `.message()` 호출은 `Empty`에서 `Ready`로 전환한다. 제출 메서드는 `Ready` 단계에서
+호출할 수 있다.
+
+`SendOp<State, Target>`의 `Target`은 송신 대상의 저장 방식을 정한다. PAIR와 DEALER는
+기본 타입인 `Untargeted`를 사용하며 `SendOp<Empty>`를 반환한다. ROUTER, STREAM,
+`Received::send()`는 `SendOp<Empty, Targeted>`를 반환하며 builder에 `RoutingId`를
+저장한다. `.message()`를 호출해도 `Target`은 유지된다. `SendTarget` 타입은 `Untargeted`와
+`Targeted`뿐이다. trait은 sealed이고 marker에는 공개 생성자가 없다.
 
 ```rust
-dealer.send().message(part1).message(part2).submit().await?;
+dealer.send().message(part1).message(part2).submit()?.admitted.await?;
 
 let reply = dealer.request()
     .message(Message::try_from("payload")?)
     .timeout(Duration::from_secs(5))
-    .submit().await?;
+    .submit()?.reply.await?;
 
 received.reply().message(Message::try_from("ok")?).submit()?;
 ```
@@ -205,15 +205,16 @@ received.reply().message(Message::try_from("ok")?).submit()?;
 
 | Stage | Member | 의미 |
 | --- | --- | --- |
-| `SendOp<Empty>` | `.message(self, Message) -> SendOp<Ready>` | chain을 시작, `self`를 소비하고 다음 단계 타입을 반환 |
-| `SendOp<Ready>` | `.message(...)` / `.submit() -> impl Future<Output = Result<(), SubmitError>>` / `.submit_sync()` | part 추가 후 async 또는 blocking Core-completion terminal 선택; flag 단계 없음 |
+| `SendOp<Empty, Target>` | `.message(self, Message) -> SendOp<Ready, Target>` | 첫 part를 추가하고 다음 단계의 builder를 반환 |
+| `SendOp<Ready, Target>` | `.message(...)` / `.submit() -> Result<SendSubmission, SubmitError>` / `.submit_sync() -> Result<(), SubmitError>` | part를 더 추가하거나 async 또는 blocking 방식으로 제출 |
 | `PublishOp<Empty>` → `PublishOp<Ready>` | `.message(...)` / `.flags(self, SendFlags) -> Self` / `.submit(self) -> Result<(), SubmitError>` | PUB/XPUB 전용; PUB는 lossy이고 HWM에서 대기하지 않으므로 동기 |
 | `RequestOp<Empty>` → `RequestOp<Ready>` | `.message(...)` / `.timeout(...)` / `.submit()` / `.submit_sync()` | caller-owned reply message를 반환하는 awaitable 또는 blocking terminal |
 | `ReplyOp<Empty>` → `ReplyOp<Ready>` | `.message(...)` / `.submit(self) -> Result<(), SubmitError>` | 동기 flag-free reply terminal |
 
-**Completion result.** `SendOp::submit()`은 runtime 비종속 `Future`를 반환하고
-그 출력은 `Result<(), SubmitError>`다. `submit_sync()`는 같은 Core terminal
-결과까지 block한다. `RequestOp::submit()`은 Future를 반환하고
+**Completion result.** `SendOp::submit()`은 최초 제출 결과와 `admitted` Future를 담은
+`SendSubmission`을 반환한다. `admitted`의 출력은 `Result<(), SubmitError>`다.
+`submit_sync()`는 Core의 송신 수락 결과가 나올 때까지 호출 스레드를 막는다.
+`RequestOp::submit()`은 Future를 반환하고
 `submit_sync()`는 block하며, 둘 다 caller-owned reply message 또는
 `ZlinkError`를 낸다. `PublishOp::submit()`과 `ReplyOp::submit()`은 동기다.
 진행 중 Future를 drop하면 해당 waiter만 detach된다. Core가 이미 accept한

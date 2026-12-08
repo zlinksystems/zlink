@@ -10,6 +10,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 
+import java.util.Map;
+
 final class ZLinkServiceFrozenRecordCodecTest {
     private final ZLinkServiceM6AWireCodec application = new ZLinkServiceM6AWireCodec();
 
@@ -100,7 +102,7 @@ final class ZLinkServiceFrozenRecordCodecTest {
                         fence(sourceRid, 139, "session-owner-id", 149),
                         fence(targetRid, 113, "actor-owner-id", 151),
                         operation,
-                        new byte[0],
+                        Map.of(),
                         application.encodeApplicationPayload(
                                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                         "actor-packet",

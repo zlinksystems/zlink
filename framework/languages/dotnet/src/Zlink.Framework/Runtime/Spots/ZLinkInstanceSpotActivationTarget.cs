@@ -638,7 +638,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     .TryGetInstanceActivationAsync(
                         existing.SpotId,
                         existing.StableType,
-                        saved.Snapshot.ObjectGeneration
+                        // Ready Instance intent belongs to the owner queue; Close
+                        // transfers accepted messages to its current incarnation.
+                        existing.State == ZLinkInstanceSpotAuthorityState.Ready
+                            ? null
+                            : saved.Snapshot.ObjectGeneration
                     )
                     .ConfigureAwait(false);
                 if (activation is not null)
@@ -760,13 +764,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                                 operation.Target.StableType,
                                 1
                             )
-                        ),
-                        registration.InstanceSpotRelocations.TryGetValue(
-                            operation.Target.StableType,
-                            out var policy
                         )
-                            ? policy.PolicyKind
-                            : null
                     ),
                     cancellationToken
                 )
@@ -931,7 +929,6 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     .ReleaseEndedReservationAsync(
                         entry.Key,
                         snapshot.StoreVersion,
-                        creationRecovery: null,
                         cancellationToken: cancellationToken
                     )
                     .ConfigureAwait(false)

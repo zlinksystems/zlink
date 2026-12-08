@@ -6,6 +6,8 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 
@@ -26,6 +28,8 @@ import java.util.function.Supplier;
 
 /** Coordinates the Spot queue and its named timer execution queues. */
 public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
+    static final String SPOT_LANE = "spot";
+    static final String TIMER_LANE_PREFIX = "timer:";
     final ZLinkSerialExecutionQueue spotQueue;
     private final ZLinkSerialExecutionQueue infrastructureQueue;
     private final Executor serialExecutor;
@@ -86,7 +90,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     }
 
     public void requireExecution(boolean application) {
-        spotQueue.requireExecution(application);
+        ZLinkSpotCloseCallAccess.requireExecution(spotQueue, application);
     }
 
     CompletionStage<Void> executeSpot(
@@ -126,8 +130,17 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                                         activation,
                                                         payloadBytes,
                                                         operation,
+                                                        () -> {},
                                                         admission)),
                 null);
+    }
+
+    public CompletionStage<Void> executeActor(
+            ZLinkActorSerialExecutor activation,
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            CompletableFuture<Void> admission) {
+        return executeActor(activation, payloadBytes, operation, () -> {}, admission);
     }
 
     @Override
@@ -135,17 +148,19 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             ZLinkActorSerialExecutor activation,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
+            Runnable release,
             CompletableFuture<Void> admission) {
         return submitActor(
-                () -> enqueueActor(activation, payloadBytes, operation, admission), null);
+                () -> enqueueActor(activation, payloadBytes, operation, release, admission), null);
     }
 
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
+            Runnable release,
             CompletableFuture<Void> admission) {
-        return activation.executeActor(payloadBytes, operation, admission);
+        return activation.executeActor(payloadBytes, operation, release, admission);
     }
 
     @Override
@@ -443,15 +458,19 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         if (sharedSpotGate) {
             return executeSpot(0, () -> operation.apply(true));
         }
-        return timerQueue(timerName).enqueue(() -> operation.apply(false), null);
+        return timerQueue(timerName).enqueueWithPayloadBytes(0, () -> operation.apply(false), null);
     }
 
     <T> CompletionStage<T> prepareRelocationTarget(Supplier<CompletionStage<T>> operation) {
-        return spotQueue.prepareActivation(
+        return prepareRelocationTarget(spotQueue, operation);
+    }
+
+    /** Seals the target queue's active turn before preparing a relocation target on it. */
+    static <T> CompletionStage<T> prepareRelocationTarget(
+            ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<T>> operation) {
+        return queue.prepareActivation(
                 () ->
-                        spotQueue
-                                .trySealRelocation(
-                                        spotQueue.captureActiveTurnSealHandle().orElseThrow())
+                        queue.trySealRelocation(queue.captureActiveTurnSealHandle().orElseThrow())
                                 .thenCompose(
                                         seal -> {
                                             if (seal.isEmpty())
@@ -563,26 +582,13 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     CompletionStage<Void> executeAcceptedSpotLazyRecord(
             Supplier<byte[]> acceptedJournalRecord,
             long acceptedJournalRecordSizeHint,
-            Function<Boolean, CompletionStage<Void>> operation,
-            Runnable relocationRelease) {
-        return executeAcceptedSpotLazyRecord(
-                acceptedJournalRecord,
-                acceptedJournalRecordSizeHint,
-                operation,
-                relocationRelease,
-                null);
-    }
-
-    CompletionStage<Void> executeAcceptedSpotLazyRecord(
-            Supplier<byte[]> acceptedJournalRecord,
-            long acceptedJournalRecordSizeHint,
-            Function<Boolean, CompletionStage<Void>> operation,
+            Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
         return spotQueue.enqueueRelocatableLazyRecord(
                 acceptedJournalRecord,
                 acceptedJournalRecordSizeHint,
-                () -> operation.apply(sharedSpotGate),
+                operation,
                 relocationRelease,
                 admission);
     }
@@ -728,7 +734,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                     closeQueues -> {
                                         closeQueues.run();
                                         return laneClosed;
-                                    });
+                                    },
+                                    ZLinkExecutionSubmission.infrastructureExecutor());
                         })
                 .whenComplete(
                         (ignored, failure) -> {
@@ -747,12 +754,16 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return stateLane.runNowOrQueue(
                 () -> {
                     LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes = new LinkedHashMap<>();
-                    lanes.put("spot", spotQueue);
-                    timerQueues.entrySet().stream()
-                            .sorted(Map.Entry.comparingByKey())
-                            .forEach(
-                                    entry ->
-                                            lanes.put("timer:" + entry.getKey(), entry.getValue()));
+                    lanes.put(SPOT_LANE, spotQueue);
+                    if (sharedSpotGate) {
+                        timerQueues.entrySet().stream()
+                                .sorted(Map.Entry.comparingByKey())
+                                .forEach(
+                                        entry ->
+                                                lanes.put(
+                                                        TIMER_LANE_PREFIX + entry.getKey(),
+                                                        entry.getValue()));
+                    }
                     for (String actorId : participantActorIds) {
                         if (lanes.putIfAbsent(
                                         "actor:" + actorId,

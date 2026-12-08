@@ -240,8 +240,6 @@ public class SocketPollingContractTest {
     public void pollerTracksStreamSocketReadableRawRecord() throws Exception {
         TestSupport.assumeNative();
 
-        String endpoint = TestSupport.tcpEndpoint();
-        int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
         byte[] payload = "stream-poller".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] rawRecord = ByteBuffer.allocate(6 + payload.length)
             .putShort((short) 0)
@@ -255,7 +253,9 @@ public class SocketPollingContractTest {
              java.net.Socket client = new java.net.Socket()) {
             server.options().recvMode(
                 systems.zlink.contracts.sockets.StreamRecvMode.RAW);
-            server.bind(endpoint);
+            server.bind("tcp://127.0.0.1:0");
+            String endpoint = TestSupport.boundEndpoint(server);
+            int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
             poller.add(server, 17L, PollEventFlags.POLLIN);
             client.connect(new InetSocketAddress("127.0.0.1", port),
                 TestSupport.DEFAULT_TIMEOUT_MS);

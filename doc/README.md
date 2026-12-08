@@ -12,7 +12,7 @@ English | [한국어](README.ko.md)
 | `guide/` | Application developers (library users) | **Intent, purpose, usage** — why the API exists, when to use which pattern, practical examples. No internal implementation details |
 | `internals/` | Core library maintainers | **Internal architecture** — socket wiring, data flow, thread model, protocol encoding. Diagram-heavy for understanding before reading code |
 | `building/` | Build/release engineers | Build, test, packaging instructions |
-| `license/` | Anyone evaluating adoption, legal reviewers | **License policy** — MPL-2.0 covers `core/` and `bindings/`, zlink License 1.0 covers the server Framework runtime, and Apache-2.0 covers client connectors, all shared C++ `common/include/` headers, copied sample/tutorial/quickstart code including `shared_sample/`, and `http-client`; pre-1.0.0 server Framework versions are free on any number of machines, 1.0.0 onward includes one free server machine, and releases through 0.30.0 remain under FSL-1.1-ALv2 |
+| `license/` | Anyone evaluating adoption, legal reviewers | **License policy** — MPL-2.0 covers `core/` and `bindings/`, Elastic License 2.0 covers the server Framework runtime, and Apache-2.0 covers client connectors, all shared C++ `common/include/` headers, copied sample/tutorial/quickstart code including `shared_sample/`, and `http-client` |
 
 **Key rule**: guide does not explain internals. If a guide topic needs
 internal context, link to the internals document instead.
@@ -101,9 +101,10 @@ language-specific rules.
 | [build-guide.md](building/build-guide.md) | Build instructions (CMake, per-platform) |
 | [cmake-options.md](building/cmake-options.md) | CMake options reference |
 | [packaging.md](building/packaging.md) | Release and packaging |
+| [wire-module.md](building/wire-module.md) | Fetching the `zlink-wire` generated modules, pinning and updating the tag |
 | [versioning.md](building/versioning.md) | Versioning policy (Core, binding, framework numbers, compatibility, the 1.0 plan) |
 | [release-pipeline.md](building/release-pipeline.md) | Build script locations and the release pipeline (workflows, channels, auth) at a glance |
-| internal document (`zlink/building/release-accounts.md` in the private repository zlink-systems/docs) | Official distribution accounts/secrets |
+| internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs) | Official distribution accounts/secrets |
 | [../core/tests/README.md](../core/tests/README.md) | Test strategy, layout, and lane execution |
 | [platforms.md](building/platforms.md) | Supported platforms and compilers |
 

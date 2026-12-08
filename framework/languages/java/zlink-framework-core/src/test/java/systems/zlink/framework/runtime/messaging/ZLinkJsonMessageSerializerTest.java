@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.exc.InvalidFormatException;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -38,6 +39,86 @@ import java.util.stream.IntStream;
 
 final class ZLinkJsonMessageSerializerTest {
     @Test
+    void nullDiagnosticsIdentifyWirePathsOnEncodeAndDecode() {
+        var serializer = new ZLinkJsonMessageSerializer();
+        var invalid = new DiagnosticValue(null, 1);
+        String json =
+                """
+                {"wire_text":null,"sequence":"1","private":"payload-secret"}
+                """;
+        assertNullDiagnostic(
+                assertThrows(IllegalArgumentException.class, () -> serializer.serialize(invalid)),
+                "DiagnosticValue",
+                "wire_text");
+        assertNullDiagnostic(
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> serializer.decodeJson(utf8(json), DiagnosticValue.class)),
+                "DiagnosticValue",
+                "wire_text");
+
+        var nested = new DiagnosticBatch(List.of(new DiagnosticValue("valid", 1), invalid));
+        assertNullDiagnostic(
+                assertThrows(IllegalArgumentException.class, () -> serializer.serialize(nested)),
+                "DiagnosticBatch",
+                "items[1].wire_text");
+        assertNullDiagnostic(
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                serializer.decodeJson(
+                                        utf8(
+                                                "{\"items\":[{\"wire_text\":\"valid\",\"sequence\":\"1\"},"
+                                                        + json
+                                                        + "]}"),
+                                        DiagnosticBatch.class)),
+                "DiagnosticBatch",
+                "items[1].wire_text");
+    }
+
+    @Test
+    void numericInt64DiagnosticIdentifiesNestedWirePath() {
+        var serializer = new ZLinkJsonMessageSerializer();
+        var failure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                serializer.decodeJson(
+                                        utf8(
+                                                """
+                                {"items":[{"wire_text":"payload-secret","sequence":1}]}
+                                """),
+                                        DiagnosticBatch.class));
+        assertEquals(
+                "Message '"
+                        + DiagnosticBatch.class.getName()
+                        + "': Property 'items[0].sequence' expects a decimal string for a 64-bit integer (framework-json-v1 §5).",
+                failure.getMessage());
+    }
+
+    private static void assertNullDiagnostic(
+            IllegalArgumentException failure, String type, String path) {
+        assertEquals(
+                "Message '"
+                        + ZLinkJsonMessageSerializerTest.class.getName()
+                        + "$"
+                        + type
+                        + "': Property '"
+                        + path
+                        + "' does not allow null. Declare it nullable (@Nullable). "
+                        + "@ZLinkJsonOptional only allows omission.",
+                failure.getMessage());
+    }
+
+    private static ByteBuffer utf8(String value) {
+        return StandardCharsets.UTF_8.encode(value);
+    }
+
+    record DiagnosticValue(@JsonProperty("wire_text") String text, long sequence) {}
+
+    record DiagnosticBatch(List<DiagnosticValue> items) {}
+
+    @Test
     void rawArrayDecodeRespectsHeapBufferRange() {
         ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
         byte[] backing = {9, 1, 2, 3, 8};
@@ -49,9 +130,70 @@ final class ZLinkJsonMessageSerializerTest {
     }
 
     @Test
+    void declarationNullableAcceptsNullAndUnannotatedReferenceRejectsIt() throws Exception {
+        ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
+        try (Message payload = Message.from("{\"code\":\"a\",\"note\":null}")) {
+            assertEquals(
+                    new DeclarationNullable("a", null),
+                    serializer.deserializeBorrowed(
+                            payload.dataBuffer(), DeclarationNullable.class));
+        }
+        try (Message payload = Message.from("{\"code\":null,\"note\":\"x\"}")) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            serializer.deserializeBorrowed(
+                                    payload.dataBuffer(), DeclarationNullable.class));
+        }
+    }
+
+    @Test
+    void missingOptionalReferenceComponentIsNullAndExplicitNullFollowsNullability()
+            throws Exception {
+        ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
+        try (Message payload = Message.from("{\"code\":\"a\"}")) {
+            assertEquals(
+                    new OptionalReference("a", null),
+                    serializer.deserializeBorrowed(payload.dataBuffer(), OptionalReference.class));
+        }
+        try (Message payload = Message.from("{\"code\":\"a\",\"note\":null}")) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            serializer.deserializeBorrowed(
+                                    payload.dataBuffer(), OptionalReference.class));
+        }
+        for (String json : List.of("{\"code\":\"a\"}", "{\"code\":\"a\",\"note\":null}")) {
+            try (Message payload = Message.from(json)) {
+                assertEquals(
+                        new OptionalNullableReference("a", null),
+                        serializer.deserializeBorrowed(
+                                payload.dataBuffer(), OptionalNullableReference.class));
+            }
+        }
+    }
+
+    record OptionalReference(String code, @ZLinkJsonOptional String note) {}
+
+    record OptionalNullableReference(String code, @ZLinkJsonOptional @Nullable String note) {}
+
+    /** Holds a declaration-target annotation named like JSR 305 or Jakarta Nullable. */
+    static final class Jsr305 {
+        @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+        @java.lang.annotation.Target({
+            java.lang.annotation.ElementType.PARAMETER,
+            java.lang.annotation.ElementType.FIELD,
+            java.lang.annotation.ElementType.METHOD
+        })
+        @interface Nullable {}
+    }
+
+    record DeclarationNullable(String code, @Jsr305.Nullable String note) {}
+
+    @Test
     void borrowedTypedJsonPreservesTheArrayDecoderResultsAndErrors() throws Exception {
         ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
-        for (String json : List.of("{\"value\":\"한글😀\"}", "null", "{\"value\":\"first\"} {}")) {
+        for (String json : List.of("{\"value\":\"한글😀\"}", "null")) {
             try (Message payload = Message.from(json)) {
                 assertEquals(
                         ZLinkFrameworkJsonProfile.mapper()
@@ -60,7 +202,15 @@ final class ZLinkJsonMessageSerializerTest {
                         serializer.deserializeBorrowed(payload.dataBuffer(), ProfileReply.class));
             }
         }
-        for (String json : List.of("", "{", "{\"value\":", "{\"value\":[]}")) {
+        for (String json :
+                List.of(
+                        "",
+                        "{",
+                        "{\"value\":",
+                        "{\"value\":[]}",
+                        "{\"value\":null}",
+                        "{\"value\":\"first\"} {}",
+                        "{\"value\":\"first\",\"future\":{\"nested\":[1e400]}}")) {
             try (Message payload = Message.from(json)) {
                 assertThrows(
                         IllegalArgumentException.class,
@@ -442,7 +592,7 @@ final class ZLinkJsonMessageSerializerTest {
 
     record EnumPayload(ProfileReportReason reasonId) {}
 
-    record CourierActorFound(String courierId, ActorRefWire actor) {}
+    record CourierActorFound(String courierId, @Nullable ActorRefWire actor) {}
 
     record ActorRefWire(String nodeRid, String actorId, long generation) {}
 
@@ -462,12 +612,12 @@ final class ZLinkJsonMessageSerializerTest {
             double ratio,
             GoldenState state,
             byte[] bytes,
-            Object nullable,
+            @Nullable Object nullable,
             Map<String, Integer> labels) {}
 
     record RequiredPresenceRecord(
             @JsonProperty("code") String code,
-            String accessToken,
+            @Nullable String accessToken,
             int accountId,
             @ZLinkJsonOptional int attempts) {}
 

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "allocation_counter.hpp"
@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cstdio>
+#include <stdexcept>
 #include <thread>
 
 using zlink::framework::test::begin_reserved_object;
@@ -90,6 +91,7 @@ std::shared_ptr<host::public_host_runtime_t> make_host ()
 }
 
 fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor,
+                                                     host::spot_handle_t &spot,
                                                      unsigned scenario,
                                                      const std::vector<zlink::message_t> &parts)
 {
@@ -98,7 +100,7 @@ fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor
       zlink::routing_id_t::from ("remote"), "missing", 1);
     host::spot_handle_t invalid;
     host::pending_operation_t operation;
-    return fw::tests::measure_allocations ([&] {
+    const auto cost = fw::tests::measure_allocations ([&] {
         auto pending = [&] {
             switch (scenario) {
                 case 0:
@@ -109,16 +111,27 @@ fw::tests::allocation_measurement_t caller_baseline (host::actor_handle_t &actor
                 case 2:
                     return invalid.send_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
                                                  parts);
-                default:
+                case 3:
                     return invalid.request_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
                                                     parts, operation, zlink::send_flags_t::none,
                                                     std::chrono::seconds (30));
+                default:
+                    // The same public Spot request on a valid handle, rejected for its
+                    // timeout: this ABI's request coroutine frames, without a route or enqueue.
+                    return spot.request_to_spot (zlink::routing_id_t::from ("n"), "missing", 1,
+                                                 parts, operation, zlink::send_flags_t::none,
+                                                 std::chrono::milliseconds::zero ());
             }
         }();
+        if (scenario == 4) {
+            EXPECT_FALSE (pending.result ());
+            return;
+        }
         EXPECT_EQ (pending.result ().value (), scenario < 2
-                                                 ? zlink::submit_result_t::not_connected
+                                                 ? zlink::submit_result_t::not_found
                                                  : zlink::submit_result_t::invalid_handle);
     });
+    return cost;
 }
 
 TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordStorage)
@@ -132,7 +145,20 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
     const auto local = runtime->status ().routing_id ();
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("payload"));
+    // An empty node ID rejects the send before either route can run.
+    const auto unroutable = fw::detail::actor_ref_access_t::make ({}, "player", "missing", 1);
+    std::optional<fw::task_t<zlink::submit_result_t>> rejected;
+    const auto actor_caller = fw::tests::measure_allocations (
+      [&] { rejected.emplace (actor.send_to (unroutable, parts)); });
+    const auto actor_caller_frame = actor_caller.largest;
+    ASSERT_TRUE (rejected->await_ready ());
+    ASSERT_THROW ((void) rejected->result ().value (), std::invalid_argument);
+    std::printf ("actor send caller storage=%zu\n", actor_caller_frame);
+
+    constexpr auto record_storage = sizeof (host::receive_record_t) + sizeof (host::ready_record_t);
+    constexpr auto record_limit = record_storage - 1;
     for (unsigned scenario = 0; scenario != 3; ++scenario) {
+        SCOPED_TRACE (scenario);
         host::pending_operation_t operation;
         auto submit = [&] {
             switch (scenario) {
@@ -147,22 +173,47 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
             }
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::not_found);
+        const bool actor_send = scenario == 0;
+        // The Spot request's caller frame can exceed the record size on MSVC.
+        const auto limit =
+          actor_send
+            ? record_limit
+            : std::max (record_limit,
+                        caller_baseline (actor, spot, scenario == 1 ? 2 : 4, parts).largest);
         zlink::submit_result_t submitted = zlink::submit_result_t::ok;
-        const auto caller = caller_baseline (actor, scenario == 0 ? 0 : scenario + 1, parts);
-        const auto measured = fw::tests::measure_allocations ([&] {
-            auto pending = submit ();
-            EXPECT_TRUE (pending.await_ready ());
-            submitted = pending.result ().value ();
-        });
+        std::array<fw::tests::allocation_event_t, 128> events{};
+        fw::tests::allocation_event_log_t log{events.data (), events.size ()};
+        const auto measured = [&] {
+            const fw::tests::allocation_event_scope_t track (log);
+            return fw::tests::measure_allocations ([&] {
+                auto pending = submit ();
+                EXPECT_TRUE (pending.await_ready ());
+                submitted = pending.result ().value ();
+            });
+        }();
         EXPECT_EQ (submitted, zlink::submit_result_t::not_found);
-        // A rejected target never needs the storage for an application record.
-        // sizeof follows the compiler/ABI instead of fixing a platform byte count.
-        EXPECT_LE (measured.largest,
-                   std::max (caller.largest,
-                             sizeof (host::receive_record_t) + sizeof (host::ready_record_t) - 1));
-        std::printf ("local enqueue %u: allocations=%zu bytes=%zu largest=%zu record_storage=%zu\n",
-                     scenario, measured.count, measured.bytes, measured.largest,
-                     sizeof (host::receive_record_t) + sizeof (host::ready_record_t));
+        ASSERT_FALSE (log.overflow);
+
+        // A rejected target does not need application record storage. Exempt one
+        // measured Actor caller frame by size so it cannot hide smaller allocations.
+        auto largest = measured.largest;
+        if (actor_send && actor_caller_frame > limit) {
+            const auto end = events.begin () + log.count;
+            const auto frame = std::find_if (events.begin (), end, [&] (const auto &event) {
+                return event.size == actor_caller_frame;
+            });
+            ASSERT_NE (frame, end);
+            largest = 0;
+            for (auto event = events.begin (); event != end; ++event) {
+                if (event != frame)
+                    largest = std::max (largest, event->size);
+            }
+        }
+        std::printf ("local enqueue %u: allocations=%zu bytes=%zu largest=%zu record_storage=%zu "
+                     "checked_largest=%zu limit=%zu\n",
+                     scenario, measured.count, measured.bytes, measured.largest, record_storage,
+                     largest, limit);
+        EXPECT_LE (largest, limit);
     }
     runtime->close ();
 }
@@ -220,7 +271,7 @@ TEST (LocalEnqueueAllocations, SuccessfulLocalMessagesOnlyAllocateTheirPublished
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::ok);
         drain ();
-        const auto caller = caller_baseline (actor, scenario, parts);
+        const auto caller = caller_baseline (actor, spot, scenario, parts);
         // Reply completion does not join the preceding deadline-index turn.
         // Keep that warm-up work outside this caller-thread allocation sample.
         const auto infrastructure = fw::runtime::infrastructure_executor ();
@@ -309,7 +360,6 @@ struct stateful_spot_fixture_t
         request.capacity_bundle = {
           0, 1,
           spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "framework.spot", 1}};
-        request.relocation_policy = detail::factory_relocation_kind_t::disabled;
         const auto reserved = store->reserve (request).result ().value ();
         EXPECT_TRUE (std::holds_alternative<object_reserved_t> (reserved));
         const auto fence = std::get<object_reserved_t> (reserved).fence;

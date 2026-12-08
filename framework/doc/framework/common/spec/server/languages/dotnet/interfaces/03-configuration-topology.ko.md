@@ -262,6 +262,15 @@ public interface IZLinkStreamNodeBuilder
     IZLinkStreamNodeBuilder MaxMessageSize(long bytes);
     IZLinkStreamNodeBuilder SetHeartbeat(TimeSpan interval, TimeSpan timeout);
     IZLinkStreamNodeBuilder SetIdleTimeout(TimeSpan timeout);
+    string? AuthenticationPacketName { get; set; }
+    int MaxConcurrentAuthentications { get; set; }
+    bool AdmissionQueueEnabled { get; set; }
+    string? AdmissionQueueKey { get; set; }
+    string? AdmissionQueuePreviousKey { get; set; }
+    int? AdmissionGlobalLimit { get; set; }
+    string? AdmissionQueueMeshName { get; set; }
+    TimeSpan AuthenticationRetryDelay { get; set; }
+    ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
     IZLinkStreamSocketConfig ConfigureSocket();
     IZLinkStreamNodeBuilder EnableActorDispatch();
     IZLinkStreamNodeBuilder SetTlsServer(
@@ -272,6 +281,22 @@ public interface IZLinkStreamNodeBuilder
         where TSession : class, IZLinkSession;
 }
 
+public sealed record ZLinkConnectTokenVerificationOptions(
+    bool Enabled = false,
+    byte[]? Key = null,
+    byte[]? PreviousKey = null,
+    ulong? ProtocolId = null,
+    string? SpotAddress = null)
+{
+    public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
+}
+```
+
+`ConnectTokenVerification`은 기본적으로 비활성화되어 있습니다. 활성화하려면 32바이트 키가 필요하며,
+`PreviousKey`는 선택 사항이고 지정하면 32바이트여야 합니다. 또한 protocol ID, 정규화된 Spot 주소와
+인증 packet 이름이 필요합니다. 값이 유효하지 않으면 시작 시 설정 오류가 발생합니다.
+
+```csharp
 public interface IZLinkStreamCompressionBuilder
 {
     IZLinkStreamCompressionBuilder UseDefault();
@@ -581,8 +606,8 @@ public interface IZLinkMetadataCall<TSelf>
 }
 ```
 
-같은 key를 여러 번 설정하면 마지막 값이 전송된다. metadata 전체의 UTF-8 encoded 크기는 1024 bytes를
-넘을 수 없다. reply는 request metadata를 자동 복사하지 않으며 일반 reply에는 metadata setter를 두지
+같은 key를 여러 번 설정하면 마지막 값이 전송된다. metadata 전체 크기는 1024 bytes를
+넘을 수 없다. 크기는 [Wire protocol §4](../../../02-channel-transport/06-wire-protocol.ko.md#decode-검증과-크기-상한)의 한 가지 계산(entry마다 `ChannelHeader` field 13 encoding 길이의 합)으로 잰다. reply는 request metadata를 자동 복사하지 않으며 일반 reply에는 metadata setter를 두지
 않는다. STREAM session과 Actor relay에 적용할 allowlist는 root `ConfigureMetadata()`가 소유한다.
 
 ## 7. Location store와 startup
@@ -592,3 +617,5 @@ public interface IZLinkMetadataCall<TSelf>
 실패한다. process-local in-memory 구현은 단일 process contract test에서만 등록할 수 있다.
 정확한 store capability와 Redis 생성자·option은
 [.NET Location과 maintenance](08-location-maintenance.ko.md)가 소유한다.
+
+인증 입장 설정의 기본값과 검증은 [인증 입장 제한](../../../04-session/03-authentication-admission.ko.md)이 정한다.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 /* Node peer host for the C++ cross-language smoke (G6).
  *
@@ -51,6 +51,29 @@ function writeReady() {
   if (args['ready-file']) {
     fs.writeFileSync(args['ready-file'], 'ready\n');
   }
+}
+
+async function waitForFrameworkServing(runtime, framework) {
+  const serving = framework.ZLinkFrameworkRuntimeState.Serving;
+  const terminal = new Set([
+    framework.ZLinkFrameworkRuntimeState.Error,
+    framework.ZLinkFrameworkRuntimeState.Stopped
+  ]);
+  const controller = new AbortController();
+  try {
+    for await (const observed of runtime.observe(controller.signal)) {
+      const state = observed.status.state;
+      if (state === serving) return;
+      if (terminal.has(state)) {
+        throw new Error(
+          `Framework runtime reached ${framework.ZLinkFrameworkRuntimeState[state]} before Serving`
+        );
+      }
+    }
+  } finally {
+    controller.abort();
+  }
+  throw new Error('Framework runtime observation ended before Serving');
 }
 
 class TestHostProfileRequest {
@@ -572,6 +595,8 @@ async function entrySpotRelocate() {
   const app = await NestFactory.createApplicationContext(EntrySpotRelocationModule, {
     logger: false
   });
+  const frameworkRuntime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
+  await waitForFrameworkServing(frameworkRuntime, framework);
   /* No manual peerConnections().connect() anywhere in this mode (see the
    * comment above), so there is no outbound connection to poll readiness
    * on -- automatic discovery converges through the shared Location Store
@@ -590,7 +615,6 @@ async function entrySpotRelocate() {
     appendEvent(`entry-spot-create|status=${createResult.status}`);
     appendEvent(`entry-spot-owner-before|node=${createResult.actor?.nodeRid}`);
 
-    const frameworkRuntime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
     /* No manual connect means no readiness signal to wait on before
      * relocating -- give automatic discovery (Location Store polling on
      * both ends) time to converge, retrying relocate() itself a few times
@@ -764,6 +788,47 @@ async function messageFollow() {
 
 async function main() {
   switch (mode) {
+    case 'login-admission-queue-server': {
+      return require('./login_admission_queue.cjs').serve({
+        settings: args,
+        nestjs,
+        NestFactory,
+        Module,
+        locations: require(path.join(nodeRoot, 'packages/framework-locations-redis/dist')),
+        writeReady,
+        waitForServing: (runtime) => waitForFrameworkServing(runtime, framework)
+      });
+    }
+    case 'login-admission-queue-connector':
+      return require('./login_admission_queue.cjs').connect(
+        require_('stream-endpoint'),
+        require_('peer-stream-endpoint'),
+        require(path.join(nodeRoot, 'packages/stream-connector/dist'))
+      );
+    case 'login-admission-queue-wire':
+      return require('./login_admission_queue.cjs').probe(
+        require_('stream-endpoint'),
+        require(path.join(nodeRoot, 'packages/stream-wire/dist'))
+      );
+    case 'login-admission-server':
+      return require('./login_admission.cjs').serve({
+        endpoint: require_('stream-endpoint'),
+        nestjs,
+        NestFactory,
+        Module,
+        writeReady,
+        waitForServing: (runtime) => waitForFrameworkServing(runtime, framework)
+      });
+    case 'login-admission-connector':
+      return require('./login_admission.cjs').connect(
+        require_('stream-endpoint'),
+        require(path.join(nodeRoot, 'packages/stream-connector/dist'))
+      );
+    case 'login-admission-wire':
+      return require('./login_admission.cjs').probe(
+        require_('stream-endpoint'),
+        require(path.join(nodeRoot, 'packages/stream-wire/dist'))
+      );
     case 'channel-server':
       return channelServer();
     case 'channel-client':

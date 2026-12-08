@@ -72,12 +72,28 @@ public final class Structure {
         commands.fieldNames().forEachRemaining(keys::add);
         require(keys.equals(Set.of("sh", "powershell")), "Invalid command shells");
         var scenarioArgument = String.join(",", Names.SCENARIOS);
-        require(array(commands, "sh").stream().map(JsonNode::asText).toList().equals(List.of(
-                "./run-e2e.sh --build-only", "./run-e2e.sh", "./run-e2e.sh --scenario " + scenarioArgument)),
+        require(
+                array(commands, "sh").stream()
+                        .map(JsonNode::asText)
+                        .toList()
+                        .equals(
+                                List.of(
+                                        "./run-server.sh",
+                                        "./run-e2e.sh --build-only",
+                                        "./run-e2e.sh",
+                                        "./run-e2e.sh --scenario " + scenarioArgument)),
                 "Invalid shell commands");
-        require(array(commands, "powershell").stream().map(JsonNode::asText).toList().equals(List.of(
-                "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly", "pwsh -NoProfile -File ./run-e2e.ps1",
-                "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario " + scenarioArgument)), "Invalid PowerShell commands");
+        require(
+                array(commands, "powershell").stream()
+                        .map(JsonNode::asText)
+                        .toList()
+                        .equals(
+                                List.of(
+                                        ".\\run-server.cmd",
+                                        ".\\run-e2e.cmd -BuildOnly",
+                                        ".\\run-e2e.cmd",
+                                        ".\\run-e2e.cmd -Scenario " + scenarioArgument)),
+                "Invalid PowerShell commands");
         var nodes = array(s, "nodes");
         var ids = nodes.stream().map(n -> text(n, "id")).toList();
         unique(ids);
@@ -110,7 +126,7 @@ public final class Structure {
         for (var spot : spots) {
             require(
                     roles.get(owner(spot, roles)).equals("match"),
-                    "Match Spot owner must be a match node");
+                    "Match Spot owner must be a play node (match)");
             switch (text(spot, "kind")) {
                 case "entry" ->
                         require(
@@ -167,7 +183,7 @@ public final class Structure {
                                                                         .equals("entry"))
                                         .count()
                                 == 1,
-                        "Match node lacks Entry Spot");
+                        "play node (match) lacks Entry Spot");
         var declaredEdges = new HashSet<Edge>();
         for (var edge : array(s, "edges")) {
             require(

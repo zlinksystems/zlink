@@ -3,6 +3,7 @@
 #include <zlink/Contracts/Sockets/pubsub_socket_contracts.hpp>
 #include <Runtime/Sockets/detail.hpp>
 #include <Runtime/Sockets/socket_access.hpp>
+#include <Runtime/Native/socket_handle.hpp>
 #include <Runtime/Messaging/operation_state.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 
@@ -59,6 +60,10 @@ publish_operation_t xpub_socket_t::publish (const std::string &topic_id_)
 
 int xpub_socket_t::receive_subscription_event (subscription_event_t &out_, recv_flags_t flags_)
 {
+    recv_result_t result;
+    detail::socket_call_t call (detail::socket_access_t::native_owner (*this), result);
+    if (result != recv_result_t::ok)
+        return static_cast<int> (result);
     subscription_event_t event;
     std::vector<char> topic_buffer (256);
     size_t topic_size = topic_buffer.size ();
@@ -67,7 +72,7 @@ int xpub_socket_t::receive_subscription_event (subscription_event_t &out_, recv_
     zlink_recv_result_t rc = static_cast<zlink_recv_result_t> (206);
 
     while (true) {
-        rc = zlink_xpub_recv (detail::native_handle (*this), &source_rid, &subscribed,
+        rc = zlink_xpub_recv (call.handle (), &source_rid, &subscribed,
                               topic_buffer.data (), topic_buffer.size (), &topic_size,
                               static_cast<zlink_recv_flags_t> (static_cast<int> (flags_)));
         if (rc == 0)
@@ -107,11 +112,28 @@ void sub_socket_t::unset_subscription (const std::string &filter_)
         throw_config_error (rc);
 }
 
-void sub_socket_t::subscription_at (size_t index_, std::string &filter_out_, bool *is_pattern_out_)
+std::optional<subscription_filter_t> subscriber_socket_t::subscription_at (size_t index_)
 {
-    const int rc = socket_t::subscription_at (index_, filter_out_, is_pattern_out_);
-    if (rc != 0)
+    subscription_filter_t entry;
+    const int rc = socket_t::subscription_at (index_, entry.filter, &entry.is_pattern);
+    if (rc == ZLINK_CONFIG_NOT_FOUND)
+        return std::nullopt;
+    if (rc != ZLINK_CONFIG_OK)
         throw_config_error (rc);
+    return entry;
+}
+
+bool subscriber_socket_t::subscription_at (size_t index_,
+                                           std::string &filter_out_,
+                                           bool *is_pattern_out_)
+{
+    auto entry = subscription_at (index_);
+    if (!entry)
+        return false;
+    filter_out_ = std::move (entry->filter);
+    if (is_pattern_out_)
+        *is_pattern_out_ = entry->is_pattern;
+    return true;
 }
 
 xsub_socket_t::xsub_socket_t (context_t &ctx_) : subscriber_socket_t (ctx_, socket_type::xsub)
@@ -128,13 +150,6 @@ void xsub_socket_t::set_subscription (const std::string &filter_)
 void xsub_socket_t::unset_subscription (const std::string &filter_)
 {
     const int rc = socket_t::unset_subscription (filter_);
-    if (rc != 0)
-        throw_config_error (rc);
-}
-
-void xsub_socket_t::subscription_at (size_t index_, std::string &filter_out_, bool *is_pattern_out_)
-{
-    const int rc = socket_t::subscription_at (index_, filter_out_, is_pattern_out_);
     if (rc != 0)
         throw_config_error (rc);
 }

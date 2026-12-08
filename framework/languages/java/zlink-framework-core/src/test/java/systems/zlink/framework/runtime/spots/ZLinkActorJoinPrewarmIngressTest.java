@@ -16,6 +16,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -31,6 +32,7 @@ import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapte
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -140,7 +142,10 @@ final class ZLinkActorJoinPrewarmIngressTest {
             //  install time, must come out in order ahead of the arrival
             //  that landed straight in the real stage.
             harness.endpoint
-                    .publish(harness.request)
+                    .publish(
+                            harness.request,
+                            harness.endpoint.prepareCompletions(
+                                    harness.request, List.of(), Runnable::run))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
 
@@ -185,7 +190,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
             //  Publish closes the temporary queue, replays it and submits
             //  command 44, then blocks in normalization: this is the window
             //  in which the Session owner's first relay reaches the target.
-            CompletionStage<Void> publish = harness.endpoint.publish(harness.request);
+            CompletionStage<Void> publish =
+                    harness.endpoint.publish(
+                            harness.request,
+                            harness.endpoint.prepareCompletions(
+                                    harness.request, List.of(), Runnable::run));
             normalizeEntered.get(5, TimeUnit.SECONDS);
 
             //  The relay arrives from the Session owner, not from the
@@ -291,7 +300,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             TARGET_NODE_GENERATION,
                             coordinator,
                             unusedSpotStaging(),
-                            ignored -> null,
+                            (kind, stableType) -> null,
                             (lane, queued) ->
                                     CompletableFuture.failedFuture(
                                             new AssertionError(
@@ -371,7 +380,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 return CompletableFuture.completedFuture(null);
                             },
                             ZLinkMessage.empty(),
-                            Duration.ofSeconds(30));
+                            Instant.now().plusSeconds(30));
             targetJoin.admit(admission);
         }
 
@@ -394,7 +403,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                             "seed-1",
                                             ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                             authority.rows.get(actorAuthorityKey).payload(),
-                                            new byte[0])),
+                                            new byte[] {'[', ']'})),
                             request.relocationPayload(),
                             new ZLinkMeshNodeDescriptorKey(MESH, TARGET_RID),
                             TARGET_NODE_GENERATION,
@@ -406,8 +415,16 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             .prepare(storeRequest, OPEN)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
-            endpoint.stage(request).toCompletableFuture().get(5, TimeUnit.SECONDS);
-            coordinator.commit(prepared, OPEN).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            endpoint.stage(
+                            request,
+                            new ZLinkAggregateRelocationCoordinator.TargetIngressAuthority(
+                                    () -> prepared, () -> null))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            coordinator
+                    .commit(prepared, List.of(), OPEN)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
         }
 
         ZLinkInternalMeshNode.PeerAuthorityFence sourceFence() {
@@ -503,10 +520,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
 
                     @Override
                     public CompletionStage<Void> enqueueIngress(
-                            Object spot,
+                            PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            byte[] record,
+                            java.util.function.Supplier<byte[]> record,
+                            long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
                         var failure =
@@ -522,14 +540,14 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
 
                     @Override
-                    public CompletionStage<Object> prepareSpot(
+                    public CompletionStage<PreparedSpot> prepareSpot(
                             ZLinkUserSpotAggregateStagingOwner.Request request) {
                         return unused();
                     }
 
                     @Override
                     public CompletionStage<Void> restoreSpot(
-                            Object spot,
+                            PreparedSpot spot,
                             ZLinkUserSpotAggregateStagingOwner.Request request,
                             systems.zlink.framework.actors.ZLinkRelocationCancellation
                                     cancellation) {
@@ -545,13 +563,13 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
 
                     @Override
-                    public CompletionStage<Void> publishSpot(Object spot) {
+                    public CompletionStage<Void> publishSpot(PreparedSpot spot) {
                         throw new AssertionError("unused");
                     }
 
                     @Override
                     public void publishActor(
-                            Object preparedSpot,
+                            PreparedSpot preparedSpot,
                             Object actor,
                             String targetSpotId,
                             Long targetOwnerGeneration) {
@@ -564,7 +582,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
 
                     @Override
-                    public void publishTimers(Object spot) {
+                    public void publishTimers(PreparedSpot spot) {
                         throw new AssertionError("unused");
                     }
 
@@ -574,7 +592,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                     }
 
                     @Override
-                    public CompletionStage<Void> discardSpot(Object spot) {
+                    public CompletionStage<Void> discardSpot(PreparedSpot spot) {
                         throw new AssertionError("unused");
                     }
                 });
@@ -651,7 +669,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
 
         @Override
-        public CompletionStage<Optional<byte[]>> replay(
+        public CompletionStage<Optional<LocalActorReply>> replay(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 ZLinkActorAcceptedJournal.Record record) {
@@ -672,7 +690,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
             actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
-                    targetOwnerGeneration);
+                    targetOwnerGeneration,
+                    null);
         }
 
         @Override
@@ -804,7 +823,12 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                         prepared.targetDescriptor(),
                                         prepared.targetDescriptorLifecycleGeneration(),
                                         prepared.capacityBundle()),
-                                Instant.now()));
+                                Optional.empty(),
+                                Instant.now(),
+                                participant.relocation() == null
+                                        ? null
+                                        : participant.relocation().phase("committed"),
+                                0));
             }
             progress = true;
             progressStoreVersion = "aggregate-commit";

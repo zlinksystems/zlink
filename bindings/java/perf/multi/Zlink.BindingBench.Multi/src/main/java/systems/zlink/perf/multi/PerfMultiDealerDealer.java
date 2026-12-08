@@ -35,7 +35,7 @@ final class PerfMultiDealerDealer {
             PerfUtil.applySocketOptions(server, config);
             PerfUtil.configureServerTls(server, config.transport());
             server.bind(config.endpoint());
-            PerfControl.emitReady(config.endpoint());
+            PerfControl.emitReady(server.options().lastEndpoint());
             PerfControl.awaitStart(config.size(), "dealer/dealer server");
             PerfUtil.recalculateAutoHwm(ctx);
             PerfUtil.printMultiSocketAutoHwm(config, server, "server",
@@ -175,6 +175,10 @@ final class PerfMultiDealerDealer {
                 PerfUtil.printMultiMonitorAutoHwm(config, monitors.get(i),
                     "client", "client[" + i + "]", SocketType.DEALER);
             }
+            byte[][] payloadBuffers = new byte[clients.size()][];
+            for (int index = 0; index < clients.size(); index++) {
+                payloadBuffers[index] = PerfUtil.preparePayloadBuffer(config.size());
+            }
             PerfControl.emitClientReady(config.size());
             PerfControl.awaitStart(config.size(), "dealer/dealer client");
             long activeEnd = System.nanoTime()
@@ -187,6 +191,7 @@ final class PerfMultiDealerDealer {
                 PerfMultiRoutedSendCoordinator.runAdmissions(clients.size(),
                     activeEnd, completionPoller::poll,
                     index -> sendOneActive(clients.get(index), config.size(),
+                        payloadBuffers[index],
                         activeEnd),
                     PerfMultiRoutedSendCoordinator.sendDrainTimeout(),
                     "multi dealer/dealer async sends");
@@ -228,9 +233,11 @@ final class PerfMultiDealerDealer {
 
     private static SendSubmission sendOneActive(DealerSocket socket,
                                                 int size,
+                                                byte[] payloadBuffer,
                                                 long activeEnd) {
-        try (Message payload = PerfUtil.payload(size,
-                 (byte) PerfUtil.PHASE_ACTIVE, System.nanoTime());
+        try (Message payload = PerfUtil.payload(payloadBuffer, size,
+                 (byte) PerfUtil.PHASE_ACTIVE, PerfUtil.nextSequence(),
+                 System.nanoTime());
              Message tail = PerfUtil.measurementPartCount() == 2
                  ? PerfUtil.measurementTail() : null) {
             if (PerfUtil.measurementPartCount() == 2) {

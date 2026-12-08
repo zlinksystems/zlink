@@ -203,3 +203,33 @@ def test_router_selected_route_snapshot_grows_past_initial_capacity():
             client.close()
             for server in servers:
                 server.close()
+
+
+def test_receive_discards_waiting_records_from_replaced_route():
+    with (
+        zlink.create_context() as ctx,
+        _make_router(ctx, "route-server") as old_server,
+        _make_router(ctx, "route-server") as new_server,
+        _make_router(ctx, "route-client") as client,
+        zlink.create_received() as received,
+    ):
+        old_endpoint = f"inproc://python-old-route-{uuid.uuid4().hex}"
+        new_endpoint = f"inproc://python-new-route-{uuid.uuid4().hex}"
+        old_server.bind(old_endpoint)
+        new_server.bind(new_endpoint)
+        _connect_as(client, "route-server", old_endpoint)
+        first = _wait_route(client, None, None, "route-server")
+        _wait_route(old_server, None, None, "route-client")
+
+        _send_text(old_server, "route-client", "first old")
+        _send_text(old_server, "route-client", "queued old")
+        assert client.recv_into(received)
+        assert received.to_bytes_list() == [b"first old"]
+
+        _connect_as(client, "route-server", new_endpoint)
+        second = _wait_route(client, None, None, "route-server", first)
+        _wait_route(new_server, None, None, "route-client")
+        _send_text(new_server, "route-client", "new")
+        assert client.recv_into(received)
+        assert received.to_bytes_list() == [b"new"]
+        assert received.route_generation == second

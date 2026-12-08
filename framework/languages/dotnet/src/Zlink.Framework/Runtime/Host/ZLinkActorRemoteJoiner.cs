@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Identifiers;
@@ -114,20 +115,18 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
 
         var actorType = actorState.ActorType;
-        var handoffId = Guid.NewGuid().ToString("N");
-        ZLinkActorRelocationRegistry.TryResolve(
-            registration,
-            actorType,
-            actorRef.NodeRid,
-            out var relocation
-        );
-        if (relocation is null)
+        var sourceNode = runtime.GetSpotNodeRuntime(actorRef.NodeRid);
+        if (!sourceNode.Registration.ActorRelocations.TryGetValue(actorType, out var relocation))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Rejected,
                 $"Actor type '{actorType}' relocation policy is not registered on the source node."
             );
+        if (relocation.PolicyKind == ZLinkObjectRelocationRegistration.DisabledPolicy)
+            throw ZLinkActorRelocationRegistry.CreateDisabledException(relocation);
 
+        var handoffId = Guid.NewGuid().ToString("N");
         return await SubmitRoutedJoinActorCoreAsync(
+                sourceNode,
                 actor,
                 actorRef,
                 actorState,
@@ -194,6 +193,7 @@ internal sealed class ZLinkActorRemoteJoiner(
     }
 
     private async ValueTask<ZLinkActorJoinResult> SubmitRoutedJoinActorCoreAsync(
+        ZLinkSpotNodeRuntime sourceNode,
         IZLinkActor actor,
         ZLinkBackendActorRef actorRef,
         ZLinkActorRuntimeState actorState,
@@ -246,7 +246,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
         var completionTransferred = false;
         TargetAdmissionReservationRoute? targetReservationRoute = null;
-        var sourceCaptureStarted = false;
+        ZLinkAuthoritySnapshot? capturedSourceAuthority = null;
         // Spec 25 §5: source admission seal through the one-way cutover
         // submission terminal, independently of target commit observation.
         var interruption = Diagnostics.ZLinkRelocationInterruptionOperation.Disabled;
@@ -265,6 +265,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             try
             {
                 result = await SubmitRoutedJoinActorTransactionAsync(
+                        sourceNode,
                         actor,
                         actorRef,
                         actorState,
@@ -283,9 +284,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                         deadline,
                         reservation => targetReservationRoute = reservation,
                         () => interruption.Complete(),
-                        () =>
+                        snapshot =>
                         {
-                            sourceCaptureStarted = true;
+                            capturedSourceAuthority = snapshot;
                             interruption = runtime.RelocationInterruption.Start(
                                 Diagnostics.ZLinkRelocationUnitKind.Actor
                             );
@@ -307,12 +308,12 @@ internal sealed class ZLinkActorRemoteJoiner(
                     await RollbackSourceHandoffAsync(
                             actor,
                             actorState,
-                            sourceCaptureStarted,
+                            capturedSourceAuthority is not null,
                             targetReservationRoute,
                             handoffId,
                             precommit,
                             authorityStore,
-                            authority.Snapshot,
+                            capturedSourceAuthority ?? authority.Snapshot,
                             sourceAuthority,
                             actorRef
                         )
@@ -336,7 +337,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                             await RollbackSourceHandoffAsync(
                                     actor,
                                     actorState,
-                                    sourceCaptureStarted,
+                                    capturedSourceAuthority is not null,
                                     targetReservationRoute,
                                     handoffId,
                                     precommit,
@@ -346,7 +347,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                                             "Source Preserve did not return confirmed authority."
                                         ),
                                     sourceAuthority,
-                                    actorRef
+                                    actorRef,
+                                    runtime.ForceStopToken
                                 )
                                 .ConfigureAwait(false);
                         relocationMetric.CompleteSource(settlement.Outcome);
@@ -363,8 +365,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                     }
                     finally
                     {
-                        runtime.CompleteSessionRelocation(
-                            actor.Context.MeshName,
+                        ZLinkFrameworkRuntime.CompleteSessionRelocation(
+                            sourceNode.Node,
                             Guid.ParseExact(targetReservationRoute?.HandoffId ?? handoffId, "N")
                         );
                     }
@@ -373,12 +375,12 @@ internal sealed class ZLinkActorRemoteJoiner(
             await RollbackSourceHandoffAsync(
                     actor,
                     actorState,
-                    sourceCaptureStarted,
+                    capturedSourceAuthority is not null,
                     targetReservationRoute,
                     handoffId,
                     precommit,
                     authorityStore,
-                    authority.Snapshot,
+                    capturedSourceAuthority ?? authority.Snapshot,
                     sourceAuthority,
                     actorRef
                 )
@@ -390,8 +392,8 @@ internal sealed class ZLinkActorRemoteJoiner(
         finally
         {
             if (!completionTransferred)
-                runtime.CompleteSessionRelocation(
-                    actor.Context.MeshName,
+                ZLinkFrameworkRuntime.CompleteSessionRelocation(
+                    sourceNode.Node,
                     Guid.ParseExact(targetReservationRoute?.HandoffId ?? handoffId, "N")
                 );
         }
@@ -407,7 +409,8 @@ internal sealed class ZLinkActorRemoteJoiner(
         IZLinkLocationRepository authorityStore,
         ZLinkAuthoritySnapshot sourceAuthoritySnapshot,
         ZLinkActorAuthorityPayload sourceAuthority,
-        ZLinkBackendActorRef sourceActorRef
+        ZLinkBackendActorRef sourceActorRef,
+        CancellationToken stopDeadline = default
     )
     {
         if (sourceCaptureStarted)
@@ -425,9 +428,23 @@ internal sealed class ZLinkActorRemoteJoiner(
                 )
             )
             {
-                var restored = await precommit
-                    .AbortSourceAsync(key, relocationId, CancellationToken.None)
-                    .ConfigureAwait(false);
+                ZLinkAuthoritySnapshot restored;
+                try
+                {
+                    restored = await precommit
+                        .AbortSourceAsync(key, relocationId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error)
+                    when (stopDeadline.IsCancellationRequested
+                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
+                    )
+                {
+                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                        sourcePreserved: true,
+                        error: error
+                    );
+                }
                 if (
                     !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
                         new ZLinkAuthorityReadResult.Found(restored),
@@ -500,6 +517,7 @@ internal sealed class ZLinkActorRemoteJoiner(
     }
 
     private async ValueTask<ZLinkActorJoinResult> SubmitRoutedJoinActorTransactionAsync(
+        ZLinkSpotNodeRuntime sourceNode,
         IZLinkActor actor,
         ZLinkBackendActorRef actorRef,
         ZLinkActorRuntimeState actorState,
@@ -518,7 +536,7 @@ internal sealed class ZLinkActorRemoteJoiner(
         (DateTimeOffset Utc, TimeSpan Monotonic) deadline,
         Action<TargetAdmissionReservationRoute> setTargetReservation,
         Action markCutoverTerminal,
-        Action markSourceCaptureStarted,
+        Action<ZLinkAuthoritySnapshot> markSourceCaptureStarted,
         ZLinkRuntimeMetrics.ZLinkRelocationMetricOperation relocationMetric,
         CancellationToken cancellationToken
     )
@@ -526,7 +544,6 @@ internal sealed class ZLinkActorRemoteJoiner(
         var sourceSpotId = ResolveSourceSpotId(sourceAuthority);
 
         var admissionDeadline = deadline.Utc;
-        var sourceNode = runtime.GetSpotNodeRuntime(actorRef.NodeRid);
         var canonicalRequest = CreateCanonicalActorJoinRequest(
             actorRef,
             sourceAuthority,
@@ -553,89 +570,90 @@ internal sealed class ZLinkActorRemoteJoiner(
             );
         }
 
-        var canonicalAdmission =
-            canonicalTransport is not null
-            && canonicalTransport.CanRequestCanonicalActorJoin(canonicalRequest)
-                ? await TryRequestCanonicalAdmissionAsync(
-                        canonicalTransport,
-                        canonicalRequest,
+        var admission = await ZLinkSpotHandleRequestExecution
+            .ExecuteAsync(
+                target,
+                async snapshot =>
+                {
+                    var canonicalAdmission =
+                        canonicalTransport is not null
+                        && canonicalTransport.CanRequestCanonicalActorJoin(canonicalRequest)
+                            ? await TryRequestCanonicalAdmissionAsync(
+                                    canonicalTransport,
+                                    canonicalRequest,
+                                    predictedPayloadBytes,
+                                    RemainingTimeout(deadline.Monotonic),
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false)
+                            : null;
+                    handoffId = canonicalAdmission?.HandoffId ?? handoffId;
+                    if (canonicalAdmission is { } selectedCanonical)
+                        return (Snapshot: snapshot, Reply: selectedCanonical.Reply);
+                    var requestTimeout = RemainingTimeout(deadline.Monotonic);
+                    var admissionHeader = ZLinkClientCallCodec.CreateEnvelope(
+                        registration.TimeProvider,
+                        ZLinkMessageKind.Request,
+                        snapshot.RouterChannelId,
+                        ZLinkRemoteActorJoinPackets.AdmissionPacketName,
+                        requestTimeout
+                    );
+                    var admissionParts = ZLinkRemoteActorJoinPackets.EncodeAdmissionRequest(
+                        admissionHeader,
+                        actor.Context.ActorId,
+                        actorType,
+                        handoffId,
+                        admissionDeadline,
+                        sourceSpotId,
+                        actorRef.NodeRid,
+                        request,
+                        registration.Codecs,
+                        actorRef.Generation,
+                        actorAuthorityOwnerGeneration,
                         predictedPayloadBytes,
-                        RemainingTimeout(deadline.Monotonic),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-                : null;
-        handoffId = canonicalAdmission?.HandoffId ?? handoffId;
-        var admission = canonicalAdmission is { } selectedCanonical
-            ? (Snapshot: target.Snapshot, Reply: selectedCanonical.Reply)
-            : await ZLinkSpotHandleRequestExecution
-                .ExecuteAsync(
-                    target,
-                    async snapshot =>
+                        (ulong)snapshot.Generation,
+                        snapshot.AuthorityOwnerGeneration
+                    );
+                    IReadOnlyList<ReadOnlyMemory<byte>> wire;
+                    try
                     {
-                        var requestTimeout = RemainingTimeout(deadline.Monotonic);
-                        var admissionHeader = ZLinkClientCallCodec.CreateEnvelope(
-                            ZLinkMessageKind.Request,
+                        wire = admissionParts
+                            .Select(static part => (ReadOnlyMemory<byte>)part.ToArray())
+                            .ToArray();
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.DisposeAll(admissionParts);
+                    }
+                    var requestAdmission = new ZLinkRequestAdmission();
+                    var replyParts = await runtime
+                        .RequestToSpotViaRouterChannelAsync(
                             snapshot.RouterChannelId,
-                            ZLinkRemoteActorJoinPackets.AdmissionPacketName,
-                            requestTimeout
-                        );
-                        var admissionParts = ZLinkRemoteActorJoinPackets.EncodeAdmissionRequest(
-                            admissionHeader,
-                            actor.Context.ActorId,
-                            actorType,
-                            handoffId,
-                            admissionDeadline,
-                            sourceSpotId,
-                            actorRef.NodeRid,
-                            request,
-                            registration.Codecs,
-                            actorRef.Generation,
-                            actorAuthorityOwnerGeneration,
-                            predictedPayloadBytes,
+                            snapshot.NodeRid,
+                            snapshot.SpotId,
                             (ulong)snapshot.Generation,
-                            snapshot.AuthorityOwnerGeneration
-                        );
-                        IReadOnlyList<ReadOnlyMemory<byte>> wire;
-                        try
-                        {
-                            wire = admissionParts
-                                .Select(static part => (ReadOnlyMemory<byte>)part.ToArray())
-                                .ToArray();
-                        }
-                        finally
-                        {
-                            ZLinkMessageParts.DisposeAll(admissionParts);
-                        }
-                        var requestAdmission = new ZLinkRequestAdmission();
-                        var replyParts = await runtime
-                            .RequestToSpotViaRouterChannelAsync(
-                                snapshot.RouterChannelId,
-                                snapshot.NodeRid,
-                                snapshot.SpotId,
-                                (ulong)snapshot.Generation,
-                                snapshot.NodeGeneration,
-                                snapshot.AuthorityOwnerGeneration,
-                                snapshot.OwnerLeaseGeneration,
-                                wire.Select(Message.From).ToArray(),
-                                RemainingTimeout(deadline.Monotonic),
-                                cancellationToken,
-                                requestAdmission: requestAdmission
-                            )
-                            .ConfigureAwait(false);
-                        ZLinkFrameworkDebugLog.SpotDiscovery(
-                            $"admit_reply_received actor={actor.Context.ActorId}"
-                        );
-                        var reply = ZLinkRemoteActorJoinPackets.DecodeAdmissionReplyAndDispose(
-                            replyParts,
-                            actor.Context.ActorId,
-                            snapshot.SpotId
-                        );
-                        return (Snapshot: snapshot, Reply: reply);
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+                            snapshot.NodeGeneration,
+                            snapshot.AuthorityOwnerGeneration,
+                            snapshot.OwnerLeaseGeneration,
+                            ZLinkRawRouterServicePort.CreateMessages(wire),
+                            RemainingTimeout(deadline.Monotonic),
+                            cancellationToken,
+                            requestAdmission: requestAdmission
+                        )
+                        .ConfigureAwait(false);
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"admit_reply_received actor={actor.Context.ActorId}"
+                    );
+                    var reply = ZLinkRemoteActorJoinPackets.DecodeAdmissionReplyAndDispose(
+                        replyParts,
+                        actor.Context.ActorId,
+                        snapshot.SpotId
+                    );
+                    return (Snapshot: snapshot, Reply: reply);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         var targetNodeRid = admission.Snapshot.NodeRid;
         var targetSpotId = admission.Snapshot.SpotId;
         var routerChannelId = admission.Snapshot.RouterChannelId;
@@ -710,8 +728,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             CancellationToken cancellationToken
         )
         {
-            var authorityRecheck = await authorityStore
-                .ReadAuthorityAsync(
+            var authorityRecheck = await ReadCaptureAuthorityAsync(
+                    authorityStore,
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId),
                     cancellationToken
                 )
@@ -726,6 +744,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                     ZLinkFrameworkErrorKind.InvalidOperation,
                     $"Actor '{actor.Context.ActorId}' authority changed during relocation preflight."
                 );
+            sourceAuthoritySnapshot = currentAuthority.Snapshot;
             var hasBoundSession = actorState.TryGetBoundSession(out var boundSession);
             //  The seal branch is conditional, so its trace being absent means
             //  "skipped" just as often as "never reached". Record the condition.
@@ -796,7 +815,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             ZLinkCapturedActorRelocationState relocationState;
             relocationMetric.Start();
             _ = await actorState.BeginHandoffCaptureAsync(cancellationToken).ConfigureAwait(false);
-            markSourceCaptureStarted();
+            markSourceCaptureStarted(sourceAuthoritySnapshot);
             relocationState = await CaptureRelocationStateAsync(
                     relocation,
                     actor,
@@ -822,7 +841,32 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  token in the same locked call as the seal itself closes the
             //  window where a status read could observe the seal without the
             //  obligation counted, or an abort could race the attach.
-            actorState.Handoff.SealCapture(runtime.BeginPendingRelocationUnit(), handoffId);
+            var sourceUserSpot = actorState.LiveActivation;
+            var leave = new ZLinkActorSessionRegistry.SourceMembershipNotice(
+                new(new(actorRef.ActorId), new(actorRef.Generation)),
+                new(
+                    new(
+                        new(sourceAuthority.CurrentSpotId),
+                        new(sourceAuthority.CurrentSpotGeneration)
+                    )
+                ),
+                currentAuthority.Snapshot.AuthorityOwnerGeneration,
+                targetNodeRid,
+                targetReservation.TargetNodeGeneration,
+                actor,
+                sourceUserSpot,
+                sourceUserSpot is null
+                    ? runtime.GetSpotNodeRuntime(actorRef.NodeRid).EntrySpotActivation
+                    : null,
+                deadline.Monotonic
+            );
+            await actorSessionManager
+                .SealSourceMembershipNoticeAsync(
+                    leave,
+                    actorState.Handoff,
+                    runtime.BeginPendingRelocationUnit()
+                )
+                .ConfigureAwait(false);
             var committedFrames = actorState.Handoff.SnapshotFrames();
             var relocationStore =
                 registration.Locations.ResolveRelocationStore()
@@ -912,30 +956,32 @@ internal sealed class ZLinkActorRemoteJoiner(
                     targetActor
                 ))
                 .ToArray();
+            var destination = new ZLinkStandaloneActorRelocationDestination(
+                targetSpotId,
+                targetReservation.TargetSpotGeneration,
+                admission.Snapshot.SpotKind,
+                targetNodeRid,
+                targetReservation.TargetNodeGeneration,
+                sourceAuthority.MeshName,
+                new ZLinkLocationOwnerToken(
+                    targetDescriptor.OwnerId,
+                    targetDescriptor.LeaseGeneration
+                )
+            );
             var precommitSnapshot = await precommit
                 .BeginPreparingAsync(
                     currentAuthority.Snapshot,
                     sourceAuthority,
                     relocationId,
                     registration.ApplicationVersion,
-                    cancellationToken
+                    cancellationToken,
+                    runtime.ForceStopToken
                 )
                 .ConfigureAwait(false);
             var relocationEnvelope = ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
                 precommitSnapshot,
                 sourceAuthority,
-                new ZLinkStandaloneActorRelocationDestination(
-                    targetSpotId,
-                    targetReservation.TargetSpotGeneration,
-                    admission.Snapshot.SpotKind,
-                    targetNodeRid,
-                    targetReservation.TargetNodeGeneration,
-                    sourceAuthority.MeshName,
-                    new ZLinkLocationOwnerToken(
-                        targetDescriptor.OwnerId,
-                        targetDescriptor.LeaseGeneration
-                    )
-                ),
+                destination,
                 relocationId,
                 relocationState.Payload,
                 acceptedRecords,
@@ -981,7 +1027,12 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ChunkCount = transferPayload.ChunkCount,
             };
             precommitSnapshot = await precommit
-                .CaptureAsync(precommitSnapshot, initialEnvelope, cancellationToken)
+                .CaptureAsync(
+                    precommitSnapshot,
+                    initialEnvelope,
+                    cancellationToken,
+                    runtime.ForceStopToken
+                )
                 .ConfigureAwait(false);
             if (sourceNode.Node is not IZLinkBackendCanonicalRelocation canonical)
                 throw new ZLinkConfigurationException(
@@ -994,7 +1045,7 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  whose StoreVersion has already moved past what ZLJR carries. The
             //  cpp reference source builds exactly one `coordinator` from the
             //  pre-precommit authority snapshot and reuses it for both wire
-            //  messages (mesh_node_runtime.cpp's relocate_application_actor).
+            //  messages (mesh_node_runtime_relocation.cpp's relocate_application_actor).
             //  ObjectGeneration/AuthorityOwnerGeneration/OwnerId/LeaseGeneration
             //  are unaffected by this swap: BeginPreparingAsync/CaptureAsync
             //  preserve them (ZLinkAuthorityGenerationTransition.Preserve) and
@@ -1103,7 +1154,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                             ),
                         registration.Locations.Options.PollingInterval,
                         cancellationToken,
-                        () => sourceNode.Node.ObservePeerRoute(targetNodeRid)
+                        () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
+                        runtime.ForceStopToken
                     )
                     .ConfigureAwait(false);
                 //  Relocation flow §4.4: a confirmed Preserve returns the retained
@@ -1134,6 +1186,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                     registration.Locations.Options.MessageFollowDuration,
                     registration.Locations.Options.RelocationCutoverWaitTimeout
                 );
+                await actorSessionManager
+                    .ConfirmSourceMembershipCommitAsync(leave)
+                    .ConfigureAwait(false);
                 var trailingDeliveries = runtime.RelayStandaloneActorRelocationTrailing(
                     actorState,
                     actorRef,
@@ -1194,6 +1249,42 @@ internal sealed class ZLinkActorRemoteJoiner(
                 return settlement;
             }
         }
+    }
+
+    private async ValueTask<ZLinkAuthorityReadResult> ReadCaptureAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    )
+    {
+        var read = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        if (
+            read is not ZLinkAuthorityReadResult.Found found
+            || ZLinkAuthorityRelocation.FinishingTarget(found.Snapshot) is not { } previous
+        )
+            return read;
+
+        var terminal =
+            runtime.StandaloneActorRelocationRuntime.FindTargetTerminal(previous, key)
+            ?? services
+                .GetService<ZLinkSpotRetireTargetRuntime>()
+                ?.FindTargetTerminal(previous, key);
+        if (terminal is not null)
+            await terminal.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        // Publication may have been cleared between the Store read and the attempt lookup.
+        read = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (
+            read is ZLinkAuthorityReadResult.Found current
+            && ZLinkAuthorityRelocation.FinishingTarget(current.Snapshot) is not null
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "The previous relocation still holds the Actor authority publication."
+            );
+        return read;
     }
 
     private ZLinkBackendCanonicalActorJoinRequest CreateCanonicalActorJoinRequest(
@@ -1453,6 +1544,7 @@ internal sealed class ZLinkActorRemoteJoiner(
         try
         {
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                registration.TimeProvider,
                 ZLinkMessageKind.Request,
                 reservation.RouterChannelId,
                 ZLinkRemoteActorJoinPackets.AdmissionAbortPacketName,

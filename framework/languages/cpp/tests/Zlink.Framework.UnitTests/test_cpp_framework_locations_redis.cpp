@@ -1,16 +1,17 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include <zlink/locations/redis.hpp>
 
 #include "../support/aggregate_page_read_fixture.hpp"
+#include "../support/redis_location_options.hpp"
 
 #include <sw/redis++/redis++.h>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -21,6 +22,8 @@ namespace
 using namespace std::chrono_literals;
 using namespace zlink::framework;
 using namespace zlink::framework::redis;
+using zlink::framework::test::find_redis_options;
+using zlink::framework::test::unique_redis_prefix;
 
 std::vector<std::byte> bytes (std::string_view value)
 {
@@ -28,43 +31,18 @@ std::vector<std::byte> bytes (std::string_view value)
     return {first, first + value.size ()};
 }
 
-std::string unique_prefix ()
+long long command_calls (const std::string &stats, std::string_view command)
 {
-    return "zlink:cpp:opaque-redis-test:"
-           + std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ());
+    const auto prefix = "cmdstat_" + std::string (command) + ":calls=";
+    const auto offset = stats.find (prefix);
+    return offset == std::string::npos ? 0LL : std::stoll (stats.substr (offset + prefix.size ()));
 }
 
-std::vector<std::string> redis_test_endpoints ()
-{
-    std::vector<std::string> endpoints;
-    if (const auto *endpoint = std::getenv ("ZLINK_REDIS_TEST_ENDPOINT"))
-        endpoints.emplace_back (endpoint);
-    endpoints.emplace_back ("tcp://127.0.0.1:16379");
-    endpoints.emplace_back ("tcp://127.0.0.1:6379");
-    return endpoints;
-}
-
-std::optional<redis_location_options_t> find_redis_options ()
-{
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-    for (const auto &endpoint : redis_test_endpoints ()) {
-        redis_location_options_t options{.connection_string = endpoint,
-                                         .key_prefix = unique_prefix ()};
-        redis_location_store_t store (options);
-        location_store_t &provider = store;
-        const auto probe = provider.read ({.value = "probe"}).result ();
-        if (probe.has_value ())
-            return options;
-    }
-#endif
-    return std::nullopt;
-}
-
-TEST (ZLinkFrameworkLocationsRedis, AggregatePageReadKeepsSourceVersionUntilCommit)
+TEST (ZLinkFrameworkLocationsRedis, AggregateReadKeepsSourceVersionUntilCommit)
 {
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
     redis_location_store_t provider (*options);
     sw::redis::Redis raw (
       zlink::framework::redis::detail::normalize_connection_string (options->connection_string));
@@ -76,7 +54,7 @@ TEST (ZLinkFrameworkLocationsRedis, AggregatePageReadKeepsSourceVersionUntilComm
                 raw.del (keys.begin (), keys.end ());
         });
     });
-    zlink::framework::test::aggregate_page_read_keeps_source_version_until_commit (provider, bytes);
+    zlink::framework::test::aggregate_read_keeps_source_version_until_commit (provider, bytes);
 }
 
 TEST (ZLinkFrameworkLocationsRedis, PublicTypesImplementOnlyTheOpaqueStoreContracts)
@@ -109,11 +87,83 @@ TEST (ZLinkFrameworkLocationsRedis, InvalidConfigurationIsRejected)
                   std::invalid_argument);
 }
 
+TEST (ZLinkFrameworkLocationsRedis, ScriptsReuseShaAndRecoverAfterFlush)
+{
+    const auto options = find_redis_options ();
+    if (!options)
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
+
+    sw::redis::Redis raw (
+      zlink::framework::redis::detail::normalize_connection_string (options->connection_string));
+    zlink::framework::test::scope_exit_t cleanup ([&] {
+        EXPECT_NO_THROW ({
+            std::vector<std::string> keys;
+            raw.keys (options->key_prefix + ":*", std::back_inserter (keys));
+            if (!keys.empty ())
+                raw.del (keys.begin (), keys.end ());
+        });
+    });
+    redis_location_store_t location_provider (*options);
+    redis_relocation_store_t relocation_provider (
+      {.connection_string = options->connection_string, .key_prefix = options->key_prefix});
+    location_store_t &location = location_provider;
+    relocation_store_t &relocation = relocation_provider;
+    const store_key_t key{"authority:script-cache"};
+    const auto payload = bytes ("payload");
+
+    const auto exercise_scripts = [&] (int expected_version) {
+        const auto written =
+          location.write ({{}, {store_put_t{key, payload, 30s}}}).result ().value ();
+        const auto *applied = std::get_if<store_write_applied_t> (&written);
+        ASSERT_NE (applied, nullptr);
+        ASSERT_EQ (applied->put_versions.size (), 1u);
+        EXPECT_EQ (applied->put_versions.front ().version.value, std::to_string (expected_version));
+
+        const auto read = location.read (key).result ().value ();
+        const auto *found = std::get_if<store_found_t> (&read);
+        ASSERT_NE (found, nullptr);
+        EXPECT_EQ (found->value.bytes, payload);
+        const auto scan =
+          location.scan ({.prefix = "authority:", .cursor = std::nullopt, .limit = 10})
+            .result ()
+            .value ();
+        const auto *page = std::get_if<store_scan_page_t> (&scan);
+        ASSERT_NE (page, nullptr);
+        ASSERT_EQ (page->items.size (), 1u);
+        EXPECT_EQ (page->items.front ().value.version.value, std::to_string (expected_version));
+
+        const auto put = relocation.put ({"script-cache"}, payload, 30s).result ().value ();
+        EXPECT_TRUE (expected_version == 1 ? std::holds_alternative<blob_stored_t> (put)
+                                           : std::holds_alternative<blob_already_stored_t> (put));
+    };
+    const auto check_command_calls = [&] (const char *phase, int first_version, int count,
+                                          long long expected_eval_calls) {
+        SCOPED_TRACE (phase);
+        const auto before = raw.info ("commandstats");
+        for (int version = first_version; version < first_version + count; ++version)
+            exercise_scripts (version);
+        const auto after = raw.info ("commandstats");
+        const auto evalsha_calls =
+          command_calls (after, "evalsha") - command_calls (before, "evalsha");
+        const auto eval_calls = command_calls (after, "eval") - command_calls (before, "eval");
+        RecordProperty (std::string (phase) + "_evalsha", static_cast<int> (evalsha_calls));
+        RecordProperty (std::string (phase) + "_eval", static_cast<int> (eval_calls));
+        EXPECT_EQ (evalsha_calls, 4 * count);
+        EXPECT_EQ (eval_calls, expected_eval_calls);
+    };
+
+    raw.script_flush ();
+    check_command_calls ("cold", 1, 1, 4);
+    check_command_calls ("warm", 2, 3, 0);
+    raw.script_flush ();
+    check_command_calls ("flushed", 5, 1, 4);
+}
+
 TEST (ZLinkFrameworkLocationsRedis, OpaqueLocationStoreProvidesAtomicCasAndScan)
 {
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_location_store_t store (*options);
     location_store_t &provider = store;
@@ -162,7 +212,7 @@ TEST (ZLinkFrameworkLocationsRedis, ValueConditionUsesLiveBytesAtCommit)
 {
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_location_store_t store (*options);
     location_store_t &provider = store;
@@ -216,7 +266,7 @@ TEST (ZLinkFrameworkLocationsRedis, PointReadRejectsCorruptedFormatTag)
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_location_store_t store (*options);
     location_store_t &provider = store;
@@ -231,6 +281,7 @@ TEST (ZLinkFrameworkLocationsRedis, PointReadRejectsCorruptedFormatTag)
                        .result ()
                        .value ();
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (put));
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (provider.read (key).result ().value ()));
 
     sw::redis::Redis raw (
       zlink::framework::redis::detail::normalize_connection_string (options->connection_string));
@@ -245,10 +296,14 @@ TEST (ZLinkFrameworkLocationsRedis, PointReadRejectsCorruptedFormatTag)
     raw.zrem (physical_key, scored[0].first);
     raw.zadd (physical_key, corrupted, scored[0].second + 1.0);
 
+    const auto before = raw.info ("commandstats");
     const auto reread = provider.read (key).result ();
+    const auto after = raw.info ("commandstats");
     EXPECT_FALSE (reread.has_value ())
       << "a corrupted (non-0x01) format tag must fail explicitly, not be "
          "silently decoded";
+    EXPECT_EQ (command_calls (after, "evalsha") - command_calls (before, "evalsha"), 1);
+    EXPECT_EQ (command_calls (after, "eval") - command_calls (before, "eval"), 0);
 #else
     GTEST_SKIP () << "built without the async redis client";
 #endif
@@ -258,7 +313,7 @@ TEST (ZLinkFrameworkLocationsRedis, OpaqueRelocationStoreKeepsPayloadImmutable)
 {
     const auto location_options = find_redis_options ();
     if (!location_options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_relocation_store_t store ({.connection_string = location_options->connection_string,
                                      .key_prefix = location_options->key_prefix + ":relocation"});
@@ -289,7 +344,7 @@ TEST (ZLinkFrameworkLocationsRedis, PrefixScanIncludesExactAndUtf8SuffixesOnly)
 {
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_location_store_t store (*options);
     location_store_t &provider = store;
@@ -323,7 +378,7 @@ TEST (ZLinkFrameworkLocationsRedis, SnapshotRetainsValuesAcrossImmediateVersionP
 {
     const auto options = find_redis_options ();
     if (!options)
-        GTEST_SKIP () << "Redis is not reachable; set ZLINK_REDIS_TEST_ENDPOINT";
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
 
     redis_location_store_t store (*options);
     location_store_t &provider = store;
@@ -353,6 +408,39 @@ TEST (ZLinkFrameworkLocationsRedis, SnapshotRetainsValuesAcrossImmediateVersionP
     EXPECT_FALSE (next.next_cursor);
     const auto current = std::get<store_found_t> (provider.read ({"mesh:b"}).result ().value ());
     EXPECT_EQ (current.value.bytes, bytes ("127"));
+}
+
+TEST (ZLinkFrameworkLocationsRedis, SnapshotUsesRedisClockAndKeepsItAcrossPages)
+{
+    const auto options = find_redis_options ();
+    if (!options)
+        GTEST_SKIP () << "Redis is not reachable at 127.0.0.1:6379; set ZLINK_REDIS_TEST_ENDPOINT";
+
+    redis_location_store_t store (*options);
+    location_store_t &provider = store;
+    const store_key_t expires_later{"mesh:a"};
+    const store_key_t never_expires{"mesh:b"};
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      provider
+        .write ({{},
+                 {store_put_t{expires_later, bytes ("a"), 5min},
+                  store_put_t{never_expires, bytes ("b"), std::nullopt}}})
+        .result ()
+        .value ()));
+
+    const auto first = std::get<store_scan_page_t> (
+      provider.scan ({.prefix = "mesh:", .limit = 1}).result ().value ());
+    ASSERT_EQ (first.items.size (), 1u);
+    EXPECT_EQ (first.items.front ().key.value, expires_later.value);
+    ASSERT_TRUE (first.next_cursor);
+
+    const auto second = std::get<store_scan_page_t> (
+      provider.scan ({.prefix = "mesh:", .cursor = first.next_cursor, .limit = 1})
+        .result ()
+        .value ());
+    ASSERT_EQ (second.items.size (), 1u);
+    EXPECT_EQ (second.items.front ().key.value, never_expires.value);
+    EXPECT_EQ (second.store_now, first.store_now);
 }
 
 } // namespace

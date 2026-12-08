@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 
@@ -129,8 +129,8 @@ TEST (CppFrameworkTopologyNotifications, RawPublicationCanReadCommittedMonitorin
         on_lane = zlink::framework::runtime::state_lane_t::current () != nullptr;
         auto snapshot = source.topology ().monitoring_snapshot_async ();
         const auto &actual = snapshot.result ().value ();
-        observed = std::get<0> (actual);
-        peer_count = std::get<1> (actual).size ();
+        observed = *actual.local;
+        peer_count = actual.peers->size ();
     });
     const auto committed =
       source.publish_descriptor_update ([] (auto &value) { ++value.descriptor_revision; });
@@ -143,6 +143,25 @@ TEST (CppFrameworkTopologyNotifications, RawPublicationCanReadCommittedMonitorin
     EXPECT_EQ (0u, peer_count);
     ASSERT_TRUE (before.changed.await_ready ());
     EXPECT_TRUE (before.changed.result ());
+}
+
+TEST (CppFrameworkTopologyNotifications, MonitoringViewRetainsOnePublication)
+{
+    mesh::service_node_descriptor_t descriptor{
+      "monitoring-view", {'s'}, 1, 1, "inproc://monitoring-view", {{"X", 100}}};
+    zlink::framework::runtime::state_lane_t lane;
+    mesh::service_topology_registry_t topology (lane, descriptor);
+    const auto before = topology.monitoring_snapshot ();
+    EXPECT_EQ (descriptor, *before.local);
+    EXPECT_TRUE (before.peers->empty ());
+    EXPECT_TRUE (before.not_required->empty ());
+
+    ++descriptor.descriptor_revision;
+    topology.publish_local (descriptor);
+    const auto after = topology.monitoring_snapshot_async ().result ().value ();
+    EXPECT_EQ (descriptor, *after.local);
+    EXPECT_EQ (descriptor.descriptor_revision - 1, before.local->descriptor_revision);
+    EXPECT_NE (before.local.get (), after.local.get ());
 }
 
 TEST (CppFrameworkTopologyNotifications, StandalonePublicationKeepsOutsideOwnerSnapshot)
@@ -159,7 +178,7 @@ TEST (CppFrameworkTopologyNotifications, StandalonePublicationKeepsOutsideOwnerS
         ++calls;
         on_lane = zlink::framework::runtime::state_lane_t::current () != nullptr;
         auto snapshot = topology.monitoring_snapshot_async ();
-        observed = std::get<0> (snapshot.result ().value ());
+        observed = *snapshot.result ().value ().local;
     });
     ++descriptor.descriptor_revision;
     topology.publish_local (descriptor);
@@ -205,8 +224,8 @@ TEST (CppFrameworkTopologyNotifications, CommittedBatchDeliversEverySignalDespit
         auto snapshot = source.topology ().monitoring_snapshot_async ();
         const auto &actual = snapshot.result ().value ();
         same_peer_state =
-          same_peer_state && std::get<0> (actual) == source.topology ().local_descriptor ();
-        for (const auto &peer : std::get<1> (actual)) {
+          same_peer_state && *actual.local == source.topology ().local_descriptor ();
+        for (const auto &[_, peer] : *actual.peers) {
             const auto published = source.topology ().peer (peer.descriptor.node_routing_id);
             same_peer_state =
               same_peer_state && published && published->descriptor == peer.descriptor
@@ -214,7 +233,7 @@ TEST (CppFrameworkTopologyNotifications, CommittedBatchDeliversEverySignalDespit
               && published->admission_epoch == peer.admission_epoch
               && published->ready == peer.ready && published->liveness == peer.liveness;
         }
-        observed_peers.push_back (std::get<1> (actual).size ());
+        observed_peers.push_back (actual.peers->size ());
         std::rethrow_exception (injected);
     });
     const auto before_first = source.topology ().observe_peer (first.node_routing_id) ();
@@ -292,7 +311,7 @@ TEST (CppFrameworkTopologyNotifications, DisconnectSurfacesKeepTheirCallbackFail
             ++calls;
             on_lane = zlink::framework::runtime::state_lane_t::current () != nullptr;
             auto snapshot = source.topology ().monitoring_snapshot_async ();
-            peers = std::get<1> (snapshot.result ().value ()).size ();
+            peers = snapshot.result ().value ().peers->size ();
             throw std::runtime_error ("contained notification failure");
         });
         bool retained = true;

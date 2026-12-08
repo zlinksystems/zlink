@@ -34,7 +34,10 @@ export class ZLinkNodeMeshBackendAdapter implements ZLinkMeshBackendAdapter {
       options.applicationJobQueue,
       options.applicationJobReceiveFlowFailureSink,
       options.peerAdmissionSealed,
-      options.infrastructureTaskRunner
+      options.infrastructureTaskRunner,
+      undefined,
+      options.diagnosticLease,
+      options.entrySpotId
     );
   }
 }

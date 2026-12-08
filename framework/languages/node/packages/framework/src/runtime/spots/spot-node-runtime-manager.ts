@@ -1,3 +1,6 @@
+import { resolveSpotNodeObjectRole } from '../../contracts/Configuration/RegistrationNormalizers';
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
+import { startActorTeardown } from '../actors/actor-runtime-state';
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
@@ -97,17 +100,17 @@ import {
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkEntrySpotActivation } from './spot-entry-activation';
+import type { ZLinkActorPacketDelivery } from './spot-actor-packet-dispatch';
 import {
   createSpotNodeLocationAutoConnectContext,
   spotNodeAutoConnectCapability,
   type ZLinkSpotNodeLocationAutoConnectContext
 } from './spot-node-autoconnect';
-import type { ZLinkSpotRoutedTransport } from './spot-outbound';
+import type { ZLinkSpotAddressTransport, ZLinkSpotRoutedTransport } from './spot-outbound';
 import type { ZLinkSpotRouteResolver } from './spot-routing-internal';
 import type {
   ZLinkEntryActorRuntime,
   ZLinkSpotActorHandoffRuntime,
-  ZLinkSpotActorTransferRuntime,
   ZLinkSpotBoundSessionRuntime
 } from './spot-runtime-ports';
 
@@ -123,6 +126,7 @@ const ZLINK_SEND_DONT_WAIT = 1;
 const EMPTY_SPOT_METADATA: ReadonlyMap<string, string> = new Map();
 
 export interface ZLinkSpotNodeRuntimeManagerOptions {
+  readonly diagnosticLease?: ZLinkTelemetryLease;
   readonly requests?: RequestRuntime;
   readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly errorSink: import('../diagnostics/dispatch-error-port').ZLinkDispatchErrorSink;
@@ -136,6 +140,7 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
   readonly spotPublisherClient?: ZLinkSpotPublisherClient;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
   readonly routedTransport?: ZLinkSpotRoutedTransport;
+  readonly addressTransport?: ZLinkSpotAddressTransport;
   readonly spotRouterChannelIdForMesh?: (meshName: string) => string;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
@@ -143,7 +148,6 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly entryActorRuntime?: ZLinkEntryActorRuntime;
-  readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
   readonly boundSessionRuntime?: ZLinkSpotBoundSessionRuntime;
   readonly actorHandoffRuntime?: ZLinkSpotActorHandoffRuntime;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
@@ -155,6 +159,17 @@ export interface ZLinkSpotNodeRuntimeManagerOptions {
     owner: ReadyRecord,
     record: ReceiveRecord
   ) => void | Promise<void>;
+  readonly routeActorJoinIngress?: (
+    meshName: string,
+    ...args: Parameters<
+      import('../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
+    >
+  ) => boolean;
+  readonly relocationRequestAdmission?: (
+    meshName: string,
+    request: import('../foundation/service-stateful-runtime').ServiceRelocationRequest
+  ) =>
+    import('../foundation/service-stateful-runtime').ServiceRelocationRequestAdmission | undefined;
   readonly messageFollowReceiver?: (record: ServiceMessageFollowRecord) => void;
   /** MeshNode §5.1 activation admission record; the descriptor projects it for placement. */
   readonly activationConcurrency?: (meshName: string) => ZLinkActivationConcurrency;
@@ -277,6 +292,7 @@ export class ZLinkSpotNodeRuntimeManager {
     const loops = [...this.autoConnectLoops];
     this.autoConnectLoops.length = 0;
     await Promise.allSettled(loops.map((loop) => loop.prepareTransportShutdown()));
+    this.locationAutoConnect?.requestSources.clear();
     for (const node of this.meshNodes.values()) {
       for (const peer of node.peers()) {
         if (peer.routingId !== null) {
@@ -302,8 +318,10 @@ export class ZLinkSpotNodeRuntimeManager {
         );
       }
       const node = meshAdapter.createMeshNode(this.options.context, {
+        diagnosticLease: this.options.diagnosticLease,
         meshName: spotNodeName,
         routingId,
+        entrySpotId: this.entrySpotId(spotNodeName, spotNode),
         sendHighWaterMark: spotNode.router?.sendHighWaterMark,
         receiveHighWaterMark: spotNode.router?.receiveHighWaterMark,
         receiveTimeoutMs: spotNode.router?.receiveTimeoutMs,
@@ -380,14 +398,8 @@ export class ZLinkSpotNodeRuntimeManager {
           ...Object.keys(spotNode.actorFactoryRegistrations ?? {})
         ];
         const instanceSpotTypes = Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {});
-        const hasLegacyObjectFactories =
-          (spotNode.spotFactories?.length ?? 0) > 0 ||
-          Object.keys(spotNode.instanceSpotFactories ?? {}).length > 0 ||
-          (spotNode.actorFactories instanceof Map
-            ? spotNode.actorFactories.size
-            : Object.keys(spotNode.actorFactories ?? {}).length) > 0;
         node.configureObjectPlacement({
-          role: spotNode.objectRole ?? (hasLegacyObjectFactories ? 'server' : 'none'),
+          role: resolveSpotNodeObjectRole(spotNode),
           placementWeight: spotNode.placementWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT,
           activeCapacityLimit: aggregatePlacementCapacity(
             spotNode.actorLimit ?? 0,
@@ -410,7 +422,16 @@ export class ZLinkSpotNodeRuntimeManager {
           }
         }
         node.setMessageFollowHandler?.((record) => this.options.messageFollowReceiver?.(record));
-        node.start();
+        node.start('preparing');
+        node.setActorJoinIngressRouter?.(
+          (...args) => this.options.routeActorJoinIngress?.(spotNodeName, ...args) === true
+        );
+        node.setRelocationRequestAdmission?.((request) =>
+          this.options.relocationRequestAdmission?.(spotNodeName, request)
+        );
+        node.setActorMessageFollowResolver?.(
+          (fence) => this.options.actorHandoffRuntime?.acceptsDepartedRoute?.(fence) === true
+        );
         this.publishers.set(spotNodeName, node.createPublisher());
         for (const endpoint of spotNode.router?.manualConnections ?? []) {
           await node.connectPeer({ endpoint });
@@ -473,6 +494,21 @@ export class ZLinkSpotNodeRuntimeManager {
     await previous;
     try {
       await this.publishMeshNodeStateCore(state, signal, selectedMeshName);
+      if (state === ZLinkFrameworkRuntimeState.Serving) {
+        for (const [meshName, node] of this.meshNodes) {
+          if (selectedMeshName !== undefined && meshName !== selectedMeshName) continue;
+          await node.markServiceReady?.();
+        }
+      }
+      // A confirmed local publication is a discovery mutation too. Refresh through the
+      // existing serialized loop before completing publication, including the first startup row.
+      await Promise.all(
+        [...this.meshNodes]
+          .filter(([meshName]) => selectedMeshName === undefined || meshName === selectedMeshName)
+          .map(([meshName, node]) =>
+            this.requestPeerReconcile(meshName, String(node.status().routingId))
+          )
+      );
     } finally {
       release();
     }
@@ -869,11 +905,16 @@ export class ZLinkSpotNodeRuntimeManager {
     this.entryActivations.get(actor.context.meshName)?.discardActor(actor.context.actorId, error);
   }
 
-  terminateActorActivation(actor: ZLinkActor, terminal: () => Promise<void>): Promise<void> {
+  terminateActorActivation(
+    actor: ZLinkActor,
+    publishClosing: () => Promise<void>,
+    terminal: () => Promise<void>
+  ) {
     const activation = this.entryActivations.get(actor.context.meshName);
-    return activation === undefined
-      ? terminal()
-      : activation.terminateActor(actor.context.actorId, terminal);
+    if (activation !== undefined) {
+      return activation.terminateActor(actor.context.actorId, publishClosing, terminal);
+    }
+    return startActorTeardown(publishClosing, terminal);
   }
 
   notifyPrimaryEntrySpotActorLeft(
@@ -930,6 +971,7 @@ export class ZLinkSpotNodeRuntimeManager {
     };
     await settle(publishers.map(async (publisher) => publisher.close()));
     await settle(autoConnectLoops.map((loop) => loop.prepareTransportShutdown()));
+    this.locationAutoConnect?.requestSources.clear();
     await settle(
       entryActivations
         .reverse()
@@ -983,11 +1025,7 @@ export class ZLinkSpotNodeRuntimeManager {
 
   private targetsEntrySpot(meshName: string, owner: ReadyRecord): boolean {
     if (owner.spotId === null) return true;
-    const node = this.meshNodes.get(meshName);
-    return (
-      node !== undefined &&
-      routingIdsEqual(owner.spotId as unknown as RoutingId, String(node.status().routingId))
-    );
+    return routingIdsEqual(owner.spotId, this.entrySpotIdForMesh(meshName));
   }
 
   private dispatchFrameworkRecord(
@@ -1080,7 +1118,7 @@ export class ZLinkSpotNodeRuntimeManager {
     return true;
   }
 
-  private async ensureEntryActivation(spotNodeName: string): Promise<void> {
+  async ensureEntryActivation(spotNodeName: string): Promise<void> {
     if (this.entryActivations.has(spotNodeName)) {
       return;
     }
@@ -1126,6 +1164,7 @@ export class ZLinkSpotNodeRuntimeManager {
       fanoutClient: this.options.fanoutClient,
       spotPublisherClient: this.options.spotPublisherClient,
       routedTransport: this.options.routedTransport,
+      addressTransport: this.options.addressTransport,
       spotRouterChannelIdForMesh: this.options.spotRouterChannelIdForMesh,
       timerHandlers: spotNode.entrySpotTimerHandlers,
       packetHandlers: spotNode.entrySpotPacketHandlers,
@@ -1134,7 +1173,6 @@ export class ZLinkSpotNodeRuntimeManager {
       actorRequestHandlers: spotNode.entrySpotActorRequestHandlers,
       messageSerializers: this.options.registration.messageSerializers,
       entryActorRuntime: this.options.entryActorRuntime,
-      actorTransferRuntime: this.options.actorTransferRuntime,
       boundSessionRuntime: this.options.boundSessionRuntime,
       actorHandoffRuntime: this.options.actorHandoffRuntime,
       detachedTaskRunner: this.options.detachedTaskRunner,
@@ -1164,7 +1202,7 @@ export class ZLinkSpotNodeRuntimeManager {
     return this.entryActivations.values().next().value;
   }
 
-  async dispatchEntryActorPacket(
+  dispatchEntryActorPacket(
     origin: ApplicationJobOrigin,
     actorId: string,
     parts: readonly Message[],
@@ -1172,7 +1210,31 @@ export class ZLinkSpotNodeRuntimeManager {
     remoteBoundSessionTarget?: ZLinkRemoteBoundSessionTarget,
     fallbackActorRef?: ActorRef,
     requestTerminal?: (response: unknown) => Promise<void> | void,
-    messageFollowOrigin?: ZLinkMessageFollowOrigin
+    messageFollowOrigin?: ZLinkMessageFollowOrigin,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
+    onLocalSendAdmitted?: () => void
+  ): Promise<unknown> {
+    return this.dispatchEntryActorDelivery(
+      {
+        origin,
+        actorId,
+        parts,
+        returnResponse,
+        remoteBoundSessionTarget,
+        fallbackActorRef,
+        requestTerminal,
+        messageFollowOrigin,
+        onLocalSendAdmitted
+      },
+      preparation,
+      onLocalSendAdmitted === undefined ? undefined : { onAdmitted: onLocalSendAdmitted }
+    );
+  }
+
+  async dispatchEntryActorDelivery(
+    delivery: ZLinkActorPacketDelivery,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
+    workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
   ): Promise<unknown> {
     let activation = this.primaryEntryActivation();
     if (activation === undefined) {
@@ -1204,22 +1266,14 @@ export class ZLinkSpotNodeRuntimeManager {
         'Entry Spot actor packet dispatch requires an Entry Spot.'
       );
     }
-    return await activation.dispatchActorPacket({
-      origin,
-      actorId,
-      parts,
-      returnResponse,
-      remoteBoundSessionTarget,
-      fallbackActorRef,
-      requestTerminal,
-      messageFollowOrigin
-    });
+    return await activation.dispatchActorPacket(delivery, preparation, workOptions);
   }
 
   async dispatchEntryActorJoin(
     meshName: string,
     actor: ZLinkActor,
-    handoffBacklog: readonly ZLinkActorHandoffPacket[] = []
+    handoffBacklog: readonly ZLinkActorHandoffPacket[] = [],
+    onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     await this.ensureEntryActivation(meshName);
     const activation = this.entryActivations.get(meshName);
@@ -1228,7 +1282,7 @@ export class ZLinkSpotNodeRuntimeManager {
         `Entry Spot actor join requires an Entry Spot for MeshNode '${meshName}'.`
       );
     }
-    await activation.commitServiceActorJoin(actor, handoffBacklog);
+    await activation.commitServiceActorJoin(actor, handoffBacklog, undefined, onCallbackFailure);
   }
 
   admitEntryActorPacketPrefix(
@@ -1245,14 +1299,19 @@ export class ZLinkSpotNodeRuntimeManager {
     return activation.admitActorPacketPrefix(actorId, records);
   }
 
-  executeEntryActor<T>(meshName: string, actorId: string, operation: () => Promise<T>): Promise<T> {
+  executeEntryActor<T>(
+    meshName: string,
+    actorId: string,
+    operation: () => Promise<T>,
+    onFailure?: (error: unknown) => T
+  ): Promise<T> {
     const activation = this.entryActivations.get(meshName);
     if (activation === undefined) {
       throw new ZLinkConfigurationException(
         `Entry Spot Actor '${actorId}' has no activation for MeshNode '${meshName}'.`
       );
     }
-    return activation.executeActor(actorId, operation);
+    return activation.executeActor(actorId, operation, onFailure);
   }
 
   publish(

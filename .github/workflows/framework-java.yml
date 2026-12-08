@@ -92,6 +92,7 @@ jobs:
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only || startsWith(github.ref_name, 'mergify/merge-queue/')) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
 
     steps:
       - name: Confirm unchanged language
@@ -104,6 +105,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Fetch zlink-wire
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Setup JDK 25
         if: ${{ !inputs.skip_tests }}
         uses: actions/setup-java@v5
@@ -111,14 +117,29 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - name: Cache Gradle dependencies and wrapper
+      - name: Select CI Gradle home
         if: ${{ !inputs.skip_tests }}
+        shell: bash
+        env:
+          CI_GRADLE_HOME: ${{ runner.temp }}/framework-java-gradle
+        run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
+
+      - name: Cache Gradle dependencies and wrapper
+        if: ${{ !inputs.skip_tests && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/main-cache
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
           key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+
+      - name: Install CI Gradle repository policy
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: |
+          mkdir -p "${GRADLE_USER_HOME}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
 
       - name: Setup Python
         if: ${{ !inputs.skip_tests }}
@@ -146,16 +167,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
-          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform "${{ matrix.target.core_platform }}" \
-            --cache-dir "${RUNNER_TEMP}/zlink-core-release")"
-          ZLINK_LOCAL_PACKAGE_ROOT="${GITHUB_WORKSPACE}/${{ matrix.target.local_package_root }}" \
-            bash scripts/local-package/java/build-wsl.sh \
-              --core-prefix "${core_prefix}"
+        run: bash scripts/ci/framework-java-build-binding.sh "${{ matrix.target.core_platform }}" "${{ matrix.target.local_package_root }}"
+
+      - name: Verify the packaged Java public contract and API snapshot
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        run: bash framework/languages/java/scripts/verify_packaged_contract.sh java
+
+      - name: Verify the packaged Kotlin public contract and API snapshot
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        run: bash framework/languages/java/scripts/verify_packaged_contract.sh kotlin
 
       - name: Fetch Core and build the checkout Java binding package on Windows
         if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'win-')) }}
@@ -180,21 +200,86 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZLINK_LIBRARY_PATH=$runtime"
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $corePrefix "bin")
 
-      - name: Run Framework Java core and integration tests
+      - name: Prepare the Core release runtime for the Node binding
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        id: node-core
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
+
+      - name: Build the checkout Node binding package
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.node-core.outputs.prefix }}
+
+      - name: Build the local-package pin of @zlink-systems/http-client
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+
+      - name: Pin framework install to the checkout Node binding package
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.node-core.outputs.binding_version }}"
+
+      - name: Install framework dependencies
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-install.sh
+
+      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
+      - name: Start Redis for Redis-backed tests
+        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        uses: ./.github/actions/test-redis
+
+      # STREAM connect token tests issue tokens with the Core UDP issuer. Without
+      # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
+      # issuer (shared, OpenSSL) with the script the Node job uses. Other platforms keep skipping.
+      - name: Build the Core UDP issuer for the connect token tests
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          native="${RUNNER_TEMP}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
+          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
+
+      - name: Run Framework Java core, integration and Spring starter tests
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/java
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
+          ZLINK_CI_TEST_PROGRESS: "true"
+        run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}"
+
+      # Gradle reports a skipped test as a pass, so fail when a connect token suite skipped or the
+      # TLS/WSS suite did not run.
+      - name: Require the connect token tests to run without skips
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        working-directory: framework/languages/java/zlink-framework-core/build/test-results
+        shell: bash
         run: |
-          worker_count=2
-          if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
-            worker_count=1
-          fi
-          ./gradlew --no-daemon --max-workers="${worker_count}" \
-            :zlink-framework-core:test \
-            :zlink-framework-core:integrationTest \
-            -Pzlink.includeSamples=false
+          test -n "${ZLINK_UDP_NATIVE_DIR}"
+          test -f integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml
+          for suite in ZLinkStreamConnectTokenOptionsTest ZLinkStreamConnectTokenSettlementTest ZLinkStreamConnectTokenSpentKeyTest ZLinkStreamConnectTokenValidationTest; do
+            file="test/TEST-systems.zlink.framework.runtime.streams.${suite}.xml"
+            test -f "${file}"
+            grep -q 'skipped="0"' "${file}" || { echo "::error::${suite} skipped tests"; exit 1; }
+          done
+          grep -q 'skipped="0"' integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml \
+            || { echo "::error::TLS/WSS connect token test skipped"; exit 1; }
+
+      - name: Upload Java test thread dumps
+        if: ${{ !inputs.skip_tests && always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework-java-thread-dumps-${{ matrix.target.name }}
+          path: ${{ runner.temp }}/framework-java-thread-dumps/${{ matrix.target.name }}/**
+          retention-days: 14
+          if-no-files-found: ignore
 
       # 위 step은 `-Pzlink.includeSamples=false`로 샘플 composite build를 아예 등록하지
       # 않는다. 그래서 public API가 바뀌어도 샘플 호출부는 이 워크플로우에서 한 번도
@@ -206,8 +291,7 @@ jobs:
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: |
-          ./gradlew --no-daemon --max-workers=2 -p samples classes
+        run: bash ../../../scripts/ci/framework-java-samples.sh
 
       - name: Verify and summarize executed tests
         if: ${{ !inputs.skip_tests && (always()) }}
@@ -215,7 +299,7 @@ jobs:
         run: |
           .\scripts\ci\framework-java-test-results.ps1 `
             -Mode summarize `
-            -InputPath "framework/languages/java/zlink-framework-core/build/test-results" `
+            -InputPath "framework/languages/java/zlink-framework-core/build/test-results", "framework/languages/java/zlink-framework-spring-boot-starter/build/test-results", "framework/languages/java/zlink-framework-locations-redis/build/test-results", "framework/languages/java/zlink-framework-locations-etcd/build/test-results", "framework/languages/java/zlink-framework-kotlin/build/test-results", "framework/languages/java/zlink-framework-testkit/build/test-results", "framework/languages/java/zlink-framework-provider-abstractions/build/test-results", "framework/languages/java/zlink-framework-codec-protobuf/build/test-results", "framework/languages/java/zlink-framework-codec-msgpack/build/test-results", "framework/languages/java/zlink-http-client/build/test-results", "framework/languages/java/zlink-http-client-kotlin/build/test-results", "framework/languages/java/zlink-stream-connector/build/test-results" `
             -OutputPath ".artifacts/framework-java-results/${{ matrix.target.name }}" `
             -Platform "${{ matrix.target.name }}" `
             -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS
@@ -228,9 +312,17 @@ jobs:
           path: |
             .artifacts/framework-java-results/${{ matrix.target.name }}/**
             framework/languages/java/*/build/test-results/**/*.xml
+            framework/languages/java/*/build/test-events/**/*.log
+            framework/languages/java/*/build/jvm-crashes/**/hs_err_pid*.log
           retention-days: 14
-          if-no-files-found: error
+          if-no-files-found: ignore
           overwrite: true
+
+      - name: Collect diagnostics and stop Redis
+        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
+        uses: ./.github/actions/test-redis-cleanup
+        with:
+          job-status: ${{ job.status }}
 
   framework-java-compare:
     name: Compare Linux and Windows Java results

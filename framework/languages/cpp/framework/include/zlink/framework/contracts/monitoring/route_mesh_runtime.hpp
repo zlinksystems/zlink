@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -91,7 +91,7 @@ class mesh_runtime_observation_t
 class route_mesh_runtime_t
 {
   public:
-    virtual mesh_node_snapshot_t snapshot (std::string mesh_name) const = 0;
+    virtual std::shared_ptr<const mesh_node_snapshot_t> snapshot (std::string mesh_name) const = 0;
     virtual std::unique_ptr<mesh_runtime_observation_t>
     observe (std::string mesh_name,
              std::size_t capacity,

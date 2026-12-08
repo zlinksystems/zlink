@@ -285,9 +285,7 @@ public final class ContractAccess {
 
         Message sharedCopyOf(Message message);
 
-        Message prepareVectorTarget(Message message);
-
-        void finishVectorMove(Message message, boolean moreFlag);
+        Message adoptVectorPart(Object source, boolean more, boolean pooled);
 
         void resetReusable(Message message);
 
@@ -305,8 +303,6 @@ public final class ContractAccess {
         long layoutSize();
 
         Object openSharedMessageScope();
-
-        boolean messageScopeAlive(Object scope);
 
         void closeMessageScope(Object scope);
 
@@ -328,6 +324,8 @@ public final class ContractAccess {
 
         int move(Object destination, Object source);
 
+        int adopt(Object destination, Object source);
+
         int copy(Object destination, Object source);
 
         long size(Object msg);
@@ -336,13 +334,7 @@ public final class ContractAccess {
 
         int refCount(Object msg);
 
-        void closeVector(Object parts, long count);
-
-        Message[] materializeVector(Object parts, long count,
-                                    Message[] reusable,
-                                    boolean closeSourceVector);
-
-        Message[] materializeVectorShared(Object parts, long count);
+        Message[] materializeVector(Object parts, long count, boolean pooled);
 
         Message materializeSingleVectorShared(Object parts);
 
@@ -857,13 +849,8 @@ public final class ContractAccess {
         return messageAccess().sharedCopyOf(message);
     }
 
-    public static Message messagePrepareVectorTarget(Message message) {
-        return messageAccess().prepareVectorTarget(message);
-    }
-
-    public static void messageFinishVectorMove(Message message,
-                                               boolean moreFlag) {
-        messageAccess().finishVectorMove(message, moreFlag);
+    public static Message messageAdoptVectorPart(Object source, boolean more, boolean pooled) {
+        return messageAccess().adoptVectorPart(source, more, pooled);
     }
 
     public static void messageResetReusable(Message message) {
@@ -885,22 +872,6 @@ public final class ContractAccess {
 
     public static long nativeMessageLayoutSize() {
         return nativeMessageAccess().layoutSize();
-    }
-
-    public static Object nativeMessageOpenSharedScope() {
-        return nativeMessageAccess().openSharedMessageScope();
-    }
-
-    public static boolean nativeMessageScopeAlive(Object scope) {
-        return nativeMessageAccess().messageScopeAlive(scope);
-    }
-
-    public static void nativeMessageCloseScope(Object scope) {
-        nativeMessageAccess().closeMessageScope(scope);
-    }
-
-    public static Object nativeMessageAllocate(Object scope) {
-        return nativeMessageAccess().allocate(scope);
     }
 
     public static Object nativeMessageHandleFromAddress(long address) {
@@ -953,20 +924,9 @@ public final class ContractAccess {
         return nativeMessageAccess().refCount(msg);
     }
 
-    public static void nativeMessageCloseVector(Object parts, long count) {
-        nativeMessageAccess().closeVector(parts, count);
-    }
-
     public static Message[] nativeMessageMaterializeVector(
-        Object parts, long count, Message[] reusable,
-        boolean closeSourceVector) {
-        return nativeMessageAccess().materializeVector(parts, count, reusable,
-            closeSourceVector);
-    }
-
-    public static Message[] nativeMessageMaterializeVectorShared(
-        Object parts, long count) {
-        return nativeMessageAccess().materializeVectorShared(parts, count);
+            Object parts, long count, boolean pooled) {
+        return nativeMessageAccess().materializeVector(parts, count, pooled);
     }
 
     public static Message nativeMessageMaterializeSingleVectorShared(

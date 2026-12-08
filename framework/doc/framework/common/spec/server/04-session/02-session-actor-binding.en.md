@@ -457,6 +457,18 @@ lifecycle. A mismatch ends with `Unavailable` and never retargets another bindin
 existing transport and authority boundaries verify the Actor route's sender authority; the Session owner does not look
 up Actor authority again. Relocation seal and route application do not delay the close of a valid current binding.
 
+**Close runs after the replies and pushes already submitted on the same binding.** The Actor owner sends the close
+request to the Session owner in the same order as that binding's replies and pushes, and the Session owner submits the
+replies and pushes it received first to Core before it starts the physical connection close. No separate timer, ack or
+retransmission exists for this order; if an earlier submission does not finish, the close ends with command 54's
+existing deadline. [STREAM session §4.1](01-stream-session.en.md#41-transport-operation-teardown-boundary) owns the
+completion of writes Core has accepted.
+
+A reply returned by a turn's handler is registered in this order before that Actor's next turn opens, so a close
+requested in the next turn is also submitted to Core after the earlier turn's reply. This is the Core submission
+order, not a confirmation that the client received and processed the reply; when that confirmation is needed, the
+application protocol provides it. (#4889)
+
 The close reply carries the transport close terminal and does not wait for the §7 disconnect callback, tombstone or
 local cleanup that this close triggers. Binding cleanup and the Actor notification come once from §7; the close request
 path does not release the binding separately. Command 54's request/reply follows the existing correlation, deadline,
@@ -501,6 +513,36 @@ It uses the shared Spot gate in `SpotWide`, and the Actor gate for Entry Actors 
 Do not call it directly in a Session callback's execution context or add a separate queue, gate, or
 current state for duplicate-bind decisions. The decision and its binding effect follow the same
 Actor owner order.
+
+**A bind that does not call the callback does not wait for the Actor gate.** A bind with no current
+binding, an idempotent resubmission from the same physical Session, or a bind without a callback is
+infrastructure progress that runs no user code. After the §5 fence checks, the Actor owner commits
+its binding effect directly instead of queueing it on the Actor gate or lifecycle lane
+([Handler Turn and Execution Gate §1 and §13](../01-execution/02-handler-turn-and-execution-gate.en.md)).
+Whether the Actor gate is used is decided by one question: whether the callback is called.
+
+**If the Actor defines a bind notification callback, the Actor owner calls it once within the same Actor handler
+order that confirms the bind.** Its argument is the confirmed binding identity. The callback does not change the bind
+result. Because this bind calls a callback, it uses the Actor gate; without the callback it does not wait for the gate,
+as before. A bind that arrives after the Actor started its destroy in its own turn ends with the §12 result. The default
+implementation does nothing.
+
+The callback runs after the bind is confirmed, so its failure changes neither the bind result nor the incoming bind
+reply. If the callback ends with an exception, the framework reports it once as a runtime task exception and the Actor
+keeps running. Its time limit is `SessionReplacementCallbackTimeout` above; past it, the framework passes cancellation
+to the callback and reports it once the same way. A callback cancelled by Actor destroy or runtime shutdown is not
+reported.
+
+| Language | Public callback |
+| --- | --- |
+| .NET | `ValueTask OnSessionBoundAsync(ZLinkSessionBindingIdentity incoming, CancellationToken cancellationToken)` |
+| Java | `default CompletionStage<Void> onSessionBound(ZLinkSessionBindingIdentity incoming, ZLinkActorCallbackCancellation cancellation)` |
+| Kotlin | `open suspend fun onSessionBoundSuspending(incoming: ZLinkSessionBindingIdentity, cancellation: ZLinkActorCallbackCancellation)` |
+| Node.js | `onSessionBound?(incoming: ZLinkSessionBindingIdentity, signal: AbortSignal): void \| Promise<void>` |
+| C++ | `task_t<void> on_session_bound(const actor_session_binding_identity_t &incoming, std::stop_token)` |
+
+Argument types and the cancellation form match each language's duplicate-bind callback (`OnDuplicateBindAsync`,
+`onDuplicateBind`, `on_duplicate_bind`).
 
 The callback execution timeout uses the server setting `SessionReplacementCallbackTimeout`, default
 `30,000 ms`. This setting also applies to the Actor owner's duplicate-bind callback. If no result arrives within that time, end the incoming
@@ -644,6 +686,19 @@ by the same binding identity, and the current Spot's callback runs at most
 once. The automatic notification waits for the callback terminal within the
 lifecycle deadline before proceeding with tombstone and local cleanup. Even
 on a deadline or callback failure, the remaining binding cleanup continues.
+
+**Accepted relays before the notification.** For each binding, the session
+owner delays submitting that binding's automatic notification until every
+packet callback accepted before the disconnect was observed, and that can
+choose to relay to that binding's Actor, has submitted its relay or reached
+its terminal. A `Send` sent just before the client closes is therefore
+processed on the same Actor queue before the disconnect notification, as long
+as it was accepted. This wait doesn't exceed the lifecycle deadline above.
+After the deadline the notification is submitted without waiting for the
+remaining callbacks; a relay submitted after that ends with `Unavailable`
+and is recorded in message-flow with `outcome=dropped`. The wait delays only
+that binding's notification submission and doesn't block other bindings,
+other sessions' handlers, or infrastructure tasks ([§10](#10-execution-and-lifetime)).
 
 A public logical notification also waits for that callback terminal, then
 removes that binding with a tombstone. Callback failure is recorded in
@@ -802,7 +857,7 @@ Session message sequence or high-water. `sealResult` is `sealed` (1) or
 **When the Session owner rejects command 42, it sends no command 43.** A rejection is a missing
 descriptor under §4 or a mismatch or protocol error under §8.3. The Session owner records the
 rejection in the [message flow](../06-observability/03-message-flow-tracing.en.md), and the
-coordinator settles that participant's failure through the seal wait deadline under "Failure" below.
+coordinator settles that participant's failure through the seal wait deadline under "Failure" below. **Command 42 is submitted once and is not retransmitted at the application level.** A command 43 that does not arrive by that deadline is the same failure, and no retransmission interval or separate response wait is added. Delivery relies on the order and retransmission of the TCP connection between servers.
 
 Command 44 is a one-way control that carries the target runtime's commit,
 or the relocation coordinator's abort before relay-ready becomes accepted.
@@ -974,7 +1029,9 @@ shared lock or callback stack.
 Request and binding-operation completion, binding update, relocation
 barrier, and disconnect cleanup proceed on an infrastructure task. This
 must proceed even while a session or Actor application callback is
-awaiting an async operation.
+awaiting an async operation. The only exception is the accepted-relay wait in
+§7, which delays just that binding's disconnect notification submission up
+to the lifecycle deadline.
 
 The Actor owner host's Relocate uses the §8 barrier. The session owner
 host's Relocate and Shutdown reject new sessions/bindings and process
@@ -1054,6 +1111,7 @@ sessions from sharing the same business result.
 | Condition | Result |
 |---|---|
 | The `ActorRef` location is stale and there's no Message Follow route. | Ends with `Unavailable`. |
+| The Actor the `ActorRef` names has no authority (it was never created, or a destroy removed it). | Ends with `NotFound`. It is distinct from `Unavailable` (no route), and retrying with the same ref doesn't succeed ([Framework API §19](../00-foundation/06-framework-api.en.md#19-error-kinds)). |
 | `ObjectGeneration` differs. | Ends with `InvalidOperation`. |
 | The Actor is in a relocation pre-commit seal state. | Ends with `Unavailable`. |
 | There's no Actor factory. | Ends with `NotFound`. Because the type is not registered, retrying cannot resolve it. |
@@ -1212,6 +1270,9 @@ here.
   callback for the same binding runs at most once.
 - After a disconnect notification, the Actor isn't destroyed and Spot
   membership stays the same.
+- When an Actor returns a reply and then requests a close in its next
+  handler turn, the client observes the reply before the connection ends.
+  The same holds for a push followed by a close.
 - When a client reconnects, the previous binding isn't restored and a new
   bind is required.
 - Even when the Session owner and the Actor owner use different languages, the

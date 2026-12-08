@@ -1,16 +1,25 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
+import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetEndpoint.OPEN;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -21,6 +30,7 @@ import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,8 +39,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -43,8 +56,10 @@ public final class ZLinkUserSpotRetireRuntime {
     private final long applicationVersion;
     private final Optional<String> maintenanceWave;
     private final Duration sessionRelocationSealTimeout;
+    private final List<MeshNodeRegistration> registrations;
     private final Map<String, Lane> lanes;
     private final Map<String, ActorLane> actorLanes;
+    private final ZLinkActorJoinCanonicalAdapter actorJoin;
     final List<ZLinkCanonicalRelocationStateMachine> stateMachines;
 
     public static class RelocationBlockedException extends IllegalStateException {
@@ -58,6 +73,21 @@ public final class ZLinkUserSpotRetireRuntime {
         public ZLinkFrameworkRelocationReason reason() {
             return reason;
         }
+    }
+
+    static <T> CompletionStage<T> readHostRelocationSource(
+            CompletionStage<T> owned, Function<T, ZLinkAuthoritySnapshot> authority) {
+        return owned.thenApply(
+                source -> {
+                    var relocation = authority.apply(source).relocation();
+                    if (relocation != null && relocation.targetPublicationPending()) {
+                        throw new RelocationBlockedException(
+                                ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS,
+                                "Authority has an in-progress relocation publication: "
+                                        + relocation.relocationId());
+                    }
+                    return source;
+                });
     }
 
     /**
@@ -140,7 +170,7 @@ public final class ZLinkUserSpotRetireRuntime {
             throw new IllegalArgumentException("session relocation seal timeout must be positive");
         }
         this.sessionRelocationSealTimeout = sessionRelocationSealTimeout;
-        Objects.requireNonNull(registrations, "registrations");
+        this.registrations = List.copyOf(registrations);
         Objects.requireNonNull(nodes, "nodes");
         var coordinator =
                 new ZLinkAggregateRelocationCoordinator(
@@ -149,7 +179,8 @@ public final class ZLinkUserSpotRetireRuntime {
                                 : Objects.requireNonNull(
                                         aggregateRelocationAuthorityStoreDecorator.apply(
                                                 Objects.requireNonNull(authorities, "authorities")),
-                                        "decorated authorities"));
+                                        "decorated authorities"),
+                        spots::isOwnerLeaseValid);
         Objects.requireNonNull(options, "options");
         var transferOptions =
                 new ZLinkRelocationPayloadTransfer.Options(
@@ -161,46 +192,38 @@ public final class ZLinkUserSpotRetireRuntime {
         var machines = new ArrayList<ZLinkCanonicalRelocationStateMachine>();
         LinkedHashMap<String, Lane> configured = new LinkedHashMap<>();
         LinkedHashMap<String, ActorLane> configuredActors = new LinkedHashMap<>();
-        var actorJoin = new ZLinkActorJoinCanonicalAdapter(actors, spots);
-        for (MeshNodeRegistration registration : registrations) {
+        this.actorJoin = new ZLinkActorJoinCanonicalAdapter(actors, spots);
+        for (MeshNodeRegistration registration : this.registrations) {
             ZLinkInternalMeshNode node = nodes.get(registration.meshName());
-            Map<
-                            String,
-                            systems.zlink.framework.runtime.internal.configuration
-                                            .ZLinkObjectFactoryRegistration.RelocatableSpotFactory<
-                                    ?>>
-                    relocatableSpots =
-                            registration.relocatableSpotFactories().entrySet().stream()
-                                    .filter(
-                                            entry ->
-                                                    !(entry.getValue().relocationPolicy()
-                                                            instanceof
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .configuration
-                                                                    .ZLinkObjectFactoryRegistration
-                                                                    .RelocationPolicy.Disabled))
-                                    .collect(
-                                            Collectors.toUnmodifiableMap(
-                                                    Map.Entry::getKey, Map.Entry::getValue));
-            Map<
-                            String,
-                            systems.zlink.framework.runtime.internal.configuration
-                                            .ZLinkObjectFactoryRegistration.RelocatableActorFactory<
-                                    ?>>
-                    relocatableActors =
-                            registration.relocatableActorFactories().entrySet().stream()
-                                    .filter(
-                                            entry ->
-                                                    !(entry.getValue().relocationPolicy()
-                                                            instanceof
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .configuration
-                                                                    .ZLinkObjectFactoryRegistration
-                                                                    .RelocationPolicy.Disabled))
-                                    .collect(
-                                            Collectors.toUnmodifiableMap(
-                                                    Map.Entry::getKey, Map.Entry::getValue));
-            if (node == null || relocatableSpots.isEmpty() && relocatableActors.isEmpty()) {
+            Map<String, RelocatableSpotFactory<?>> relocatableSpots =
+                    registration.relocatableSpotFactories().entrySet().stream()
+                            .filter(
+                                    entry ->
+                                            !(entry.getValue().relocationPolicy()
+                                                    instanceof RelocationPolicy.Disabled))
+                            .collect(
+                                    Collectors.toUnmodifiableMap(
+                                            Map.Entry::getKey, Map.Entry::getValue));
+            Map<String, RelocatableActorFactory<?>> relocatableActors =
+                    registration.relocatableActorFactories().entrySet().stream()
+                            .filter(
+                                    entry ->
+                                            !(entry.getValue().relocationPolicy()
+                                                    instanceof RelocationPolicy.Disabled))
+                            .collect(
+                                    Collectors.toUnmodifiableMap(
+                                            Map.Entry::getKey, Map.Entry::getValue));
+            var instanceFactories =
+                    registration.relocatableInstanceSpotFactories().entrySet().stream()
+                            .filter(
+                                    entry ->
+                                            !(entry.getValue().relocationPolicy()
+                                                    instanceof RelocationPolicy.Disabled))
+                            .collect(
+                                    Collectors.toUnmodifiableMap(
+                                            Map.Entry::getKey, Map.Entry::getValue));
+            boolean relocatesSpots = !relocatableSpots.isEmpty() || !instanceFactories.isEmpty();
+            if (node == null || !relocatesSpots && relocatableActors.isEmpty()) {
                 continue;
             }
             var staging =
@@ -209,49 +232,31 @@ public final class ZLinkUserSpotRetireRuntime {
             var peerClient = new ZLinkSessionRelocationPeerClient(node);
             var relocationReplyClient = ZLinkSpotRetireControl.client(node);
             java.util.function.Function<Object, CompletionStage<Void>> normalize =
-                    value -> {
-                        ZLinkSpotRetireControl.StageRequest request =
-                                (ZLinkSpotRetireControl.StageRequest) value;
-                        return coordinator.normalizePublishedAggregate(
-                                request.participants().stream()
-                                        .map(
-                                                participant ->
-                                                        new ZLinkAggregateRelocationCoordinator
-                                                                .ExpectedParticipant(
-                                                                participant.authorityKey(),
-                                                                participant.objectGeneration(),
-                                                                participant
-                                                                        .sourceAuthorityOwnerGeneration()))
-                                        .toList(),
-                                new ZLinkAggregateFence(
-                                        request.fence().aggregateId(),
-                                        request.fence().aggregateGeneration()),
-                                new ZLinkLocationOwnerToken(
-                                        request.targetOwnerId(),
-                                        request.targetOwnerLeaseGeneration()),
-                                () -> false);
-                    };
+                    value ->
+                            coordinator.normalizePublished(
+                                    (ZLinkAggregateRelocationCoordinator.Prepared) value, OPEN);
             var normalized =
                     targetNormalizerDecorator == null
                             ? normalize
                             : targetNormalizerDecorator.apply(normalize);
-            var normalizer =
-                    (ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer)
-                            request -> normalized.apply(request);
             var target =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             node.status().routingId(),
                             node.status().lifecycleGeneration(),
                             coordinator,
                             staging,
-                            stableType ->
-                                    relocatableSpots.containsKey(stableType)
-                                            ? relocatableSpots.get(stableType).spotType()
-                                            : null,
+                            (kind, stableType) ->
+                                    kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                            ? Optional.ofNullable(instanceFactories.get(stableType))
+                                                    .map(factory -> factory.spotType())
+                                                    .orElse(null)
+                                            : relocatableSpots.containsKey(stableType)
+                                                    ? relocatableSpots.get(stableType).spotType()
+                                                    : null,
                             null,
                             peerClient,
                             CONTROL_TIMEOUT,
-                            normalizer,
+                            normalized::apply,
                             spots,
                             relocationReplyClient,
                             locations,
@@ -274,12 +279,12 @@ public final class ZLinkUserSpotRetireRuntime {
                             target,
                             spots::scheduleRelocationCleanup,
                             transferOptions,
-                            () -> targetAdmissionSealed.test(registration.meshName()));
+                            () -> targetAdmissionSealed.test(registration.meshName()),
+                            spots.dispatchErrors);
             machines.add(relocationClient);
             new ZLinkCanonicalRelocationTransitionOwner(relocationClient).install(node);
-            node.setRelocationReplyRelayHandler(target::relayCanonicalReply);
             node.spotNode().setRelocationStagingIngressHandler(target);
-            if (!relocatableSpots.isEmpty()) {
+            if (relocatesSpots) {
                 configured.put(
                         registration.meshName(),
                         new Lane(
@@ -370,6 +375,13 @@ public final class ZLinkUserSpotRetireRuntime {
         return CompletableFuture.allOf(installed.toArray(CompletableFuture[]::new));
     }
 
+    public CompletionStage<Void> renewReplyRows(Instant storeNow) {
+        return CompletableFuture.allOf(
+                stateMachines.stream()
+                        .map(machine -> machine.renewReplyRows(storeNow).toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
+    }
+
     /**
      * True when every source-side relocation unit has passed its Message Follow route removal point
      * (S4) and its cutover retransmission window — the source-local SafeToShutdown condition (spec
@@ -384,6 +396,19 @@ public final class ZLinkUserSpotRetireRuntime {
         stateMachines.forEach(machine -> machine.onSourceQuiescenceChanged(listener));
     }
 
+    /** Host stop deadline: units still unsettled then end with Unavailable, no Store retry. */
+    public void onStopDeadline(java.time.Instant deadline) {
+        stateMachines.forEach(machine -> machine.stopAt(deadline));
+    }
+
+    public CompletionStage<Void> closeSourceSettlements() {
+        return CompletableFuture.allOf(
+                stateMachines.stream()
+                        .map(ZLinkCanonicalRelocationStateMachine::closeSourceSettlements)
+                        .map(CompletionStage::toCompletableFuture)
+                        .toArray(CompletableFuture[]::new));
+    }
+
     public CompletionStage<Void> sealAcceptedTargetRelocations() {
         return CompletableFuture.allOf(
                 stateMachines.stream()
@@ -392,29 +417,21 @@ public final class ZLinkUserSpotRetireRuntime {
                         .toArray(CompletableFuture[]::new));
     }
 
+    public CompletionStage<Void> drainAcceptedTargetRelocations(
+            CompletionStage<Void> meshAdmissionsDrained) {
+        var targets = sealAcceptedTargetRelocations();
+        return meshAdmissionsDrained.thenCompose(
+                ignored ->
+                        ZLinkHandlerStages.completeAll(
+                                List.of(() -> targets, actorJoin::discardUnclaimedForShutdown)));
+    }
+
     public CompletionStage<Void> startup() {
         return CompletableFuture.completedFuture(null);
     }
 
     public boolean requiresStartupRecovery() {
         return false;
-    }
-
-    public boolean supportsActiveInventory() {
-        HashSet<String> aggregateActors = new HashSet<>();
-        for (String spotId : spots.activeUserSpotIds()) {
-            aggregateActors.addAll(spots.actorSessions().actorIdsInSpot(spotId));
-            if (!lanes.containsKey(spots.userSpotMeshName(spotId))) {
-                return false;
-            }
-        }
-        for (String actorId : actors.activeActorIds()) {
-            if (!aggregateActors.contains(actorId)
-                    && !actorLanes.containsKey(spots.actorSessions().actorMeshName(actorId))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     public CompletionStage<Void> relocateAll(
@@ -434,89 +451,226 @@ public final class ZLinkUserSpotRetireRuntime {
                 new ZLinkRelocationTargetPolicy(
                         mode, applicationVersion, maintenanceWave, targetApplicationVersion);
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
-        List<String> spotIds = spots.activeUserSpotIds().stream().sorted().toList();
-        HashSet<String> aggregateActors = new HashSet<>();
-        for (String spotId : spotIds) {
-            aggregateActors.addAll(spots.actorSessions().actorIdsInSpot(spotId));
+        RelocationInventory inventory;
+        try {
+            inventory = snapshotInventory(spots, actors, registrations);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
         }
-        ArrayList<String> actorIds = new ArrayList<>();
-        for (String actorId : actors.activeActorIds()) {
-            if (!aggregateActors.contains(actorId)) {
-                actorIds.add(actorId);
+        RelocationPlan<ZLinkSpotRelocationUnit> plan = inventory.plan();
+        return inventory
+                .preflightTargets(targetPopulationPreflight)
+                .thenCompose(
+                        populated ->
+                                executePlan(
+                                        plan,
+                                        spotId -> preflightSpot(spotId, cancellation, targetPolicy),
+                                        actorId ->
+                                                preflightActor(actorId, cancellation, targetPolicy),
+                                        () -> {
+                                            if (!inventory.matches(
+                                                    snapshotInventory(
+                                                            spots, actors, registrations))) {
+                                                throw new RelocationBlockedException(
+                                                        ZLinkFrameworkRelocationReason
+                                                                .OPERATION_IN_PROGRESS,
+                                                        "Relocation workload changed during host preflight");
+                                            }
+                                            return onPreflightPassed.get();
+                                        },
+                                        stopBeforeNextUnit,
+                                        spotId ->
+                                                relocateOne(
+                                                        spotId,
+                                                        deadline,
+                                                        cancellation,
+                                                        targetPolicy,
+                                                        cancellationSignal),
+                                        actorId ->
+                                                relocateActor(
+                                                                actorId,
+                                                                deadline,
+                                                                cancellation,
+                                                                targetPolicy)
+                                                        .thenApply(ignored -> true),
+                                        () -> closeSourceShells(plan.shellSpotIds(), deadline)));
+    }
+
+    public static CompletionStage<Void> preflightWithoutRelocationRuntime(
+            ZLinkSpotRuntime spots,
+            ZLinkActorRuntime actors,
+            List<MeshNodeRegistration> registrations,
+            Supplier<CompletionStage<Void>> targetPopulationPreflight) {
+        try {
+            var inventory = snapshotInventory(spots, actors, registrations);
+            if (!inventory.plan().isEmpty()) {
+                throw new RelocationBlockedException(
+                        ZLinkFrameworkRelocationReason.STATE_INCOMPATIBLE,
+                        "Host relocation runtime is unavailable for the active workload");
+            }
+            return inventory.preflightTargets(targetPopulationPreflight);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    private static RelocationInventory snapshotInventory(
+            ZLinkSpotRuntime spots,
+            ZLinkActorRuntime actors,
+            List<MeshNodeRegistration> registrations) {
+        var shellSpotIds = new ArrayList<ZLinkSpotRelocationUnit>();
+        var aggregateSpotIds = new ArrayList<ZLinkSpotRelocationUnit>();
+        var aggregateActors = new HashSet<String>();
+        if (spots != null) {
+            for (SpotActivation activation : spots.spotLifecycle().userSpotActivations()) {
+                String spotId = activation.context.spotId();
+                var factory =
+                        registrations.stream()
+                                .filter(
+                                        registration ->
+                                                registration
+                                                        .meshName()
+                                                        .equals(activation.meshName()))
+                                .flatMap(
+                                        registration ->
+                                                registration
+                                                        .relocatableSpotFactories()
+                                                        .values()
+                                                        .stream())
+                                .filter(
+                                        value ->
+                                                value.spotType()
+                                                        .equals(activation.spot().getClass()))
+                                .findFirst();
+                requireRelocationPolicy(
+                        spotId,
+                        factory.map(RelocatableSpotFactory::relocationPolicy),
+                        registrations);
+                var registration = factory.orElseThrow();
+                var unit =
+                        new ZLinkSpotRelocationUnit(
+                                spotId,
+                                activation.meshName(),
+                                ZLinkPlacementObjectKind.USER_SPOT,
+                                registration.stableType(),
+                                registration.spotType(),
+                                registration.relocationPolicy(),
+                                activation);
+                if (activation.context.executionMode() == ZLinkUserSpotExecutionMode.PER_ACTOR) {
+                    shellSpotIds.add(unit);
+                } else {
+                    aggregateSpotIds.add(unit);
+                    aggregateActors.addAll(spots.actorSessions().actorIdsInSpot(spotId));
+                }
+            }
+            // Close owns settlement once it commits (Host relocation §12).
+            for (var activation : spots.instanceSpotActivations.values()) {
+                if (activation.hasCommittedClose() || !activation.hasExpectedNodeGeneration())
+                    continue;
+                var context = activation.context;
+                var factory =
+                        registrations.stream()
+                                .filter(
+                                        registration ->
+                                                registration.meshName().equals(context.meshName()))
+                                .flatMap(
+                                        registration ->
+                                                registration
+                                                        .relocatableInstanceSpotFactories()
+                                                        .values()
+                                                        .stream())
+                                .filter(
+                                        value ->
+                                                value.spotType()
+                                                        .equals(activation.spotSurface.getClass()))
+                                .findFirst();
+                requireRelocationPolicy(
+                        context.spotId(),
+                        factory.map(value -> value.relocationPolicy()),
+                        registrations);
+                var registration = factory.orElseThrow();
+                aggregateSpotIds.add(
+                        new ZLinkSpotRelocationUnit(
+                                context.spotId(),
+                                context.meshName(),
+                                ZLinkPlacementObjectKind.INSTANCE_SPOT,
+                                registration.stableType(),
+                                registration.spotType(),
+                                registration.relocationPolicy(),
+                                activation));
             }
         }
-        actorIds.sort(String::compareTo);
-        var plan = new RelocationPlan(spotIds, List.copyOf(actorIds));
-        //  Spec 30 §5.1: with no unit to move the host finishes Relocated/None
-        //  without target discovery, so the host-wide target population is
-        //  required only when this inventory holds a unit.
-        CompletionStage<Void> targetPopulation =
-                hasRelocationUnits(spots, actors)
-                        ? Objects.requireNonNull(
-                                targetPopulationPreflight.get(), "targetPopulationPreflight result")
-                        : CompletableFuture.completedFuture(null);
-        return targetPopulation.thenCompose(
-                populated ->
-                        executePlan(
-                                plan,
-                                spotId -> preflightSpot(spotId, cancellation, targetPolicy),
-                                actorId -> preflightActor(actorId, cancellation, targetPolicy),
-                                () -> {
-                                    if (!plan.equals(snapshotPlan())) {
-                                        throw new RelocationBlockedException(
-                                                ZLinkFrameworkRelocationReason
-                                                        .OPERATION_IN_PROGRESS,
-                                                "Relocation workload changed during host preflight");
-                                    }
-                                    return onPreflightPassed.get();
-                                },
-                                stopBeforeNextUnit,
+        shellSpotIds.sort(Comparator.comparing(ZLinkSpotRelocationUnit::id));
+        aggregateSpotIds.sort(Comparator.comparing(ZLinkSpotRelocationUnit::id));
+        List<String> activeActors = actors == null ? List.of() : actors.activeActorIds();
+        List<String> actorIds =
+                activeActors.stream()
+                        .filter(actorId -> !aggregateActors.contains(actorId))
+                        .toList();
+        for (String actorId : activeActors) {
+            String actorType = spots.actorSessions().actorType(actorId);
+            String mesh = spots.actorSessions().actorMeshName(actorId);
+            var policy =
+                    registrations.stream()
+                            .filter(registration -> registration.meshName().equals(mesh))
+                            .map(
+                                    registration ->
+                                            registration.relocatableActorFactories().get(actorType))
+                            .filter(Objects::nonNull)
+                            .map(RelocatableActorFactory::relocationPolicy)
+                            .findFirst();
+            requireRelocationPolicy(actorId, policy, registrations);
+        }
+        return new RelocationInventory(
+                new RelocationPlan<>(shellSpotIds, actorIds, aggregateSpotIds));
+    }
+
+    private static void requireRelocationPolicy(
+            String objectId,
+            Optional<RelocationPolicy> policy,
+            List<MeshNodeRegistration> registrations) {
+        if (policy.isEmpty()) {
+            boolean hasRelocatableFactories =
+                    registrations.stream().anyMatch(MeshNodeRegistration::hasRelocatableFactories);
+            throw new RelocationBlockedException(
+                    hasRelocatableFactories
+                            ? ZLinkFrameworkRelocationReason.STATE_INCOMPATIBLE
+                            : ZLinkFrameworkRelocationReason.RELOCATION_DISABLED,
+                    "No relocation policy is registered for " + objectId);
+        }
+        checkDisabledRelocation(objectId, policy.orElseThrow());
+    }
+
+    private static void checkDisabledRelocation(String objectId, RelocationPolicy policy) {
+        if (policy instanceof RelocationPolicy.Disabled) {
+            throw new RelocationBlockedException(
+                    ZLinkFrameworkRelocationReason.RELOCATION_DISABLED,
+                    "Relocation is disabled for " + objectId);
+        }
+    }
+
+    private CompletionStage<Void> closeSourceShells(
+            List<ZLinkSpotRelocationUnit> shellSpotIds, Instant deadline) {
+        return ZLinkRelocationHandOff.completeSourceCleanup(
+                spots.telemetryHost(),
+                shellSpotIds.stream()
+                        .<Supplier<? extends CompletionStage<Void>>>map(
                                 spotId ->
-                                        relocateOne(
-                                                spotId,
-                                                deadline,
-                                                cancellation,
-                                                targetPolicy,
-                                                cancellationSignal),
-                                actorId ->
-                                        relocateActor(
-                                                actorId, deadline, cancellation, targetPolicy)));
+                                        () ->
+                                                spots.spotLifecycle()
+                                                        .completeRelocatedShellSource(
+                                                                spotId.id(), deadline))
+                        .toList());
     }
 
-    /**
-     * Whether this process owns a relocation unit of spec 30 §7: an Actor, a User Spot or an
-     * Instance Spot. Without one, host relocation has nothing to move and needs no target (§5.1).
-     */
-    public static boolean hasRelocationUnits(ZLinkSpotRuntime spots, ZLinkActorRuntime actors) {
-        return (spots != null
-                        && (spots.activeUserSpotCount() > 0 || spots.activeInstanceSpotCount() > 0))
-                || (actors != null && !actors.activeActorIds().isEmpty());
-    }
-
-    private RelocationPlan snapshotPlan() {
-        List<String> spotIds = spots.activeUserSpotIds().stream().sorted().toList();
-        HashSet<String> aggregateActors = new HashSet<>();
-        for (String spotId : spotIds) {
-            aggregateActors.addAll(spots.actorSessions().actorIdsInSpot(spotId));
-        }
-        ArrayList<String> actorIds = new ArrayList<>();
-        for (String actorId : actors.activeActorIds()) {
-            if (!aggregateActors.contains(actorId)) {
-                actorIds.add(actorId);
-            }
-        }
-        actorIds.sort(String::compareTo);
-        return new RelocationPlan(spotIds, List.copyOf(actorIds));
-    }
-
-    static CompletionStage<Void> executePlan(
-            RelocationPlan plan,
-            UnitOperation spotPreflight,
-            UnitOperation actorPreflight,
+    static <S> CompletionStage<Void> executePlan(
+            RelocationPlan<S> plan,
+            UnitOperation<S> spotPreflight,
+            UnitOperation<String> actorPreflight,
             Runnable onPreflightPassed,
             BooleanSupplier stopBeforeNextUnit,
-            UnitOperation spotRelocation,
-            UnitOperation actorRelocation) {
+            UnitOperation<S> spotRelocation,
+            UnitOperation<String> actorRelocation) {
         Objects.requireNonNull(onPreflightPassed, "onPreflightPassed");
         return executePlan(
                 plan,
@@ -531,14 +685,34 @@ public final class ZLinkUserSpotRetireRuntime {
                 actorRelocation);
     }
 
-    static CompletionStage<Void> executePlan(
-            RelocationPlan plan,
-            UnitOperation spotPreflight,
-            UnitOperation actorPreflight,
+    static <S> CompletionStage<Void> executePlan(
+            RelocationPlan<S> plan,
+            UnitOperation<S> spotPreflight,
+            UnitOperation<String> actorPreflight,
             Supplier<CompletionStage<Void>> onPreflightPassed,
             BooleanSupplier stopBeforeNextUnit,
-            UnitOperation spotRelocation,
-            UnitOperation actorRelocation) {
+            UnitOperation<S> spotRelocation,
+            UnitOperation<String> actorRelocation) {
+        return executePlan(
+                plan,
+                spotPreflight,
+                actorPreflight,
+                onPreflightPassed,
+                stopBeforeNextUnit,
+                id -> spotRelocation.execute(id).thenApply(ignored -> true),
+                id -> actorRelocation.execute(id).thenApply(ignored -> true),
+                () -> CompletableFuture.completedFuture(null));
+    }
+
+    private static <S> CompletionStage<Void> executePlan(
+            RelocationPlan<S> plan,
+            UnitOperation<S> spotPreflight,
+            UnitOperation<String> actorPreflight,
+            Supplier<CompletionStage<Void>> onPreflightPassed,
+            BooleanSupplier stopBeforeNextUnit,
+            RelocationOperation<S> spotRelocation,
+            RelocationOperation<String> actorRelocation,
+            Supplier<CompletionStage<Void>> onActorBatchComplete) {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(spotPreflight, "spotPreflight");
         Objects.requireNonNull(actorPreflight, "actorPreflight");
@@ -547,44 +721,37 @@ public final class ZLinkUserSpotRetireRuntime {
         Objects.requireNonNull(spotRelocation, "spotRelocation");
         Objects.requireNonNull(actorRelocation, "actorRelocation");
         CompletionStage<Void> preflight = CompletableFuture.completedFuture(null);
-        for (String spotId : plan.spotIds()) {
+        for (S spotId : plan.shellSpotIds()) {
+            preflight = preflight.thenCompose(ignored -> spotPreflight.execute(spotId));
+        }
+        for (S spotId : plan.aggregateSpotIds()) {
             preflight = preflight.thenCompose(ignored -> spotPreflight.execute(spotId));
         }
         for (String actorId : plan.actorIds()) {
             preflight = preflight.thenCompose(ignored -> actorPreflight.execute(actorId));
         }
-        return preflight.thenCompose(
-                ignored -> {
-                    CompletionStage<Void> admission =
-                            Objects.requireNonNull(
-                                    onPreflightPassed.get(), "onPreflightPassed result");
-                    return admission.thenCompose(
-                            admissionIgnored -> {
-                                //  Every unit starts here. The spec unit gate of
-                                //  30-host-relocation-flow §7 (outbound 64, inbound 64,
-                                ArrayList<CompletionStage<Void>> started =
-                                        new ArrayList<>(
-                                                plan.spotIds().size() + plan.actorIds().size());
-                                for (String spotId : plan.spotIds()) {
-                                    started.add(
-                                            startUnit(
-                                                    stopBeforeNextUnit,
-                                                    () -> spotRelocation.execute(spotId)));
-                                }
-                                for (String actorId : plan.actorIds()) {
-                                    started.add(
-                                            startUnit(
-                                                    stopBeforeNextUnit,
-                                                    () -> actorRelocation.execute(actorId)));
-                                }
-                                return awaitAllUnits(started);
-                            });
-                });
+        CompletionStage<Void> completion =
+                preflight.thenCompose(
+                        ignored ->
+                                Objects.requireNonNull(
+                                        onPreflightPassed.get(), "onPreflightPassed result"));
+        var committed = new AtomicInteger();
+        // Host relocation §7 orders the shell, Actor and aggregate batches.
+        for (var batch :
+                List.of(
+                        new RelocationBatch<>(plan.shellSpotIds(), spotRelocation),
+                        new RelocationBatch<>(
+                                plan.actorIds(), actorRelocation, onActorBatchComplete),
+                        new RelocationBatch<>(plan.aggregateSpotIds(), spotRelocation))) {
+            completion =
+                    completion.thenCompose(ignored -> batch.execute(stopBeforeNextUnit, committed));
+        }
+        return completion;
     }
 
     //  Shutdown is re-checked as the unit starts, not when the plan was built.
-    private static CompletionStage<Void> startUnit(
-            BooleanSupplier stopBeforeNextUnit, Supplier<CompletionStage<Void>> relocation) {
+    private static CompletionStage<Boolean> startUnit(
+            BooleanSupplier stopBeforeNextUnit, Supplier<CompletionStage<Boolean>> relocation) {
         if (stopBeforeNextUnit.getAsBoolean()) {
             return shutdownRequested();
         }
@@ -595,25 +762,23 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
-    //  Mirrors Task.WhenAll: every unit runs to a terminal state and the first
-    //  failure is the reported one. Later failures are attached to it. A unit
-    //  completes normally only after its target commit is confirmed, so a
-    //  failure beside a completed unit leaves authority on both sides (spec 30 §13).
-    private static CompletionStage<Void> awaitAllUnits(List<CompletionStage<Void>> units) {
+    // Each batch settles before reporting its first failure. Later failures are
+    // attached to it. A successful unit confirms target authority, so commits
+    // from every batch count when classifying split authority (Host relocation §13).
+    private static CompletionStage<Void> awaitAllUnits(
+            List<CompletionStage<Boolean>> units, AtomicInteger committed) {
         if (units.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
         AtomicReference<Throwable> firstFailure = new AtomicReference<>();
-        java.util.concurrent.atomic.AtomicInteger committed =
-                new java.util.concurrent.atomic.AtomicInteger();
         CompletableFuture<?>[] settled =
                 units.stream()
                         .map(
                                 unit ->
                                         unit.toCompletableFuture()
                                                 .handle(
-                                                        (ignored, failure) -> {
-                                                            if (failure == null) {
+                                                        (moved, failure) -> {
+                                                            if (Boolean.TRUE.equals(moved)) {
                                                                 committed.incrementAndGet();
                                                             }
                                                             if (failure != null
@@ -635,25 +800,21 @@ public final class ZLinkUserSpotRetireRuntime {
                             if (failure == null) {
                                 return CompletableFuture.completedFuture(null);
                             }
-                            Throwable cause = failure;
-                            while (cause instanceof java.util.concurrent.CompletionException
-                                    && cause.getCause() != null) {
-                                cause = cause.getCause();
-                            }
+                            Throwable cause = unwrapCompletion(failure);
                             if (committed.get() == 0
                                     || cause instanceof RelocationAuthorityErrorException) {
                                 return CompletableFuture.<Void>failedFuture(failure);
                             }
                             var split =
                                     new RelocationAuthorityErrorException(
-                                            "Relocation units committed on both source and"
-                                                    + " target");
+                                            "Relocation units committed on different sides"
+                                                    + " (some on source, some on target)");
                             split.initCause(cause);
                             return CompletableFuture.<Void>failedFuture(split);
                         });
     }
 
-    private static CompletionStage<Void> shutdownRequested() {
+    private static <T> CompletionStage<T> shutdownRequested() {
         return CompletableFuture.failedFuture(
                 new RelocationBlockedException(
                         ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED,
@@ -661,10 +822,10 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     private CompletionStage<Void> preflightSpot(
-            String spotId,
+            ZLinkSpotRelocationUnit spot,
             ZLinkStoreCancellation cancellation,
             ZLinkRelocationTargetPolicy targetPolicy) {
-        String meshName = spots.userSpotMeshName(spotId);
+        String meshName = spot.mesh();
         Lane lane = lanes.get(meshName);
         if (lane == null) {
             return CompletableFuture.failedFuture(
@@ -672,7 +833,7 @@ public final class ZLinkUserSpotRetireRuntime {
                             ZLinkFrameworkRelocationReason.STATE_INCOMPATIBLE,
                             "User Spot Retire lane is unavailable: " + meshName));
         }
-        return lane.source().preflight(spotId, targetPolicy, cancellation);
+        return lane.source().preflight(spot, targetPolicy, cancellation);
     }
 
     private CompletionStage<Void> preflightActor(
@@ -690,13 +851,13 @@ public final class ZLinkUserSpotRetireRuntime {
         return lane.source().preflight(actorId, targetPolicy, cancellation);
     }
 
-    private CompletionStage<Void> relocateOne(
-            String spotId,
+    private CompletionStage<Boolean> relocateOne(
+            ZLinkSpotRelocationUnit spot,
             Instant deadline,
             ZLinkStoreCancellation cancellation,
             ZLinkRelocationTargetPolicy targetPolicy,
             CompletionStage<?> cancellationSignal) {
-        String meshName = spots.userSpotMeshName(spotId);
+        String meshName = spot.mesh();
         Lane lane = lanes.get(meshName);
         if (lane == null) {
             return CompletableFuture.failedFuture(
@@ -705,19 +866,23 @@ public final class ZLinkUserSpotRetireRuntime {
         Duration timeout = Duration.between(Instant.now(), deadline);
         if (timeout.isZero() || timeout.isNegative()) {
             return CompletableFuture.failedFuture(
-                    new java.util.concurrent.TimeoutException("User Spot Retire deadline elapsed"));
+                    new TimeoutException("User Spot Retire deadline elapsed"));
         }
         return lane.awaitUnitAdmission()
                 .thenCompose(
                         admitted ->
                                 lane.source()
                                         .prepare(
-                                                spotId,
+                                                spot,
                                                 targetPolicy,
                                                 cancellation,
                                                 cancellationSignal))
                 .thenCompose(
-                        source -> {
+                        prepared -> {
+                            if (prepared.isEmpty()) {
+                                return CompletableFuture.completedFuture(false);
+                            }
+                            var source = prepared.orElseThrow();
                             requireExactCoreReady(
                                     lane.node(),
                                     source.stageRequest().targetNodeRid(),
@@ -732,9 +897,9 @@ public final class ZLinkUserSpotRetireRuntime {
                                                             : CONTROL_TIMEOUT,
                                                     deadline,
                                                     () -> source.cleanupLocal(deadline)),
-                                            cancellation);
-                        })
-                .thenApply(ignored -> null);
+                                            cancellation)
+                                    .thenApply(ignored -> true);
+                        });
     }
 
     private CompletionStage<Void> relocateActor(
@@ -752,7 +917,7 @@ public final class ZLinkUserSpotRetireRuntime {
         Duration timeout = Duration.between(Instant.now(), deadline);
         if (timeout.isZero() || timeout.isNegative()) {
             return CompletableFuture.failedFuture(
-                    new java.util.concurrent.TimeoutException("Actor relocation deadline elapsed"));
+                    new TimeoutException("Actor relocation deadline elapsed"));
         }
         return lane.awaitUnitAdmission()
                 .thenCompose(admitted -> lane.source().prepare(actorId, targetPolicy, cancellation))
@@ -799,9 +964,7 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     private static void requireExactCoreReady(
-            ZLinkInternalMeshNode node,
-            systems.zlink.contracts.core.RoutingId targetRid,
-            long targetGeneration) {
+            ZLinkInternalMeshNode node, RoutingId targetRid, long targetGeneration) {
         boolean ready = node.isCanonicalRelocationTargetAdmitted(targetRid, targetGeneration);
         if (!ready) {
             throw new RelocationBlockedException(
@@ -810,15 +973,63 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
-    record RelocationPlan(List<String> spotIds, List<String> actorIds) {
+    record RelocationPlan<S>(
+            List<S> shellSpotIds, List<String> actorIds, List<S> aggregateSpotIds) {
         RelocationPlan {
-            spotIds = List.copyOf(spotIds);
+            shellSpotIds = List.copyOf(shellSpotIds);
             actorIds = List.copyOf(actorIds);
+            aggregateSpotIds = List.copyOf(aggregateSpotIds);
+        }
+
+        boolean isEmpty() {
+            return shellSpotIds.isEmpty() && actorIds.isEmpty() && aggregateSpotIds.isEmpty();
+        }
+    }
+
+    private record RelocationInventory(RelocationPlan<ZLinkSpotRelocationUnit> plan) {
+        boolean matches(RelocationInventory current) {
+            var next = current.plan;
+            var remaining = new HashSet<>(next.aggregateSpotIds());
+            // Planned Instance Spot departures are settled by the source Store fence.
+            return plan.shellSpotIds().equals(next.shellSpotIds())
+                    && plan.actorIds().equals(next.actorIds())
+                    && new HashSet<>(plan.aggregateSpotIds()).containsAll(remaining)
+                    && plan.aggregateSpotIds().stream()
+                            .filter(spot -> spot.kind() == ZLinkPlacementObjectKind.USER_SPOT)
+                            .allMatch(remaining::contains);
+        }
+
+        CompletionStage<Void> preflightTargets(Supplier<CompletionStage<Void>> targetPreflight) {
+            return plan.isEmpty()
+                    ? CompletableFuture.completedFuture(null)
+                    : Objects.requireNonNull(targetPreflight.get(), "target preflight result");
+        }
+    }
+
+    private record RelocationBatch<T>(
+            List<T> ids,
+            RelocationOperation<T> operation,
+            Supplier<CompletionStage<Void>> onComplete) {
+        private RelocationBatch(List<T> ids, RelocationOperation<T> operation) {
+            this(ids, operation, () -> CompletableFuture.completedFuture(null));
+        }
+
+        CompletionStage<Void> execute(BooleanSupplier stopBeforeNextUnit, AtomicInteger committed) {
+            var started = new ArrayList<CompletionStage<Boolean>>(ids.size());
+            for (T id : ids) {
+                started.add(startUnit(stopBeforeNextUnit, () -> operation.execute(id)));
+            }
+            return awaitAllUnits(started, committed).thenCompose(done -> onComplete.get());
         }
     }
 
     @FunctionalInterface
-    interface UnitOperation {
-        CompletionStage<Void> execute(String objectId);
+    private interface RelocationOperation<T> {
+        CompletionStage<Boolean> execute(T objectId);
+    }
+
+    @FunctionalInterface
+    interface UnitOperation<T> {
+        CompletionStage<Void> execute(T objectId);
     }
 }

@@ -8,7 +8,7 @@ binding result are exposed to the application — transport frame and
 binding implementation aren't exposed.
 
 Session bind submits an `ActorRef` once. If there's no active
-Message Follow route, `NOT_FOUND`; if the generation differs,
+Message Follow route, `UNAVAILABLE`; if the generation differs,
 `INVALID_OPERATION`; if in pre-commit seal, `UNAVAILABLE`. The framework
 doesn't find a new ref in the Store and hidden-retry.
 `enableActorDispatch()` doesn't take a MeshName, and needs an Object
@@ -99,6 +99,10 @@ public interface systems.zlink.framework.streams.ZLinkSessionClient {
  public abstract systems.zlink.framework.streams.ZLinkSessionSendCall send(java.lang.Object);
  public abstract systems.zlink.framework.streams.ZLinkSessionReplyCall reply(java.lang.Object);
 }
+public record systems.zlink.framework.streams.ZLinkConnectTokenClaims(long clientId, java.lang.String spotAddress, java.time.Instant issuedAt, byte[] applicationData);
+public interface systems.zlink.framework.streams.ZLinkConnectTokens {
+ public abstract java.util.Optional<systems.zlink.framework.streams.ZLinkConnectTokenClaims> tryVerify(byte[], long);
+}
 public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.lang.String sessionId();
  public abstract java.util.Optional<systems.zlink.contracts.core.RoutingId> routingId();
@@ -106,6 +110,7 @@ public interface systems.zlink.framework.streams.ZLinkSessionContext {
  public abstract java.util.Optional<java.lang.String> remoteAddr();
  public abstract systems.zlink.framework.streams.ZLinkSessionClient client();
  public abstract systems.zlink.framework.streams.ZLinkSessionActors actors();
+ public default systems.zlink.framework.streams.ZLinkConnectTokens connectTokens();
  public abstract java.util.concurrent.CompletionStage<java.lang.Void> close();
 }
 public interface systems.zlink.framework.streams.ZLinkSessionPacketDispatcher<TSessionContext extends systems.zlink.framework.streams.ZLinkSessionContext> {
@@ -126,11 +131,22 @@ public interface systems.zlink.framework.streams.ZLinkStreamCompressionCodec {
 }
 public final class systems.zlink.framework.streams.ZLinkStreamError extends java.lang.Record {
  public systems.zlink.framework.streams.ZLinkStreamError(systems.zlink.framework.streams.ZLinkStreamSessionError, java.lang.String);
+ public systems.zlink.framework.streams.ZLinkStreamError(systems.zlink.framework.streams.ZLinkStreamSessionError, java.lang.String, java.util.Optional<systems.zlink.framework.streams.ZLinkDisconnectReason>);
  public final java.lang.String toString();
  public final int hashCode();
  public final boolean equals(java.lang.Object);
  public systems.zlink.framework.streams.ZLinkStreamSessionError error();
  public java.lang.String message();
+ public java.util.Optional<systems.zlink.framework.streams.ZLinkDisconnectReason> disconnectReason();
+}
+public final class systems.zlink.framework.streams.ZLinkDisconnectReason extends java.lang.Enum<systems.zlink.framework.streams.ZLinkDisconnectReason> {
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason UNKNOWN;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason HANDSHAKE_FAILED;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason TRANSPORT_ERROR;
+ public static final systems.zlink.framework.streams.ZLinkDisconnectReason CONTEXT_TERMINATED;
+ public static systems.zlink.framework.streams.ZLinkDisconnectReason[] values();
+ public static systems.zlink.framework.streams.ZLinkDisconnectReason valueOf(java.lang.String);
+ public int value();
 }
 public final class systems.zlink.framework.streams.ZLinkStreamSessionError extends java.lang.Enum<systems.zlink.framework.streams.ZLinkStreamSessionError> {
  public static final systems.zlink.framework.streams.ZLinkStreamSessionError INTERNAL;
@@ -156,8 +172,18 @@ reply capability, so it only returns admission. A handshake failure is
 only recorded in runtime monitoring before session creation, and isn't
 delivered to `onError(...)`.
 
+The canonical constructor of `ZLinkStreamError` takes `disconnectReason` as its third component and rejects `null`. The two-argument constructor is a compatibility overload that delegates with `Optional.empty()`. `ZLinkDisconnectReason.value()` returns the Core raw value, not the ordinal: `UNKNOWN`=0, `HANDSHAKE_FAILED`=3, `TRANSPORT_ERROR`=4, `CONTEXT_TERMINATED`=5 ([Core monitoring §3.2](../../../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags)).
+
 The wait termination of a send or reply call follows [Submit and completion §7](../../../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and
 `cancel(false)` on the returned stage follows [Cancellation and shutdown §1](../../../01-execution/03-cancellation-and-shutdown.en.md#1-cooperative-cancellation).
+
+`ZLinkSessionContext.connectTokens()` and `ZLinkConnectTokens.tryVerify` are the Java surface of the same contract as
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+results, and when a reservation is committed or released; this page does not repeat them. Only the Java differences are defined here.
+Success returns an `Optional` holding the claims, and failure returns `Optional.empty()`. `connectTokens()` has a default
+implementation that returns a verifier that always returns `Optional.empty()`, so existing `ZLinkSessionContext` implementations keep compiling.
+`clientId` and `protocolId` carry the full uint64 bit range in a `long` (interpreted as unsigned). `byte[]` keys and application data
+are copied at the call boundary. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
 
 ## STREAM Codec Public Signature
 

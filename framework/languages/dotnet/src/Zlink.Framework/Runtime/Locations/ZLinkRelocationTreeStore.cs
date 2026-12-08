@@ -20,8 +20,8 @@ internal sealed record ZLinkRelocationTreeRead(
 
 /// <summary>
 /// Persists the logical relocation stream as canonical ZLTC chunks and a
-/// canonical ZLTM manifest. A temporary file keeps memory proportional to the
-/// active chunk instead of the complete aggregate.
+/// canonical ZLTM manifest. Single-chunk canonical bytes stay in memory.
+/// Larger streams use a temporary file to bound the working set.
 /// </summary>
 internal static partial class ZLinkRelocationTreeStore
 {
@@ -64,111 +64,120 @@ internal static partial class ZLinkRelocationTreeStore
                 )
                 .ConfigureAwait(false);
 
-        var path = Path.GetTempFileName();
+        var path = envelope.CanonicalLogicalStream.Length is > 0 and <= ChunkBytes
+            ? null
+            : Path.GetTempFileName();
         try
         {
-            await using (
-                var output = new FileStream(
+            await using Stream input = path is null
+                ? new MemoryStream(
+                    ZLinkRelocationEnvelopeCodec.EncodeCanonical(envelope.CanonicalLogicalStream),
+                    writable: false
+                )
+                : new FileStream(
                     path,
                     FileMode.Truncate,
-                    FileAccess.Write,
+                    FileAccess.ReadWrite,
                     FileShare.None,
                     StreamBufferBytes,
                     FileOptions.Asynchronous | FileOptions.SequentialScan
-                )
-            )
-            {
-                ZLinkRelocationEnvelopeCodec.EncodeTo(output, envelope);
-                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            var logicalLength = new FileInfo(path).Length;
-            if (logicalLength <= 0 || (ulong)logicalLength > MaxLogicalBytes)
-                throw new InvalidOperationException(
-                    $"Relocation logical stream exceeds its {MaxLogicalBytes} byte bound."
                 );
-            var chunkCount = CalculateChunkCount(checked((ulong)logicalLength));
-
-            var chunks = new ChunkEntry[chunkCount];
-            var logicalCrcState = uint.MaxValue;
-            await using var input = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                StreamBufferBytes,
-                FileOptions.Asynchronous | FileOptions.SequentialScan
-            );
-            for (var firstOrder = 0; firstOrder < chunkCount; )
+            if (path is not null)
             {
-                var batch = new List<EncodedChunk>(MaxConcurrentComponentIo);
-                long batchBytes = 0;
-                while (
-                    firstOrder + batch.Count < chunkCount && batch.Count < MaxConcurrentComponentIo
-                )
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var order = firstOrder + batch.Count;
-                    var dataLength = checked(
-                        (int)Math.Min(ChunkBytes, logicalLength - input.Position)
-                    );
-                    var encodedLength = checked(
-                        FrameHeaderBytes + ChunkBodyPrefixBytes + dataLength + FrameChecksumBytes
-                    );
-                    if (batch.Count != 0 && batchBytes > MaxComponentIoBytes - encodedLength)
-                        break;
-                    var data = new byte[dataLength];
-                    await input.ReadExactlyAsync(data, cancellationToken).ConfigureAwait(false);
-                    var dataChecksum = ZLinkCrc32C.Compute(data);
-                    ZLinkCrc32C.Append(ref logicalCrcState, data);
-                    var encoded = ServiceWirePilotCodec.EncodeRelocationDataChunkV1(
-                        new(checked((uint)order), data)
-                    );
-                    batch.Add(new EncodedChunk(order, dataLength, dataChecksum, encoded));
-                    batchBytes = checked(batchBytes + encoded.LongLength);
-                }
-
-                var storedBatch = await Task.WhenAll(
-                        batch.Select(chunk =>
-                            PutVerifiedAsync(store, chunk.Encoded, retention, cancellationToken)
-                                .AsTask()
-                        )
-                    )
-                    .ConfigureAwait(false);
-                for (var index = 0; index < batch.Count; index++)
-                {
-                    var chunk = batch[index];
-                    var stored = storedBatch[index];
-                    chunks[chunk.Order] = new ChunkEntry(
-                        checked((uint)chunk.Order),
-                        stored.Reference,
-                        checked((ulong)chunk.DataLength),
-                        chunk.DataChecksumCrc32c
-                    );
-                }
-                firstOrder += batch.Count;
+                ZLinkRelocationEnvelopeCodec.EncodeTo(input, envelope);
+                await input.FlushAsync(cancellationToken).ConfigureAwait(false);
+                input.Position = 0;
             }
 
-            var logicalChecksum = ~logicalCrcState;
-            var manifest = EncodeManifest(
-                checked((ulong)logicalLength),
-                logicalChecksum,
-                envelope.InventoryDigest.Span,
-                chunks
-            );
-            var root = await PutVerifiedAsync(store, manifest, retention, cancellationToken)
+            return await PutStreamAsync(
+                    store,
+                    input,
+                    envelope.InventoryDigest,
+                    retention,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
-            return new ZLinkRelocationTreeStored(
-                root,
-                logicalLength,
-                logicalChecksum,
-                chunks.Length
-            );
         }
         finally
         {
-            File.Delete(path);
+            if (path is not null)
+                File.Delete(path);
         }
+    }
+
+    private static async ValueTask<ZLinkRelocationTreeStored> PutStreamAsync(
+        IZLinkRelocationRepository store,
+        Stream input,
+        ReadOnlyMemory<byte> inventoryDigest,
+        TimeSpan retention,
+        CancellationToken cancellationToken
+    )
+    {
+        var logicalLength = input.Length;
+        if (logicalLength <= 0 || (ulong)logicalLength > MaxLogicalBytes)
+            throw new InvalidOperationException(
+                $"Relocation logical stream exceeds its {MaxLogicalBytes} byte bound."
+            );
+        var chunkCount = CalculateChunkCount(checked((ulong)logicalLength));
+
+        var chunks = new ChunkEntry[chunkCount];
+        var logicalCrcState = uint.MaxValue;
+        for (var firstOrder = 0; firstOrder < chunkCount; )
+        {
+            var batch = new List<EncodedChunk>(MaxConcurrentComponentIo);
+            long batchBytes = 0;
+            while (firstOrder + batch.Count < chunkCount && batch.Count < MaxConcurrentComponentIo)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var order = firstOrder + batch.Count;
+                var dataLength = checked((int)Math.Min(ChunkBytes, logicalLength - input.Position));
+                var encodedLength = checked(
+                    FrameHeaderBytes + ChunkBodyPrefixBytes + dataLength + FrameChecksumBytes
+                );
+                if (batch.Count != 0 && batchBytes > MaxComponentIoBytes - encodedLength)
+                    break;
+                var data = new byte[dataLength];
+                await input.ReadExactlyAsync(data, cancellationToken).ConfigureAwait(false);
+                var dataChecksum = ZLinkCrc32C.Compute(data);
+                ZLinkCrc32C.Append(ref logicalCrcState, data);
+                var encoded = ServiceWirePilotCodec.EncodeRelocationDataChunkV1(
+                    new(checked((uint)order), data)
+                );
+                batch.Add(new EncodedChunk(order, dataLength, dataChecksum, encoded));
+                batchBytes = checked(batchBytes + encoded.LongLength);
+            }
+
+            var storedBatch = await Task.WhenAll(
+                    batch.Select(chunk =>
+                        PutVerifiedAsync(store, chunk.Encoded, retention, cancellationToken)
+                            .AsTask()
+                    )
+                )
+                .ConfigureAwait(false);
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var chunk = batch[index];
+                var stored = storedBatch[index];
+                chunks[chunk.Order] = new ChunkEntry(
+                    checked((uint)chunk.Order),
+                    stored.Reference,
+                    checked((ulong)chunk.DataLength),
+                    chunk.DataChecksumCrc32c
+                );
+            }
+            firstOrder += batch.Count;
+        }
+
+        var logicalChecksum = ~logicalCrcState;
+        var manifest = EncodeManifest(
+            checked((ulong)logicalLength),
+            logicalChecksum,
+            inventoryDigest.Span,
+            chunks
+        );
+        var root = await PutVerifiedAsync(store, manifest, retention, cancellationToken)
+            .ConfigureAwait(false);
+        return new ZLinkRelocationTreeStored(root, logicalLength, logicalChecksum, chunks.Length);
     }
 
     internal static int CalculateChunkCount(ulong logicalLength)
@@ -220,6 +229,17 @@ internal static partial class ZLinkRelocationTreeStore
             return await ReadParticipantComponentsAsync(store, found.Payload, cancellationToken)
                 .ConfigureAwait(false);
         var manifest = DecodeManifest(found.Payload.Span);
+        if (manifest.Chunks.Count == 1)
+        {
+            var entry = manifest.Chunks[0];
+            var chunk = await ReadChunkAsync(store, entry, cancellationToken).ConfigureAwait(false);
+            if (entry.ChecksumCrc32c != manifest.LogicalChecksumCrc32c)
+                throw DataLost("Relocation logical stream checksum is invalid.");
+            return CreateReadResult(
+                manifest,
+                ZLinkRelocationEnvelopeCodec.DecodeOwned(chunk.Data, manifest.InventoryDigest)
+            );
+        }
 
         var path = Path.GetTempFileName();
         try
@@ -279,21 +299,27 @@ internal static partial class ZLinkRelocationTreeStore
                 )
             )
                 envelope = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest);
-            if (!envelope.InventoryDigest.Span.SequenceEqual(manifest.InventoryDigest.Span))
-                throw DataLost(
-                    "Relocation manifest inventory digest does not match the logical root."
-                );
-            return new ZLinkRelocationTreeRead(
-                envelope,
-                checked((long)manifest.LogicalLength),
-                manifest.LogicalChecksumCrc32c,
-                manifest.Chunks.Count
-            );
+            return CreateReadResult(manifest, envelope);
         }
         finally
         {
             File.Delete(path);
         }
+    }
+
+    private static ZLinkRelocationTreeRead CreateReadResult(
+        Manifest manifest,
+        ZLinkRelocationEnvelope envelope
+    )
+    {
+        if (!envelope.InventoryDigest.Span.SequenceEqual(manifest.InventoryDigest.Span))
+            throw DataLost("Relocation manifest inventory digest does not match the logical root.");
+        return new ZLinkRelocationTreeRead(
+            envelope,
+            checked((long)manifest.LogicalLength),
+            manifest.LogicalChecksumCrc32c,
+            manifest.Chunks.Count
+        );
     }
 
     internal static async ValueTask RenewTreeAsync(
@@ -363,10 +389,7 @@ internal static partial class ZLinkRelocationTreeStore
         CancellationToken cancellationToken
     )
     {
-        // Chunks are content-addressed and can be shared by another immutable
-        // root. Without a Store-level reference count, eagerly deleting them
-        // can corrupt a published successor. Removing the manifest makes this
-        // tree unreachable; component TTL performs bounded orphan cleanup.
+        // Other trees may share chunks. Their retention removes orphaned data.
         _ = await store
             .DeleteRelocationAsync(rootReference, cancellationToken)
             .ConfigureAwait(false);
@@ -459,7 +482,8 @@ internal static partial class ZLinkRelocationTreeStore
     private static async ValueTask<DecodedChunk> ReadChunkAsync(
         IZLinkRelocationRepository store,
         ChunkEntry entry,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? renewRetention = null
     )
     {
         var read = await store
@@ -467,7 +491,11 @@ internal static partial class ZLinkRelocationTreeStore
             .ConfigureAwait(false);
         if (read is not ZLinkRelocationReadResult.Found chunk)
             throw DataLost($"Relocation chunk '{entry.Reference}' is unavailable.");
-        return DecodeChunk(chunk.Payload, entry);
+        var decoded = DecodeChunk(chunk.Payload, entry);
+        if (renewRetention is { } retention && chunk.ExpiresAt - chunk.StoreNow <= RenewThreshold)
+            await RenewComponentAsync(store, entry.Reference, retention, cancellationToken)
+                .ConfigureAwait(false);
+        return decoded;
     }
 
     private static byte[] EncodeManifest(

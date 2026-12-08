@@ -4,6 +4,9 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext.ApplicationTurn;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -25,9 +28,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -39,6 +42,66 @@ import java.util.function.Supplier;
  * control admission; this queue only orders accepted work.
  */
 public final class ZLinkSerialExecutionQueue {
+    static {
+        ZLinkSpotCloseCallAccess.registerAccess(
+                new ZLinkSpotCloseCallAccess.SpotCloseCallAccess() {
+                    public void ensureAllowed(ZLinkSerialExecutionQueue queue) {
+                        queue.ensureSpotCloseCallAllowed();
+                    }
+
+                    public void executionPolicy(
+                            ZLinkSerialExecutionQueue queue,
+                            ZLinkSpotCloseCallAccess.ExecutionPolicy policy) {
+                        queue.executionPolicy(policy);
+                    }
+
+                    public void requireExecution(
+                            ZLinkSerialExecutionQueue queue, boolean application) {
+                        queue.requireExecution(application);
+                    }
+
+                    public boolean sealActorDestroyAdmission(
+                            ZLinkSerialExecutionQueue queue, Object attempt) {
+                        return queue.trySealClosingAdmission(attempt);
+                    }
+
+                    public void reopenActorDestroyAdmission(
+                            ZLinkSerialExecutionQueue queue, Object attempt) {
+                        queue.reopenActorDestroyAdmission(attempt);
+                    }
+
+                    public void acceptActorDestroyAdmission(
+                            ZLinkSerialExecutionQueue queue, Object attempt) {
+                        queue.acceptActorDestroyAdmission(attempt);
+                    }
+
+                    public CompletionStage<Void> enqueueActorWithPayloadBytes(
+                            ZLinkSerialExecutionQueue queue,
+                            long payloadBytes,
+                            Supplier<CompletionStage<Void>> operation,
+                            Runnable release,
+                            CompletableFuture<Void> admission) {
+                        return queue.enqueueActorWithPayloadBytes(
+                                payloadBytes, operation, release, admission);
+                    }
+
+                    public CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
+                            ZLinkSerialExecutionQueue queue,
+                            List<QueuedRecord> records,
+                            java.util.function.BiFunction<
+                                            QueuedRecord,
+                                            CompletableFuture<Void>,
+                                            Supplier<CompletionStage<Void>>>
+                                    replay,
+                            systems.zlink.framework.runtime.internal.dispatch
+                                            .ZLinkApplicationJobQueue
+                                    jobs) {
+                        return queue.admitDurablePrefix(records, replay, jobs);
+                    }
+                });
+    }
+
+    private static final Object CLOSING_SEAL = new Object();
     private static final VarHandle OUTSTANDING;
     private static final VarHandle YIELD_ADMITTED;
 
@@ -59,10 +122,6 @@ public final class ZLinkSerialExecutionQueue {
     public static final int DEFAULT_LIFECYCLE_BURST_LIMIT = 8;
     public static final Duration DEFAULT_OWNER_TIME_BUDGET = Duration.ofMillis(10);
     private static final ThreadLocal<SerialTurn> CURRENT = new ThreadLocal<>();
-    // Non-service executors and pools that may run or drop rejected turns use the
-    // existing asynchronous boundary.
-    private static final ExecutorService DRAIN_EXECUTOR =
-            Executors.newVirtualThreadPerTaskExecutor();
     private final Executor executor;
     private final ExecutorService ownedExecutor;
     private final ZLinkExecutionLanePolicy lanePolicy;
@@ -70,7 +129,8 @@ public final class ZLinkSerialExecutionQueue {
     private final int lifecycleBurstLimit;
     private final long ownerTimeBudgetNanos;
     final Deque<Entry> applicationPending;
-    private boolean pendingApplicationTailDurable;
+    // Written by the owning gate, read by ingress under the producer monitor.
+    private volatile boolean pendingApplicationTailDurable;
     // A resumed application turn is kept separate so it can pass a relocation
     // boundary without inserting at the front of the application FIFO.
     private final ArrayDeque<Entry> continuationPending = new ArrayDeque<>();
@@ -94,7 +154,9 @@ public final class ZLinkSerialExecutionQueue {
         else OUTSTANDING.getAndAdd(this, -1L);
     }
 
-    private long nextSequence = 1L;
+    // Package-private so the same-package test access can drive sequence exhaustion without
+    // reflection; guarded by this queue's monitor.
+    long nextSequence = 1L;
     private long nextRelocationSerial = 1L;
     volatile Entry active;
     private Entry suspendedLifecycle;
@@ -104,7 +166,10 @@ public final class ZLinkSerialExecutionQueue {
     private volatile int suspendedLifecycleContinuations;
     private long turnClaimedAtNanos;
     volatile RelocationState relocation;
-    private volatile boolean closingAdmissionSealed;
+    // Null admits work. A destroy attempt may undo its seal until Closing is published.
+    private volatile Object closingAdmissionSeal;
+    // Whether the destroy attempt holding the seal published Closing.
+    private volatile boolean closingAdmissionAccepted;
     private boolean relocated;
     private final List<QuiescenceWaiter> quiescenceWaiters = new ArrayList<>();
 
@@ -365,9 +430,8 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private synchronized void publish(Entry entry) {
-        if (entry.lane == Lane.APPLICATION
-                && !entry.continuation
-                && lanePolicy instanceof ZLinkExecutionLanePolicy.ActorDelivery) {
+        if (entry.ownerMailbox == null) entry.ownerMailbox = this;
+        if (entry.lane == Lane.APPLICATION && !entry.continuation) {
             Entry tail = sharedSpotGate == null ? null : publishedApplication.peekLast();
             boolean durable =
                     tail == null
@@ -401,7 +465,8 @@ public final class ZLinkSerialExecutionQueue {
                         && tail.applicationJobOwnership.isDurable();
     }
 
-    private synchronized void appendApplicationPending(Entry entry) {
+    // A standalone queue calls this under its monitor; a shared Actor FIFO belongs to its gate.
+    private void appendApplicationPending(Entry entry) {
         applicationPending.addLast(entry);
         updatePendingApplicationTailDurable();
     }
@@ -415,10 +480,18 @@ public final class ZLinkSerialExecutionQueue {
         return publishedApplication.stream().map(entry -> entry.applicationJobOwnership).toList();
     }
 
-    synchronized void materializePublished() {
+    void materializePublished() {
         if (sharedSpotGate == null) return;
         Entry entry;
-        while ((entry = publishedApplication.poll()) != null) appendApplicationPending(entry);
+        while ((entry = publishedApplication.peekFirst()) != null) {
+            // Ingress reads the published tail, then this projection: the projection already
+            // holds the moving tail's durability before the entry leaves the published tail.
+            pendingApplicationTailDurable =
+                    entry.applicationJobOwnership != null
+                            && entry.applicationJobOwnership.isDurable();
+            publishedApplication.pollFirst();
+            applicationPending.addLast(entry);
+        }
         while ((entry = publishedContinuation.poll()) != null) continuationPending.addLast(entry);
         while ((entry = publishedLifecycle.poll()) != null) lifecyclePending.addLast(entry);
     }
@@ -441,12 +514,13 @@ public final class ZLinkSerialExecutionQueue {
         if (entry == null) {
             return CompletableFuture.completedFuture(null);
         }
-        if (this != gateOwner) {
-            entry.result.whenComplete(
-                    (ignored, failure) -> sharedSpotGate.post(() -> finish(entry, false)));
-        }
         entry.ownerMailbox = entry.origin == null ? this : entry.origin.ownerMailbox;
-        CompletionStage<Void> turn = gateOwner.invokeInline(entry);
+        CompletionStage<Void> turn =
+                gateOwner.invokeInline(
+                        entry,
+                        this == gateOwner
+                                ? null
+                                : () -> sharedSpotGate.post(() -> finish(entry, false)));
         if (this == gateOwner) {
             return turn.whenComplete(
                     (ignored, failure) -> {
@@ -464,14 +538,47 @@ public final class ZLinkSerialExecutionQueue {
         materializePublished();
         Entry entry = takeNextForDrainLocked(false);
         if (entry == null) return;
-        entry.result.completeExceptionally(failure);
+        rejectUnstarted(entry, failure);
         finishShared(entry);
     }
 
     public synchronized void sealClosingAdmission() {
-        if (relocation == null) {
-            closingAdmissionSealed = true;
+        trySealClosingAdmission(CLOSING_SEAL);
+    }
+
+    private synchronized boolean trySealClosingAdmission(Object seal) {
+        if (relocation != null || relocated) {
+            return false;
         }
+        if (closingAdmissionSeal == null || seal == CLOSING_SEAL) {
+            closingAdmissionSeal = seal;
+            closingAdmissionAccepted = false;
+        }
+        return true;
+    }
+
+    private synchronized void reopenActorDestroyAdmission(Object attempt) {
+        if (closingAdmissionSeal == attempt) {
+            closingAdmissionSeal = null;
+            closingAdmissionAccepted = false;
+        }
+    }
+
+    private synchronized void acceptActorDestroyAdmission(Object attempt) {
+        if (closingAdmissionSeal == attempt) {
+            closingAdmissionAccepted = true;
+        }
+    }
+
+    /**
+     * Spec 03-spot-actor/04-actor-model §6.8: until the destroy attempt holding the seal publishes
+     * Closing, a failed CAS reopens admission and the Actor stays Ready, so a request in that
+     * window is retryable.
+     */
+    private boolean actorDestroyClosingPendingLocked() {
+        return closingAdmissionSeal != null
+                && closingAdmissionSeal != CLOSING_SEAL
+                && !closingAdmissionAccepted;
     }
 
     /**
@@ -506,6 +613,17 @@ public final class ZLinkSerialExecutionQueue {
      * Closing seal rejects new work, a relocated owner reports the post-cut arrival, and otherwise
      * the queue accepts. A relocation seal is not a rejection; the caller holds the work.
      */
+    private CompletionStage<Void> applicationAdmissionFailureLocked() {
+        var rejection = admissionFailureLocked();
+        if (rejection != null) return rejection;
+        try {
+            requireMailboxExecution(true);
+            return null;
+        } catch (systems.zlink.framework.errors.ZLinkFrameworkException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
     private CompletionStage<Void> admissionFailureLocked() {
         return admissionFailureLocked(null, ignored -> false, ZLinkFrameworkErrorKind.REJECTED);
     }
@@ -514,8 +632,12 @@ public final class ZLinkSerialExecutionQueue {
             Object message, Predicate<Object> retains, ZLinkFrameworkErrorKind sealedKind) {
         LifecycleTransition transition = lifecycleTransitionLocked();
         boolean closing = transition != null && transition.committed.getAsBoolean();
-        boolean retainedMessage = (closingAdmissionSealed || closing) && retains.test(message);
-        if (closingAdmissionSealed || closing && !retainedMessage) {
+        boolean retainedMessage =
+                (closingAdmissionSeal != null || closing) && retains.test(message);
+        if (closingAdmissionSeal != null || closing && !retainedMessage) {
+            if (lanePolicy instanceof ZLinkExecutionLanePolicy.Session) {
+                return CompletableFuture.failedFuture(sessionShutdownFailure());
+            }
             try {
                 requireMailboxExecution(false);
             } catch (systems.zlink.framework.errors.ZLinkFrameworkException failure) {
@@ -524,12 +646,15 @@ public final class ZLinkSerialExecutionQueue {
             if (retainedMessage) {
                 return CompletableFuture.failedFuture(
                         ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
-                                "Spot incarnation released its authority"));
+                                "The Instance Spot incarnation released its authority."));
             }
             return CompletableFuture.failedFuture(
-                    ZLinkFrameworkErrorOrigin.framework(
-                            closing ? ZLinkFrameworkErrorKind.NOT_FOUND : sealedKind,
-                            "Spot incarnation is closing"));
+                    ZLinkFrameworkErrorOrigin.closingSpot(
+                            closing
+                                    ? ZLinkFrameworkErrorKind.NOT_FOUND
+                                    : actorDestroyClosingPendingLocked()
+                                            ? ZLinkFrameworkErrorKind.UNAVAILABLE
+                                            : sealedKind));
         }
         return relocated ? CompletableFuture.failedFuture(new RelocatedOwnerException()) : null;
     }
@@ -565,6 +690,21 @@ public final class ZLinkSerialExecutionQueue {
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
+        return enqueueMessage(message, retains, null, payloadBytes, operation, release, admission);
+    }
+
+    /**
+     * Framework internal; not part of the public contract. Enqueues a message whose accepted frozen
+     * record is built only if relocation captures it.
+     */
+    public CompletionStage<Void> enqueueMessage(
+            Object message,
+            Predicate<Object> retains,
+            Supplier<byte[]> acceptedRecord,
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
         EnqueueResult result;
         synchronized (this) {
             Objects.requireNonNull(message, "message");
@@ -576,7 +716,16 @@ public final class ZLinkSerialExecutionQueue {
                             (ignored, failure) -> admission.completeExceptionally(failure));
                 return rejected;
             }
-            result = enqueueAccepted(null, payloadBytes, operation, release, message, admission);
+            result =
+                    enqueueAcceptedRecord(
+                            null,
+                            acceptedRecord,
+                            payloadBytes,
+                            operation,
+                            release,
+                            message,
+                            admission,
+                            null);
         }
         scheduleDrainIfNeeded(result);
         return result.result();
@@ -668,9 +817,8 @@ public final class ZLinkSerialExecutionQueue {
                 entry.relocationRelease.run();
                 if (entry.message != null || entry.hasRelocationRecord()) {
                     entry.result.completeExceptionally(
-                            ZLinkFrameworkErrorOrigin.framework(
-                                    ZLinkFrameworkErrorKind.NOT_FOUND,
-                                    "Spot incarnation was closed"));
+                            ZLinkFrameworkErrorOrigin.closedSpot(
+                                    ZLinkFrameworkErrorKind.NOT_FOUND));
                 } else entry.result.complete(null);
             }
         }
@@ -680,15 +828,13 @@ public final class ZLinkSerialExecutionQueue {
             entry.relocationRelease.run();
             return entry.hasRelocationRecord()
                     ? CompletableFuture.failedFuture(
-                            ZLinkFrameworkErrorOrigin.framework(
-                                    ZLinkFrameworkErrorKind.NOT_FOUND,
-                                    "Spot incarnation was closed"))
+                            ZLinkFrameworkErrorOrigin.closedSpot(ZLinkFrameworkErrorKind.NOT_FOUND))
                     : CompletableFuture.completedFuture(null);
         }
     }
 
     private void failPendingApplications(Throwable failure) {
-        closingAdmissionSealed = true;
+        closingAdmissionSeal = CLOSING_SEAL;
         materializePublished();
         for (Entry entry : applicationPending) {
             entry.operation =
@@ -861,17 +1007,14 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public synchronized boolean steady() {
-        return relocation == null && !closingAdmissionSealed && lifecycleTransitionLocked() == null;
+        return relocation == null
+                && closingAdmissionSeal == null
+                && lifecycleTransitionLocked() == null;
     }
 
-    @FunctionalInterface
-    public interface ExecutionPolicy {
-        void check(boolean application);
-    }
+    private volatile ZLinkSpotCloseCallAccess.ExecutionPolicy executionPolicy;
 
-    private volatile ExecutionPolicy executionPolicy;
-
-    public void executionPolicy(ExecutionPolicy policy) {
+    void executionPolicy(ZLinkSpotCloseCallAccess.ExecutionPolicy policy) {
         executionPolicy = policy;
         if (policy
                 instanceof
@@ -879,8 +1022,8 @@ public final class ZLinkSerialExecutionQueue {
                         availability) availability.onResume(this::resumePending);
     }
 
-    public void requireExecution(boolean application) {
-        ExecutionPolicy policy = executionPolicy;
+    void requireExecution(boolean application) {
+        ZLinkSpotCloseCallAccess.ExecutionPolicy policy = executionPolicy;
         if (policy != null) policy.check(application);
     }
 
@@ -897,13 +1040,18 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Cancel accepted application work using the queue's existing ownership/release path. */
     public CompletionStage<Void> discardApplications() {
+        if (lanePolicy instanceof ZLinkExecutionLanePolicy.Session) {
+            // Both STREAM lanes run application callbacks.
+            discardSessionTurns();
+            return CompletableFuture.completedFuture(null);
+        }
         return underSharedSpotGateAsync(
                 () -> {
                     List<Entry> pending;
                     List<Entry> continuations;
                     boolean schedule;
                     synchronized (this) {
-                        closingAdmissionSealed = true;
+                        closingAdmissionSeal = CLOSING_SEAL;
                         materializePublished();
                         pending = new ArrayList<>(applicationPending);
                         continuations =
@@ -926,6 +1074,34 @@ public final class ZLinkSerialExecutionQueue {
                     scheduleDrainIfNeeded(schedule, null);
                     return null;
                 });
+    }
+
+    /** Seals a STREAM session queue and releases both lanes' unstarted turns. */
+    private void discardSessionTurns() {
+        List<Entry> discarded;
+        List<CompletableFuture<Void>> quiescent;
+        synchronized (this) {
+            closingAdmissionSeal = CLOSING_SEAL;
+            discarded = new ArrayList<>(applicationPending);
+            discarded.addAll(lifecyclePending);
+            discarded.addAll(continuationPending);
+            applicationPending.clear();
+            updatePendingApplicationTailDurable();
+            lifecyclePending.clear();
+            continuationPending.clear();
+            discarded.forEach(entry -> decrementOutstanding());
+            quiescent = takeQuiescenceWaitersIfReady();
+        }
+        for (Entry entry : discarded) {
+            release(entry);
+            rejectUnstarted(entry, sessionShutdownFailure());
+        }
+        quiescent.forEach(waiter -> waiter.complete(null));
+    }
+
+    private static RuntimeException sessionShutdownFailure() {
+        return ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "STREAM session is shutting down");
     }
 
     private void completeDiscardedApplication(Entry entry) {
@@ -1046,27 +1222,53 @@ public final class ZLinkSerialExecutionQueue {
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return enqueueWithPayloadBytesResult(payloadBytes, operation, admission).result();
+        return enqueueActorWithPayloadBytes(payloadBytes, operation, () -> {}, admission);
+    }
+
+    CompletionStage<Void> enqueueActorWithPayloadBytes(
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
+        return enqueueWithPayloadBytesResult(payloadBytes, operation, release, admission).result();
     }
 
     private EnqueueResult enqueueWithPayloadBytesResult(
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
+        return enqueueWithPayloadBytesResult(payloadBytes, operation, () -> {}, admission);
+    }
+
+    private EnqueueResult enqueueWithPayloadBytesResult(
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
         EnqueueResult result;
         CompletionStage<Void> rejection = null;
         synchronized (this) {
             validatePayloadBytes(payloadBytes);
-            rejection = admissionFailureLocked();
+            rejection = applicationAdmissionFailureLocked();
             result =
                     rejection == null
                             ? enqueueAccepted(
-                                    null, payloadBytes, operation, () -> {}, null, admission)
+                                    null, payloadBytes, operation, release, null, admission)
                             : null;
         }
         if (result == null) return new EnqueueResult(rejection, false, null);
         scheduleDrainIfNeeded(result);
         return result;
+    }
+
+    /** Enforces execution gate §6 before a public Spot Close submits work. */
+    void ensureSpotCloseCallAllowed() {
+        SerialTurn turn = currentTurn();
+        if (isCurrent() && turn != null && isLifecycleTurn(turn.entry())) {
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                    "A Spot cannot close itself from its lifecycle callback.");
+        }
     }
 
     /**
@@ -1088,13 +1290,17 @@ public final class ZLinkSerialExecutionQueue {
     public CompletionStage<Void> enqueueBarrierNext(
             Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
         EnqueueResult result;
-        boolean rejected;
+        RuntimeException failure = null;
         synchronized (this) {
-            rejected = relocated;
-            result = rejected ? null : enqueueBarrierNextLocked(operation, admission);
+            if (relocated) {
+                failure = new RelocatedOwnerException();
+            } else if (closingAdmissionSeal != null
+                    && lanePolicy instanceof ZLinkExecutionLanePolicy.Session) {
+                failure = sessionShutdownFailure();
+            }
+            result = failure == null ? enqueueBarrierNextLocked(operation, admission) : null;
         }
-        if (rejected) {
-            RelocatedOwnerException failure = new RelocatedOwnerException();
+        if (failure != null) {
             if (admission != null) admission.completeExceptionally(failure);
             return CompletableFuture.failedFuture(failure);
         }
@@ -1413,7 +1619,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     /** Atomically transfers a non-executing relocation prefix into its existing owner FIFO. */
-    public CompletionStage<java.util.List<CompletableFuture<Void>>> admitDurablePrefix(
+    CompletionStage<java.util.List<CompletableFuture<Void>>> admitDurablePrefix(
             List<QueuedRecord> records,
             java.util.function.BiFunction<
                             QueuedRecord, CompletableFuture<Void>, Supplier<CompletionStage<Void>>>
@@ -1467,8 +1673,7 @@ public final class ZLinkSerialExecutionQueue {
                     }
                     for (Entry entry : acceptedEntries) {
                         watchDurableCancellation(entry);
-                        settleOwnership(entry);
-                        completeAdmission(entry);
+                        settleAdmission(entry);
                     }
                     scheduleDrainIfNeeded(schedule, null);
                     return List.copyOf(terminals);
@@ -1485,7 +1690,7 @@ public final class ZLinkSerialExecutionQueue {
         synchronized (this) {
             Objects.requireNonNull(record, "record");
             Objects.requireNonNull(relocationRelease, "relocationRelease");
-            rejection = admissionFailureLocked();
+            rejection = applicationAdmissionFailureLocked();
             result =
                     rejection == null
                             ? enqueueAccepted(
@@ -1552,7 +1757,7 @@ public final class ZLinkSerialExecutionQueue {
             Objects.requireNonNull(operation, "operation");
             Objects.requireNonNull(relocationRelease, "relocationRelease");
             validatePayloadBytes(recordSizeHint);
-            immediate = admissionFailureLocked();
+            immediate = applicationAdmissionFailureLocked();
             if (immediate == null) {
                 if (nextSequence == Long.MAX_VALUE) {
                     throw new IllegalStateException("queue sequence exhausted");
@@ -1572,7 +1777,7 @@ public final class ZLinkSerialExecutionQueue {
                                     record,
                                     operation,
                                     relocationRelease,
-                                    new CompletableFuture<>(),
+                                    null,
                                     ZLinkFlowContext.current(),
                                     null,
                                     Lane.APPLICATION,
@@ -1672,6 +1877,26 @@ public final class ZLinkSerialExecutionQueue {
             Object message,
             CompletableFuture<Void> admission,
             CompletableFuture<Void> terminal) {
+        return enqueueAcceptedRecord(
+                record,
+                null,
+                payloadBytes,
+                operation,
+                relocationRelease,
+                message,
+                admission,
+                terminal);
+    }
+
+    private EnqueueResult enqueueAcceptedRecord(
+            byte[] record,
+            Supplier<byte[]> lazyRecord,
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            Object message,
+            CompletableFuture<Void> admission,
+            CompletableFuture<Void> terminal) {
         Objects.requireNonNull(operation, "operation");
         validatePayloadBytes(payloadBytes);
         if (relocated) {
@@ -1683,17 +1908,24 @@ public final class ZLinkSerialExecutionQueue {
         }
         if (relocation != null) {
             return new EnqueueResult(
-                    holdRelocationIngress(
-                            record, operation, relocationRelease, message, admission, terminal),
+                    holdRelocationIngressRecord(
+                            record,
+                            lazyRecord,
+                            operation,
+                            relocationRelease,
+                            message,
+                            admission,
+                            terminal),
                     false);
         }
         Entry entry =
                 new Entry(
                         nextSequence++,
                         record,
+                        lazyRecord,
                         operation,
                         relocationRelease,
-                        terminal == null ? new CompletableFuture<>() : terminal,
+                        terminal,
                         ZLinkFlowContext.current(),
                         null,
                         Lane.APPLICATION,
@@ -1722,13 +1954,26 @@ public final class ZLinkSerialExecutionQueue {
             Object message,
             CompletableFuture<Void> admission,
             CompletableFuture<Void> terminal) {
+        return holdRelocationIngressRecord(
+                record, null, operation, relocationRelease, message, admission, terminal);
+    }
+
+    private Entry holdRelocationIngressRecord(
+            byte[] record,
+            Supplier<byte[]> lazyRecord,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            Object message,
+            CompletableFuture<Void> admission,
+            CompletableFuture<Void> terminal) {
         Entry entry =
                 new Entry(
                         nextSequence++,
                         record,
+                        lazyRecord,
                         operation,
                         relocationRelease,
-                        terminal == null ? new CompletableFuture<>() : terminal,
+                        terminal,
                         ZLinkFlowContext.current(),
                         null,
                         Lane.APPLICATION,
@@ -1745,24 +1990,12 @@ public final class ZLinkSerialExecutionQueue {
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> admission) {
-        Entry entry =
-                new Entry(
-                        nextSequence++,
-                        record,
-                        operation,
-                        relocationRelease,
-                        new CompletableFuture<>(),
-                        ZLinkFlowContext.current(),
-                        null,
-                        Lane.APPLICATION,
-                        false,
-                        admission);
-        incrementOutstanding();
-        holdRelocationEntry(entry);
-        return entry;
+        return holdRelocationIngressRecord(
+                null, record, operation, relocationRelease, null, admission, null);
     }
 
     private void holdRelocationEntry(Entry entry) {
+        if (entry.ownerMailbox == null) entry.ownerMailbox = this;
         if (relocation == null) {
             throw new IllegalStateException("relocation ingress requires an active seal");
         }
@@ -1772,6 +2005,7 @@ public final class ZLinkSerialExecutionQueue {
         relocation.held.addLast(entry);
         relocation.acceptanceEpoch++;
         if (entry.lane == Lane.APPLICATION && !entry.continuation) takeDurable(entry);
+        watchDurableCancellation(entry);
     }
 
     private void release(Entry entry) {
@@ -1783,11 +2017,15 @@ public final class ZLinkSerialExecutionQueue {
     void settleOwnership(Entry entry) {
         if (entry == null || entry.applicationJobOwnership == null) return;
         Object settled = entry.applicationJobOwnership.settleAdmission();
-        if (settled
-                instanceof
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Permit)
-            watchDurableCancellation(entry);
         if (settled != null) wakeHead(entry);
+    }
+
+    private void returnCallerAdmission(Entry entry) {
+        synchronized (this) {
+            entry.applicationJobOwnership.suspendRunnable();
+            updatePendingApplicationTailDurable();
+        }
+        entry.applicationJobOwnership.settleAdmission();
     }
 
     private Entry preparePendingHead() {
@@ -1806,8 +2044,7 @@ public final class ZLinkSerialExecutionQueue {
                 || head.continuation
                 || head.applicationJobOwnership == null
                 || !head.applicationJobOwnership.isDurable()) return head;
-        if (head.result.isCancelled()) cancelPending(head);
-        else head.applicationJobOwnership.prepareRunnable(() -> wakeHead(head));
+        head.applicationJobOwnership.prepareRunnable(() -> wakeHead(head));
         return head;
     }
 
@@ -1851,7 +2088,10 @@ public final class ZLinkSerialExecutionQueue {
                 && suspendedContinuations() != 0
                 && continuationPending.isEmpty()) return null;
         Entry application = applicationPending.peekFirst();
-        boolean applicationBlocked = !applicationStartAllowed(application);
+        boolean applicationBlocked =
+                !applicationStartAllowed(application)
+                        || (application != null
+                                && !ZLinkConfirmedReplay.ready(application.operation));
         if (timerOwner != null && applicationBlocked) return null;
         if (applicationBlocked) application = null;
         if (suspendedLifecycle != null) {
@@ -1908,7 +2148,10 @@ public final class ZLinkSerialExecutionQueue {
                 && !entry.applicationJobOwnership.isRunnable()) return null;
         if (entry.continuation) continuationPending.remove(entry);
         else if (entry.lane == Lane.LIFECYCLE) lifecyclePending.removeFirst();
-        else {
+        else if (sharedSpotGate != null) {
+            applicationPending.removeFirst();
+            updatePendingApplicationTailDurable();
+        } else {
             synchronized (this) {
                 applicationPending.removeFirst();
                 updatePendingApplicationTailDurable();
@@ -1975,9 +2218,19 @@ public final class ZLinkSerialExecutionQueue {
         scheduleDrainIfNeeded(result.scheduleDrain(), result.entry());
     }
 
-    private void scheduleDrainIfNeeded(boolean scheduleDrain, Entry entry) {
+    private void settleAdmission(Entry entry) {
         settleOwnership(entry);
         completeAdmission(entry);
+        if (entry != null) {
+            var confirmation = ZLinkConfirmedReplay.confirmation(entry.operation);
+            if (confirmation != null) {
+                confirmation.whenComplete((accepted, failure) -> wakeHead(entry));
+            }
+        }
+    }
+
+    private void scheduleDrainIfNeeded(boolean scheduleDrain, Entry entry) {
+        settleAdmission(entry);
         if (!scheduleDrain) {
             return;
         }
@@ -2007,29 +2260,17 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private void submitWorker(Runnable work, Consumer<RuntimeException> reject) {
-        // A ThreadPoolExecutor rejection handler other than AbortPolicy may run the
-        // rejected turn on the submitting thread (CallerRuns or a custom handler),
-        // so only an aborting pool is called directly from a Framework thread.
-        if (executor instanceof ExecutorService
-                && !(executor instanceof ThreadPoolExecutor pool
-                        && !(pool.getRejectedExecutionHandler()
-                                instanceof ThreadPoolExecutor.AbortPolicy))) {
-            executeWorker(work, reject);
-        } else {
-            try {
-                DRAIN_EXECUTOR.execute(() -> executeWorker(work, reject));
-            } catch (RuntimeException rejected) {
-                reject.accept(rejected);
-            }
-        }
+        systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission.submit(
+                executor, work, reject);
     }
 
-    private void executeWorker(Runnable work, Consumer<RuntimeException> reject) {
+    private void rejectUnstarted(Entry entry, Throwable failure) {
         try {
-            executor.execute(work);
-        } catch (RuntimeException rejected) {
-            reject.accept(rejected);
+            entry.relocationRelease.run();
+        } catch (RuntimeException releaseFailure) {
+            if (releaseFailure != failure) failure.addSuppressed(releaseFailure);
         }
+        entry.result.completeExceptionally(failure);
     }
 
     private void rejectDrain(RuntimeException rejected) {
@@ -2039,7 +2280,7 @@ public final class ZLinkSerialExecutionQueue {
             entry = takeNextForDrainLocked(false);
         }
         if (entry != null) {
-            entry.result.completeExceptionally(rejected);
+            rejectUnstarted(entry, rejected);
             finish(entry, false);
         }
     }
@@ -2047,7 +2288,7 @@ public final class ZLinkSerialExecutionQueue {
     private void drainBatch(Entry first) {
         Entry entry = first;
         while (entry != null) {
-            CompletableFuture<Void> invocation = invokeInline(entry).toCompletableFuture();
+            CompletableFuture<Void> invocation = invokeInline(entry, null).toCompletableFuture();
             if (!invocation.isDone()) {
                 Entry suspended = entry;
                 invocation.whenComplete(
@@ -2406,18 +2647,23 @@ public final class ZLinkSerialExecutionQueue {
                             : List.of();
         }
         captured.forEach(this::settleOwnership);
+        captured.forEach(this::watchDurableCancellation);
         return seal;
     }
 
     private Optional<RelocationSeal> sealNowLocked(Entry owner) {
         // Admission and the publication tail are cut by this producer boundary.
         // The shared gate owns the detached prefix and its capture.
+        if (closingAdmissionSeal != null) {
+            return Optional.empty();
+        }
         materializePublished();
         if (suspendedApplicationContinuations != 0
                 || (suspendedLifecycleContinuations != 0
                         && (owner == null || owner.lane != Lane.LIFECYCLE))
                 || continuationPending.stream().anyMatch(entry -> entry.turnOrigin() != owner)
-                || applicationPending.stream().anyMatch(entry -> !entry.hasRelocationRecord())) {
+                || applicationPending.stream()
+                        .anyMatch(entry -> !entry.canCaptureRelocationRecord())) {
             return Optional.empty();
         }
         if (nextRelocationSerial == Long.MAX_VALUE) {
@@ -2484,7 +2730,7 @@ public final class ZLinkSerialExecutionQueue {
         relocation.frozen = true;
         return Optional.of(
                 relocation.held.stream()
-                        .filter(Entry::hasRelocationRecord)
+                        .filter(Entry::canCaptureRelocationRecord)
                         .map(Entry::queuedRecord)
                         .toList());
     }
@@ -2525,7 +2771,7 @@ public final class ZLinkSerialExecutionQueue {
         }
         List<QueuedRecord> held =
                 relocation.held.stream()
-                        .filter(Entry::hasRelocationRecord)
+                        .filter(Entry::canCaptureRelocationRecord)
                         .map(Entry::queuedRecord)
                         .toList();
         RetainedCommit retained = new RetainedCommit(this, held);
@@ -2552,6 +2798,9 @@ public final class ZLinkSerialExecutionQueue {
                     decrementOutstanding();
                 }
             }
+            if (failure == null && entry.operation instanceof LifecycleTransition) {
+                failure = new RelocatedOwnerException();
+            }
             if (failure == null) {
                 entry.result.complete(null);
             } else {
@@ -2572,13 +2821,23 @@ public final class ZLinkSerialExecutionQueue {
                 && relocation.seal == seal;
     }
 
-    private CompletionStage<Void> invokeInline(Entry entry) {
+    private CompletionStage<Void> invokeInline(Entry entry, Runnable physicalTerminal) {
         completeAdmission(entry);
         CompletableFuture<Void> gate = new CompletableFuture<>();
         boolean releaseGateOnIncompleteStage =
                 lanePolicy.releasesGateOnIncompleteStage() && entry.relocationBoundary == null;
         SerialTurn previous = CURRENT.get();
         SerialTurn physical = new SerialTurn(this, gate, entry);
+        BiConsumer<Void, Throwable> completion =
+                (value, error) -> {
+                    try {
+                        if (error != null) physical.entry.result.completeExceptionally(error);
+                        else physical.entry.result.complete(null);
+                    } finally {
+                        physical.gate.complete(null);
+                        if (physicalTerminal != null) physicalTerminal.run();
+                    }
+                };
         CURRENT.set(physical);
         try (var serial =
                         systems.zlink.framework.runtime.internal.handlers
@@ -2588,28 +2847,22 @@ public final class ZLinkSerialExecutionQueue {
                         entry.flow == null ? () -> {} : ZLinkFlowContext.enter(entry.flow);
                 ZLinkApplicationJobContext.Scope applicationJob =
                         ZLinkApplicationJobContext.enterQueued(entry.applicationJobOwnership)) {
-            requireEntryExecution(entry);
-            if (entry.applicationJobOwnership != null)
-                entry.applicationJobOwnership.requireRunnable();
+            try {
+                requireEntryExecution(entry);
+                if (entry.applicationJobOwnership != null)
+                    entry.applicationJobOwnership.requireRunnable();
+            } catch (RuntimeException | Error failure) {
+                rejectUnstarted(entry, failure);
+                throw failure;
+            }
             CompletionStage<Void> execution =
                     Objects.requireNonNull(entry.operation.get(), "operation result");
-            execution.whenComplete(
-                    (value, error) -> {
-                        if (error != null) {
-                            entry.result.completeExceptionally(error);
-                        } else {
-                            entry.result.complete(null);
-                        }
-                        if (!releaseGateOnIncompleteStage) {
-                            gate.complete(null);
-                        }
-                    });
+            execution.whenComplete(completion);
             if (releaseGateOnIncompleteStage) {
                 gate.complete(null);
             }
         } catch (RuntimeException | Error error) {
-            entry.result.completeExceptionally(error);
-            gate.complete(null);
+            completion.accept(null, error);
         } finally {
             if (previous == null) {
                 CURRENT.remove();
@@ -2628,7 +2881,11 @@ public final class ZLinkSerialExecutionQueue {
      */
     public static <T> CompletionStage<T> manageCurrent(CompletionStage<T> stage) {
         CompletionStage<T> managed = manageCurrentInTurn(stage);
-        return managed == stage && !(stage instanceof ZLinkServiceOperationRegistry.Operation<?>)
+        return managed == stage
+                        && !(systems.zlink.framework.runtime.internal.handlers
+                                        .ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
+                                instanceof ApplicationTurn)
+                        && !(stage instanceof ZLinkServiceOperationRegistry.Operation<?>)
                 ? ZLinkServiceCompletionDispatcher.deliver(stage)
                 : managed;
     }
@@ -2642,7 +2899,12 @@ public final class ZLinkSerialExecutionQueue {
         SerialTurn turn = currentTurn();
         ZLinkSerialExecutionQueue queue = turn == null ? null : turn.queue;
         if (queue == null) {
-            return stage;
+            Object context =
+                    systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
+                            .currentSerialExecutionTurn();
+            return context instanceof ApplicationTurn applicationTurn
+                    ? applicationTurn.manage(stage)
+                    : stage;
         }
         ZLinkFlowContext.State flow = ZLinkFlowContext.current();
         var application =
@@ -2696,20 +2958,19 @@ public final class ZLinkSerialExecutionQueue {
                         CompletionStage<Void> continuation =
                                 queue.enqueueContinuation(
                                         turn.entry,
-                                        () -> {
+                                        admissionFailure -> {
                                             updateCarrier(serialContext, currentTurn());
                                             runWithInvocationContext(
                                                     serialContext,
                                                     application,
                                                     actorDispatch,
                                                     flow,
-                                                    () -> {
-                                                        if (error != null) {
-                                                            managed.completeExceptionally(error);
-                                                        } else {
-                                                            managed.complete(value);
-                                                        }
-                                                    });
+                                                    () ->
+                                                            completeContinuation(
+                                                                    managed,
+                                                                    value,
+                                                                    error,
+                                                                    admissionFailure));
                                             return CompletableFuture.completedFuture(null);
                                         });
                         continuation.whenComplete(
@@ -2782,40 +3043,22 @@ public final class ZLinkSerialExecutionQueue {
                         CompletionStage<Void> continuation =
                                 queue.enqueueContinuation(
                                         turn.entry,
-                                        () -> {
+                                        admissionFailure -> {
                                             updateCarrier(serialContext, currentTurn());
-                                            try (var serial =
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .handlers
-                                                                    .ZLinkSuspendInvocationContext
-                                                                    .enterSerialExecutionTurn(
-                                                                            serialContext);
-                                                    var actor =
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .handlers
-                                                                    .ZLinkSuspendInvocationContext
-                                                                    .enterActorDispatch(
-                                                                            actorDispatch);
-                                                    var execution =
-                                                            systems.zlink.framework.runtime.internal
-                                                                    .handlers
-                                                                    .ZLinkSuspendInvocationContext
-                                                                    .enterApplicationExecution(
-                                                                            application);
-                                                    ZLinkFlowContext.Scope ignored =
-                                                            flow == null
-                                                                    ? () -> {}
-                                                                    : ZLinkFlowContext.enter(
-                                                                            flow)) {
-                                                if (error != null) {
-                                                    managed.completeExceptionally(error);
-                                                } else {
-                                                    managed.complete(value);
-                                                }
-                                            }
-                                            // Execution gate §2·§7: infrastructure can resume into
-                                            // a timer or lifecycle callback. Its ordinary awaits
-                                            // retain the gate until completion or another Yield.
+                                            runWithInvocationContext(
+                                                    serialContext,
+                                                    application,
+                                                    actorDispatch,
+                                                    flow,
+                                                    () ->
+                                                            completeContinuation(
+                                                                    managed,
+                                                                    value,
+                                                                    error,
+                                                                    admissionFailure));
+                                            // Ordinary awaits retain the resumed turn until
+                                            // completion
+                                            // or the next Yield.
                                             return turn.entry != null
                                                     ? turn.entry
                                                             .turnOrigin()
@@ -2824,16 +3067,22 @@ public final class ZLinkSerialExecutionQueue {
                                                     : CompletableFuture.completedFuture(null);
                                         });
                         continuation.whenComplete(
-                                (ignored, continuationFailure) -> {
-                                    if (continuationFailure != null) {
-                                        managed.completeExceptionally(continuationFailure);
-                                    }
+                                (ignored, failure) -> {
+                                    if (failure != null) managed.completeExceptionally(failure);
                                 });
                     } catch (RuntimeException continuationFailure) {
+                        // An inconsistent queue state must still complete the public stage.
                         managed.completeExceptionally(continuationFailure);
                     }
                 });
         return managed;
+    }
+
+    private static <T> void completeContinuation(
+            CompletableFuture<T> managed, T value, Throwable error, Throwable admissionFailure) {
+        Throwable failure = admissionFailure == null ? error : admissionFailure;
+        if (failure == null) managed.complete(value);
+        else managed.completeExceptionally(failure);
     }
 
     private synchronized void suspendContinuation(Entry turn) {
@@ -2856,7 +3105,7 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private CompletionStage<Void> enqueueContinuation(
-            Entry origin, Supplier<CompletionStage<Void>> operation) {
+            Entry origin, Function<Throwable, CompletionStage<Void>> operation) {
         Entry entry;
         CompletionStage<Void> result;
         boolean scheduleDrain = false;
@@ -2871,14 +3120,19 @@ public final class ZLinkSerialExecutionQueue {
                     throw new IllegalStateException("suspended continuation count is inconsistent");
                 }
             }
-            if (nextSequence == Long.MAX_VALUE) {
-                throw new IllegalStateException("queue sequence exhausted");
-            }
+            // A yielded turn already owns its terminal delivery. At exhaustion, the terminal
+            // record sorts after all sequenced work and keeps FIFO among other continuations.
+            long sequence = nextSequence;
+            Throwable admissionFailure =
+                    sequence == Long.MAX_VALUE
+                            ? new IllegalStateException("queue sequence exhausted")
+                            : null;
+            if (admissionFailure == null) nextSequence++;
             Entry continuation =
                     new Entry(
-                            nextSequence++,
+                            sequence,
                             (byte[]) null,
-                            operation,
+                            () -> operation.apply(admissionFailure),
                             () -> {},
                             new CompletableFuture<>(),
                             ZLinkFlowContext.current(),
@@ -2938,6 +3192,10 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Captures the owner queue for callbacks that run in independent application turns. */
     public static Executor captureCurrentCallbackExecutor() {
+        Object context =
+                systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
+                        .currentSerialExecutionTurn();
+        if (context instanceof ApplicationTurn applicationTurn) return applicationTurn::execute;
         SerialTurn turn = currentTurn();
         ZLinkSerialExecutionQueue queue = turn == null ? null : turn.queue;
         var application =
@@ -3011,11 +3269,15 @@ public final class ZLinkSerialExecutionQueue {
                                     () -> {
                                         SerialTurn turn = currentTurn();
                                         try (var job =
-                                                ZLinkApplicationJobContext.enterQueued(
-                                                        turn == null || turn.entry == null
-                                                                ? null
-                                                                : turn.entry
-                                                                        .applicationJobOwnership)) {
+                                                serialTurn
+                                                                instanceof
+                                                                ApplicationTurn applicationTurn
+                                                        ? applicationTurn.enterApplicationJob()
+                                                        : ZLinkApplicationJobContext.enterQueued(
+                                                                turn == null || turn.entry == null
+                                                                        ? null
+                                                                        : turn.entry
+                                                                                .applicationJobOwnership)) {
                                             command.run();
                                         }
                                     }));
@@ -3157,7 +3419,7 @@ public final class ZLinkSerialExecutionQueue {
                 }
                 List<QueuedRecord> current =
                         owner.relocation.held.stream()
-                                .filter(Entry::hasRelocationRecord)
+                                .filter(Entry::canCaptureRelocationRecord)
                                 .map(Entry::queuedRecord)
                                 .toList();
                 return ZLinkRetainedSerialQueueCommit.cut(
@@ -3371,15 +3633,41 @@ public final class ZLinkSerialExecutionQueue {
                 Lane lane,
                 boolean continuation,
                 CompletableFuture<Void> admission) {
+            this(
+                    sequence,
+                    record,
+                    null,
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission);
+        }
+
+        private Entry(
+                long sequence,
+                byte[] record,
+                Supplier<byte[]> lazyRecord,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> result,
+                ZLinkFlowContext.State flow,
+                RelocationBoundary relocationBoundary,
+                Lane lane,
+                boolean continuation,
+                CompletableFuture<Void> admission) {
             this.sequence = sequence;
             this.record = record;
-            this.lazyRecord = null;
+            this.lazyRecord = lazyRecord;
             this.operation = operation;
             this.relocationRelease = relocationRelease;
-            this.result = result;
+            this.applicationJobOwnership = ZLinkApplicationJobContext.transferQueuedOwnership();
+            this.result = result == null ? acceptedResult() : result;
             this.admission = admission;
             this.flow = flow;
-            this.applicationJobOwnership = ZLinkApplicationJobContext.transferQueuedOwnership();
             this.relocationBoundary = relocationBoundary;
             this.lane = lane;
             this.continuation = continuation;
@@ -3419,22 +3707,36 @@ public final class ZLinkSerialExecutionQueue {
                 Lane lane,
                 boolean continuation,
                 CompletableFuture<Void> admission) {
-            this.sequence = sequence;
-            this.record = null;
-            this.lazyRecord = Objects.requireNonNull(lazyRecord, "lazyRecord");
-            this.operation = operation;
-            this.relocationRelease = relocationRelease;
-            this.result = result;
-            this.admission = admission;
-            this.flow = flow;
-            this.applicationJobOwnership = ZLinkApplicationJobContext.transferQueuedOwnership();
-            this.relocationBoundary = relocationBoundary;
-            this.lane = lane;
-            this.continuation = continuation;
+            this(
+                    sequence,
+                    null,
+                    Objects.requireNonNull(lazyRecord, "lazyRecord"),
+                    operation,
+                    relocationRelease,
+                    result,
+                    flow,
+                    relocationBoundary,
+                    lane,
+                    continuation,
+                    admission);
+        }
+
+        private CompletableFuture<Void> acceptedResult() {
+            if (applicationJobOwnership == null) return new CompletableFuture<>();
+            return ZLinkCompletionBridge.newCancellationFuture(
+                    failure -> {
+                        if (failure != null) {
+                            ownerMailbox.returnCallerAdmission(this);
+                        }
+                    });
         }
 
         private boolean hasRelocationRecord() {
             return record != null || lazyRecord != null;
+        }
+
+        private boolean canCaptureRelocationRecord() {
+            return hasRelocationRecord() && ZLinkConfirmedReplay.capturable(operation);
         }
 
         private synchronized QueuedRecord queuedRecord() {

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <chrono>
@@ -12,6 +12,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -52,6 +53,27 @@ class offload_executor_t
 
     offload_executor_t (const offload_executor_t &) = delete;
     offload_executor_t &operator= (const offload_executor_t &) = delete;
+
+    // Defer internal submission notifications on the calling thread until scope exit.
+    class deferred_wake_scope_t
+    {
+      public:
+        explicit deferred_wake_scope_t (offload_executor_t &executor) noexcept :
+            _executor (executor), _previous (std::exchange (_publishing_executor, &executor))
+        {
+        }
+        ~deferred_wake_scope_t ()
+        {
+            _publishing_executor = _previous;
+            _executor.dispatch_pending ();
+        }
+        deferred_wake_scope_t (const deferred_wake_scope_t &) = delete;
+        deferred_wake_scope_t &operator= (const deferred_wake_scope_t &) = delete;
+
+      private:
+        offload_executor_t &_executor;
+        offload_executor_t *_previous;
+    };
 
     bool try_submit (std::function<void ()> work);
     bool try_submit_cancellable (std::function<void (std::stop_token)> work);

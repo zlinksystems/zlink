@@ -15,12 +15,10 @@ import type { ZLinkBackendAdapterFactory, ZLinkBackendContext } from '../backend
 import type {
   ZLinkSpotNodeRuntimeManagerOptions,
   ZLinkDetachedTaskRunner,
+  ZLinkSpotAddressTransport,
   ZLinkSpotRoutedTransport
 } from '../spots';
-import type {
-  ZLinkEntryActorRuntime,
-  ZLinkSpotActorTransferRuntime
-} from '../spots/spot-runtime-ports';
+import type { ZLinkEntryActorRuntime } from '../spots/spot-runtime-ports';
 import type { MeshRouterResolver } from './mesh-router-resolver';
 import type { ZLinkBoundSessionRelay } from './bound-session-relay';
 import type { ZLinkActorHandoffCoordinator } from '../actors';
@@ -33,13 +31,13 @@ export interface ZLinkSpotNodeRuntimeOptionsFactoryOptions {
   readonly context: ZLinkBackendContext;
   readonly channelTransport: ZLinkChannelClientTransportSource;
   readonly routeTransport: ZLinkRouteClientTransport & ZLinkSpotRoutedTransport;
+  readonly addressTransport: ZLinkSpotAddressTransport;
   readonly spotPublisherTransport: ZLinkSpotPublisherClientTransport;
   readonly meshRouters: MeshRouterResolver;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors: ZLinkDispatchErrorReporter;
   readonly runtimeEventPublisher: ZLinkRuntimeEventPublisher;
   readonly entryActorRuntime: ZLinkEntryActorRuntime;
-  readonly actorTransferRuntime: ZLinkSpotActorTransferRuntime;
   readonly boundSessionRelay: ZLinkBoundSessionRelay;
   readonly actorHandoff: ZLinkActorHandoffCoordinator;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
@@ -73,6 +71,7 @@ export class ZLinkSpotNodeRuntimeOptionsFactory {
         this.options.spotPublisherTransport
       ),
       routedTransport: this.options.routeTransport,
+      addressTransport: this.options.addressTransport,
       spotRouterChannelIdForMesh,
       providerResolver: this.options.providerResolver,
       dispatchErrors: this.options.dispatchErrors,
@@ -83,7 +82,6 @@ export class ZLinkSpotNodeRuntimeOptionsFactory {
       detachedTaskRunner: this.options.detachedTaskRunner,
       messageSerializers: this.options.registration.messageSerializers,
       entryActorRuntime: this.options.entryActorRuntime,
-      actorTransferRuntime: this.options.actorTransferRuntime,
       boundSessionRuntime: this.options.boundSessionRelay.boundSessions,
       actorHandoffRuntime: this.options.actorHandoff
     };

@@ -14,6 +14,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Streams;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using MailboxKey = Zlink.Framework.Runtime.Service.MeshMailboxKey;
 using OwnedMailbox = Zlink.Framework.Runtime.Service.ZLinkMeshNodeOwnedMailbox;
@@ -25,6 +26,12 @@ namespace Zlink.Framework.Runtime.Service;
 internal sealed class ZLinkManagedMeshNode : IMeshNode
 {
     internal ZLinkMeshCompletionTable Completions { get; } = new();
+    private Func<
+        ZLinkBackendRouteReceived,
+        ZLinkEnvelopeHeader,
+        CancellationToken,
+        ValueTask
+    >? _dispatchOrderedNodeRelay;
     private const int ReceiveBatchSize = 64;
     private const int MaxInfrastructureControlParts = 64;
     private const long MaxInfrastructureControlBytes = 256 * 1024;
@@ -46,14 +53,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private const nuint NativeMonitorPollerSlot = 3;
     private const int ReceivePollSourceCount = 2;
 
-    private static readonly TimeSpan RelocationAckRetryInterval = TimeSpan.FromMilliseconds(100);
-
     private readonly IContext _context;
     private readonly string _meshName;
     private readonly TimeSpan _remoteUserSpotTerminalRetention;
     private readonly TimeSpan _inboundOperationShutdownTimeout;
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly TimeProvider _deadlineTimeProvider;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
     internal Func<
@@ -74,6 +80,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private readonly Dictionary<ulong, ZLinkMeshConnectionIntent> _peersByIntent = new();
     internal readonly Dictionary<RoutingId, Peer> _peersByRid;
     private readonly Dictionary<RoutingId, ZLinkMeshPeerExpectation> _peerExpectations = new();
+    private readonly Dictionary<RoutingId, EndedAdmission> _endedAdmissions = new();
+
     internal event Func<RoutingId, Action?>? PeerConnectionIntentRemoved;
     internal readonly ZLinkMeshSelectedRoutes _selectedRoutes = new();
     private IReadOnlyList<ConnectionAttempt> _connectionAttempts = Array.Empty<ConnectionAttempt>();
@@ -91,15 +99,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     // Start of the receive owner's current deadline management turn.
     private TimeSpan _deadlineVisitStartedAt;
-    private readonly Dictionary<
-        RelocationReplyTerminalKey,
-        RelocationReplyTerminal
-    > _relocationReplyTerminals = [];
-    private readonly Dictionary<
-        RelocationReplyTerminalKey,
-        PendingOperation
-    > _relocationReplyOperations = [];
-    private readonly Queue<RelocationReplyTerminalKey> _relocationReplyTerminalOrder = [];
     private readonly ConcurrentDictionary<ZLinkSpotId, ZLinkManagedSpot> _spots = new();
     private readonly ConcurrentDictionary<ZLinkActorId, ManagedActor> _actors = new();
     private readonly ConcurrentDictionary<
@@ -199,7 +198,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     >? _boundSessionReplacedNotificationHandler;
     private IInstanceSpotActivationTarget? _instanceSpotActivationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
-    private ICanonicalRelocationTarget? _canonicalRelocationTarget;
+    private volatile ICanonicalRelocationTarget? _canonicalRelocationTarget;
     private ISessionRelocationBarrierTarget? _sessionRelocationBarrierTarget;
     private RoutingId _routingId;
     private ZLinkManagedSpot? _entrySpot;
@@ -250,7 +249,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<IPoller>? receivePollerFactory = null,
         IRouterSocket? directRequestSocket = null,
         ZLinkStateLane? operationLane = null,
-        Dictionary<RoutingId, Peer>? peersByRid = null
+        Dictionary<RoutingId, Peer>? peersByRid = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
@@ -282,6 +282,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _decorateSocketMonitor = decorateSocketMonitor;
         _receivePollerFactory = receivePollerFactory ?? Systems.Zlink.Zlink.CreatePoller;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _operationLane = operationLane ?? new();
         _socket = directRequestSocket;
         _activeSocketGeneration = directRequestSocket is null ? 0 : _lifecycleGeneration;
@@ -501,6 +502,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         string endpoint,
         RoutingId? expectedRid = null,
         string expectedSecurityIdentity = ZLinkServiceSecurityIdentity.Plaintext
+    ) => ConnectPeer(endpoint, expectedRid, expectedSecurityIdentity, automatic: false);
+
+    internal bool TryConnectPeerAuto(
+        RoutingId? expectedRid,
+        string endpoint,
+        string expectedSecurityIdentity,
+        ulong? expectedLifecycleGeneration = null
+    ) =>
+        ConnectPeer(
+            endpoint,
+            expectedRid,
+            expectedSecurityIdentity,
+            automatic: true,
+            expectedLifecycleGeneration
+        ) != 0;
+
+    private ulong ConnectPeer(
+        string endpoint,
+        RoutingId? expectedRid,
+        string expectedSecurityIdentity,
+        bool automatic,
+        ulong? expectedLifecycleGeneration = null
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(endpoint);
@@ -511,6 +534,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return RunState(() =>
             {
                 ThrowIfDisposed();
+                // Channel topology §8: discovery adds an intent only when the
+                // current Core route and local manual intents leave no route owner.
+                if (
+                    automatic
+                    && (
+                        (expectedRid is { } target && _selectedRoutes.GenerationOf(target) != 0)
+                        || _peersByIntent.Values.Any(intent =>
+                            !intent.Automatic
+                            && (
+                                string.Equals(intent.Endpoint, endpoint, StringComparison.Ordinal)
+                                || (
+                                    expectedRid is { } rid
+                                    && (intent.ExpectedRid == rid || intent.ResolvedRid == rid)
+                                )
+                            )
+                        )
+                    )
+                )
+                    return 0UL;
+
                 // Repeated configuration of the same target owns one intent and
                 // one endpoint registration throughout admission and reconnect.
                 var existingIntent = _peersByIntent.Values.FirstOrDefault(intent =>
@@ -547,7 +590,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     id,
                     endpoint,
                     expectedRid,
-                    expectedSecurityIdentity
+                    expectedSecurityIdentity,
+                    automatic
                 );
                 var admitted = expectedRid is { } rid
                     ? _peersByRid.GetValueOrDefault(rid)
@@ -596,14 +640,42 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ArgumentException.ThrowIfNullOrWhiteSpace(endpoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedSecurityIdentity);
         RunState(() =>
-        {
-            _peerExpectations[peerRid] = new ZLinkMeshPeerExpectation(
+            SetPeerExpectationOnLane(
+                peerRid,
                 endpoint,
                 expectedSecurityIdentity,
                 expectedLifecycleGeneration
-            );
-            SignalChannelSelectionChangedUnderLock();
-        });
+            )
+        );
+    }
+
+    private void SetPeerExpectationOnLane(
+        RoutingId peerRid,
+        string endpoint,
+        string expectedSecurityIdentity,
+        ulong expectedLifecycleGeneration
+    )
+    {
+        _peerExpectations[peerRid] = new ZLinkMeshPeerExpectation(
+            endpoint,
+            expectedSecurityIdentity,
+            expectedLifecycleGeneration
+        );
+        DiscardEndedAdmissionFromPreviousLifecycle(peerRid, expectedLifecycleGeneration);
+        SignalChannelSelectionChangedUnderLock();
+    }
+
+    private void DiscardEndedAdmissionFromPreviousLifecycle(RoutingId peerRid, ulong lifecycle)
+    {
+        if (
+            lifecycle != 0
+            && _endedAdmissions.TryGetValue(peerRid, out var ended)
+            && ended.LifecycleGeneration != lifecycle
+        )
+        {
+            _endedAdmissions.Remove(peerRid);
+            RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
+        }
     }
 
     public void RemovePeerExpectation(RoutingId peerRid, string endpoint)
@@ -613,16 +685,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             RunState(() =>
             {
-                if (
-                    _peerExpectations.TryGetValue(peerRid, out var expected)
-                    && !string.Equals(expected.Endpoint, endpoint, StringComparison.Ordinal)
-                )
+                var expectedEndpoint = _peerExpectations.TryGetValue(peerRid, out var expected)
+                    ? expected.Endpoint
+                    : _endedAdmissions.GetValueOrDefault(peerRid).Endpoint;
+                if (!string.Equals(expectedEndpoint, endpoint, StringComparison.Ordinal))
                     return;
                 if (_peerExpectations.Remove(peerRid))
                 {
                     SignalChannelSelectionChangedUnderLock();
                     RetirePeerConnectionIntent(peerRid, ref notify);
                 }
+                _endedAdmissions.Remove(peerRid);
             });
         }
         finally
@@ -707,7 +780,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void DisconnectAdmittedPeer(RoutingId target)
     {
-        if (!_peersByRid.TryGetValue(target, out var peer))
+        _endedAdmissions.Remove(target, out var ended);
+        _peersByRid.TryGetValue(target, out var peer);
+        RetireSourceMembershipNotices(
+            target,
+            peer?.LifecycleGeneration ?? ended.LifecycleGeneration
+        );
+        if (peer is null)
             return;
         if (_socket is not null)
             DisconnectTransport(peer, peer.PhysicalRoutingId);
@@ -755,12 +834,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 // A specified lifecycle retires only its matching endpoint;
                 // another intent for the RID may already own a new endpoint.
                 _peersByRid.TryGetValue(peerRid, out var peer);
-                if (
-                    lifecycleGeneration != 0
-                    && peer is not null
-                    && lifecycleGeneration != peer.LifecycleGeneration
-                )
-                    return;
+                if (lifecycleGeneration != 0)
+                {
+                    if (peer is not null && lifecycleGeneration != peer.LifecycleGeneration)
+                        return;
+                    if (
+                        peer is null
+                        && _endedAdmissions.TryGetValue(peerRid, out var ended)
+                        && (
+                            ended.LifecycleGeneration != lifecycleGeneration
+                            || (
+                                endpoint is not null
+                                && !string.Equals(
+                                    ended.Endpoint,
+                                    endpoint,
+                                    StringComparison.Ordinal
+                                )
+                            )
+                        )
+                    )
+                        return;
+                }
                 var intents = _peersByIntent
                     .Values.Where(intent =>
                         lifecycleGeneration == 0
@@ -1068,7 +1162,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 _deadlineTimeProvider.GetTimestamp(),
                 timeout,
                 cancellationToken,
-                static reply => reply,
+                static (reply, _) => reply,
+                0,
                 static failure =>
                     failure is null
                         ? null
@@ -1268,6 +1363,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var target = RoutingId.From(request.Session.SessionOwnerNodeRid.Value);
         if (target == _routingId)
         {
+            // The existing command deadline also cancels a close queued behind egress.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
             try
             {
                 await AcceptBoundSessionCloseAsync(
@@ -1275,13 +1373,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             encoded,
                             ServiceWireCodec.DecodeContext.Empty
                         ),
-                        cancellationToken
+                        deadline.Token
                     )
                     .AsTask()
-                    .WaitAsync(timeout, cancellationToken)
+                    .WaitAsync(deadline.Token)
                     .ConfigureAwait(false);
             }
-            catch (TimeoutException error)
+            catch (OperationCanceledException error)
+                when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested
+                )
             {
                 throw ZLinkRequestFailureMapper.CreateTimedOutRequestException(
                     "Bound-session close timed out.",
@@ -1514,7 +1614,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 "The expected request source must identify the ACK target.",
                 nameof(expectedSource)
             );
-        if (!IsReplyRelayPayloadAllowed(relay.TerminalResult, payload.Count))
+        // All application parts are packed into one wire payload frame.
+        if (!IsReplyRelayPayloadAllowed(relay.TerminalResult, payload.Count == 0 ? 0 : 1))
             throw new ArgumentException(
                 "A failed relocation reply cannot carry application payload.",
                 nameof(payload)
@@ -1529,38 +1630,62 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
         try
         {
-            var peer = await _lane
-                .RunAsync(() =>
-                {
-                    _peersByRid.TryGetValue(targetNodeRid, out var value);
-                    return value;
-                })
-                .ConfigureAwait(false);
-            if (peer is null || !peer.Admitted)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"MeshNode '{targetNodeRid}' is not connected.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            var wire = new List<ReadOnlyMemory<byte>>(payload.Count == 0 ? 1 : 2)
+            if (targetNodeRid == _routingId)
             {
-                ZLinkServiceWireCodec.EncodeReplyRelay(relay),
-            };
-            if (payload.Count != 0)
-                wire.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(payload));
-            try
-            {
-                await SendRoutedAsync(peer.PhysicalRoutingId, wire, cancellationToken)
+                var localTarget =
+                    RunState(() => _relocationReplyRelayTarget)
+                    ?? throw new InvalidOperationException(
+                        "Local relocation reply relay is unavailable."
+                    );
+                var acknowledgement = await localTarget
+                    .RelayAsync(
+                        relay,
+                        _routingId,
+                        _lifecycleGeneration,
+                        payload.Select(Message.From).ToArray(),
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
+                if (acknowledgement is { } accepted)
+                    ProcessReplyRelayAck(_routingId, _lifecycleGeneration, accepted);
             }
-            catch (ZlinkException exception)
+            else
             {
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Rejected,
-                    "The relocation reply relay could not be submitted.",
-                    ZLinkRetryAdvice.RetryAfterBackoff,
-                    exception
-                );
+                var peer = await _lane
+                    .RunAsync(() =>
+                    {
+                        _peersByRid.TryGetValue(targetNodeRid, out var value);
+                        return value;
+                    })
+                    .ConfigureAwait(false);
+                if (peer is null || !peer.Admitted)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        $"MeshNode '{targetNodeRid}' is not connected.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                var wire = new List<ReadOnlyMemory<byte>>(payload.Count == 0 ? 1 : 2)
+                {
+                    ZLinkServiceWireCodec.EncodeReplyRelay(relay),
+                };
+                if (payload.Count != 0)
+                    wire.Add(
+                        ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(payload)
+                    );
+                try
+                {
+                    await SendRoutedAsync(peer.PhysicalRoutingId, wire, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (ZlinkException exception)
+                {
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Rejected,
+                        "The relocation reply relay could not be submitted.",
+                        ZLinkRetryAdvice.RetryAfterBackoff,
+                        exception
+                    );
+                }
             }
             var effectiveTimeout =
                 timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout;
@@ -1884,6 +2009,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         );
     }
 
+    public async ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    )
+    {
+        var peer = await _lane
+            .RunAsync(() => _peersByRid.GetValueOrDefault(targetNodeRid))
+            .ConfigureAwait(false);
+        if (peer is null)
+            throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+        await SendCanonicalRelocationRecordAsync(
+                peer,
+                ServiceWireCodec.EncodeActorLeft29Header(
+                    command,
+                    ServiceWireCodec.DecodeContext.Empty
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public async ValueTask SendCanonicalRelocationDataAsync(
         RoutingId targetNodeRid,
         ZLinkServiceWireCodec.RelocationDataRecord data,
@@ -2034,22 +2181,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 _stop?.Token ?? CancellationToken.None
             );
             deadline.CancelAfter(timeout > TimeSpan.Zero ? timeout : DefaultServiceRequestTimeout);
-            while (true)
-            {
-                await SendCanonicalRelocationRecordAsync(peer, encoded, deadline.Token)
-                    .ConfigureAwait(false);
-                var completed = await Task.WhenAny(
-                        pending.Completion.Task,
-                        Task.Delay(RelocationAckRetryInterval, deadline.Token)
-                    )
-                    .ConfigureAwait(false);
-                if (ReferenceEquals(completed, pending.Completion.Task))
-                {
-                    var response = await pending.Completion.Task.ConfigureAwait(false);
-                    _sessionRelocationSealReplyTerminals.TryAdd(key, pending);
-                    return response;
-                }
-            }
+            await SendCanonicalRelocationRecordAsync(peer, encoded, deadline.Token)
+                .ConfigureAwait(false);
+            var response = await pending
+                .Completion.Task.WaitAsync(deadline.Token)
+                .ConfigureAwait(false);
+            _sessionRelocationSealReplyTerminals.TryAdd(key, pending);
+            return response;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -2196,10 +2334,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
         var peer = RunState(() => _peersByRid.GetValueOrDefault(target.TargetNodeRid));
         if (
-            (!request && (peer is null || !peer.Admitted))
-            || (
-                peer is { Admitted: true }
-                && peer.LifecycleGeneration != target.TargetNodeGeneration
+            !request
+            && (
+                peer is not { Admitted: true }
+                || peer.LifecycleGeneration != target.TargetNodeGeneration
             )
         )
         {
@@ -2552,73 +2690,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         );
     }
 
-    public SubmitResult DestroyActorRemote(
+    public async ValueTask SendActorDestroyAsync(
         ActorRef actor,
         ulong targetNodeGeneration,
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
-        out MeshOperationId operationId,
-        TimeSpan timeout = default
+        CancellationToken cancellationToken
     )
     {
-        if (actor.NodeRid == _routingId)
-            throw new ArgumentException(
-                "Command 27 is reserved for a remote Actor owner.",
-                nameof(actor)
-            );
-        return SubmitInfrastructureOperation(
+        var peer = RequireDirectPeer(actor.NodeRid, targetNodeGeneration);
+        var operation = new ActorDestroyOperation(
+            NextStandaloneOperationId().Low,
+            actor,
             actor.NodeRid,
             targetNodeGeneration,
-            MeshOperationKind.ActorDestroy,
-            (correlation, _) =>
-                ZLinkServiceWireCodec.EncodeActorDestroy(
-                    new ActorDestroyOperation(
-                        correlation,
-                        actor,
-                        actor.NodeRid,
-                        targetNodeGeneration,
-                        authorityOwnerGeneration,
-                        ownerLeaseGeneration
-                    )
-                ),
-            out operationId,
-            timeout
+            authorityOwnerGeneration,
+            ownerLeaseGeneration
         );
-    }
-
-    internal SubmitResult DestroyActorRemote(
-        ActorRef actor,
-        ulong targetNodeGeneration,
-        ulong authorityOwnerGeneration,
-        ulong ownerLeaseGeneration,
-        MeshOperationId correlationId,
-        TimeSpan timeout = default
-    )
-    {
-        if (actor.NodeRid == _routingId)
-            throw new ArgumentException(
-                "Command 27 is reserved for a remote Actor owner.",
-                nameof(actor)
-            );
-        return SubmitInfrastructureOperation(
-            actor.NodeRid,
-            targetNodeGeneration,
-            MeshOperationKind.ActorDestroy,
-            (correlation, _) =>
-                ZLinkServiceWireCodec.EncodeActorDestroy(
-                    new ActorDestroyOperation(
-                        correlation,
-                        actor,
-                        actor.NodeRid,
-                        targetNodeGeneration,
-                        authorityOwnerGeneration,
-                        ownerLeaseGeneration
-                    )
-                ),
-            out _,
-            timeout,
-            correlationId
-        );
+        await SendDirectWireAsync(
+                peer.PhysicalRoutingId,
+                [ZLinkServiceWireCodec.EncodeActorDestroy(operation)],
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: actor.NodeRid);
     }
 
     internal SubmitResult ResubmitUserSpotOperation(
@@ -2692,16 +2787,24 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         return RunState(() =>
         {
-            var admitted = _peersByRid.Values.Count(static peer => peer.Admitted);
-            var draining = _peersByRid.Values.Count(static peer =>
-                peer.State == MeshPeerState.Draining
-            );
-            var pendingApplication = _ownedMailboxes
-                .Where(static entry => entry.Key.Domain == MeshReadyDomains.Application)
-                .Sum(static entry => entry.Value.Count);
-            var pendingInfrastructure = _ownedMailboxes
-                .Where(static entry => entry.Key.Domain == MeshReadyDomains.Infrastructure)
-                .Sum(static entry => entry.Value.Count);
+            var admitted = 0;
+            var draining = 0;
+            foreach (var peer in _peersByRid.Values)
+            {
+                if (peer.Admitted)
+                    admitted++;
+                if (peer.State == MeshPeerState.Draining)
+                    draining++;
+            }
+            var pendingApplication = 0;
+            var pendingInfrastructure = 0;
+            foreach (var entry in _ownedMailboxes)
+            {
+                if (entry.Key.Domain == MeshReadyDomains.Application)
+                    pendingApplication = checked(pendingApplication + entry.Value.Count);
+                if (entry.Key.Domain == MeshReadyDomains.Infrastructure)
+                    pendingInfrastructure = checked(pendingInfrastructure + entry.Value.Count);
+            }
             var pendingBytes = checked((ulong)Math.Max(0, Volatile.Read(ref _queuedBytes)));
             return new MeshNodeStatus(
                 _state,
@@ -2726,49 +2829,179 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal ZLinkRouteMeshTargetClassification ClassifyLiveRouterTarget(RoutingId targetRid) =>
         _channelSelection.ClassifyRouterTarget(targetRid);
 
-    public MeshNodePeer[] Peers()
-    {
-        return RunState(() =>
-            _peersByIntent
-                .Values.Select(intent =>
-                    intent.Snapshot(
-                        _peersByRid.GetValueOrDefault(
-                            intent.ResolvedRid.IsEmpty
-                                ? intent.ExpectedRid ?? default
-                                : intent.ResolvedRid
-                        )
-                    )
-                )
-                .Concat(VisibleInboundPeersUnderLock().Select(static peer => peer.Snapshot()))
-                .ToArray()
+    internal ulong LifecycleGeneration => _lifecycleGeneration;
+
+    // The peer and channel inputs are valid only within the callback's node turn.
+    internal T ReadTopology<TState, T>(
+        Func<TState, MeshNodeState, RoutingId, TopologyPeers, T> read,
+        TState state
+    ) =>
+        AwaitStateLane(
+            _lane.RunAsync(
+                static args =>
+                    args.Read(args.State, args.Node._state, args.Node._routingId, new(args.Node)),
+                (Read: read, Node: this, State: state)
+            )
         );
+
+    internal readonly struct TopologyPeers(ZLinkManagedMeshNode node, RoutingId? filter = null)
+    {
+        internal TopologyPeers WithRid(RoutingId rid) => new(node, rid);
+
+        public Enumerator GetEnumerator() => new(node, filter);
+
+        internal struct Enumerator(ZLinkManagedMeshNode node, RoutingId? filter)
+        {
+            private Dictionary<
+                ulong,
+                ZLinkMeshConnectionIntent
+            >.ValueCollection.Enumerator _intents = node._peersByIntent.Values.GetEnumerator();
+            private Dictionary<RoutingId, Peer>.ValueCollection.Enumerator _inbound =
+                node._peersByRid.Values.GetEnumerator();
+            private bool _checkedInboundRid;
+
+            public TopologyPeer Current { get; private set; }
+
+            public bool MoveNext()
+            {
+                while (_intents.MoveNext())
+                {
+                    var intent = _intents.Current;
+                    var rid = IntentRoutingId(intent);
+                    if (filter is not null && rid != filter)
+                        continue;
+                    var peer = node._peersByRid.GetValueOrDefault(rid);
+                    var bound = intent.IsBoundTo(peer);
+                    var state = bound ? peer!.State : MeshPeerState.Connecting;
+                    var generation = bound ? peer!.LifecycleGeneration : 0;
+                    Current = Input(rid, state, generation, peer);
+                    return true;
+                }
+
+                if (filter is { } inboundRid)
+                {
+                    if (_checkedInboundRid)
+                        return false;
+                    _checkedInboundRid = true;
+                    if (
+                        !node._peersByRid.TryGetValue(inboundRid, out var peer)
+                        || !node.IsVisibleInboundPeer(peer)
+                    )
+                        return false;
+                    Current = Input(peer.RoutingId, peer.State, peer.LifecycleGeneration, peer);
+                    return true;
+                }
+
+                while (_inbound.MoveNext())
+                {
+                    var peer = _inbound.Current;
+                    if (!node.IsVisibleInboundPeer(peer))
+                        continue;
+                    Current = Input(peer.RoutingId, peer.State, peer.LifecycleGeneration, peer);
+                    return true;
+                }
+                return false;
+            }
+
+            private static TopologyPeer Input(
+                RoutingId rid,
+                MeshPeerState state,
+                ulong generation,
+                Peer? peer
+            ) =>
+                new(
+                    rid,
+                    state,
+                    state == MeshPeerState.Closed || rid.IsEmpty
+                        ? null
+                        : ChannelsForGeneration(peer, generation)
+                );
+        }
     }
 
-    private IEnumerable<Peer> VisibleInboundPeersUnderLock() =>
-        _peersByRid.Values.Where(peer =>
-            !_peersByIntent.Values.Any(intent =>
+    internal readonly record struct TopologyPeer(
+        RoutingId Rid,
+        MeshPeerState State,
+        IReadOnlyDictionary<string, uint>? Channels
+    );
+
+    private static RoutingId IntentRoutingId(ZLinkMeshConnectionIntent intent) =>
+        intent.ResolvedRid.IsEmpty ? intent.ExpectedRid ?? default : intent.ResolvedRid;
+
+    internal (
+        MeshNodeState State,
+        RoutingId RoutingId,
+        IReadOnlyList<MeshNodePeer> Peers,
+        IReadOnlyList<MeshPeerChannel>[] PeerChannels
+    ) MeshTopology() =>
+        RunState(() =>
+        {
+            var peers = PeersOnLane();
+            var channels =
+                peers.Length == 0
+                    ? Array.Empty<IReadOnlyList<MeshPeerChannel>>()
+                    : new IReadOnlyList<MeshPeerChannel>[peers.Length];
+            for (var index = 0; index < peers.Length; index++)
+                channels[index] =
+                    peers[index].State == MeshPeerState.Closed || peers[index].RoutingId.IsEmpty
+                        ? []
+                        : PeerChannelsOnLane(
+                            peers[index].RoutingId,
+                            peers[index].LifecycleGeneration
+                        );
+            return (_state, _routingId, (IReadOnlyList<MeshNodePeer>)peers, channels);
+        });
+
+    public MeshNodePeer[] Peers() => RunState(PeersOnLane);
+
+    private MeshNodePeer[] PeersOnLane()
+    {
+        if (_peersByIntent.Count == 0 && _peersByRid.Count == 0)
+            return Array.Empty<MeshNodePeer>();
+        var peers = new List<MeshNodePeer>(_peersByIntent.Count + _peersByRid.Count);
+        foreach (var intent in _peersByIntent.Values)
+            peers.Add(intent.Snapshot(_peersByRid.GetValueOrDefault(IntentRoutingId(intent))));
+        foreach (var peer in VisibleInboundPeersUnderLock())
+            peers.Add(peer.Snapshot());
+        return peers.ToArray();
+    }
+
+    private IEnumerable<Peer> VisibleInboundPeersUnderLock()
+    {
+        foreach (var peer in _peersByRid.Values)
+            if (IsVisibleInboundPeer(peer))
+                yield return peer;
+    }
+
+    private bool IsVisibleInboundPeer(Peer peer)
+    {
+        foreach (var intent in _peersByIntent.Values)
+            if (
                 intent.IsBoundTo(peer)
                 || peer.RouteGeneration == 0
                     && (
                         intent.ResolvedRid == peer.RoutingId || intent.ExpectedRid == peer.RoutingId
                     )
             )
-        );
-
-    public MeshPeerChannel[] PeerChannels(RoutingId peerRid, ulong lifecycleGeneration)
-    {
-        return RunState(() =>
-        {
-            if (
-                !_peersByRid.TryGetValue(peerRid, out var peer)
-                || peer.LifecycleGeneration != lifecycleGeneration
-            )
-                return Array.Empty<MeshPeerChannel>();
-            return peer
-                .Channels.Select(static channel => new MeshPeerChannel(channel.Key, channel.Value))
-                .ToArray();
-        });
+                return false;
+        return true;
     }
+
+    public MeshPeerChannel[] PeerChannels(RoutingId peerRid, ulong lifecycleGeneration) =>
+        RunState(() => PeerChannelsOnLane(peerRid, lifecycleGeneration));
+
+    private MeshPeerChannel[] PeerChannelsOnLane(RoutingId peerRid, ulong lifecycleGeneration)
+    {
+        return ChannelsForGeneration(_peersByRid.GetValueOrDefault(peerRid), lifecycleGeneration)
+                ?.Select(static channel => new MeshPeerChannel(channel.Key, channel.Value))
+                .ToArray()
+            ?? [];
+    }
+
+    private static IReadOnlyDictionary<string, uint>? ChannelsForGeneration(
+        Peer? peer,
+        ulong generation
+    ) => peer is not null && peer.LifecycleGeneration == generation ? peer.Channels : null;
 
     public IMeshNodeMonitor OpenMonitor(MeshMonitorEventMask events = MeshMonitorEventMask.All)
     {
@@ -2813,8 +3046,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RecvFlags flags = RecvFlags.None
     ) => AwaitStateLane(DrainReadyAsync(domains, batch, flags));
 
-    // The ready registry reserves each owner once. Its mailbox lane captures and
-    // drains the FIFO prefix together on the first receive.
+    // The ready registry reserves a take once. The mailbox owns its claim policy
+    // and restores readiness when the take leaves more independent records.
     public ValueTask<bool> DrainReadyAsync(
         MeshReadyDomains domains,
         MeshReadyBatch batch,
@@ -2845,25 +3078,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 var key = entries[index].Key;
                 if (!_readyMailboxes.TryUpdate(key, false, true))
                     continue;
-                // Keep the captured mailbox inside this scope: a full output
-                // batch must return before the compiler allocates its closure.
-                {
-                    if (!_ownedMailboxes.TryGetValue(key, out var mailbox))
-                        continue;
-                    entries[count++] = new(
-                        key,
-                        new MeshClaim
-                        {
-                            Receiver = (receiveBatch, receiveFlags) =>
-                                mailbox.ClaimAndDrainAsync(
-                                    receiveBatch,
-                                    Math.Min(ReceiveBatchSize, receiveBatch.MaximumRecords)
-                                ),
-                            Releaser = () => mailbox.Release(),
-                        },
-                        index
-                    );
-                }
+                if (!_ownedMailboxes.TryGetValue(key, out var mailbox))
+                    continue;
+                entries[count++] = new(key, mailbox.CreateClaim(key.OwnerKind), index);
             }
             return ValueTask.FromResult(false);
         }
@@ -3428,6 +3645,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None,
         ReadOnlyMemory<byte> metadata = default
+    ) => SendToNode(targetRid, parts, flags, metadata, null);
+
+    internal SubmitResult SendToNode(
+        RoutingId targetRid,
+        IReadOnlyList<Message> parts,
+        SendFlags flags,
+        ReadOnlyMemory<byte> metadata,
+        Action<Exception>? failureObserver
     ) =>
         SubmitApplication(
             targetRid,
@@ -3436,7 +3661,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             null,
             parts,
             flags,
-            metadata
+            metadata,
+            failureObserver
         );
 
     public SubmitResult RequestToNode(
@@ -3595,28 +3821,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         foreach (var spot in localTargets)
         {
             var retained = CloneParts(parts);
-            EnqueueOwned(
-                MailboxKey.ForSpot(spot, MeshReadyDomains.Application),
-                new MeshReceiveRecord(
-                    MeshRecordKind.SpotMulticast,
-                    MeshReadyDomains.Application,
-                    _routingId,
-                    sourceSpotId,
-                    _lifecycleGeneration,
-                    default,
-                    default,
-                    default,
-                    channelName,
-                    topic,
-                    metadata.IsEmpty ? null : metadata.ToArray(),
-                    0,
-                    retained.Count,
-                    0,
-                    0,
-                    null
-                ),
-                retained
+            var record = new MeshReceiveRecord(
+                MeshRecordKind.SpotMulticast,
+                MeshReadyDomains.Application,
+                _routingId,
+                sourceSpotId,
+                _lifecycleGeneration,
+                default,
+                default,
+                default,
+                channelName,
+                topic,
+                metadata.IsEmpty ? null : metadata.ToArray(),
+                0,
+                retained.Count,
+                0,
+                0,
+                null
             );
+            record.ApplicationPayloadBytes = SumParts(retained, 1);
+            EnqueueOwned(MailboxKey.ForSpot(spot, MeshReadyDomains.Application), record, retained);
         }
 
         var targets = RunState(() => _channelSelection.Candidates(channelName));
@@ -3777,6 +4001,31 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return result;
     }
 
+    internal ValueTask BindActorRequestSourceAsync(
+        PendingOperation operation,
+        ZLinkManagedMeshNode source
+    )
+    {
+        if (ReferenceEquals(this, source))
+            return ValueTask.CompletedTask;
+        return _operationLane.RunAsync(() =>
+        {
+            operation.Token.ThrowIfCancellationRequested();
+            operation.RequestSource = source._localRequestSourceFence;
+        });
+    }
+
+    internal TimeSpan RemainingTimeout(PendingOperation operation)
+    {
+        var remaining = operation.Deadline - _deadlineClock.Elapsed;
+        if (remaining <= TimeSpan.Zero)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Actor request deadline elapsed before submission."
+            );
+        return remaining;
+    }
+
     internal Task<TReply> RequestToActorAsync<TReply>(
         ActorRef actor,
         IReadOnlyList<Message> parts,
@@ -3785,7 +4034,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<IReadOnlyList<Message>, TReply> decodeReply,
         Func<Exception, Exception> mapFailure,
         ZLinkRequestAdmission? requestAdmission,
-        Action<Exception>? physicalFailure = null
+        Action<Exception>? physicalFailure = null,
+        PendingOperation<TReply>? existingOperation = null,
+        ZLinkManagedMeshNode? operationOwner = null
     )
     {
         void ReportPhysicalFailure(Exception error)
@@ -3816,51 +4067,65 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
         }
 
+        var owner = operationOwner ?? this;
+        if (existingOperation is not null)
+        {
+            var completion = existingOperation.Completion;
+            Submit(existingOperation);
+            return completion;
+        }
         return RunDeadlineRequestAsync<TReply>(
             timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout,
             cancellationToken,
             Decode,
             null,
             kind: MeshOperationKind.ActorRequest,
-            submit: pending =>
+            submit: pending => Submit((PendingOperation<TReply>)pending),
+            mapFailure: mapFailure,
+            requestAdmission: requestAdmission
+        );
+        void Submit(PendingOperation<TReply> operation)
+        {
+            if (existingOperation is not null)
             {
-                var operation = (PendingOperation<TReply>)pending;
-                void CompletePhysical(ManagedRequestCompletion completion)
-                {
-                    try
-                    {
-                        CompleteManagedOperation(operation, Decode(completion));
-                    }
-                    catch (Exception error)
-                    {
-                        ReportPhysicalFailure(error);
-                        FailNativeDeadline(operation, error);
-                    }
-                }
+                operation.Token.ThrowIfCancellationRequested();
+                _ = owner.RemainingTimeout(operation);
+            }
+            void CompletePhysical(ManagedRequestCompletion completion)
+            {
                 try
                 {
-                    var result = SubmitActor(
-                        actor,
-                        parts,
-                        request: true,
-                        operation,
-                        SendFlags.None,
-                        out _,
-                        requestAdmission: requestAdmission,
-                        physicalCompletion: CompletePhysical
-                    );
-                    if (result != SubmitResult.Ok)
-                        throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)result);
+                    owner.CompleteManagedOperation(operation, Decode(completion));
                 }
                 catch (Exception error)
                 {
                     ReportPhysicalFailure(error);
-                    throw;
+                    owner.FailNativeDeadline(operation, error);
                 }
-            },
-            mapFailure: mapFailure,
-            requestAdmission: requestAdmission
-        );
+            }
+            try
+            {
+                var result = SubmitActor(
+                    actor,
+                    parts,
+                    request: true,
+                    operation,
+                    SendFlags.None,
+                    out _,
+                    requestAdmission: requestAdmission,
+                    physicalCompletion: CompletePhysical,
+                    logicalOperation: existingOperation,
+                    operationOwner: owner
+                );
+                if (result != SubmitResult.Ok)
+                    throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)result);
+            }
+            catch (Exception error)
+            {
+                ReportPhysicalFailure(error);
+                throw;
+            }
+        }
     }
 
     public SubmitResult SendBoundSession(ActorRef actor, IReadOnlyList<Message> parts)
@@ -3956,7 +4221,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 )
                 .ToArray();
             while (_operationDeadlines.Head is { } current)
-                RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+                UnlinkOperationDeadline(current);
             Volatile.Write(ref _nextDeadlineVisitTicks, long.MaxValue);
             return taken;
         });
@@ -4030,6 +4295,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RunState(() =>
         {
             _selectedRoutes.Clear();
+            _endedAdmissions.Clear();
             _connectionAttempts = Array.Empty<ConnectionAttempt>();
         });
         RunInboundOperationState(() =>
@@ -4614,6 +4880,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             joinReply: (result, reply, _) =>
                 CompleteJoin(operation, actor, previous, targetSpot, result, reply, entry)
         );
+        record.ApplicationPayloadBytes = SumParts(parts, 1);
         EnqueueOwned(MailboxKey.ForSpot(targetSpot, MeshReadyDomains.Application), record, parts);
         return operation.OperationId;
     }
@@ -4857,21 +5124,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         var (peer, authority) = await RequireDirectSpotPeerAsync(targetRid, spotId, spotGeneration)
             .ConfigureAwait(false);
-        var operationId = NextStandaloneOperationId();
         var head = readyRoute is not null
             ? ZLinkServiceWireCodec.EncodeInstanceSpotReady(
                 readyRoute,
                 _lifecycleGeneration,
                 _routingId,
                 sourceSpotId,
-                operationId,
+                default,
                 false,
                 !metadata.IsEmpty
             )
             : ZLinkServiceWireCodec.EncodeSpot(
                 ServiceWireConstants.Command.SpotSend,
                 0,
-                operationId,
+                NextStandaloneOperationId(),
                 sourceSpotId,
                 spotId,
                 spotGeneration,
@@ -4909,12 +5175,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var requestDeadline =
             _deadlineClock.Elapsed
             + (timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout);
+        var requestKind = readyRoute is null
+            ? MeshOperationKind.SpotRequest
+            : MeshOperationKind.InstanceSpotRequest;
         if (targetRid == _routingId)
         {
             var effectiveTimeout =
                 timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout;
             var (correlation, operation, completionTask) = await CreateOperationAsync(
-                    MeshOperationKind.SpotRequest,
+                    requestKind,
                     NextStandaloneOperationId(),
                     awaitCompletion: true,
                     managedTimeout: effectiveTimeout,
@@ -5007,19 +5276,37 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 !metadata.IsEmpty,
                 0
             );
-        var reply = await RequestNativeDurableWireAsync(
+        var pendingRequest = new PendingOperation<ZLinkBackendRouteReceived>(
+            operationId,
+            requestKind,
+            _localRequestSourceFence,
+            static completion => new(DecodeDeadlineReply(completion), null, null, null, null)
+        )
+        {
+            LogicalTarget = targetRid,
+        };
+        return await RequestNativeDurableWireAsync(
                 targetRid,
                 authority.TargetNodeGeneration,
                 CreateApplicationWire(Message.From(head), parts, metadata),
                 requestStarted,
                 timeout,
                 cancellationToken,
+                static (reply, state) =>
+                {
+                    state.Node.Publish(
+                        MeshMonitorEventKind.MessageSubmitted,
+                        peerRid: state.Target
+                    );
+                    return DecodeDirectApplicationReply(state.Correlation, reply);
+                },
+                (Node: this, Target: targetRid, Correlation: operationId.Low),
+                static failure => failure,
                 requestAdmission: requestAdmission,
-                absoluteDeadline: requestDeadline
+                absoluteDeadline: requestDeadline,
+                originalRequest: pendingRequest
             )
             .ConfigureAwait(false);
-        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetRid);
-        return DecodeDirectApplicationReply(operationId.Low, reply);
     }
 
     private async ValueTask<(
@@ -5027,7 +5314,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ObservedAuthority Authority
     )> RequireDirectSpotPeerAsync(RoutingId targetRid, string spotId, ulong spotGeneration)
     {
-        var peer = RequireDirectPeer(targetRid);
         if (
             spotGeneration == 0
             || !_observedSpotAuthorities.TryGetValue(
@@ -5036,8 +5322,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
             throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound);
-        if (peer.LifecycleGeneration != authority.TargetNodeGeneration)
-            throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound);
+        var peer = RequireDirectPeer(targetRid, authority.TargetNodeGeneration);
         return (peer, authority);
     }
 
@@ -5079,9 +5364,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (parts.Count == 0)
             throw new ArgumentException("Application payload is required.", nameof(parts));
         var routedOperationId =
-            messageFollowRoute?.OperationId
-            ?? operation?.OperationId
-            ?? NextStandaloneOperationId();
+            readyRoute is not null && !request
+                ? default
+                : messageFollowRoute?.OperationId
+                    ?? operation?.OperationId
+                    ?? NextStandaloneOperationId();
         if (targetNodeRid != _routingId)
         {
             var preparation = TryPrepareRemoteSpotWire(
@@ -5112,25 +5399,44 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             return SubmitRoutedApplicationSend(peer, CreateStatefulWire(head, parts, metadata));
         }
-        if (
-            !_spots.TryGetValue(
-                ZLinkSpotId.FromBoundary(targetSpotId, nameof(targetSpotId)),
-                out var spot
-            )
-        )
-            return SubmitResult.NotFound;
         var hasLocalAuthority = _observedSpotAuthorities.TryGetValue(
             new ObservedSpotAuthorityKey(targetNodeRid, targetSpotId),
             out var localAuthority
         );
+        Func<Task<bool>>? targetAdmission = null;
         if (
-            hasLocalAuthority
-            && (
-                localAuthority.TargetNodeGeneration != _lifecycleGeneration
-                || localAuthority.AuthorityOwnerGeneration != spot.AuthorityOwnerGeneration
-                || localAuthority.OwnerLeaseGeneration
-                    != checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
+            !TryAcceptDirectSpot(
+                targetSpotId,
+                targetSpotGeneration,
+                hasLocalAuthority ? localAuthority : null,
+                readyRoute?.Authority.OwnerId.Value,
+                out var spot
             )
+        )
+        {
+            if (
+                !request
+                || operation is null
+                || !hasLocalAuthority
+                || spot is null
+                || messageFollowRoute is not null
+                || readyRoute is not null
+            )
+                return SubmitResult.NotFound;
+            targetAdmission = ConfirmSpotTargetIngress(
+                targetSpotId,
+                targetSpotGeneration,
+                localAuthority,
+                operation.Token
+            );
+            if (targetAdmission is null)
+                return SubmitResult.NotFound;
+        }
+        // Message Follow retains the original incarnation's authority fence.
+        if (
+            messageFollowRoute is not null
+            && hasLocalAuthority
+            && localAuthority.AuthorityOwnerGeneration != spot.AuthorityOwnerGeneration
         )
             return SubmitResult.NotFound;
         if (!hasLocalAuthority)
@@ -5154,6 +5460,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 return SubmitResult.Ok;
             };
+        SpotTargetAdmission? spotTargetAdmission = null;
+        if (targetAdmission is not null)
+        {
+            var pending = operation!;
+            spotTargetAdmission = new SpotTargetAdmission(
+                targetAdmission,
+                () => _ = CompleteManagedOperationAsync(pending, RequestResult.NotFound, 0, []),
+                requestAdmission
+            );
+        }
         var retained = CloneParts(parts);
         var record = new MeshReceiveRecord(
             request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend,
@@ -5162,7 +5478,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             string.Empty,
             _lifecycleGeneration,
             default,
-            readyRoute is not null && !request ? default : routedOperationId,
+            routedOperationId,
             request ? MeshOperationKind.SpotRequest : default,
             null,
             null,
@@ -5171,7 +5487,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             retained.Count,
             0,
             0,
-            null,
+            spotTargetAdmission,
             reply,
             targetNodeGeneration: localAuthority.TargetNodeGeneration,
             authorityOwnerGeneration: localAuthority.AuthorityOwnerGeneration,
@@ -5184,15 +5500,113 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
-            instanceIntent: readyRoute?.InstanceIntent == ServiceWireCodec.Bool8.True
+            readyInstanceRoute: readyRoute
         );
+        record.ApplicationPayloadBytes = SumParts(retained, 1);
         EnqueueOwned(
             MailboxKey.ForSpot(spot, MeshReadyDomains.Application),
             record,
             retained,
-            requestAdmission: requestAdmission
+            requestAdmission: targetAdmission is null ? requestAdmission : null
         );
         return SubmitResult.Ok;
+    }
+
+    private Func<Task<bool>>? ConfirmSpotTargetIngress(
+        string spotId,
+        ulong spotGeneration,
+        ObservedAuthority authority,
+        CancellationToken cancellationToken,
+        ZLinkPlacementObjectKind objectKind = ZLinkPlacementObjectKind.UserSpot
+    ) =>
+        RunState(() => _canonicalRelocationTarget)
+            ?.ConfirmSpotIngress(
+                new SpotRelocationIngress(
+                    objectKind,
+                    spotId,
+                    spotGeneration,
+                    authority.TargetNodeGeneration,
+                    authority.AuthorityOwnerGeneration,
+                    authority.OwnerLeaseGeneration
+                ),
+                cancellationToken
+            );
+
+    private bool TryAcceptStagedInstanceSpotFollow(
+        ZLinkManagedSpot spot,
+        ZLinkServiceWireCodec.StatefulRecord follow,
+        RoutingId sourceRid,
+        ObservedAuthority authority,
+        out SpotTargetAdmission? admission
+    )
+    {
+        var confirm = ConfirmSpotTargetIngress(
+            follow.TargetSpotId,
+            follow.TargetSpotGeneration,
+            authority,
+            _stop?.Token ?? CancellationToken.None,
+            ZLinkPlacementObjectKind.InstanceSpot
+        );
+        if (confirm is null)
+        {
+            admission = null;
+            return IsPublishedTarget();
+        }
+
+        admission = new SpotTargetAdmission(
+            async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
+            () =>
+                ReportReadyInstanceSpotRejection(
+                    follow.TargetSpotId,
+                    sourceRid,
+                    request: false,
+                    ServiceWireConstants.FrameworkErrorCode.SpotMoving
+                )
+        );
+        return true;
+
+        // Publication can advance while ingress resolves staging or reads the Store.
+        bool IsPublishedTarget() =>
+            TryAcceptDirectSpot(
+                follow.TargetSpotId,
+                follow.TargetSpotGeneration,
+                authority,
+                null,
+                out var current,
+                exactGeneration: true
+            ) && ReferenceEquals(current, spot);
+    }
+
+    private bool TryAcceptDirectSpot(
+        string spotId,
+        ulong objectGeneration,
+        ObservedAuthority? authority,
+        string? instanceOwnerId,
+        out ZLinkManagedSpot spot,
+        bool exactGeneration = false
+    )
+    {
+        if (!_spots.TryGetValue(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)), out spot!))
+            return false;
+        // Direct messages address the logical ID. An owner fence belongs only
+        // to its own incarnation; the current Ready queue owns admission.
+        return spot.IsActive
+            && (!exactGeneration || spot.LifecycleGeneration == objectGeneration)
+            && (
+                instanceOwnerId is null
+                || spot.LifecycleGeneration >= objectGeneration
+                    && instanceOwnerId == _localRequestSourceFence.OwnerId
+            )
+            && (
+                authority is not { } observed
+                || observed.TargetNodeGeneration == _lifecycleGeneration
+                    && observed.OwnerLeaseGeneration
+                        == checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
+                    && (
+                        spot.LifecycleGeneration != objectGeneration
+                        || spot.AuthorityOwnerGeneration == observed.AuthorityOwnerGeneration
+                    )
+            );
     }
 
     private SubmitResult TryPrepareRemoteSpotWire(
@@ -5213,17 +5627,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         authority = default;
         head = [];
         peer = null!;
-        var selected = RunState(() =>
-        {
-            _peersByRid.TryGetValue(targetNodeRid, out var resolvedPeer);
-            if (!request && (resolvedPeer is null || !resolvedPeer.Admitted))
-                return (Result: SubmitResult.NotConnected, Peer: (Peer?)null);
-            return (Result: SubmitResult.Ok, Peer: resolvedPeer);
-        });
-        if (selected.Result != SubmitResult.Ok)
-            return selected.Result;
-        peer = selected.Peer!;
-
         if (messageFollowRoute is { } messageFollowRouteValue)
         {
             if (
@@ -5250,14 +5653,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return SubmitResult.NotFound;
         }
 
+        if (targetSpotGeneration == 0)
+            return SubmitResult.NotFound;
+        peer = RunState(() =>
+        {
+            _peersByRid.TryGetValue(targetNodeRid, out var resolvedPeer);
+            return resolvedPeer;
+        })!;
         if (
-            targetSpotGeneration == 0
-            || (
-                peer is { Admitted: true }
-                && peer.LifecycleGeneration != authority.TargetNodeGeneration
+            !request
+            && (
+                peer is not { Admitted: true }
+                || peer.LifecycleGeneration != authority.TargetNodeGeneration
             )
         )
-            return SubmitResult.NotFound;
+            return SubmitResult.NotConnected;
         head = ZLinkServiceWireCodec.EncodeSpot(
             request
                 ? ServiceWireConstants.Command.SpotRequest
@@ -5313,15 +5723,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         try
         {
-            var peer = RequireDirectPeer(actorRef.NodeRid);
             if (
                 !_observedActorAuthorities.TryGetValue(
                     new ObservedActorAuthorityKey(actorRef.NodeRid, actorRef.ActorId),
                     out var authority
                 )
-                || peer.LifecycleGeneration != authority.TargetNodeGeneration
             )
                 throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound);
+            var peer = RequireDirectPeer(actorRef.NodeRid, authority.TargetNodeGeneration);
             var operationId = NextStandaloneOperationId();
             var head = ZLinkServiceWireCodec.EncodeActor(
                 ServiceWireConstants.Command.ActorSend,
@@ -5358,7 +5767,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         out ulong acceptedSequence,
         bool ownsParts = false,
         ZLinkRequestAdmission? requestAdmission = null,
-        Action<ManagedRequestCompletion>? physicalCompletion = null
+        Action<ManagedRequestCompletion>? physicalCompletion = null,
+        PendingOperation? logicalOperation = null,
+        ZLinkManagedMeshNode? operationOwner = null
     )
     {
         try
@@ -5370,24 +5781,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             acceptedSequence = 0;
             if (actorRef.NodeRid != _routingId)
             {
-                var peer = RunState(() =>
-                {
-                    _peersByRid.TryGetValue(actorRef.NodeRid, out var value);
-                    return value;
-                });
-                if (!request && (peer is null || !peer.Admitted))
-                    return SubmitResult.NotConnected;
                 if (
                     !_observedActorAuthorities.TryGetValue(
                         new ObservedActorAuthorityKey(actorRef.NodeRid, actorRef.ActorId),
                         out var authority
                     )
-                    || (
-                        peer is { Admitted: true }
-                        && peer.LifecycleGeneration != authority.TargetNodeGeneration
-                    )
                 )
                     return SubmitResult.NotFound;
+                var peer = RunState(() =>
+                {
+                    _peersByRid.TryGetValue(actorRef.NodeRid, out var value);
+                    return value;
+                });
+                if (
+                    !request
+                    && (
+                        peer is not { Admitted: true }
+                        || peer.LifecycleGeneration != authority.TargetNodeGeneration
+                    )
+                )
+                    return SubmitResult.NotConnected;
                 var head = ZLinkServiceWireCodec.EncodeActor(
                     request
                         ? ServiceWireConstants.Command.ActorRequest
@@ -5414,7 +5827,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 result,
                                 replies,
                                 physicalCompletion
-                            )
+                            ),
+                        operationOwner
                     );
                 return SubmitRoutedApplicationSend(peer!, CreateStatefulWire(head, parts, default));
             }
@@ -5431,16 +5845,45 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 new ObservedActorAuthorityKey(actorRef.NodeRid, actorRef.ActorId),
                 out var localAuthority
             );
-            if (
-                hasLocalAuthority
-                && (
-                    localAuthority.TargetNodeGeneration != _lifecycleGeneration
-                    || localAuthority.AuthorityOwnerGeneration != actor.AuthorityOwnerGeneration
-                    || localAuthority.OwnerLeaseGeneration
-                        != checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
+            if (hasLocalAuthority && !MatchesActorAuthority(actor, localAuthority))
+            {
+                if (request && operation is not null)
+                {
+                    var replyRoute = new LocalActorReplyRoute(this, operation, physicalCompletion);
+                    var ingress = new ActorMessageFollowIngress(
+                        _routingId,
+                        _lifecycleGeneration,
+                        string.Empty,
+                        actorRef,
+                        routedOperationId,
+                        operation.OperationId.Low,
+                        localAuthority.TargetNodeGeneration,
+                        localAuthority.AuthorityOwnerGeneration,
+                        localAuthority.OwnerLeaseGeneration,
+                        0,
+                        operation.DeadlineUnixMs,
+                        default,
+                        parts,
+                        replyRoute.Reply
+                    )
+                    {
+                        EarlyAdmission = new EarlyActorRequestAdmission(
+                            () => TryGetCurrentActorRequestRoute(actorRef, localAuthority, out _),
+                            replyRoute.RejectNotFound,
+                            requestAdmission is null ? null : requestAdmission.Complete,
+                            operation.Token
+                        ),
+                    };
+                    if (TryRouteStaleActorIngress(ingress))
+                        return SubmitResult.Ok;
+                    // Publication can install the backend fence between the
+                    // initial read and the stage lookup.
+                }
+                if (
+                    !request || !TryGetCurrentActorRequestRoute(actorRef, localAuthority, out actor)
                 )
-            )
-                return SubmitResult.NotFound;
+                    return SubmitResult.NotFound;
+            }
             if (!hasLocalAuthority)
                 localAuthority = new ObservedAuthority(
                     _lifecycleGeneration,
@@ -5483,11 +5926,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         )
                     : 0
             );
+            record.ApplicationPayloadBytes = SumParts(retained, 1);
             EnqueueOwned(
                 MailboxKey.ForActor(actor.Ref, MeshReadyDomains.Application),
                 record,
                 retained,
-                requestAdmission: requestAdmission
+                requestAdmission: requestAdmission,
+                sourceOperation: logicalOperation
             );
             return SubmitResult.Ok;
         }
@@ -5498,13 +5943,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
+    private bool MatchesActorAuthority(ManagedActor actor, ObservedAuthority authority) =>
+        authority.TargetNodeGeneration == _lifecycleGeneration
+        && authority.AuthorityOwnerGeneration == actor.AuthorityOwnerGeneration
+        && authority.OwnerLeaseGeneration
+            == checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration));
+
+    private bool TryGetCurrentActorRequestRoute(
+        ActorRef actorRef,
+        ObservedAuthority authority,
+        out ManagedActor actor
+    ) => TryGetActor(actorRef, out actor) && MatchesActorAuthority(actor, authority);
+
+    private bool TryRouteStaleActorIngress(ActorMessageFollowIngress ingress) =>
+        RunState(() => _actorMessageFollowIngressTarget)?.TryFollow(ingress) == true;
+
     private SubmitResult SubmitNativeDurableRequest(
         RoutingId targetRid,
         ulong targetNodeGeneration,
         PendingOperation pending,
         IReadOnlyList<Message> wire,
         ZLinkRequestAdmission? requestAdmission = null,
-        Action<PendingOperation, RequestResult, IReadOnlyList<Message>>? complete = null
+        Action<PendingOperation, RequestResult, IReadOnlyList<Message>>? complete = null,
+        ZLinkManagedMeshNode? operationOwner = null
     )
     {
         complete ??=
@@ -5528,7 +5989,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             complete,
                             pendingToken,
                             lifetime,
-                            requestAdmission
+                            requestAdmission,
+                            operationOwner
                         )
                         .ConfigureAwait(false);
             });
@@ -5703,7 +6165,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         ZLinkFrameworkErrorKind.ShuttingDown,
                         "The mesh operation registry is closed."
                     );
-                RemoveExpiredRelocationReplyTerminalsUnderLock(_deadlineClock.Elapsed);
                 if (operationId.High != _lifecycleGeneration || operationId.Low == 0)
                     throw new ArgumentException(
                         "The operation id must be allocated by this MeshNode lifecycle.",
@@ -5724,22 +6185,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 bool wakeReceiveOwner;
                 try
                 {
-                    if (IsRelocatableRequest(kind))
-                    {
-                        var key = new RelocationReplyTerminalKey(
-                            operationId.Low,
-                            operation.OperationId
-                        );
-                        if (!_relocationReplyOperations.TryAdd(key, operation))
-                            throw new InvalidOperationException(
-                                "The relocation reply operation id was reused."
-                            );
-                    }
                     wakeReceiveOwner = IndexOperationDeadline(operation);
                 }
                 catch (Exception error)
                 {
-                    RemoveRelocationReplyOperationUnderLock(operation, rememberTerminal: false);
+                    UnlinkOperationDeadline(operation);
                     if (awaitCompletion)
                         FailNativeDeadline(operation, error);
                     else
@@ -5775,7 +6225,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     else
                     {
                         TryRemoveOperation(pair);
-                        RemoveRelocationReplyOperationUnderLock(operation, rememberTerminal: false);
+                        UnlinkOperationDeadline(operation);
                         throw;
                     }
                 }
@@ -5984,66 +6434,46 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     internal ZLinkRelocationReplyCompletion TryCompleteRelocationReply(
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
-        IReadOnlyList<Message> payload
+        IReadOnlyList<Message> payload,
+        ZLinkServiceWireCodec.RequestSourceFence? expectedSource = null
     )
     {
         ArgumentNullException.ThrowIfNull(payload);
-        var key = new RelocationReplyTerminalKey(relay.ReplyRouteId, relay.OperationId);
-        PendingOperation? pending = null;
-        ZLinkServiceWireCodec.RequestSourceFence requestSource = default;
-        var alreadyTerminal = false;
-        var accepted =
-            _operations.TryGetValue(relay.ReplyRouteId, out pending)
-            && IsRelocatableRequest(pending.Kind)
-            && pending.OperationId == relay.OperationId
-            && pending.RequestSource != default
-            && pending.RequestSource == _localRequestSourceFence
-            && _operations.TryRemove(
-                new KeyValuePair<ulong, PendingOperation>(relay.ReplyRouteId, pending)
-            );
-        if (accepted)
-            requestSource = pending!.RequestSource;
-        else
-        {
-            accepted = RunOperation(() =>
-            {
-                var now = _deadlineClock.Elapsed;
-                RemoveExpiredRelocationReplyTerminalsUnderLock(now);
-                if (_relocationReplyTerminals.TryGetValue(key, out var terminal))
-                {
-                    requestSource = terminal.RequestSource;
-                    alreadyTerminal = true;
-                    return true;
-                }
-                if (
-                    _relocationReplyOperations.TryGetValue(key, out var completed)
-                    && completed.RequestSource != default
-                    && completed.RequestSource == _localRequestSourceFence
-                    && !_operations.ContainsKey(completed.OperationId.Low)
-                )
-                {
-                    requestSource = completed.RequestSource;
-                    alreadyTerminal = true;
-                    RemoveRelocationReplyOperationUnderLock(completed, rememberTerminal: true);
-                    return true;
-                }
-                return false;
-            });
-        }
-
-        if (!accepted)
+        var physicalSource = expectedSource ?? _localRequestSourceFence;
+        var matchesLocalLifecycle = relay.OperationId.High == _lifecycleGeneration;
+        if (
+            physicalSource == default
+            || relay.ReplyRouteId != relay.OperationId.Low
+            || relay.OperationId.Low == 0
+            || (expectedSource.HasValue && !matchesLocalLifecycle)
+            || (matchesLocalLifecycle && relay.OperationId.Low > Volatile.Read(ref _nextOperation))
+        )
             return default;
 
-        if (alreadyTerminal)
+        PendingOperation? pending = null;
+        if (matchesLocalLifecycle)
+            _operations.TryGetValue(relay.OperationId.Low, out pending);
+        if (
+            pending is not null
+            && (!IsRelocatableRequest(pending.Kind) || pending.RequestSource != physicalSource)
+        )
+            return default;
+        if (
+            pending is null
+            || !TryRemoveOperation(
+                new KeyValuePair<ulong, PendingOperation>(relay.ReplyRouteId, pending)
+            )
+        )
         {
             ZLinkMessageParts.DisposeAll(payload);
             return new ZLinkRelocationReplyCompletion(
                 ZLinkRelocationReplyCompletionState.AlreadyTerminal,
-                requestSource
+                physicalSource
             );
         }
 
-        pending!.Complete();
+        var completionTask = pending.CompletionTask;
+        pending.Complete();
         if (
             !pending.DispatchCompletion(
                 new ManagedRequestCompletion(
@@ -6064,7 +6494,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         return new ZLinkRelocationReplyCompletion(
             ZLinkRelocationReplyCompletionState.TerminalReceived,
-            requestSource
+            physicalSource,
+            completionTask
         );
     }
 
@@ -6073,62 +6504,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             is MeshOperationKind.ActorRequest
                 or MeshOperationKind.SpotRequest
                 or MeshOperationKind.InstanceSpotRequest;
-
-    private void RemoveRelocationReplyOperationUnderLock(
-        PendingOperation operation,
-        bool rememberTerminal
-    )
-    {
-        UnlinkOperationDeadline(operation);
-        if (!IsRelocatableRequest(operation.Kind))
-            return;
-        var key = new RelocationReplyTerminalKey(operation.OperationId.Low, operation.OperationId);
-        if (
-            _relocationReplyOperations.TryGetValue(key, out var current)
-            && ReferenceEquals(current, operation)
-        )
-            _relocationReplyOperations.Remove(key);
-        else
-            return;
-        if (!rememberTerminal || operation.RequestSource == default)
-            return;
-        var now = _deadlineClock.Elapsed;
-        RemoveExpiredRelocationReplyTerminalsUnderLock(now);
-        RememberRelocationReplyTerminalUnderLock(
-            key,
-            new RelocationReplyTerminal(
-                now + ZLinkRelocationReplyLifetime.TerminalRetention,
-                operation.RequestSource
-            )
-        );
-    }
-
-    private void RemoveExpiredRelocationReplyTerminalsUnderLock(TimeSpan now)
-    {
-        while (_relocationReplyTerminalOrder.TryPeek(out var key))
-        {
-            if (!_relocationReplyTerminals.TryGetValue(key, out var terminal))
-            {
-                _relocationReplyTerminalOrder.Dequeue();
-                continue;
-            }
-            if (terminal.ExpiresAt > now)
-                break;
-            _relocationReplyTerminalOrder.Dequeue();
-            _relocationReplyTerminals.Remove(key);
-        }
-    }
-
-    private void RememberRelocationReplyTerminalUnderLock(
-        RelocationReplyTerminalKey key,
-        RelocationReplyTerminal terminal
-    )
-    {
-        if (_relocationReplyTerminals.TryAdd(key, terminal))
-            _relocationReplyTerminalOrder.Enqueue(key);
-        else
-            _relocationReplyTerminals[key] = terminal;
-    }
 
     private bool TryGetActor(ActorRef actorRef, out ManagedActor actor) =>
         _actors.TryGetValue(
@@ -6168,28 +6543,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             0
         );
         var retained = CloneParts(parts);
-        EnqueueOwned(
-            MailboxKey.ForSpot(spot, MeshReadyDomains.Application),
-            new MeshReceiveRecord(
-                MeshRecordKind.SpotControl,
-                MeshReadyDomains.Application,
-                _routingId,
-                previous.SpotId,
-                _lifecycleGeneration,
-                previous.Ref,
-                default,
-                default,
-                null,
-                null,
-                null,
-                0,
-                retained.Count,
-                0,
-                0,
-                control
-            ),
-            retained
+        var record = new MeshReceiveRecord(
+            MeshRecordKind.SpotControl,
+            MeshReadyDomains.Application,
+            _routingId,
+            previous.SpotId,
+            _lifecycleGeneration,
+            previous.Ref,
+            default,
+            default,
+            null,
+            null,
+            null,
+            0,
+            retained.Count,
+            0,
+            0,
+            control
         );
+        record.ApplicationPayloadBytes = SumParts(retained, 0);
+        EnqueueOwned(MailboxKey.ForSpot(spot, MeshReadyDomains.Application), record, retained);
     }
 
     private static IReadOnlyList<Message> CloneParts(IReadOnlyList<Message> parts) =>
@@ -6554,36 +6927,69 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    // One node-lane turn reads the source peer for the whole record: whether
-    // its route is current, its liveness (mesh-node/transport-liveness) and
-    // the lifecycle generation the record carries. The state travels as a
-    // value, so the per-record check creates no closure or delegate.
-    internal bool HasCurrentSource(
+    internal bool TryClaimIngressSource(
         RoutingId sourceRid,
         ulong routeGeneration,
+        ServiceWireConstants.Command command,
         out ulong sourceGeneration
     )
     {
-        (bool Admitted, ulong Generation) source = AwaitStateLane(
+        var handshake =
+            command
+            is ServiceWireConstants.Command.Hello
+                or ServiceWireConstants.Command.Admit
+                or ServiceWireConstants.Command.Reject;
+        // Core can select a route after the pump's last POLLROUTE observation.
+        if (handshake)
+            ObserveSelectedRoutes();
+        (bool Accepted, ulong Generation) source = AwaitStateLane(
             _lane.RunAsync(
                 static state =>
                 {
-                    if (!state.Node._peersByRid.TryGetValue(state.SourceRid, out var peer))
+                    var (node, rid, generation, isHandshake, application) = state;
+                    if (
+                        generation == 0
+                        || (isHandshake && node._selectedRoutes.GenerationOf(rid) != generation)
+                    )
                         return (false, 0UL);
-                    var admitted =
-                        peer.Admission is not null
-                        && peer.State != MeshPeerState.NotRequired
-                        && peer.RouteGeneration == state.RouteGeneration;
-                    if (admitted)
-                        peer.Liveness?.RecordReceived(Stopwatch.GetTimestamp());
-                    return (admitted, peer.LifecycleGeneration);
+                    if (
+                        node._peersByRid.TryGetValue(rid, out var peer)
+                        && peer is { Admission: not null, State: not MeshPeerState.NotRequired }
+                        && peer.RouteGeneration == generation
+                    )
+                    {
+                        if (peer.Admitted)
+                            peer.Liveness?.RecordReceived(Stopwatch.GetTimestamp());
+                        return (true, peer.LifecycleGeneration);
+                    }
+                    if (
+                        application
+                        && node._endedAdmissions.TryGetValue(rid, out var ended)
+                        && ended.RouteGeneration == generation
+                    )
+                        return (true, ended.LifecycleGeneration);
+                    return (isHandshake, 0UL);
                 },
-                (Node: this, SourceRid: sourceRid, RouteGeneration: routeGeneration)
+                (this, sourceRid, routeGeneration, handshake, IsApplicationIngressCommand(command))
             )
         );
         sourceGeneration = source.Generation;
-        return source.Admitted;
+        return source.Accepted;
     }
+
+    private static bool IsApplicationIngressCommand(ServiceWireConstants.Command command) =>
+        command
+            is ServiceWireConstants.Command.NodeSend
+                or ServiceWireConstants.Command.NodeRequest
+                or ServiceWireConstants.Command.ChannelSend
+                or ServiceWireConstants.Command.ChannelRequest
+                or ServiceWireConstants.Command.SpotSend
+                or ServiceWireConstants.Command.SpotRequest
+                or ServiceWireConstants.Command.ActorSend
+                or ServiceWireConstants.Command.ActorRequest
+                or ServiceWireConstants.Command.LogicalMulticast
+                or ServiceWireConstants.Command.BoundSessionSend
+                or ServiceWireConstants.Command.InstanceSpot;
 
     internal static bool IsAllowedInfrastructureControl(
         IReadOnlyList<Message> parts,
@@ -6591,26 +6997,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         command = default;
-        if (parts.Count == 0 || parts.Count > MaxInfrastructureControlParts)
-            return false;
-
-        var head = parts[0].ToArray();
-        if (
-            head.Length < 5
-            || head[0] != ServiceWireConstants.Magic0
-            || head[1] != ServiceWireConstants.Magic1
-            || head[2] != ServiceWireConstants.WireMajor
-        )
-            return false;
-
-        command = (ServiceWireConstants.Command)head[3];
-        if (!IsAllowedInfrastructureControlCommand(command))
-            return false;
-
-        return IsInfrastructureControlFrameShape(command, parts.Count)
-            && IsWithinInfrastructureControlBounds(parts, command)
-            && IsValidOptionalApplicationPayload(parts, command);
+        return parts.Count is > 0 and <= MaxInfrastructureControlParts
+            && ZLinkServiceWireCodec.TryDecodePrefix(
+                parts[0].AsReadOnlySpan(),
+                out command,
+                out _,
+                out _
+            )
+            && IsAllowedInfrastructureControlCommand(command)
+            && IsAllowedInfrastructureControl(parts, command);
     }
+
+    private static bool IsAllowedInfrastructureControl(
+        IReadOnlyList<Message> parts,
+        ServiceWireConstants.Command command
+    ) =>
+        parts.Count <= MaxInfrastructureControlParts
+        && IsInfrastructureControlFrameShape(command, parts.Count)
+        && IsWithinInfrastructureControlBounds(parts, command)
+        && IsValidOptionalApplicationPayload(parts, command);
 
     private static bool IsAllowedInfrastructureControlCommand(
         ServiceWireConstants.Command command
@@ -6623,6 +7028,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or ServiceWireConstants.Command.LivenessProbe
                 or ServiceWireConstants.Command.LivenessAck
                 or ServiceWireConstants.Command.Reply
+                or ServiceWireConstants.Command.ActorLeft
                 or ServiceWireConstants.Command.RelocationReady
                 or ServiceWireConstants.Command.RelocationFailed
                 or ServiceWireConstants.Command.ReplyRelay
@@ -6765,6 +7171,64 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<SendOperation> captureSourceSend
     )
     {
+        if (head[3] == (byte)ServiceWireConstants.Command.Reject)
+        {
+            if (parts.Count != 1)
+                return false;
+            try
+            {
+                _ = ServiceWireCodec.DecodeReject3(head, ServiceWireCodec.DecodeContext.Empty);
+            }
+            catch (Exception error)
+                when (error is System.IO.InvalidDataException or System.IO.EndOfStreamException)
+            {
+                return false;
+            }
+            RunState(() =>
+            {
+                if (
+                    !_peersByRid.TryGetValue(sourceRid, out var peer)
+                    || peer.RouteGeneration != routeGeneration
+                )
+                    return;
+                // MeshNode §7.1: keep the route and intent; the existing
+                // unanswered-HELLO exchange owns admission retries.
+                peer.Admitted = false;
+                peer.Liveness = null;
+                peer.State = MeshPeerState.Connecting;
+                peer.LastChangedMs = checked((ulong)Environment.TickCount64);
+                RebuildChannelSelectionPlansUnderLock();
+                SetPeerLossStateUnderLock();
+                Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
+                SignalReceiveOwner();
+            });
+            return true;
+        }
+        if (head[3] == (byte)ServiceWireConstants.Command.ActorLeft)
+        {
+            if (replyToken is not null || parts.Count != 1)
+                return false;
+            ServiceWireCodec.ActorLeft29 left;
+            try
+            {
+                left = ServiceWireCodec.DecodeActorLeft29Header(
+                    head,
+                    ServiceWireCodec.DecodeContext.Empty
+                );
+            }
+            catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException)
+            {
+                return false;
+            }
+            // Registration publishes a single target for the lifetime of this node.
+            var target = _canonicalRelocationTarget;
+            if (
+                target is null
+                || !target.TrySubmitSourceMembershipLeave(sourceRid, sourceGeneration, left)
+            )
+                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
+            return true;
+        }
         if (head[3] == (byte)ServiceWireConstants.Command.BoundSessionBind)
         {
             if (replyToken is null)
@@ -7071,6 +7535,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return true;
     }
 
+    internal void SetOrderedNodeRelayDispatch(
+        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
+    ) => Volatile.Write(ref _dispatchOrderedNodeRelay, handler);
+
     private bool ProcessReceived(ref RawIngressOwnership ownership)
     {
         var received = ownership.Receipt;
@@ -7080,30 +7548,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return false;
         }
         var head = received.Parts[0].AsReadOnlySpan();
-        var infrastructure =
-            head.Length >= 5
-            && head[0] == ServiceWireConstants.Magic0
-            && head[1] == ServiceWireConstants.Magic1
-            && head[2] == ServiceWireConstants.WireMajor
-            && IsAllowedInfrastructureControlCommand((ServiceWireConstants.Command)head[3]);
+        var validPrefix = ZLinkServiceWireCodec.TryDecodePrefix(
+            head,
+            out var recordCommand,
+            out var recordFlags,
+            out _
+        );
         if (
-            !HasCurrentSource(sourceRid, received.RouteGeneration, out var sourceGeneration)
-            // Core's record identifies the route; HELLO may precede the
-            // Framework snapshot observation (Core ROUTER §10.1).
-            && !(
-                infrastructure
-                && (ServiceWireConstants.Command)head[3]
-                    is ServiceWireConstants.Command.Hello
-                        or ServiceWireConstants.Command.Admit
-                        or ServiceWireConstants.Command.Reject
+            !TryClaimIngressSource(
+                sourceRid,
+                received.RouteGeneration,
+                recordCommand,
+                out var sourceGeneration
             )
         )
             return false;
-        if (infrastructure)
+        if (!validPrefix)
         {
-            var allowed = IsAllowedInfrastructureControl(received.Parts, out var command);
+            RejectProtocolRecord(received, sourceRid);
+            return false;
+        }
+        if (IsAllowedInfrastructureControlCommand(recordCommand))
+        {
             var processed =
-                allowed
+                IsAllowedInfrastructureControl(received.Parts, recordCommand)
                 && ProcessInfrastructureControl(
                     sourceRid,
                     received.RouteGeneration,
@@ -7116,18 +7584,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             if (!processed)
                 RejectProtocolRecord(received, sourceRid);
-            return false;
-        }
-        if (
-            !ZLinkServiceWireCodec.TryDecodePrefix(
-                head,
-                out var recordCommand,
-                out var recordFlags,
-                out _
-            )
-        )
-        {
-            RejectProtocolRecord(received, sourceRid);
             return false;
         }
         switch (recordCommand)
@@ -7191,13 +7647,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 {
                     if (readySource != sourceRid || ready.SourceNodeGeneration != sourceGeneration)
                         break;
-                    return ProcessStateful(
-                        sourceRid,
-                        sourceGeneration,
-                        ready,
-                        ref ownership,
-                        instanceReadyRoute: true
-                    );
+                    return ProcessStateful(sourceRid, sourceGeneration, ready, ref ownership);
                 }
                 if (
                     !ZLinkServiceWireCodec.TryDecodeInstanceSpotActivation(
@@ -7216,6 +7666,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     received
                 );
                 return false;
+            }
+            case ServiceWireConstants.Command.InstanceSpotFollow:
+            {
+                if (
+                    received.MessageType != ReceivedMessageType.Raw
+                    || !ZLinkServiceWireCodec.TryDecodeInstanceSpotFollow(
+                        head,
+                        out var follow,
+                        out var originalSource
+                    )
+                    || received.Parts.Count != (follow.HasMetadata ? 3 : 2)
+                )
+                    break;
+                return ProcessStateful(
+                    originalSource,
+                    follow.SourceNodeGeneration,
+                    follow,
+                    ref ownership,
+                    instanceFollow: true
+                );
             }
             case ServiceWireConstants.Command.UserSpotCreate:
             case ServiceWireConstants.Command.UserSpotClose:
@@ -7289,11 +7759,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                 )
                     break;
-                ProcessActorDestroyOperation(
-                    sourceRid,
-                    actorDestroyOperation,
-                    received.Parts.Count
-                );
+                ProcessActorDestroyOperation(sourceRid, actorDestroyOperation, received);
                 return false;
             }
             case ServiceWireConstants.Command.LogicalMulticast:
@@ -7329,26 +7795,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                     .OrderBy(static spot => spot.RoutingId.ToHex(), StringComparer.Ordinal)
                     .ToArray();
+                var multicastRecord = new MeshReceiveRecord(
+                    MeshRecordKind.SpotMulticast,
+                    MeshReadyDomains.Application,
+                    sourceRid,
+                    logicalMulticast.SourceSpotId,
+                    sourceGeneration,
+                    default,
+                    default,
+                    default,
+                    logicalMulticast.ChannelName,
+                    logicalMulticast.Topic,
+                    multicastMetadata,
+                    0,
+                    decodedMulticastParts.Length,
+                    0,
+                    0,
+                    null
+                );
+                multicastRecord.ApplicationPayloadBytes = SumParts(decodedMulticastParts, 1);
                 var fanout = new RawMulticastFanout(
                     matchingSpots,
-                    new MeshReceiveRecord(
-                        MeshRecordKind.SpotMulticast,
-                        MeshReadyDomains.Application,
-                        sourceRid,
-                        logicalMulticast.SourceSpotId,
-                        sourceGeneration,
-                        default,
-                        default,
-                        default,
-                        logicalMulticast.ChannelName,
-                        logicalMulticast.Topic,
-                        multicastMetadata,
-                        0,
-                        decodedMulticastParts.Length,
-                        0,
-                        0,
-                        null
-                    ),
+                    multicastRecord,
                     decodedMulticastParts,
                     ownership.ShareEnvelope()
                 );
@@ -7383,6 +7851,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return false;
         }
         var metadata = application.HasMetadata ? received.Parts[1].ToArray() : null;
+        if (
+            application.Command == ServiceWireConstants.Command.NodeSend
+            && Volatile.Read(ref _dispatchOrderedNodeRelay) is { } dispatchRelay
+            && ZLinkOrderedNodeRelayProtocol.DecodeHeader(parts, _flow?.CaptureEnabled == true)
+                is { } relayHeader
+        )
+            return DispatchOrderedNodeRelay(
+                ref ownership,
+                sourceRid,
+                sourceGeneration,
+                parts,
+                metadata,
+                relayHeader,
+                dispatchRelay
+            );
+
         var request =
             application.Command
             is ServiceWireConstants.Command.NodeRequest
@@ -7407,70 +7891,118 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             _ => throw new InvalidOperationException(),
         };
         var replyHandler = request
-            ? CreateNativeReplyHandler(sourceRid, received.Reply(), application.Correlation)
+            ? new NativeApplicationReply(this, received.Reply(), application.Correlation)
             : null;
+        var applicationRecord = new MeshReceiveRecord(
+            kind,
+            MeshReadyDomains.Application,
+            sourceRid,
+            string.Empty,
+            sourceGeneration,
+            default,
+            request ? new MeshOperationId(0, application.Correlation) : default,
+            application.Command == ServiceWireConstants.Command.NodeRequest
+                    ? MeshOperationKind.NodeRequest
+                : application.Command == ServiceWireConstants.Command.ChannelRequest
+                    ? MeshOperationKind.ChannelRequest
+                : default,
+            application.ChannelName,
+            null,
+            metadata,
+            0,
+            parts.Count,
+            0,
+            0,
+            null,
+            applicationPayloadView: parts,
+            nativeApplicationReply: replyHandler
+        );
+        applicationRecord.ApplicationPayloadBytes = SumParts(parts, 1);
         return EnqueueOwned(
             MailboxKey.ForNode(MeshReadyDomains.Application, application.ChannelName),
-            new MeshReceiveRecord(
-                kind,
-                MeshReadyDomains.Application,
-                sourceRid,
-                string.Empty,
-                sourceGeneration,
-                default,
-                request ? new MeshOperationId(0, application.Correlation) : default,
-                application.Command == ServiceWireConstants.Command.NodeRequest
-                        ? MeshOperationKind.NodeRequest
-                    : application.Command == ServiceWireConstants.Command.ChannelRequest
-                        ? MeshOperationKind.ChannelRequest
-                    : default,
-                application.ChannelName,
-                null,
-                metadata,
-                0,
-                parts.Count,
-                0,
-                0,
-                null,
-                replyHandler,
-                applicationPayloadView: parts
-            ),
+            applicationRecord,
             Array.Empty<Message>(),
             true,
             ownership.TakeApplicationOwner()
         );
     }
 
-    // The request's one-shot native reply capability. Its capture lives in
-    // this method, so the send path of ProcessReceived allocates none of it.
-    private Func<IReadOnlyList<Message>, SubmitResult> CreateNativeReplyHandler(
+    private bool DispatchOrderedNodeRelay(
+        ref RawIngressOwnership ownership,
         RoutingId sourceRid,
-        ReplyOperation nativeReply,
+        ulong sourceGeneration,
+        ZLinkMultipartPayloadView parts,
+        byte[]? metadata,
+        ZLinkEnvelopeHeader header,
+        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> dispatch
+    )
+    {
+        if (!ZLinkMeshMetadataCodec.TryDecode(metadata ?? [], out var relayMetadata))
+            return false;
+
+        // The receive loop submits to the existing ordered scheduler before
+        // a Node mailbox can publish a second claim for this source.
+        // Push has no application turn on this node. Actor relays transfer
+        // the inbound permit to their existing Actor admission path.
+        var pushPermit = ZLinkRemoteSessionPushProtocol.IsPush(header)
+            ? ownership.TakeAdmission()
+            : null;
+        var relay = new ZLinkBackendRouteReceived(
+            [],
+            sourceRid,
+            string.Empty,
+            null,
+            null,
+            metadata: relayMetadata,
+            sourceNodeGeneration: sourceGeneration,
+            payloadOwner: ownership.TakeApplicationOwner(),
+            applicationPayloadView: parts
+        );
+        relay.ApplicationJobAdmission?.MarkQueued();
+        if (
+            !RunRoutedOperation(() =>
+            {
+                pushPermit?.Dispose();
+                return dispatch(relay, header, _stop?.Token ?? CancellationToken.None).AsTask();
+            })
+        )
+        {
+            pushPermit?.Dispose();
+            relay.Dispose();
+        }
+        return true;
+    }
+
+    internal sealed class NativeApplicationReply(
+        ZLinkManagedMeshNode node,
+        ReplyOperation reply,
         ulong correlation
     )
     {
-        var replied = 0;
-        return replyParts =>
+        private int _replied;
+
+        internal SubmitResult SubmitParts(IReadOnlyList<Message> parts) => Submit(parts, null);
+
+        internal SubmitResult SubmitFrame(Message frame) => Submit(null, frame);
+
+        private SubmitResult Submit(IReadOnlyList<Message>? parts, Message? frame)
         {
-            if (Interlocked.CompareExchange(ref replied, 1, 0) != 0)
+            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
                 return SubmitResult.InvalidState;
-            var (preparedReply, wire) = PrepareNativeTerminalReply(
-                sourceRid,
-                nativeReply,
+
+            using var packed = parts is { Count: > 0 }
+                ? ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(parts)
+                : null;
+            frame ??= packed;
+            using var head = ZLinkServiceWireCodec.EncodeReplyMessage(
                 correlation,
-                RequestResult.Ok,
-                0,
-                replyParts
+                (int)RequestResult.Ok,
+                0
             );
-            try
-            {
-                return SubmitNativeTerminalReply(preparedReply);
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(wire);
-            }
-        };
+            return node.SubmitNativeTerminalReply(
+                frame is null ? reply.Message(head) : reply.Messages(new[] { head, frame })
+            );
+        }
     }
 
     private bool ProcessCanonicalActorJoin(
@@ -7635,6 +8167,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             joinReply: ReplyJoin,
             terminalReply: ReplyTerminal
         );
+        record.ApplicationPayloadBytes = SumParts(parts, 1);
         if (
             EnqueueOwned(
                 MailboxKey.ForSpot(targetSpot, MeshReadyDomains.Application),
@@ -7712,7 +8245,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "prepare_received");
-        var target = RunState(() => _canonicalRelocationTarget);
+        var target = _canonicalRelocationTarget;
         if (target is null || sourceGeneration != prepare.SourceNodeGeneration)
         {
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
@@ -7787,6 +8320,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         // Same-identity requests share assembly and target preparation (spec
         // 28 §4.3), but each native request retains its own READY reply leg.
+        // Submit the receipt to the admission lane before scheduling the reply leg
+        // or processing chunks. The shared task makes exact retries join the same work.
+        _ = preparation.Ready.Value;
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "prepare_accepted");
         RunInboundOperation(() =>
             ProcessRelocationPrepareAsync(
@@ -7813,25 +8349,67 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkCanonicalRelocationPreparationLease lease
     )
     {
-        using var assemblyDeadline = CancellationTokenSource.CreateLinkedTokenSource(
-            _stop?.Token ?? CancellationToken.None
-        );
-        assemblyDeadline.CancelAfter(RelocationStateAssemblyTimeout);
-        await assembler.Completed.WaitAsync(assemblyDeadline.Token).ConfigureAwait(false);
-        var envelope = assembler.VerifyAndDecode();
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Dispatched, "target_restore_begin");
-        var ready = await target
-            .PrepareAsync(
+        var stop = _stop?.Token ?? CancellationToken.None;
+        var releasePreparation = await target
+            .ClaimJoinPreparationAsync(
                 prepare,
-                envelope,
                 sourceNodeRid,
-                lease,
-                _stop?.Token ?? CancellationToken.None
+                static clock => clock.GetElapsedTime(0, clock.GetTimestamp())
             )
             .ConfigureAwait(false);
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "target_restore_end");
-        return ready;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            var remaining = releasePreparation is null
+                ? RelocationStateAssemblyTimeout
+                : DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs))
+                    - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                deadline.Cancel();
+            else
+                deadline.CancelAfter(remaining);
+            try
+            {
+                await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception)
+                when (
+                    releasePreparation is not null
+                    && exception.CancellationToken == deadline.Token
+                    && !stop.IsCancellationRequested
+                )
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    "The relocation source operation deadline elapsed during payload assembly.",
+                    innerException: exception
+                );
+            }
+            var envelope = assembler.VerifyAndDecode();
+            TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
+            TraceRelocationStage(
+                prepare,
+                ZLinkMessageFlowOutcome.Dispatched,
+                "target_restore_begin"
+            );
+            var ready = await target
+                .PrepareAsync(
+                    prepare,
+                    envelope,
+                    sourceNodeRid,
+                    lease,
+                    releasePreparation is null ? stop : deadline.Token
+                )
+                .ConfigureAwait(false);
+            TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "target_restore_end");
+            return ready;
+        }
+        catch
+        {
+            if (releasePreparation is not null && !lease.IsPrepared)
+                await releasePreparation().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task ProcessRelocationPrepareAsync(
@@ -8003,7 +8581,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     "The command 40 relocation terminal could not be submitted on its reply leg.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            message = null;
         }
         catch (ZlinkException exception)
         {
@@ -8481,12 +9058,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         if (
-            !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
+            (
+                record.HasMetadata
+                && !ZLinkMeshMetadataCodec.TryValidate(received.Parts[1].AsReadOnlySpan())
+            )
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
                 received.Parts[payloadOffset],
                 out var decodedPayload
             )
         )
         {
+            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             if (request)
                 Reply(
                     RequestResult.ProtocolError,
@@ -8543,7 +9125,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         null,
                         SpotId: operation.Target.TargetSpotId,
                         Exception: error,
-                        MeshName: operation.Target.MeshName
+                        MeshName: operation.Target.MeshName,
+                        TargetRid: operation.Target.TargetNodeRid.ToString()
                     )
                 );
             }
@@ -8593,13 +9176,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ulong sourceGeneration,
         ZLinkServiceWireCodec.StatefulRecord stateful,
         ref RawIngressOwnership ownership,
-        bool instanceReadyRoute = false
+        bool instanceFollow = false
     )
     {
+        var instanceReadyRoute = instanceFollow || stateful.ReadyInstanceRoute is not null;
         var received = ownership.Receipt;
+        var ingressRid = received.RoutingId!.Value;
         var admitted = RunState(() =>
         {
-            if (!_peersByRid.TryGetValue(sourceRid, out var peer))
+            if (!_peersByRid.ContainsKey(ingressRid))
             {
                 //  A request dropped here never reaches any staleness check and
                 //  simply times out at the caller.
@@ -8674,11 +9259,25 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     (uint)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
                     Array.Empty<Message>()
                 );
+            else if (instanceReadyRoute)
+                ReportReadyInstanceSpotRejection(
+                    stateful.TargetSpotId,
+                    sourceRid,
+                    request,
+                    ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+                );
             return false;
         }
         var payloadOffset = stateful.HasMetadata ? 2 : 1;
-        if (received.Parts.Count != payloadOffset + 1)
+        if (
+            received.Parts.Count != payloadOffset + 1
+            || (
+                stateful.HasMetadata
+                && !ZLinkMeshMetadataCodec.TryValidate(received.Parts[1].AsReadOnlySpan())
+            )
+        )
         {
+            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             if (request)
                 Reply(
                     RequestResult.ProtocolError,
@@ -8695,27 +9294,93 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             : default;
         string sourceSpotId = stateful.SourceSpotId;
         ManagedActor? admittedActor = null;
+        SpotTargetAdmission? spotTargetAdmission = null;
         if (
             stateful.Command
             is ServiceWireConstants.Command.SpotSend
                 or ServiceWireConstants.Command.SpotRequest
         )
         {
-            var hasTargetSpot = _spots.TryGetValue(
-                ZLinkSpotId.FromBoundary(stateful.TargetSpotId, nameof(stateful.TargetSpotId)),
-                out var spot
+            var authority = new ObservedAuthority(
+                stateful.TargetNodeGeneration,
+                stateful.AuthorityOwnerGeneration,
+                stateful.OwnerLeaseGeneration
             );
+            var accepted = TryAcceptDirectSpot(
+                stateful.TargetSpotId,
+                stateful.TargetSpotGeneration,
+                authority,
+                instanceReadyRoute && stateful.MessageFollowHopCount == 0
+                    ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
+                    : null,
+                out var spot,
+                exactGeneration: instanceReadyRoute && stateful.MessageFollowHopCount != 0
+            );
+            // A committed source retains this Spot until its Follow admissions drain.
+            if (instanceReadyRoute && !request && spot?.InstanceSpotFollowRoute is { } lookup)
+            {
+                if (
+                    lookup(stateful) is { } route
+                    && TryForwardInstanceSpot(
+                        sourceRid,
+                        sourceGeneration,
+                        stateful.SourceSpotId,
+                        stateful.TargetSpotId,
+                        stateful.MessageFollowHopCount,
+                        stateful.HasMetadata ? received.Parts[1].AsReadOnlySpan() : default,
+                        received.Parts[payloadOffset].AsReadOnlySpan(),
+                        route
+                    )
+                )
+                    return false;
+                accepted = false;
+            }
+            else if (
+                !accepted
+                && instanceFollow
+                && spot is { IsActive: true }
+                && spot.LifecycleGeneration == stateful.TargetSpotGeneration
+            )
+                accepted = TryAcceptStagedInstanceSpotFollow(
+                    spot,
+                    stateful,
+                    sourceRid,
+                    authority,
+                    out spotTargetAdmission
+                );
+
+            var hasTargetSpot = spot is not null;
             var localOwnerLeaseGeneration = checked(
                 (ulong)Volatile.Read(ref _localOwnerLeaseGeneration)
             );
             if (
-                !hasTargetSpot
-                || instanceReadyRoute && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
-                || spot!.LifecycleGeneration == stateful.TargetSpotGeneration
-                    && spot.AuthorityOwnerGeneration != stateful.AuthorityOwnerGeneration
-                || instanceReadyRoute && stateful.TargetOwnerId != _localRequestSourceFence.OwnerId
-                || stateful.OwnerLeaseGeneration != localOwnerLeaseGeneration
+                !accepted
+                && request
+                && hasTargetSpot
+                && !instanceReadyRoute
+                && stateful.MessageFollowHopCount == 0
+                && ConfirmSpotTargetIngress(
+                    stateful.TargetSpotId,
+                    stateful.TargetSpotGeneration,
+                    authority,
+                    _stop?.Token ?? CancellationToken.None
+                )
+                    is { } confirmation
             )
+            {
+                spotTargetAdmission = new SpotTargetAdmission(
+                    confirmation,
+                    () =>
+                        Reply(
+                            RequestResult.Conflict,
+                            (uint)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                            Array.Empty<Message>()
+                        )
+                );
+                accepted = true;
+            }
+
+            if (!accepted)
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"stateful_spot_rejected source={sourceRid} target_node={stateful.TargetNodeRid} spot={stateful.TargetSpotId} wire_spot_gen={stateful.TargetSpotGeneration} wire_authority_gen={stateful.AuthorityOwnerGeneration} wire_lease_gen={stateful.OwnerLeaseGeneration} has_spot={hasTargetSpot} local_spot_gen={(hasTargetSpot ? spot!.LifecycleGeneration : 0)} local_authority_gen={(hasTargetSpot ? spot!.AuthorityOwnerGeneration : 0)} local_lease_gen={localOwnerLeaseGeneration}"
@@ -8726,28 +9391,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
                             ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
                             : ServiceWireConstants.FrameworkErrorCode.SpotMoving;
-                    if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
-                        reporter.Report(
-                            new ZLinkDispatchFailure(
-                                ZLinkDispatchErrorSurface.InstanceSpot,
-                                request
-                                    ? ZLinkDispatchMessageKind.Request
-                                    : ZLinkDispatchMessageKind.Send,
-                                ZLinkDispatchErrorReason.StaleTarget,
-                                request
-                                    ? ZLinkDispatchErrorAction.ReplyError
-                                    : ZLinkDispatchErrorAction.Drop,
-                                PacketName: null,
-                                SpotId: stateful.TargetSpotId,
-                                SourceRid: sourceRid.ToString(),
-                                Exception: ZLinkRequestFailureMapper.CreateCompletionException(
-                                    RequestResult.Conflict,
-                                    (int)failureCode,
-                                    "Ready Instance Spot owner fence"
-                                ),
-                                MeshName: _logicalMulticastMeshName
-                            )
-                        );
+                    ReportReadyInstanceSpotRejection(
+                        stateful.TargetSpotId,
+                        sourceRid,
+                        request,
+                        failureCode
+                    );
                     if (request)
                         Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
@@ -8774,7 +9423,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 return false;
             }
-            owner = MailboxKey.ForSpot(spot, MeshReadyDomains.Application);
+            owner = MailboxKey.ForSpot(spot!, MeshReadyDomains.Application);
             kind = request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend;
             operationKind = MeshOperationKind.SpotRequest;
         }
@@ -8792,16 +9441,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 && !actor.Draining;
             if (
                 !actorPresent
-                || actor!.AuthorityOwnerGeneration != stateful.AuthorityOwnerGeneration
+                || (
+                    actor!.Ref.ObjectGeneration == stateful.TargetActor.ObjectGeneration
+                    && actor.AuthorityOwnerGeneration != stateful.AuthorityOwnerGeneration
+                )
                 || stateful.OwnerLeaseGeneration
                     != checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration))
             )
             {
-                var messageFollowTarget = RunState(() => _actorMessageFollowIngressTarget);
                 Func<IReadOnlyList<Message>, SubmitResult>? messageFollowReply = request
                     ? replyParts => Reply(RequestResult.Ok, 0, replyParts)
                     : null;
-                var followed = messageFollowTarget?.TryFollow(
+                var rejectedResult = actorPresent ? RequestResult.Conflict : RequestResult.NotFound;
+                var rejectedCode = actorPresent
+                    ? ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
+                    : ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound;
+                var requestAuthority = new ObservedAuthority(
+                    stateful.TargetNodeGeneration,
+                    stateful.AuthorityOwnerGeneration,
+                    stateful.OwnerLeaseGeneration
+                );
+                var followed = TryRouteStaleActorIngress(
                     new ActorMessageFollowIngress(
                         sourceRid,
                         sourceGeneration,
@@ -8821,14 +9481,32 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     {
                         EncodedPayload = received.Parts[payloadOffset].AsReadOnlyMemory(),
                         ApplicationMetadataSource = stateful.HasMetadata ? received.Parts[1] : null,
+                        EarlyAdmission = request
+                            ? new EarlyActorRequestAdmission(
+                                () =>
+                                    TryGetCurrentActorRequestRoute(
+                                        stateful.TargetActor,
+                                        requestAuthority,
+                                        out _
+                                    ),
+                                () =>
+                                    Reply(
+                                        rejectedResult,
+                                        (uint)rejectedCode,
+                                        Array.Empty<Message>()
+                                    ),
+                                null,
+                                _stop?.Token ?? CancellationToken.None
+                            )
+                            : null,
                     }
                 );
                 //  Follow taking responsibility without replying and the stale
                 //  reply below are indistinguishable from the caller's side.
                 ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"actor_stale_path actor={stateful.TargetActor} followed={followed} has_follow_target={messageFollowTarget is not null} request={request}"
+                    $"actor_stale_path actor={stateful.TargetActor} followed={followed} request={request}"
                 );
-                if (followed == true)
+                if (followed)
                     return false;
                 //  Spec 06 §13.1 separates two outcomes. No Actor incarnation
                 //  under this reference means the authority is gone, which is
@@ -8837,17 +9515,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 //  caller can re-resolve, which stays `ActorLocationStale`. A
                 //  relocation in flight is carried by the follow target above,
                 //  so reaching here with no Actor is a real absence.
-                if (request)
-                    Reply(
-                        actorPresent ? RequestResult.Conflict : RequestResult.NotFound,
-                        (uint)(
-                            actorPresent
-                                ? ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-                                : ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound
-                        ),
-                        Array.Empty<Message>()
-                    );
-                return false;
+                if (
+                    !request
+                    || !TryGetCurrentActorRequestRoute(
+                        stateful.TargetActor,
+                        requestAuthority,
+                        out actor
+                    )
+                )
+                {
+                    if (request)
+                        Reply(rejectedResult, (uint)rejectedCode, Array.Empty<Message>());
+                    return false;
+                }
             }
             admittedActor = actor;
             owner = MailboxKey.ForActor(actor.Ref, MeshReadyDomains.Application);
@@ -8883,37 +9563,127 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<IReadOnlyList<Message>, SubmitResult>? reply = null;
         if (request)
             reply = replyParts => Reply(RequestResult.Ok, 0, replyParts);
-        return EnqueueOwned(
-            owner,
-            new MeshReceiveRecord(
-                kind,
-                MeshReadyDomains.Application,
-                sourceRid,
-                sourceSpotId,
-                sourceGeneration,
-                sourceActor,
-                stateful.OperationId,
-                request ? operationKind : default,
-                null,
-                null,
-                metadata,
-                0,
-                parts.Length,
-                0,
-                0,
-                null,
-                reply,
-                targetNodeGeneration: stateful.TargetNodeGeneration,
-                authorityOwnerGeneration: stateful.AuthorityOwnerGeneration,
-                ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
-                messageFollowHopCount: stateful.MessageFollowHopCount,
-                replyRouteId: stateful.Correlation,
-                instanceIntent: stateful.InstanceIntent
-            ),
-            parts,
-            true,
-            ownership.TakeApplicationOwner()
+        var record = new MeshReceiveRecord(
+            kind,
+            MeshReadyDomains.Application,
+            sourceRid,
+            sourceSpotId,
+            sourceGeneration,
+            sourceActor,
+            stateful.OperationId,
+            request ? operationKind : default,
+            null,
+            null,
+            metadata,
+            0,
+            parts.Length,
+            0,
+            0,
+            spotTargetAdmission,
+            reply,
+            targetNodeGeneration: stateful.TargetNodeGeneration,
+            authorityOwnerGeneration: stateful.AuthorityOwnerGeneration,
+            ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
+            messageFollowHopCount: stateful.MessageFollowHopCount,
+            replyRouteId: stateful.Correlation,
+            instanceIntent: instanceFollow,
+            readyInstanceRoute: stateful.ReadyInstanceRoute
         );
+        record.ApplicationPayloadBytes = SumParts(parts, 1);
+        return EnqueueOwned(owner, record, parts, true, ownership.TakeApplicationOwner());
+    }
+
+    internal bool TryForwardInstanceSpot(
+        RoutingId sourceRid,
+        ulong sourceGeneration,
+        string? sourceSpotId,
+        string targetSpotId,
+        byte previousHop,
+        ReadOnlySpan<byte> metadata,
+        ReadOnlySpan<byte> payload,
+        ZLinkSpotMessageFollow route
+    )
+    {
+        ZLinkMeshDirectPeer peer;
+        try
+        {
+            peer = RequireDirectPeer(route.TargetNodeRid, route.TargetNodeGeneration);
+        }
+        catch (ZlinkSubmitException error)
+            when (error.Result == ZlinkSubmitException.ErrorCode.NotConnected)
+        {
+            return false;
+        }
+        var head = ZLinkServiceWireCodec.EncodeInstanceSpotFollow(
+            sourceRid,
+            sourceGeneration,
+            sourceSpotId,
+            targetSpotId,
+            previousHop,
+            !metadata.IsEmpty,
+            route
+        );
+        var bytes = head.LongLength + metadata.Length + payload.Length;
+        if (!route.TryAcquire(bytes, out var admission))
+            return false;
+
+        var scheduled = false;
+        try
+        {
+            ReadOnlyMemory<byte>[] wire = metadata.IsEmpty
+                ? [head, payload.ToArray()]
+                : [head, metadata.ToArray(), payload.ToArray()];
+            scheduled = RunRoutedOperation(async () =>
+            {
+                using (admission!)
+                    await SendRoutedBestEffortAsync(
+                            peer.PhysicalRoutingId,
+                            wire,
+                            _stop?.Token ?? CancellationToken.None,
+                            _ =>
+                                ReportReadyInstanceSpotRejection(
+                                    targetSpotId,
+                                    sourceRid,
+                                    request: false,
+                                    ServiceWireConstants.FrameworkErrorCode.SpotMoving
+                                )
+                        )
+                        .ConfigureAwait(false);
+            });
+            return scheduled;
+        }
+        finally
+        {
+            if (!scheduled)
+                admission!.Dispose();
+        }
+    }
+
+    private void ReportReadyInstanceSpotRejection(
+        string targetSpotId,
+        RoutingId sourceRid,
+        bool request,
+        ServiceWireConstants.FrameworkErrorCode failureCode
+    )
+    {
+        if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
+            reporter.Report(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.InstanceSpot,
+                    request ? ZLinkDispatchMessageKind.Request : ZLinkDispatchMessageKind.Send,
+                    ZLinkDispatchErrorReason.StaleTarget,
+                    request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
+                    PacketName: null,
+                    SpotId: targetSpotId,
+                    SourceRid: sourceRid.ToString(),
+                    Exception: ZLinkRequestFailureMapper.CreateCompletionException(
+                        RequestResult.Conflict,
+                        (int)failureCode,
+                        "Ready Instance Spot owner fence"
+                    ),
+                    MeshName: _logicalMulticastMeshName
+                )
+            );
     }
 
     private void ProcessUserSpotOperation(
@@ -9095,16 +9865,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new UserSpotOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal =
@@ -9250,7 +10015,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         if (replyParts is not { Count: > 0 })
             return Array.Empty<ReadOnlyMemory<byte>>();
-        var messages = replyParts.Select(static part => Message.From(part.Span)).ToArray();
+        var messages = ZLinkRawRouterServicePort.CreateMessages(replyParts);
         try
         {
             ZLinkEnvelopeHeader header;
@@ -9532,116 +10297,38 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private void ProcessActorDestroyOperation(
         RoutingId sourceRid,
         ZLinkServiceWireCodec.ActorDestroyOperationRecord record,
-        int partCount
+        Received received
     )
     {
-        var current = RunState(() =>
+        if (received.Parts.Count != 1 || received.MessageType == ReceivedMessageType.Request)
         {
-            _peersByRid.TryGetValue(sourceRid, out var peer);
-            var target = _actorDestroyOperationTarget;
-            return (Peer: peer, Target: target);
-        });
-        var peer = current.Peer;
-        var target = current.Target;
+            Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
+            return;
+        }
+
         var operation = record.Operation;
-        if (partCount != 1)
-        {
-            SendActorDestroyFailure(
-                sourceRid,
-                operation.Correlation,
-                RequestResult.ProtocolError,
-                ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
-            );
-            return;
-        }
         if (
-            peer is null
-            || operation.TargetNodeRid != _routingId
+            operation.TargetNodeRid != _routingId
             || operation.TargetNodeGeneration != _lifecycleGeneration
+            || RunState(() => _actorDestroyOperationTarget) is not { } target
         )
-        {
-            SendActorDestroyFailure(
-                sourceRid,
-                operation.Correlation,
-                RequestResult.Conflict,
-                ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-            );
             return;
-        }
-        if (target is null)
-        {
-            SendActorDestroyFailure(
-                sourceRid,
-                operation.Correlation,
-                RequestResult.InvalidState,
-                ServiceWireConstants.FrameworkErrorCode.None
-            );
-            return;
-        }
-        RunInboundOperation(() =>
-            ReplyActorDestroyOperationAsync(sourceRid, operation.Correlation, target, operation)
-        );
-    }
 
-    private async Task ReplyActorDestroyOperationAsync(
-        RoutingId sourceRid,
-        ulong correlation,
-        IActorDestroyOperationTarget target,
-        ActorDestroyOperation operation
-    )
-    {
-        ActorDestroyOperationTerminal terminal;
-        try
-        {
-            terminal = await target
-                .DestroyAsync(operation, _stop?.Token ?? CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (ZLinkFrameworkException exception)
-        {
-            var failure = ZLinkRequestFailureMapper.TargetFailureReply(exception);
-            terminal = new ActorDestroyOperationTerminal(failure.Result, failure.FailureCode);
-        }
-        catch (OperationCanceledException)
-        {
-            terminal = new ActorDestroyOperationTerminal(
-                RequestResult.Terminated,
-                ServiceWireConstants.FrameworkErrorCode.None
-            );
-        }
-        catch
-        {
-            terminal = new ActorDestroyOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.RequestFailed
-            );
-        }
-        var head = ZLinkServiceWireCodec.EncodeActorDestroyReply(
-            correlation,
-            terminal.Result,
-            terminal.FailureCode,
-            terminal.Completion
-        );
-        await SendServiceTerminalAsync(sourceRid, [head]).ConfigureAwait(false);
-    }
-
-    private void SendActorDestroyFailure(
-        RoutingId sourceRid,
-        ulong correlation,
-        RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failure
-    )
-    {
-        var head = ZLinkServiceWireCodec.EncodeActorDestroyReply(
-            correlation,
-            result,
-            failure,
-            null
-        );
         RunInboundOperation(async () =>
         {
-            if (!await SendServiceTerminalAsync(sourceRid, [head]).ConfigureAwait(false))
-                Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
+            var stop = _stop?.Token ?? CancellationToken.None;
+            try
+            {
+                await target.DestroyAsync(operation, stop).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // Node shutdown canceled the inbound operation.
+            }
+            catch (Exception failure) when (_logicalMulticastDispatchErrors is { } reporter)
+            {
+                reporter.ReportRuntimeTaskException(nameof(ProcessActorDestroyOperation), failure);
+            }
         });
     }
 
@@ -9652,16 +10339,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
-        if (remaining <= 0)
-            return new ActorCreateOperationTerminal(
-                RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
-            );
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             _stop?.Token ?? CancellationToken.None
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
         try
         {
             var terminal = await target
@@ -9876,20 +10558,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"mesh_peer_admission_received local={_routingId} peer={sourceRid} command={command} endpoint={admission.AdvertisedEndpoint} lifecycle={admission.LifecycleGeneration} revision={admission.DescriptorRevision}"
         );
-        // Core selected the route that delivered this record. Its generation
-        // replaces the previous admission even when this record is rejected.
-        if (
-            _peersByRid.TryGetValue(sourceRid, out var previousRoutePeer)
-            && previousRoutePeer.RouteGeneration != 0
-            && previousRoutePeer.RouteGeneration != routeGeneration
-        )
-        {
-            var closedRid = EndRouteAdmissionUnderLock(
-                new RouterRoute(sourceRid, previousRoutePeer.RouteGeneration)
-            );
-            if (closedRid is { } endedRid)
-                Publish(MeshMonitorEventKind.PeerClosed, peerRid: endedRid);
-        }
         if (command == ServiceWireConstants.Command.Hello && _peerAdmissionSealed?.Invoke() == true)
             return;
         if (!string.Equals(admission.MeshName, _meshName, StringComparison.Ordinal))
@@ -9967,18 +10635,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 RejectPeerAdmissionUnderLock(peer);
-                _logger?.LogWarning(
-                    "Mesh peer admission rejected: reason={Reason} local={LocalRid} peer={PeerRid} intent_endpoint={IntentEndpoint} advertised_endpoint={AdvertisedEndpoint}",
-                    "route_mismatch",
-                    _routingId,
-                    sourceRid,
-                    hasExpectedRoute
-                        ? expectedRoute.Endpoint
-                        : matchedIntent?.Endpoint
-                            ?? peer.Admission?.AdvertisedEndpoint
-                            ?? admission.AdvertisedEndpoint,
-                    admission.AdvertisedEndpoint
-                );
+                if (_logger is not null)
+                    _telemetrySubmission.LogDiagnostic(
+                        _logger,
+                        LogLevel.Warning,
+                        null,
+                        "Mesh peer admission rejected: reason={Reason} local={LocalRid} peer={PeerRid} intent_endpoint={IntentEndpoint} advertised_endpoint={AdvertisedEndpoint}",
+                        "route_mismatch",
+                        _routingId,
+                        sourceRid,
+                        hasExpectedRoute
+                            ? expectedRoute.Endpoint
+                            : matchedIntent?.Endpoint
+                                ?? peer.Admission?.AdvertisedEndpoint
+                                ?? admission.AdvertisedEndpoint,
+                        admission.AdvertisedEndpoint
+                    );
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=route_mismatch expected_endpoint={(hasExpectedRoute ? expectedRoute.Endpoint : matchedIntent?.Endpoint ?? peer.Admission?.AdvertisedEndpoint ?? admission.AdvertisedEndpoint)} actual_endpoint={admission.AdvertisedEndpoint} expected_lifecycle={(hasExpectedRoute ? expectedRoute.LifecycleGeneration : 0)} actual_lifecycle={admission.LifecycleGeneration}"
                 );
@@ -9995,7 +10667,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 && _peersByRid.TryGetValue(unknownRidIntent.ResolvedRid, out var previousPeer)
                 && previousPeer.RouteGeneration == 0
             )
+            {
+                _endedAdmissions.Remove(previousPeer.RoutingId);
+                RetireSourceMembershipNotices(
+                    previousPeer.RoutingId,
+                    previousPeer.LifecycleGeneration
+                );
                 RemovePeer(previousPeer);
+            }
             peer.RouteGeneration = routeGeneration;
             if (matchedIntent is not null)
             {
@@ -10012,6 +10691,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 var publishNotRequired = peer.State != MeshPeerState.NotRequired;
+                _endedAdmissions.Remove(sourceRid);
                 peer.RoutingId = sourceRid;
                 peer.PhysicalRoutingId = sourceRid;
                 peer.LifecycleGeneration = admission.LifecycleGeneration;
@@ -10020,6 +10700,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 if (command == ServiceWireConstants.Command.Admit)
                     RetireHelloSubmissions(sourceRid, routeGeneration);
                 peer.Admitted = false;
+                peer.Liveness = null;
                 peer.State = MeshPeerState.NotRequired;
                 peer.LastChangedMs = checked((ulong)Environment.TickCount64);
                 _peersByRid[sourceRid] = peer;
@@ -10062,6 +10743,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             // handshake; an idempotent Hello still needs its Admit accepted.
             if (decision == ZLinkServiceAdmissionDecision.Accept)
             {
+                DiscardEndedAdmissionFromPreviousLifecycle(
+                    sourceRid,
+                    admission.LifecycleGeneration
+                );
                 if (
                     peer.Admission is { } previousAdmission
                     && previousAdmission.LifecycleGeneration != admission.LifecycleGeneration
@@ -10070,6 +10755,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     // A new lifecycle restarts liveness when admission
                     // completes. The connection epoch stays the Core route
                     // generation; only a new selected route changes it.
+                    RetireSourceMembershipNotices(sourceRid, previousAdmission.LifecycleGeneration);
                     peer.Liveness = null;
                 }
                 // Descriptor updates preserve the current liveness epoch.
@@ -10082,8 +10768,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 peer.LastChangedMs = checked((ulong)Environment.TickCount64);
                 _peersByRid[sourceRid] = peer;
             }
-            // Local registration permits inbound records (MeshNode §7.1). Only
-            // the remote ADMIT makes this selected route ready for senders.
+            // Local admission permits ingress (Mesh Node §7). Remote ADMIT
+            // makes this selected route ready for senders (Transport Liveness §5).
             if (
                 command == ServiceWireConstants.Command.Admit
                 || peer.Admitted
@@ -10098,6 +10784,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             else if (!peer.Admitted)
             {
                 peer.State = MeshPeerState.Connecting;
+                // Expiring a pending replacement also retires the admission retained for its RID.
+                if (peer.Liveness is null && _endedAdmissions.ContainsKey(sourceRid))
+                    peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
                 RebuildChannelSelectionPlansUnderLock();
             }
             admissionCompleted = peer.Admitted;
@@ -10116,7 +10805,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ),
                     out var hello
                 )
-                    ? hello.HelloDescriptor?.DescriptorRevision ?? 0
+                    ? AdmissionDescriptor(hello).DescriptorRevision
                     : 0
             );
             RetireHelloSubmissions(peer.PhysicalRoutingId, peer.RouteGeneration);
@@ -10151,9 +10840,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         peer.State = peer.Admission is { RuntimeState: 2 }
             ? MeshPeerState.Draining
             : MeshPeerState.Admitted;
+        _endedAdmissions.Remove(peer.RoutingId);
+        // Admission enables probes; descriptor updates retain that liveness epoch.
+        var startLiveness = !peer.Admitted || peer.Liveness is null;
         peer.Admitted = true;
-        // Admission starts liveness; descriptor updates retain that epoch.
-        if (peer.Liveness is null)
+        if (startLiveness)
         {
             peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
             SignalReceiveOwner();
@@ -10223,7 +10914,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         RunState(() =>
         {
-            if (_peersByRid.TryGetValue(sourceRid, out var peer))
+            if (_peersByRid.TryGetValue(sourceRid, out var peer) && peer.Admitted)
                 _ = peer.Liveness?.Acknowledge(record.ProbeId, Stopwatch.GetTimestamp()) == true;
         });
     }
@@ -10240,7 +10931,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 if (socket is null || _activeSocketGeneration != _lifecycleGeneration)
                     return false;
                 socket.Reply(target, replyToken).Message(message).Submit();
-                message = null;
             }
             return true;
         }
@@ -10364,17 +11054,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var nextLiveness = Timeout.InfiniteTimeSpan;
         foreach (var peer in _peersByRid.Values)
         {
-            if (!peer.Admitted || peer.Liveness is not { } liveness)
+            if (peer.Liveness is not { } liveness)
                 continue;
             if (liveness.IsExpired(now))
                 (expired ??= []).Add(peer);
             else
             {
-                if (liveness.TryGetProbe(now, out var probeId))
+                if (peer.Admitted && liveness.TryGetProbe(now, out var probeId))
                     (activities ??= []).Add(
                         (null, peer.PhysicalRoutingId, peer.RouteGeneration, probeId)
                     );
-                var remaining = liveness.TimeUntilNextActivity(now);
+                var remaining = peer.Admitted
+                    ? liveness.TimeUntilNextActivity(now)
+                    : Stopwatch.GetElapsedTime(now, liveness.DeadlineTimestamp);
                 if (nextLiveness == Timeout.InfiniteTimeSpan || remaining < nextLiveness)
                     nextLiveness = remaining;
             }
@@ -10389,7 +11081,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     continue;
                 var physicalRid = peer.PhysicalRoutingId;
                 var closed = EndRouteAdmissionUnderLock(
-                    new RouterRoute(peer.RoutingId, peer.RouteGeneration)
+                    new RouterRoute(peer.RoutingId, peer.RouteGeneration),
+                    retainAdmission: false
                 );
                 (failures ??= new()).Capture(() => DisconnectTransport(peer, physicalRid));
                 (activities ??= []).Add((closed, default, 0, 0));
@@ -10439,8 +11132,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var socket = _socket;
         if (socket is null)
             return;
-        var routes = socket.RoutesSnapshot();
+        ApplySelectedRoutes(socket.RoutesSnapshot());
+    }
 
+    internal void ApplySelectedRoutes(IReadOnlyList<RouterRoute> routes)
+    {
         var closed = RunState(() =>
         {
             var closedRids = new List<RoutingId>();
@@ -10523,15 +11219,31 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         );
     }
 
-    internal RoutingId? EndRouteAdmissionUnderLock(RouterRoute ended)
+    private readonly record struct EndedAdmission(
+        ulong RouteGeneration,
+        ulong LifecycleGeneration,
+        string Endpoint
+    );
+
+    internal RoutingId? EndRouteAdmissionUnderLock(RouterRoute ended, bool retainAdmission = true)
     {
         var routingId = ended.RoutingId;
         RetireHelloSubmissions(routingId, ended.RouteGeneration);
         _peersByRid.TryGetValue(routingId, out var peer);
-        // A handshake already made on the replacing route (its record can
-        // precede this observation) is not ended by the old route.
         if (peer is null || peer.RouteGeneration != ended.RouteGeneration)
             return null;
+        if (!retainAdmission)
+            _endedAdmissions.Remove(routingId);
+        else if (peer.Admitted && peer.Admission is { } admission)
+        {
+            _endedAdmissions[routingId] = new EndedAdmission(
+                ended.RouteGeneration,
+                peer.LifecycleGeneration,
+                admission.AdvertisedEndpoint
+            );
+            if (_peerExpectations.TryGetValue(routingId, out var expected))
+                DiscardEndedAdmissionFromPreviousLifecycle(routingId, expected.LifecycleGeneration);
+        }
         peer.RouteGeneration = 0;
         if (
             !_peersByIntent.Values.Any(intent =>
@@ -10546,12 +11258,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             SetPeerLossStateUnderLock();
             return null;
         }
-
-        if (
-            !_peersByRid.TryGetValue(peer.RoutingId, out var current)
-            || !ReferenceEquals(current, peer)
-        )
-            return null;
 
         // NotRequired is the result of the peer-role policy. Closing its
         // outbound transport does not turn that logical result into a
@@ -10765,11 +11471,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 started,
                 timeout,
                 cancellationToken,
-                reply =>
+                (reply, _) =>
                 {
                     Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetRid);
                     return decodeReply(DecodeDirectApplicationReply(operationId.Low, reply));
                 },
+                0,
                 receive,
                 requestAdmission: requestAdmission,
                 absoluteDeadline: requestDeadline
@@ -10975,13 +11682,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private ValueTask SendDirectWireAsync(
+    private async ValueTask SendDirectWireAsync(
         RoutingId target,
         IReadOnlyList<Message> messages,
         CancellationToken cancellationToken
     )
     {
-        var ownershipTransferred = false;
         try
         {
             Task admission;
@@ -11002,22 +11708,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     .Messages(messages)
                     .Async(cancellationToken)
                     .EnsureAcceptedAsync();
-                ownershipTransferred = true;
             }
             // Spec 01 §10, 08 §3 E3: a send whose admission is decided by the
             // submit result completes from it without a completion-table entry.
             // Only an admission that arrives later registers before it is observed.
             if (admission.IsCompleted)
-                return new ValueTask(admission);
+            {
+                await admission.ConfigureAwait(false);
+                return;
+            }
             var pending = Completions.RegisterSend(NextStandaloneOperationId());
             pending.Observe(admission);
-            return pending.Completion;
+            await pending.Completion.ConfigureAwait(false);
         }
-        catch (Exception failure)
+        finally
         {
-            if (!ownershipTransferred)
-                DisposeParts(messages);
-            return ValueTask.FromException(failure);
+            DisposeParts(messages);
         }
     }
 
@@ -11165,7 +11871,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return () => DispatchTakenManagedOperation(operation, completion, cause: cause);
     }
 
-    private bool CompleteManagedOperation<TReply>(PendingOperation<TReply> operation, TReply reply)
+    internal bool CompleteManagedOperation<TReply>(PendingOperation<TReply> operation, TReply reply)
     {
         if (
             !TryRemoveOperation(
@@ -11352,7 +12058,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        var ownershipTransferred = false;
         try
         {
             admission ??= _channelSelection.DirectPeer(target)?.Liveness;
@@ -11369,14 +12074,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     cancellationToken,
                     requestAdmission: requestAdmission
                 );
-                ownershipTransferred = true;
             }
             return new ValueTask<IReadOnlyList<Message>>(request);
         }
         finally
         {
-            if (!ownershipTransferred)
-                DisposeParts(messages);
+            DisposeParts(messages);
         }
     }
 
@@ -11573,7 +12276,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             started,
             timeout,
             cancellationToken,
-            static reply => reply,
+            static (reply, _) => reply,
+            0,
             static failure => failure,
             pendingToken,
             requestAdmission,
@@ -11582,20 +12286,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             suppliedLifetime
         );
 
-    private async ValueTask<TReply> RequestNativeDurableWireAsync<TReply>(
+    private async ValueTask<TReply> RequestNativeDurableWireAsync<TReply, TState>(
         RoutingId target,
         ulong targetNodeGeneration,
         IReadOnlyList<Message> wire,
         long started,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        Func<IReadOnlyList<Message>, TReply> decodeReply,
+        Func<IReadOnlyList<Message>, TState, TReply> decodeReply,
+        TState decodeState,
         Func<Exception?, Exception?> receive,
         CancellationToken pendingToken = default,
         ZLinkRequestAdmission? requestAdmission = null,
         PendingOperation? ownerOperation = null,
         TimeSpan? absoluteDeadline = null,
-        NativeDurableRequestLifetime? suppliedLifetime = null
+        NativeDurableRequestLifetime? suppliedLifetime = null,
+        PendingOperation<TReply>? originalRequest = null
     )
     {
         IReadOnlyList<Message>? ownedWire = wire;
@@ -11607,15 +12313,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (ownerOperation is null && suppliedLifetime is null)
             {
                 requestAdmission ??= new ZLinkRequestAdmission();
-                var operation = new PendingOperation<TReply>(
-                    NextStandaloneOperationId(),
-                    MeshOperationKind.NodeRequest,
-                    _localRequestSourceFence,
-                    Decode
-                )
-                {
-                    LogicalTarget = target,
-                };
+                var operation =
+                    originalRequest
+                    ?? new PendingOperation<TReply>(
+                        NextStandaloneOperationId(),
+                        MeshOperationKind.NodeRequest,
+                        _localRequestSourceFence,
+                        Decode
+                    )
+                    {
+                        LogicalTarget = target,
+                    };
                 var completion = operation.Completion;
                 // Hand registration to its owner before releasing selection. An intent
                 // retirement queues behind it; this turn never waits for that owner.
@@ -11652,7 +12360,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                                 var physical = SubmitNativeWireAsync(
                                                         peer!.PhysicalRoutingId,
                                                         parts,
-                                                        pending.Deadline - _deadlineClock.Elapsed,
+                                                        pending.DeadlineTimeout
+                                                            - _deadlineTimeProvider.GetElapsedTime(
+                                                                pending.DeadlineStartTimestamp
+                                                            ),
                                                         token,
                                                         peer.Liveness,
                                                         requestAdmission
@@ -11779,7 +12490,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                 return SubmitNativeWireAsync(
                                     peer.PhysicalRoutingId,
                                     frames,
-                                    pending.Deadline - _deadlineClock.Elapsed,
+                                    pending.DeadlineTimeout
+                                        - _deadlineTimeProvider.GetElapsedTime(
+                                            pending.DeadlineStartTimestamp
+                                        ),
                                     attemptToken,
                                     peer.Liveness,
                                     requestAdmission
@@ -11814,7 +12528,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         TReply DecodePhysicalReply(IReadOnlyList<Message> parts)
         {
             replyAdmission?.RecordReceived(Stopwatch.GetTimestamp());
-            return decodeReply(parts);
+            return decodeReply(parts, decodeState);
         }
     }
 
@@ -11826,7 +12540,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Action<PendingOperation, RequestResult, IReadOnlyList<Message>> complete,
         CancellationToken pendingToken,
         NativeDurableRequestLifetime? lifetime,
-        ZLinkRequestAdmission? requestAdmission
+        ZLinkRequestAdmission? requestAdmission,
+        ZLinkManagedMeshNode? operationOwner = null
     )
     {
         try
@@ -11870,7 +12585,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         catch (ZlinkSubmitException error)
         {
-            CompleteManagedOperation(
+            (operationOwner ?? this).CompleteManagedOperation(
                 pending,
                 ZLinkSubmitFailureMapper.ToRequestResult(
                     (SubmitResult)(int)error.Result,
@@ -12220,7 +12935,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 MeshOperationKind.UserSpotCreate
                 or MeshOperationKind.UserSpotClose
                 or MeshOperationKind.ActorCreate
-                or MeshOperationKind.ActorDestroy
             )
         )
             throw new ArgumentOutOfRangeException(nameof(kind));
@@ -12280,7 +12994,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         string? channelName,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        ReadOnlyMemory<byte> metadata,
+        Action<Exception>? failureObserver = null
     )
     {
         ArgumentNullException.ThrowIfNull(parts);
@@ -12311,31 +13026,32 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     CompleteLocalOperation(correlation, replyParts);
                     return SubmitResult.Ok;
                 };
+            var record = new MeshReceiveRecord(
+                recordKind,
+                MeshReadyDomains.Application,
+                _routingId,
+                string.Empty,
+                _lifecycleGeneration,
+                default,
+                correlation == 0 ? default : new MeshOperationId(0, correlation),
+                command == ServiceWireConstants.Command.NodeRequest ? MeshOperationKind.NodeRequest
+                    : command == ServiceWireConstants.Command.ChannelRequest
+                        ? MeshOperationKind.ChannelRequest
+                    : default,
+                channelName,
+                null,
+                metadata.IsEmpty ? null : metadata.ToArray(),
+                0,
+                retained.Count,
+                0,
+                0,
+                null,
+                reply
+            );
+            record.ApplicationPayloadBytes = SumParts(retained, 1);
             EnqueueOwned(
                 MailboxKey.ForNode(MeshReadyDomains.Application, channelName),
-                new MeshReceiveRecord(
-                    recordKind,
-                    MeshReadyDomains.Application,
-                    _routingId,
-                    string.Empty,
-                    _lifecycleGeneration,
-                    default,
-                    correlation == 0 ? default : new MeshOperationId(0, correlation),
-                    command == ServiceWireConstants.Command.NodeRequest
-                            ? MeshOperationKind.NodeRequest
-                        : command == ServiceWireConstants.Command.ChannelRequest
-                            ? MeshOperationKind.ChannelRequest
-                        : default,
-                    channelName,
-                    null,
-                    metadata.IsEmpty ? null : metadata.ToArray(),
-                    0,
-                    retained.Count,
-                    0,
-                    0,
-                    null,
-                    reply
-                ),
+                record,
                 retained
             );
             return SubmitResult.Ok;
@@ -12353,7 +13069,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (!metadata.IsEmpty)
             wireParts.Add(metadata);
         wireParts.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts));
-        var sent = TryScheduleRoutedSend(peer.PhysicalRoutingId, wireParts);
+        var sent = TryScheduleRoutedSend(peer.PhysicalRoutingId, wireParts, failureObserver);
         if (!sent)
         {
             Publish(MeshMonitorEventKind.Backpressured, peerRid: targetRid);
@@ -12365,35 +13081,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             channelName: channelName ?? string.Empty
         );
         return SubmitResult.Ok;
-    }
-
-    private (ReplySubmitOperation Submit, Message[] Wire) PrepareNativeTerminalReply(
-        RoutingId targetRid,
-        ReplyOperation reply,
-        ulong correlation,
-        RequestResult result,
-        uint failureCode,
-        IReadOnlyList<Message> parts
-    )
-    {
-        var wire = new Message[parts.Count == 0 ? 1 : 2];
-        var created = 0;
-        try
-        {
-            wire[created++] = Message.From(
-                ZLinkServiceWireCodec.EncodeReply(correlation, (int)result, failureCode)
-            );
-            if (parts.Count != 0)
-                wire[created++] =
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(parts);
-            return (reply.Messages(wire), wire);
-        }
-        catch
-        {
-            for (var index = 0; index < created; index++)
-                wire[index].Dispose();
-            throw;
-        }
     }
 
     private PendingNativeTerminalReply PrepareNativeReply(
@@ -12490,15 +13177,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 out _
             );
             completion = actorCreateCompletion;
-        }
-        else if (pending.Kind == MeshOperationKind.ActorDestroy)
-        {
-            decoded = ZLinkServiceWireCodec.TryDecodeActorDestroyReply(
-                reply,
-                out var actorDestroyCompletion,
-                out _
-            );
-            completion = actorDestroyCompletion;
         }
         else if (pending.Kind == MeshOperationKind.ActorJoin)
         {
@@ -12678,7 +13356,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             pending,
             RequestResult.Ok,
             0,
-            replyParts.Select(Message.From).ToArray()
+            ZLinkRawRouterServicePort.CreateMessages(replyParts, static part => Message.From(part))
         );
     }
 
@@ -12715,7 +13393,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             || !ReferenceEquals(current, active)
         )
         {
-            RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+            UnlinkOperationDeadline(current);
             return false;
         }
         if (current.Deadline.Ticks > now)
@@ -12726,7 +13404,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             )
         )
             return false;
-        RemoveRelocationReplyOperationUnderLock(current, rememberTerminal: true);
+        UnlinkOperationDeadline(current);
         current.Complete();
         if (
             !current.DispatchCompletion(
@@ -12816,6 +13494,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             kindData,
             submitFailure: submitFailure
         );
+        completionRecord.ApplicationPayloadBytes = SumParts(parts, 1);
         var terminal = Volatile.Read(ref _completionHandler);
         if (terminal is null || !terminal(completionRecord, parts))
         {
@@ -12825,7 +13504,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             var queued = new QueuedRecord(
                 completionRecord,
                 parts,
-                GetApplicationPayloadBytes(completionRecord, parts)
+                GetApplicationPayloadBytes(completionRecord)
             );
             if (!TryEnqueueInfrastructureCompletion(queued))
                 queued.Dispose();
@@ -12890,16 +13569,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             _operationLane,
             admission =>
             {
-                if (
-                    cancellationToken.IsCancellationRequested
-                    || (
-                        operation is not null
-                        && (
-                            !_operations.TryGetValue(operation.OperationId.Low, out var current)
-                            || !ReferenceEquals(current, operation)
-                        )
-                    )
-                )
+                if (cancellationToken.IsCancellationRequested)
                 {
                     admission.Dispose();
                     return;
@@ -12915,7 +13585,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     requestAdmission: requestAdmission
                 );
             },
-            ZLinkApplicationJobOrigin.Local
+            ZLinkApplicationJobOrigin.Local,
+            terminal
         );
         _ = FinishAdmissionAsync();
 
@@ -12945,7 +13616,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IReadOnlyList<Message> parts,
         bool admitApplication = false,
         IDisposable? payloadOwner = null,
-        ZLinkRequestAdmission? requestAdmission = null
+        ZLinkRequestAdmission? requestAdmission = null,
+        PendingOperation? sourceOperation = null
     )
     {
         if (
@@ -12954,7 +13626,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && _applicationJobQueue is not null
         )
         {
-            _operations.TryGetValue(record.OperationId.Low, out var operation);
+            var operation = sourceOperation;
+            if (operation is null)
+                _operations.TryGetValue(record.OperationId.Low, out operation);
             if (
                 operation is null
                 && record.OperationId.Low != 0
@@ -12971,7 +13645,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             EnqueueLocalApplication(key, record, parts, operation, payloadOwner, requestAdmission);
             return true;
         }
-        var payloadBytes = GetApplicationPayloadBytes(record, parts);
+        var payloadBytes = GetApplicationPayloadBytes(record);
         record.ApplicationPayloadBytes = payloadBytes;
         var queued = new QueuedRecord(record, parts, payloadBytes, payloadOwner);
         try
@@ -13004,21 +13678,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private static ulong GetApplicationPayloadBytes(
-        MeshReceiveRecord record,
-        IReadOnlyList<Message> parts
-    ) =>
+    private static ulong GetApplicationPayloadBytes(MeshReceiveRecord record) =>
         record.ApplicationPayloadBytes
-        ?? (
-            record.ApplicationPayloadView is { } view ? MeasureApplicationPayloadView(view)
-            : parts is IZLinkApplicationPayloadSized sized ? sized.ApplicationPayloadBytes
-            : ZLinkEnvelopeCodec.MeasureApplicationPayloadBytes(parts)
+        ?? throw new InvalidOperationException(
+            "Queued mesh records must carry application payload bytes."
         );
 
-    private static ulong MeasureApplicationPayloadView(ZLinkMultipartPayloadView parts)
+    private static ulong SumParts(IReadOnlyList<Message> parts, int firstPart)
     {
         var total = 0UL;
-        for (var index = Math.Min(1, parts.Count); index < parts.Count; index++)
+        for (var index = Math.Min(firstPart, parts.Count); index < parts.Count; index++)
+        {
+            var size = (ulong)Math.Max(parts[index].Size, 0);
+            if (size > ulong.MaxValue - total)
+                return ulong.MaxValue;
+            total += size;
+        }
+        return total;
+    }
+
+    private static ulong SumParts(ZLinkMultipartPayloadView parts, int firstPart)
+    {
+        var total = 0UL;
+        for (var index = Math.Min(firstPart, parts.Count); index < parts.Count; index++)
         {
             var size = checked((ulong)parts.GetSpan(index).Length);
             if (size > ulong.MaxValue - total)
@@ -13040,13 +13722,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             recordsRemain =>
             {
                 if (recordsRemain)
-                {
                     _readyMailboxes[key] = true;
-                    SignalReadyIfNeeded();
-                }
                 else
                     _readyMailboxes.TryRemove(key, out _);
-            }
+            },
+            SignalReadyIfNeeded
         );
 
     private void RecordOwnedRecordEnqueued(ulong pendingBytes)
@@ -13305,26 +13985,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (response is null || _socket is null)
             return;
         var hello = RunInboundOperationState(() =>
-            _controlSends
-                .GetValueOrDefault(
-                    new ControlSendKey(
-                        peer.PhysicalRoutingId,
-                        peer.RouteGeneration,
-                        ServiceWireConstants.Command.Hello
-                    )
-                )
-                ?.HelloDescriptor
+            AdmissionDescriptor(
+                AdmissionExchangeUnderLock(peer.PhysicalRoutingId, peer.RouteGeneration)
+            )
         );
         // Crossed HELLOs describe the same admission exchange. A newer local
         // descriptor is published by the existing UPDATE path after ADMIT.
-        var descriptor = hello is { } snapshot
-            ? ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Admit,
-                snapshot
-            )
-            : EncodeLocalAdmission(ServiceWireConstants.Command.Admit);
+        var descriptor = ZLinkServiceWireCodec.EncodeRouteAdmission(
+            ServiceWireConstants.Command.Admit,
+            hello
+        );
         ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"mesh_peer_admission_sent local={_routingId} target={peer.RoutingId} command={ServiceWireConstants.Command.Admit} endpoint={_advertisedEndpoint} lifecycle={_lifecycleGeneration} revision={hello?.DescriptorRevision ?? _descriptorRevision}"
+            $"mesh_peer_admission_sent local={_routingId} target={peer.RoutingId} command={ServiceWireConstants.Command.Admit} endpoint={_advertisedEndpoint} lifecycle={_lifecycleGeneration} revision={hello.DescriptorRevision}"
         );
         _ = TrySendExactControlAsync(response, descriptor, _stop?.Token ?? CancellationToken.None);
     }
@@ -13336,11 +14008,58 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var target = peer.PhysicalRoutingId;
         if (target.IsEmpty)
             return;
+        if (
+            command == ServiceWireConstants.Command.Update
+            && RunInboundOperationState(() =>
+                _controlSends.ContainsKey(
+                    new ControlSendKey(
+                        target,
+                        peer.RouteGeneration,
+                        ServiceWireConstants.Command.Hello
+                    )
+                )
+            )
+        )
+            return;
         var descriptor = EncodeLocalAdmission(command);
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"mesh_peer_admission_sent local={_routingId} target={peer.RoutingId} command={command} endpoint={_advertisedEndpoint} lifecycle={_lifecycleGeneration} revision={_descriptorRevision}"
         );
         SendControl(target, peer.RouteGeneration, command, descriptor);
+    }
+
+    // The existing exchange owns the first outbound snapshot, including an ADMIT-first route.
+    private ControlSendState AdmissionExchangeUnderLock(RoutingId target, ulong generation)
+    {
+        var key = new ControlSendKey(target, generation, ServiceWireConstants.Command.Hello);
+        if (!_controlSends.TryGetValue(key, out var exchange))
+        {
+            exchange = new ControlSendState
+            {
+                Pending = EncodeLocalAdmission(ServiceWireConstants.Command.Hello),
+            };
+            if (NeedsHelloUnderLock(target, generation))
+                _controlSends.Add(key, exchange);
+        }
+        return exchange;
+    }
+
+    private static ZLinkServiceWireCodec.AdmissionRecord AdmissionDescriptor(
+        ControlSendState exchange
+    )
+    {
+        if (exchange.HelloDescriptor is { } submitted)
+            return submitted;
+        if (
+            !ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                exchange.Pending!,
+                out _,
+                out var descriptor,
+                out _
+            )
+        )
+            throw new InvalidOperationException("The local admission descriptor is invalid.");
+        return descriptor;
     }
 
     private byte[] EncodeLocalAdmission(ServiceWireConstants.Command command) =>
@@ -13429,40 +14148,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 {
                     if (_inboundOperationAdmissionClosed)
                         return ((ControlSendState?)null, false);
-                    if (_controlSends.TryGetValue(key, out var current))
+                    _controlSends.TryGetValue(key, out var current);
+                    if (command == ServiceWireConstants.Command.Hello)
                     {
-                        if (command == ServiceWireConstants.Command.Hello)
+                        // ADMIT or route termination may have retired a due snapshot.
+                        if (head is not null && current is null)
+                            return ((ControlSendState?)null, false);
+                        current ??= AdmissionExchangeUnderLock(target, routeGeneration);
+                        if (current.HelloDescriptor is null)
                         {
-                            // Only a due management turn supplies the accepted HELLO bytes.
-                            // Pending is empty while Core still owns a submission.
-                            if (head is null || current.Pending is null)
-                                return (current, false);
-                            head = current.Pending;
-                            current.Pending = null;
-                            return (current, true);
+                            current.HelloDescriptor = AdmissionDescriptor(current);
+                            if (_admissionActivityTicks == NoAdmissionActivityTicks)
+                            {
+                                Volatile.Write(
+                                    ref _admissionActivityTicks,
+                                    _deadlineClock.Elapsed.Ticks
+                                );
+                                SignalReceiveOwner();
+                            }
                         }
-                        // Admission and liveness are retryable state signals. If a
-                        // previous attempt is still waiting for Core admission,
-                        // retain only the newest signal for this peer epoch and
-                        // command. This bounds temporal amplification without
-                        // moving retry or completion ownership out of Core.
+                        else if (head is null || current.Pending is null)
+                            // Only a due management turn resubmits a completed HELLO.
+                            return (current, false);
+                        head = current.Pending;
+                        current.Pending = null;
+                        return (current, true);
+                    }
+                    if (current is not null)
+                    {
+                        // Core owns the outstanding submission; retain the newest signal.
                         current.Pending = head!;
                         return (current, false);
                     }
-
-                    // ADMIT or route termination may have retired a due snapshot.
-                    if (command == ServiceWireConstants.Command.Hello && head is not null)
-                        return ((ControlSendState?)null, false);
                     var created = new ControlSendState();
                     _controlSends.Add(key, created);
-                    if (
-                        command == ServiceWireConstants.Command.Hello
-                        && _admissionActivityTicks == NoAdmissionActivityTicks
-                    )
-                    {
-                        Volatile.Write(ref _admissionActivityTicks, _deadlineClock.Elapsed.Ticks);
-                        SignalReceiveOwner();
-                    }
                     return (created, true);
                 });
             (state, start) =
@@ -13488,29 +14207,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         try
         {
-            if (head is null)
-            {
-                head = RunState(() =>
-                {
-                    // The exchange owns the descriptor encoded in its first HELLO.
-                    var hello = EncodeLocalAdmission(command);
-                    if (
-                        !ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                            hello,
-                            out _,
-                            out var descriptor,
-                            out _
-                        )
-                    )
-                        throw new InvalidOperationException(
-                            "The local HELLO descriptor is invalid."
-                        );
-                    state.HelloDescriptor = descriptor;
-                    return hello;
-                });
-                if (!IsValidControlHead(command, head))
-                    return false;
-            }
             if (
                 RunRoutedOperation(() =>
                     DrainControlSendAsync(key, state, head, _stop?.Token ?? CancellationToken.None)
@@ -13611,7 +14307,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 .EnsureAcceptedAsync();
             if (admission.IsCanceled)
                 return false;
-            message = null;
             await admission.ConfigureAwait(false);
             return true;
         }
@@ -13765,13 +14460,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nameof(parts)
             );
 
-        var messages = new Message[parts.Count];
-        var created = 0;
-        var ownershipTransferred = false;
+        var messages = ZLinkRawRouterServicePort.CreateMessages(parts);
         try
         {
-            for (; created < messages.Length; created++)
-                messages[created] = Message.From(parts[created]);
             Task admission;
             lock (_socketGate)
             {
@@ -13779,17 +14470,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 if (socket is null || _activeSocketGeneration != _lifecycleGeneration)
                     throw new ObjectDisposedException(nameof(ZLinkManagedMeshNode));
                 var operation = socket.Send(target).Messages(messages);
-                ownershipTransferred = true;
                 admission = operation.Async(cancellationToken).EnsureAcceptedAsync();
             }
             await admission.ConfigureAwait(false);
         }
         finally
         {
-            if (!ownershipTransferred)
-                for (var index = 0; index < created; index++)
-                    messages[index].Dispose();
+            DisposeParts(messages);
         }
+    }
+
+    private void RetireSourceMembershipNotices(RoutingId peerRid, ulong generation)
+    {
+        // Command 29 survives a Core route replacement within the same peer lifecycle.
+        if (generation != 0)
+            _canonicalRelocationTarget?.RetireSourceMembershipNotices(peerRid, generation);
     }
 
     private void RemovePeer(Peer peer)
@@ -14164,6 +14859,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         internal Action<ManagedRequestCompletion>? PhysicalCompletion { get; } = physicalCompletion;
 
+        internal void RejectNotFound()
+        {
+            if (PhysicalCompletion is not null)
+                PhysicalCompletion(new ManagedRequestCompletion(RequestResult.NotFound, []));
+            else
+                _ = owner.CompleteManagedOperationAsync(operation, RequestResult.NotFound, 0, []);
+        }
+
         internal SubmitResult Reply(IReadOnlyList<Message> replyParts)
         {
             // The replier observes no completion result; the requester
@@ -14202,7 +14905,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         internal RoutingId LogicalTarget { get; set; }
         internal MeshOperationId OperationId { get; }
         internal MeshOperationKind Kind { get; }
-        internal ZLinkServiceWireCodec.RequestSourceFence RequestSource { get; }
+        internal ZLinkServiceWireCodec.RequestSourceFence RequestSource { get; set; }
         internal TimeSpan Deadline { get; set; }
         internal ZLinkMeshCompletionTable? DispatcherOwner { private get; set; }
         internal CancellationTokenRegistration CallerCancellationRegistration { private get; set; }
@@ -14211,6 +14914,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ManagedRequestCompletion result,
             Exception? failure = null
         ) => false;
+
+        internal virtual Task CompletionTask => Task.CompletedTask;
 
         internal override void Execute() { }
 
@@ -14304,6 +15009,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         internal Task<TReply> Completion => _caller!.Task;
+        internal override Task CompletionTask => _caller!.Task;
         internal Func<ManagedRequestCompletion, TReply> Decode => _decode!;
 
         internal void DispatchReply(TReply value)
@@ -14370,16 +15076,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RequestResult Result,
         IReadOnlyList<Message> Parts,
         int FailureErrno = 0
-    );
-
-    private readonly record struct RelocationReplyTerminalKey(
-        ulong ReplyRouteId,
-        MeshOperationId OperationId
-    );
-
-    private readonly record struct RelocationReplyTerminal(
-        TimeSpan ExpiresAt,
-        ZLinkServiceWireCodec.RequestSourceFence RequestSource
     );
 
     internal readonly record struct PendingReplyRelayKey(
@@ -14671,14 +15367,33 @@ internal sealed class ZLinkManagedSpot(
     private readonly Dictionary<ZLinkChannelName, HashSet<string>> _subscriptions = [];
     private int _disposed;
     private int _actorCount;
+    private ulong _authorityOwnerGeneration = authorityOwnerGeneration;
 
     private string _spotId = ZLinkSpotId.Require(spotId, nameof(spotId));
     public RoutingId RoutingId => ZLinkSpotId.ToNativeRoutingId(_spotId);
     internal string SpotId => _spotId;
     public ulong LifecycleGeneration { get; } = lifecycleGeneration;
-    internal ulong AuthorityOwnerGeneration { get; } = authorityOwnerGeneration;
+    internal ulong AuthorityOwnerGeneration
+    {
+        get => Volatile.Read(ref _authorityOwnerGeneration);
+        set => Volatile.Write(ref _authorityOwnerGeneration, value);
+    }
     internal bool IsActive => Volatile.Read(ref _disposed) == 0;
     internal int ActorCount => Volatile.Read(ref _actorCount);
+
+    private Func<
+        ZLinkServiceWireCodec.StatefulRecord,
+        ZLinkSpotMessageFollow?
+    >? _instanceSpotFollowRoute;
+
+    internal Func<
+        ZLinkServiceWireCodec.StatefulRecord,
+        ZLinkSpotMessageFollow?
+    >? InstanceSpotFollowRoute => Volatile.Read(ref _instanceSpotFollowRoute);
+
+    internal void SetInstanceSpotFollowRoute(
+        Func<ZLinkServiceWireCodec.StatefulRecord, ZLinkSpotMessageFollow?> lookup
+    ) => Volatile.Write(ref _instanceSpotFollowRoute, lookup);
 
     public void SetRoutingId(RoutingId routingId)
     {
@@ -14974,7 +15689,10 @@ internal sealed class ZLinkManagedStreamSessionService(
     )
     {
         EnsureStarted();
-        var retained = parts.Select(Message.From).ToArray();
+        var retained = ZLinkRawRouterServicePort.CreateMessages(
+            parts,
+            static part => Message.From(part)
+        );
         try
         {
             return stream

@@ -2,6 +2,7 @@ import {
   ZLinkSerialExecutionQueue,
   type ZLinkSerialWorkLane,
   type ZLinkSerialWorkOptions,
+  type ZLinkSerialWorkPreparation,
   type ZLinkSerialWorkRecord
 } from '../execution/serial-execution-queue';
 import {
@@ -12,20 +13,31 @@ import {
   bindApplicationJobPermit,
   hasApplicationJobPermit
 } from '../application-jobs/application-job-queue-scope';
+import { FrameworkContextField } from '../framework-context';
+
+export const sessionSerialTurn = new FrameworkContextField<ZLinkSessionSerialExecutor>();
 
 export class ZLinkSessionSerialExecutor {
   private readonly scheduler = new ZLinkSerialExecutionQueue(
     async (record) => this.execute(record),
     {}
   );
-  private closed = false;
+
+  shutdownSnapshot(): Record<string, unknown> {
+    return {
+      serialClosed: this.scheduler.admissionClosed,
+      serialActive: this.scheduler.diagnosticActive,
+      serialActiveLifecycle: this.scheduler.activeLifecycle !== undefined
+    };
+  }
 
   executeApplication(
     work: () => Promise<void>,
     options: Omit<ZLinkSerialWorkOptions, 'lane'> = {},
-    onRejected?: (error?: unknown) => void
+    onRejected?: (error?: unknown) => void,
+    preparation?: ZLinkSerialWorkPreparation
   ): boolean {
-    return this.submit(work, 'application', options, onRejected);
+    return this.submit(work, 'application', options, onRejected, preparation);
   }
 
   executeControl(
@@ -37,7 +49,7 @@ export class ZLinkSessionSerialExecutor {
   }
 
   executeFinal(work: () => Promise<void>): Promise<void> {
-    if (this.closed) {
+    if (this.scheduler.admissionClosed) {
       return Promise.reject(
         createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
@@ -45,31 +57,41 @@ export class ZLinkSessionSerialExecutor {
         )
       );
     }
-    const boundWork = bindApplicationJobPermit(work);
+    const turnWork = () => sessionSerialTurn.run(this, work);
     return hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(boundWork, { lane: 'application' })
-      : this.scheduler.submit(boundWork, { lane: 'application' });
+      ? this.scheduler.submitPreAdmitted(turnWork, { lane: 'application' })
+      : this.scheduler.submit(bindApplicationJobPermit(turnWork), { lane: 'application' });
   }
 
   private submit(
     work: () => Promise<void>,
     lane: ZLinkSerialWorkLane,
     options: Omit<ZLinkSerialWorkOptions, 'lane'> = {},
-    onRejected?: (error?: unknown) => void
+    onRejected?: (error?: unknown) => void,
+    preparation?: ZLinkSerialWorkPreparation
   ): boolean {
-    if (this.closed) return false;
+    if (this.scheduler.admissionClosed) return false;
     const serialOptions = { ...options, lane };
-    const boundWork = bindApplicationJobPermit(work);
+    const turnWork = () => sessionSerialTurn.run(this, work);
     const submitted = hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(boundWork, serialOptions)
-      : this.scheduler.submit(boundWork, serialOptions);
+      ? this.scheduler.submitPreAdmitted(turnWork, serialOptions, undefined, undefined, preparation)
+      : this.scheduler.submit(
+          bindApplicationJobPermit(turnWork),
+          serialOptions,
+          undefined,
+          undefined,
+          preparation
+        );
     void submitted.catch((error) => onRejected?.(error));
     return true;
   }
 
-  async dispose(): Promise<void> {
-    this.closed = true;
-    await this.scheduler.whenIdle();
+  dispose(): Promise<void> {
+    return this.scheduler.close();
+  }
+
+  discardPending(error: unknown): void {
+    this.scheduler.discardPending(error);
   }
 
   private async execute(record: ZLinkSerialWorkRecord<unknown>): Promise<void> {

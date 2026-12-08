@@ -1,14 +1,20 @@
 """Conan recipe for the zlink C++ framework (HTTP client and stream connector)."""
 
+import json
 import os
+from pathlib import Path
 
 from conan import ConanFile
 from conan.errors import ConanInvalidConfiguration
-from conan.tools.build import check_min_cppstd
+from conan.tools.build import check_min_cppstd, cross_building
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
-from conan.tools.files import copy, get
+from conan.tools.files import copy, get, save
 
 required_conan_version = ">=2.1"
+
+# Conan and vcpkg use the protobuf 6.33 series with gRPC 1.84.0 (#4077).
+# vcpkg uses protobuf 6.33.4, the nearest version in the same series.
+ZLINK_FRAMEWORK_CPP_PROTOBUF_REQUIREMENT = "protobuf/6.33.5"
 
 # This is the authoritative third-party name/version list for the framework.
 # package-prebuilt.sh imports it with the options below, so its CMakeDeps graph
@@ -20,22 +26,42 @@ ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS = (
     "opentelemetry-cpp/1.26.0",
     "boost/1.85.0",
     "nlohmann_json/3.11.3",
+    "yyjson/0.12.0",
     "openssl/[>=3.0 <4]",
     "lz4/1.9.4",
-    "protobuf/5.27.0",
+    ZLINK_FRAMEWORK_CPP_PROTOBUF_REQUIREMENT,
+    "abseil/20260107.1",
     # 1.3.15 builds its async client with Conan's libuv, but its requirement does
     # not propagate libuv headers to consumers of async_redis.h. Require the same
     # compatible range directly so CMakeDeps exposes those headers to Framework.
     "redis-plus-plus/1.3.15",
+    "hiredis/1.3.0",
     "libuv/[>=1 <2]",
 )
 
 
+def generate_framework_cmake(conanfile, toolchain):
+    dependencies = conanfile.dependencies
+    protobuf = (dependencies.build if cross_building(conanfile) else dependencies.host)["protobuf"]
+    protoc_name = "protoc.exe" if conanfile.settings_build.os == "Windows" else "protoc"
+    protoc = Path(protobuf.package_folder, protobuf.cpp_info.bindirs[0], protoc_name)
+    if not protoc.is_file():
+        raise ConanInvalidConfiguration(f"Missing protoc in {protobuf.ref}: {protoc}")
+    provider = Path(conanfile.generators_folder, "zlink-conan-protobuf.json")
+    save(conanfile, str(provider), json.dumps({
+        "protoc": protoc.resolve().as_posix(),
+        "version": str(protobuf.ref.version),
+    }))
+    toolchain.variables["ZLINK_FRAMEWORK_CPP_CONAN_PROTOBUF"] = provider.as_posix()
+    toolchain.generate()
+    CMakeDeps(conanfile).generate()
+
+
 class ZlinkFrameworkConan(ConanFile):
     name = "zlink-framework"
-    version = "0.32.0"
+    version = "0.36.0"
     package_type = "static-library"
-    license = "zlink License 1.0"
+    license = "Elastic-2.0"
     homepage = "https://github.com/zlink-systems/zlink"
     description = "C++ framework, HTTP client and stream connector for zlink"
     settings = "os", "arch", "compiler", "build_type"
@@ -62,12 +88,16 @@ class ZlinkFrameworkConan(ConanFile):
                 setattr(self.options["grpc/*"], plugin + "_plugin", False)
 
     def requirements(self):
-        self.requires("zlink-cpp/1.25.0", transitive_headers=True,
+        self.requires("zlink-cpp/1.29.0", transitive_headers=True,
                       transitive_libs=True)
         for dependency in ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS:
             self.requires(dependency, transitive_headers=True, transitive_libs=True)
         if self.options.with_etcd:
-            self.requires("grpc/1.69.0", transitive_headers=False, transitive_libs=True)
+            self.requires("grpc/1.84.0", transitive_headers=False, transitive_libs=True)
+
+    def build_requirements(self):
+        if cross_building(self):
+            self.tool_requires(ZLINK_FRAMEWORK_CPP_PROTOBUF_REQUIREMENT)
 
     def validate(self):
         if self.settings.compiler.get_safe("cppstd"):
@@ -78,8 +108,8 @@ class ZlinkFrameworkConan(ConanFile):
         get(self, **self.conan_data["sources"][self.version], strip_root=True)
         for relative_path in (
             "CMakeLists.txt",
-            "runtime/protocol/generated/cpp/service_wire_constants.hpp",
-            "runtime/protocol/generated/cpp/service_wire_pilot_codec.hpp",
+            "runtime/wire/generated/cpp/service_wire_constants.hpp",
+            "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
             "LICENSE",
         ):
             if not os.path.isfile(os.path.join(self.source_folder, relative_path)):
@@ -109,8 +139,7 @@ class ZlinkFrameworkConan(ConanFile):
         zlink_core_dep = self.dependencies["zlink"]
         tc.variables["ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX"] = \
             zlink_core_dep.package_folder.replace("\\", "/")
-        tc.generate()
-        CMakeDeps(self).generate()
+        generate_framework_cmake(self, tc)
 
     def build(self):
         cmake = CMake(self)

@@ -1,7 +1,9 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/detail/deadline_scheduler.hpp>
+
+#include <optional>
 
 namespace zlink::framework::detail
 {
@@ -20,6 +22,34 @@ struct deadline_scheduler_test_access_t
                 callbacks.push_back (std::move (deadline.callback));
         }
         return callbacks;
+    }
+
+    struct pending_deadline_t
+    {
+        std::chrono::steady_clock::time_point at;
+        std::shared_ptr<deadline_state_t> state;
+    };
+
+    static std::optional<pending_deadline_t>
+    find_pending (std::chrono::steady_clock::time_point first,
+                  std::chrono::steady_clock::time_point last,
+                  std::uint64_t scheduled_after)
+    {
+        auto &scheduler = deadline_scheduler_t::instance ();
+        std::lock_guard lock (scheduler._mutex);
+        auto deadlines = scheduler._deadlines;
+        std::optional<pending_deadline_t> found;
+        while (!deadlines.empty () && deadlines.top ().at <= last) {
+            const auto &candidate = deadlines.top ();
+            if (candidate.sequence > scheduled_after && candidate.at >= first
+                && !candidate.state->cancelled.load ()) {
+                if (found)
+                    return {};
+                found.emplace (pending_deadline_t{candidate.at, candidate.state});
+            }
+            deadlines.pop ();
+        }
+        return found;
     }
 
     static void advance_to (std::chrono::steady_clock::time_point now)

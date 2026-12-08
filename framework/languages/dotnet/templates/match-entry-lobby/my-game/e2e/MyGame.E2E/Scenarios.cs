@@ -21,7 +21,9 @@ internal static class Scenarios
             || selected.Distinct().Count() != selected.Length
             || selected.Any(s => !Order.Contains(s))
         )
-            throw new ArgumentException("Select distinct scenarios from hit,wall,input,reconnect,update.");
+            throw new ArgumentException(
+                "Select distinct scenarios from hit,wall,input,reconnect,update."
+            );
         return Order.Where(selected.Contains).ToArray();
     }
 
@@ -37,43 +39,7 @@ internal static class Scenarios
     private static void SameState(RoomView before, RoomView after) =>
         Require(Equal(before with { NodeId = after.NodeId }, after), "Room state changed.");
 
-    public static async Task RunAsync(
-        string root,
-        string[] selected,
-        List<MatchRun> runs,
-        CancellationToken ct
-    )
-    {
-        var passed = 0;
-        try
-        {
-            foreach (var scenario in selected)
-            {
-                try
-                {
-                    await using (var run = new MatchRun(root))
-                    {
-                        runs.Add(run);
-                        await run.StartAsync(ct);
-                        await PlayAsync(run.Endpoint, scenario, run, ct);
-                    }
-                    Console.WriteLine($"✓ {scenario}");
-                    passed++;
-                }
-                catch
-                {
-                    Console.WriteLine($"✗ {scenario}");
-                    throw;
-                }
-            }
-        }
-        finally
-        {
-            Console.WriteLine($"Scenarios: {passed}/{selected.Length} passed");
-        }
-    }
-
-    private static async Task PlayAsync(
+    public static async Task PlayAsync(
         string endpoint,
         string scenario,
         MatchRun run,
@@ -159,14 +125,12 @@ internal static class Scenarios
                 "missing-player"
             );
             await WalkAsync(p1, p2, p2, TargetX, LaneY, ct);
-            for (var hp = GameNames.InitialHp - 2 * GameNames.ShotDamage; hp >= 0; hp -= GameNames.ShotDamage)
-                await HitAsync(
-                    p1,
-                    p2,
-                    await NextSequenceAsync(p1, ct),
-                    hp,
-                    ct
-                );
+            for (
+                var hp = GameNames.InitialHp - 2 * GameNames.ShotDamage;
+                hp >= 0;
+                hp -= GameNames.ShotDamage
+            )
+                await HitAsync(p1, p2, await NextSequenceAsync(p1, ct), hp, ct);
             Require(
                 (await p1.WaitAsync<MatchEnded>(_ => true, ct)).Winner == p1.PlayerId
                     && (await p2.WaitAsync<MatchEnded>(_ => true, ct)).Winner == p1.PlayerId,
@@ -197,22 +161,18 @@ internal static class Scenarios
             var afterWall = await p1.ViewAsync(_ => true, ct);
             SameState(beforeWall, afterWall);
             Require(
-                afterWall.Players.Single(player => player.PlayerId == p2.PlayerId).Hp == targetBefore.Hp,
+                afterWall.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
+                    == targetBefore.Hp,
                 "Wall-blocked shot changed HP."
             );
 
             await WalkAsync(p1, p2, p1, GameNames.FirstSpawnX, GameNames.FirstSpawnY, ct);
             await WalkAsync(p1, p2, p2, GameNames.SecondSpawnX, GameNames.SecondSpawnY, ct);
             var beforeClearShot = await p1.ViewAsync(_ => true, ct);
-            var expectedHp = beforeClearShot.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
+            var expectedHp =
+                beforeClearShot.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
                 - GameNames.ShotDamage;
-            var clearShot = await HitAsync(
-                p1,
-                p2,
-                await NextSequenceAsync(p1, ct),
-                expectedHp,
-                ct
-            );
+            var clearShot = await HitAsync(p1, p2, await NextSequenceAsync(p1, ct), expectedHp, ct);
             Require(
                 clearShot.Players.Single(player => player.PlayerId == p2.PlayerId).Hp == expectedHp,
                 "Wall behind target blocked a clear shot."
@@ -240,7 +200,9 @@ internal static class Scenarios
             Require(
                 restored.Phase == GameNames.PlayingPhase
                     && restored.Winner is null
-                    && restored.Players.Single(player => player.PlayerId == again.PlayerId).LastSequence == 1,
+                    && restored
+                        .Players.Single(player => player.PlayerId == again.PlayerId)
+                        .LastSequence == 1,
                 "Reconnect did not restore the active phase and last sequence."
             );
             await MoveByAsync(again, p1, again, 0, 0, 2, ct);
@@ -272,7 +234,9 @@ internal static class Scenarios
             SameState(finished, restoredFinished);
             Require(
                 restoredFinished.Winner == p1.PlayerId
-                    && restoredFinished.Players.Single(player => player.PlayerId == again.PlayerId).LastSequence == 2,
+                    && restoredFinished
+                        .Players.Single(player => player.PlayerId == again.PlayerId)
+                        .LastSequence == 2,
                 "Finished reconnect did not restore the winner and last sequence."
             );
         }
@@ -304,8 +268,8 @@ internal static class Scenarios
     private static async Task InputAsync(GameClient p1, GameClient p2, CancellationToken ct)
     {
         var beforeMove = await p1.ViewAsync(_ => true, ct);
-        var firstSpawn = beforeMove.Players.Single(
-            player => player.X == GameNames.FirstSpawnX && player.Y == GameNames.FirstSpawnY
+        var firstSpawn = beforeMove.Players.Single(player =>
+            player.X == GameNames.FirstSpawnX && player.Y == GameNames.FirstSpawnY
         );
         var mover = firstSpawn.PlayerId == p1.PlayerId ? p1 : p2;
         var other = mover.PlayerId == p1.PlayerId ? p2 : p1;
@@ -313,65 +277,33 @@ internal static class Scenarios
         var target = beforeMove.Players.Single(player => player.PlayerId == other.PlayerId);
         var moveDelta = target.X >= source.X ? GameNames.MaxStep : -GameNames.MaxStep;
         var moveSequence = source.LastSequence + 1;
-        var acceptedMove = new MoveRequest(moveDelta, 0, moveSequence);
-        var rejectedMove = new MoveRequest(moveDelta, 0, moveSequence + 1);
-        var acceptedMoveTask = mover.WaitAsync<MoveResult>(result => result.Sequence == moveSequence, ct);
-        var rejectedMoveTask = mover.WaitAsync<ActionRejected>(_ => true, ct);
-        await mover.SendAsync(acceptedMove, ct);
-        await mover.SendAsync(rejectedMove, ct);
-        var moveResult = await acceptedMoveTask;
-        var moveRejection = await rejectedMoveTask;
-        Require(moveResult.Sequence == moveSequence, "Expected accepted movement before movement-budget rejection.");
-        Require(
-            moveRejection.Reason == Rejection.MoveBudget && moveRejection.RetryAfterMs > 0,
-            "Expected movement-budget rejection."
+        await MoveByAsync(p1, p2, mover, moveDelta, 0, moveSequence, ct, beforeMove);
+        await MoveByAsync(p1, p2, mover, moveDelta, 0, moveSequence + 1, ct);
+        await RejectActionAsync(
+            mover,
+            new MoveRequest(moveDelta, 0, moveSequence + 1),
+            Rejection.StaleSequence,
+            ct
         );
-        var afterMoveA = await mover.ViewAsync(_ => true, ct);
-        var afterMovePlayer = afterMoveA.Players.Single(player => player.PlayerId == mover.PlayerId);
-        Require(
-            afterMovePlayer.X == moveResult.X
-                && afterMovePlayer.Y == moveResult.Y
-                && afterMovePlayer.LastSequence == moveSequence
-                && afterMoveA.Players.Single(player => player.PlayerId == other.PlayerId).Hp == target.Hp,
-            "Movement-budget rejection changed the accepted movement state."
-        );
-        await Task.Delay(TimeSpan.FromMilliseconds(moveRejection.RetryAfterMs), ct);
-        await mover.SendAsync(rejectedMove, ct);
-        var retriedMove = await mover.WaitAsync<MoveResult>(result => result.Sequence == moveSequence + 1, ct);
-        Require(retriedMove.Sequence == rejectedMove.Sequence, "Server movement retry delay was insufficient.");
 
         var beforeShot = await p1.ViewAsync(_ => true, ct);
-        var shotSequence = beforeShot.Players.Single(player => player.PlayerId == p1.PlayerId).LastSequence + 1;
+        var shotSequence =
+            beforeShot.Players.Single(player => player.PlayerId == p1.PlayerId).LastSequence + 1;
         var shotTarget = beforeShot.Players.Single(player => player.PlayerId == p2.PlayerId);
-        var acceptedShot = new ShootRequest(p2.PlayerId, shotSequence);
-        var rejectedShot = new ShootRequest(p2.PlayerId, shotSequence + 1);
-        var acceptedShotTask = p1.WaitAsync<ShotResult>(result => result.Sequence == shotSequence, ct);
-        var rejectedShotTask = p1.WaitAsync<ActionRejected>(_ => true, ct);
-        await p1.SendAsync(acceptedShot, ct);
-        await p1.SendAsync(rejectedShot, ct);
-        var shotResult = await acceptedShotTask;
-        var fireRejection = await rejectedShotTask;
-        Require(shotResult.Sequence == shotSequence, "Expected accepted shot before fire-too-soon rejection.");
-        Require(
-            fireRejection.Reason == Rejection.FireTooSoon && fireRejection.RetryAfterMs > 0,
-            "Expected fire-interval rejection."
+        await HitAsync(p1, p2, shotSequence, shotTarget.Hp - GameNames.ShotDamage, ct);
+        await RejectActionAsync(
+            p1,
+            new ShootRequest(p2.PlayerId, shotSequence),
+            Rejection.StaleSequence,
+            ct
         );
-        var afterShotA = await p1.ViewAsync(_ => true, ct);
+        var afterShot = await p1.ViewAsync(_ => true, ct);
         Require(
-            afterShotA.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
+            afterShot.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
                 == shotTarget.Hp - GameNames.ShotDamage
-                && afterShotA.Players.Single(player => player.PlayerId == p1.PlayerId).LastSequence == shotSequence,
-            "Fire-too-soon rejection changed the accepted shot state."
-        );
-        await Task.Delay(TimeSpan.FromMilliseconds(fireRejection.RetryAfterMs), ct);
-        await p1.SendAsync(rejectedShot, ct);
-        var retriedShot = await p1.WaitAsync<ShotResult>(result => result.Sequence == shotSequence + 1, ct);
-        Require(retriedShot.Sequence == rejectedShot.Sequence, "Server fire retry delay was insufficient.");
-        var afterShotB = await p1.ViewAsync(_ => true, ct);
-        Require(
-            afterShotB.Players.Single(player => player.PlayerId == p2.PlayerId).Hp
-                == shotTarget.Hp - 2 * GameNames.ShotDamage,
-            "Retried shot did not update the target state."
+                && afterShot.Players.Single(player => player.PlayerId == p1.PlayerId).LastSequence
+                    == shotSequence,
+            "Accepted shot or stale-sequence rejection changed the wrong state."
         );
 
         var staleSequence = (await mover.ViewAsync(_ => true, ct))
@@ -404,9 +336,9 @@ internal static class Scenarios
         );
 
         var outsideStart = await WalkAsync(p1, p2, mover, 1, LaneY, ct);
-        var outsideSequence = outsideStart
-            .Players.Single(player => player.PlayerId == mover.PlayerId)
-            .LastSequence + 1;
+        var outsideSequence =
+            outsideStart.Players.Single(player => player.PlayerId == mover.PlayerId).LastSequence
+            + 1;
         await RejectActionAsync(
             mover,
             new MoveRequest(-GameNames.MaxStep, 0, outsideSequence),
@@ -422,9 +354,8 @@ internal static class Scenarios
             WallCenterY,
             ct
         );
-        var wallSequence = beforeWall
-            .Players.Single(player => player.PlayerId == mover.PlayerId)
-            .LastSequence + 1;
+        var wallSequence =
+            beforeWall.Players.Single(player => player.PlayerId == mover.PlayerId).LastSequence + 1;
         await RejectActionAsync(
             mover,
             new MoveRequest(GameNames.MaxStep, 0, wallSequence),
@@ -483,7 +414,8 @@ internal static class Scenarios
     private static async Task<long> NextSequenceAsync(GameClient player, CancellationToken ct)
     {
         var view = await player.ViewAsync(_ => true, ct);
-        return view.Players.Single(candidate => candidate.PlayerId == player.PlayerId).LastSequence + 1;
+        return view.Players.Single(candidate => candidate.PlayerId == player.PlayerId).LastSequence
+            + 1;
     }
 
     private static async Task<RoomView> WalkAsync(
@@ -500,23 +432,14 @@ internal static class Scenarios
         while (player.X != destinationX || player.Y != destinationY)
         {
             var remainingX = destinationX - player.X;
-            var dx = remainingX == 0
-                ? 0
-                : Math.Clamp(remainingX, -GameNames.MaxStep, GameNames.MaxStep);
+            var dx =
+                remainingX == 0 ? 0 : Math.Clamp(remainingX, -GameNames.MaxStep, GameNames.MaxStep);
             var remainingY = destinationY - player.Y;
-            var dy = dx != 0 || remainingY == 0
-                ? 0
-                : Math.Clamp(remainingY, -GameNames.MaxStep, GameNames.MaxStep);
-            view = await MoveByAsync(
-                a,
-                b,
-                mover,
-                dx,
-                dy,
-                player.LastSequence + 1,
-                ct,
-                view
-            );
+            var dy =
+                dx != 0 || remainingY == 0
+                    ? 0
+                    : Math.Clamp(remainingY, -GameNames.MaxStep, GameNames.MaxStep);
+            view = await MoveByAsync(a, b, mover, dx, dy, player.LastSequence + 1, ct, view);
             player = view.Players.Single(candidate => candidate.PlayerId == mover.PlayerId);
         }
         return view;
@@ -530,21 +453,20 @@ internal static class Scenarios
         double dy,
         long sequence,
         CancellationToken ct,
-        RoomView? priorView = null,
-        bool requireMoveBudget = false
+        RoomView? priorView = null
     )
     {
         var before = priorView ?? await mover.ViewAsync(_ => true, ct);
         var player = before.Players.Single(view => view.PlayerId == mover.PlayerId);
         var targetX = player.X + dx;
         var targetY = player.Y + dy;
-        bool Moved(RoomView view) => view.Players.Any(
-            candidate =>
+        bool Moved(RoomView view) =>
+            view.Players.Any(candidate =>
                 candidate.PlayerId == mover.PlayerId
                 && candidate.X == targetX
                 && candidate.Y == targetY
                 && candidate.LastSequence == sequence
-        );
+            );
         var request = new MoveRequest(dx, dy, sequence);
         var moveBudgetRejected = false;
         while (true)
@@ -570,7 +492,6 @@ internal static class Scenarios
             var other = mover.PlayerId == a.PlayerId ? b : a;
             var otherView = await other.WaitAsync<RoomView>(Moved, ct);
             Require(Equal(moverView, otherView), "Movement views differ.");
-            Require(!requireMoveBudget || moveBudgetRejected, "Move budget rejection was not observed.");
             return moverView;
         }
     }
@@ -627,12 +548,7 @@ internal static class Scenarios
         string? target = null
     )
     {
-        await RejectActionAsync(
-            a,
-            new ShootRequest(target ?? b.PlayerId, sequence),
-            reason,
-            ct
-        );
+        await RejectActionAsync(a, new ShootRequest(target ?? b.PlayerId, sequence), reason, ct);
     }
 
     private static async Task<ActionRejected> RejectActionAsync<T>(

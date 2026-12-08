@@ -9,27 +9,33 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 
 import java.time.Instant;
-import java.util.ArrayDeque;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
+import java.util.logging.LogRecord;
 
-/** The process boundary for message-flow provider delivery, independent of host executors. */
+/** Delivers Framework diagnostics on a single process worker. */
 public final class ZLinkTelemetryOwner {
     static final int PENDING_LIMIT = 8192;
-    private static volatile ZLinkTelemetryOwner process;
-    private final ArrayDeque<Delivery> pending = new ArrayDeque<>(PENDING_LIMIT);
-    private final Thread worker;
-    private long overflow;
-    private long reportedOverflow;
-    private long wakes;
+    private static final ZLinkTelemetryOwner PROCESS = new ZLinkTelemetryOwner();
+    private final ConcurrentLinkedQueue<Diagnostic> pending = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger pendingCount = new AtomicInteger();
+    private final Overflow flowOverflow = new Overflow(true);
+    private final Overflow diagnosticOverflow = new Overflow(false);
+    private final AtomicLong wakes = new AtomicLong();
+    private final AtomicBoolean signalled = new AtomicBoolean();
+    private final AtomicBoolean started = new AtomicBoolean();
+    private final Thread worker = new Thread(null, this::run, "zlink-process-telemetry", 0, false);
     private volatile long loggerFailures;
     private volatile long traceFailures;
     private volatile long fallbackFailures;
-    private boolean executing;
+    private volatile boolean executing;
 
     private ZLinkTelemetryOwner() {
-        worker = new Thread(null, this::run, "zlink-process-telemetry", 0, false);
         worker.setDaemon(true);
-        worker.start();
     }
 
     /** Provider discovery belongs to the delivery boundary and does not start its worker. */
@@ -41,11 +47,18 @@ public final class ZLinkTelemetryOwner {
         return !(logger instanceof NOPLogger);
     }
 
+    /** Starts the process delivery resource when provisioning a diagnostic producer. */
+    public static void prepare() {
+        if (!PROCESS.started.get() && PROCESS.started.compareAndSet(false, true)) {
+            PROCESS.worker.start();
+        }
+    }
+
     public static Host openHost() {
         return new Host();
     }
 
-    /** Admission state only; never retains the host runtime, registration or activator. */
+    /** Controls whether this host can submit diagnostics. */
     public static final class Host implements AutoCloseable {
         private volatile boolean retired;
 
@@ -53,26 +66,52 @@ public final class ZLinkTelemetryOwner {
 
         @Override
         public void close() {
-            ZLinkTelemetryOwner owner;
-            synchronized (ZLinkTelemetryOwner.class) {
-                owner = process;
-                if (owner == null) {
-                    retired = true;
-                    return;
-                }
-            }
-            owner.retire(this);
+            retired = true;
         }
     }
 
-    private record Delivery(
-            Host host,
+    private sealed interface Diagnostic permits FlowRecord, JulRecord {
+        void publish();
+    }
+
+    private record FlowRecord(
             ZLinkMessageFlowEvent event,
             Long size,
             Level level,
             Instant observed,
             Logger logger,
-            AtomicLong failures) {}
+            AtomicLong failures)
+            implements Diagnostic {
+        @Override
+        public void publish() {
+            logger.atLevel(level)
+                    .addKeyValue(ZLinkTraceFormat.TIMESTAMP_FIELD, observed)
+                    .log(ZLinkTraceFormat.flowLine(event, size));
+        }
+    }
+
+    private record JulRecord(
+            java.util.logging.Logger logger,
+            String name,
+            java.util.logging.Level level,
+            String message,
+            Throwable failure,
+            Object[] parameters,
+            Instant observed,
+            long threadId)
+            implements Diagnostic {
+        @Override
+        public void publish() {
+            var record = new LogRecord(level, message);
+            record.setLoggerName(name);
+            record.setSourceClassName(name);
+            record.setInstant(observed);
+            record.setLongThreadID(threadId);
+            record.setThrown(failure);
+            record.setParameters(parameters);
+            logger.log(record);
+        }
+    }
 
     static void submit(
             Host host,
@@ -82,82 +121,146 @@ public final class ZLinkTelemetryOwner {
             Instant observed,
             Logger logger,
             AtomicLong failures) {
-        ZLinkTelemetryOwner owner = process;
-        if (owner == null) {
-            synchronized (ZLinkTelemetryOwner.class) {
-                if (host.retired) return;
-                if (process == null) process = new ZLinkTelemetryOwner();
-                owner = process;
-            }
+        if (!host.retired) {
+            PROCESS.admit(host, new FlowRecord(event, size, level, observed, logger, failures));
         }
-        owner.admit(host, event, size, level, observed, logger, failures);
     }
 
-    private synchronized void admit(
+    public static void log(
             Host host,
-            ZLinkMessageFlowEvent event,
-            Long size,
-            Level level,
-            Instant observed,
-            Logger logger,
-            AtomicLong failures) {
-        if (host.retired) return;
-        if (pending.size() == PENDING_LIMIT) {
-            overflow++;
+            java.util.logging.Logger logger,
+            java.util.logging.Level level,
+            Supplier<String> message,
+            Throwable failure) {
+        log(host, logger, level, message, failure, null);
+    }
+
+    public static void logParameters(
+            Host host,
+            java.util.logging.Logger logger,
+            java.util.logging.Level level,
+            String message,
+            Object... parameters) {
+        log(host, logger, level, () -> message, null, parameters);
+    }
+
+    private static void log(
+            Host host,
+            java.util.logging.Logger logger,
+            java.util.logging.Level level,
+            Supplier<String> message,
+            Throwable failure,
+            Object[] parameters) {
+        if (logger.isLoggable(level) && !retired(host)) {
+            PROCESS.admit(
+                    host,
+                    new JulRecord(
+                            logger,
+                            logger.getName(),
+                            level,
+                            message.get(),
+                            failure,
+                            parameters,
+                            Instant.now(),
+                            Thread.currentThread().threadId()));
+        }
+    }
+
+    private static boolean retired(Host host) {
+        return host != null && host.retired;
+    }
+
+    private void admit(Host host, Diagnostic record) {
+        int count = pendingCount.get();
+        while (true) {
+            if (retired(host)) return;
+            if (count == PENDING_LIMIT) {
+                var overflow = record instanceof FlowRecord ? flowOverflow : diagnosticOverflow;
+                overflow.total.incrementAndGet();
+                signal();
+                return;
+            }
+            if (pendingCount.compareAndSet(count, count + 1)) break;
+            count = pendingCount.get();
+        }
+        // The lease check commits admission before the worker can see the record.
+        if (retired(host)) {
+            pendingCount.decrementAndGet();
             return;
         }
-        boolean empty = pending.isEmpty();
-        pending.addLast(new Delivery(host, event, size, level, observed, logger, failures));
-        if (empty && !executing) {
-            wakes++;
-            notifyAll();
-        }
+        pending.add(record);
+        signal();
     }
 
-    private synchronized void retire(Host host) {
-        if (host.retired) return;
-        host.retired = true;
-        pending.removeIf(delivery -> delivery.host() == host);
+    private void signal() {
+        if (!signalled.get() && signalled.compareAndSet(false, true)) {
+            wakes.incrementAndGet();
+            if (started.get()) LockSupport.unpark(worker);
+            else prepare();
+        }
     }
 
     private void run() {
         while (true) {
-            Delivery delivery;
-            long dropped;
-            synchronized (this) {
+            if (!hasPendingWork()) {
                 executing = false;
-                while (pending.isEmpty() && overflow == reportedOverflow) {
-                    try {
-                        wait();
-                    } catch (InterruptedException ignored) {
-                        // The process resource is never interrupted by host retirement.
-                    }
+                signalled.set(false);
+                // Recheck publication after clearing the signal to avoid missing a wake.
+                if (!hasPendingWork()) {
+                    LockSupport.park(this);
+                    Thread.interrupted();
+                    continue;
                 }
-                dropped = overflow - reportedOverflow;
-                reportedOverflow = overflow;
-                delivery = pending.pollFirst();
-                executing = true;
+                signalled.set(true);
             }
-            if (dropped != 0) {
-                try {
-                    ZLinkRuntimeMetrics.emitMessageFlowOverflow(dropped);
-                } catch (Throwable failure) {
-                    providerFailed(ProviderRole.TRACE, failure);
-                }
+            executing = true;
+            flowOverflow.report();
+            diagnosticOverflow.report();
+            Diagnostic record = pending.poll();
+            if (record != null) {
+                pendingCount.decrementAndGet();
+                deliver(record);
             }
-            if (delivery != null) deliver(delivery);
-            delivery = null;
         }
     }
 
-    private void deliver(Delivery delivery) {
+    private boolean hasPendingWork() {
+        return !pending.isEmpty()
+                || flowOverflow.hasUnreported()
+                || diagnosticOverflow.hasUnreported();
+    }
+
+    private final class Overflow {
+        private final boolean messageFlow;
+        private final AtomicLong total = new AtomicLong();
+        private long reported;
+
+        private Overflow(boolean messageFlow) {
+            this.messageFlow = messageFlow;
+        }
+
+        private boolean hasUnreported() {
+            return total.get() != reported;
+        }
+
+        private void report() {
+            long current = total.get();
+            long dropped = current - reported;
+            reported = current;
+            if (dropped == 0) return;
+            try {
+                ZLinkRuntimeMetrics.emitTelemetryOverflow(dropped, messageFlow);
+            } catch (Throwable failure) {
+                providerFailed(ProviderRole.TRACE, failure);
+            }
+        }
+    }
+
+    private void deliver(Diagnostic record) {
         try {
-            delivery.logger()
-                    .atLevel(delivery.level())
-                    .addKeyValue(ZLinkTraceFormat.TIMESTAMP_FIELD, delivery.observed())
-                    .log(ZLinkTraceFormat.flowLine(delivery.event(), delivery.size()));
+            record.publish();
         } catch (Throwable failure) {
-            delivery.failures().incrementAndGet();
+            if (record instanceof FlowRecord flow) flow.failures().incrementAndGet();
             providerFailed(ProviderRole.LOGGER, failure);
         }
     }
@@ -177,7 +280,7 @@ public final class ZLinkTelemetryOwner {
         try {
             java.io.PrintStream fallback = System.err;
             fallback.println(
-                    "ZLink message-flow "
+                    "ZLink telemetry "
                             + role.name().toLowerCase(java.util.Locale.ROOT)
                             + " provider failed: "
                             + failure.getClass().getName());
@@ -197,20 +300,13 @@ public final class ZLinkTelemetryOwner {
             long fallbackFailures) {}
 
     static State state() {
-        ZLinkTelemetryOwner owner;
-        synchronized (ZLinkTelemetryOwner.class) {
-            owner = process;
-        }
-        if (owner == null) return new State(0, false, 0, 0, 0, 0, 0);
-        synchronized (owner) {
-            return new State(
-                    owner.pending.size(),
-                    owner.executing,
-                    owner.overflow,
-                    owner.wakes,
-                    owner.loggerFailures,
-                    owner.traceFailures,
-                    owner.fallbackFailures);
-        }
+        return new State(
+                PROCESS.pendingCount.get(),
+                PROCESS.executing,
+                PROCESS.flowOverflow.total.get() + PROCESS.diagnosticOverflow.total.get(),
+                PROCESS.wakes.get(),
+                PROCESS.loggerFailures,
+                PROCESS.traceFailures,
+                PROCESS.fallbackFailures);
     }
 }

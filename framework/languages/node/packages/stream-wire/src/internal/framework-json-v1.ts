@@ -10,47 +10,56 @@ export interface FrameworkJsonParseOptions {
   readonly onDuplicateProperty?: (name: string, path: readonly string[]) => void;
 }
 
-export function stringifyFrameworkJsonV1(
-  value: unknown,
-  schema?: ZLinkJsonSchema,
-  replacer?: (this: unknown, key: string, value: unknown) => unknown
-): string {
-  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
-    throw new TypeError('framework-json-v1 payload is not a JSON value.');
+export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
+
+/** @internal Configures byte conversion once while keeping JSON policy shared. */
+export function createFrameworkJsonV1Stringifier(encodeBytes: (bytes: Uint8Array) => string) {
+  // JSON.stringify has already called toJSON. Read the raw source from the
+  // holder, including the root wrapper, before applying the shared policy.
+  function frameworkJsonV1Replacer(
+    this: Record<string, unknown>,
+    key: string,
+    item: unknown
+  ): unknown {
+    return frameworkJsonV1Value(this[key], item, encodeBytes);
   }
-  const encoded =
-    replacer === undefined
-      ? JSON.stringify(value, frameworkJsonV1Replacer)
-      : stringifyWithReplacer(value, replacer);
-  if (schema !== undefined) {
-    validateFrameworkJsonV1Value(JSON.parse(encoded), schema, '$', false);
-  }
-  return encoded;
+
+  return function stringifyFrameworkJsonV1(
+    value: unknown,
+    schema?: ZLinkJsonSchema,
+    replacer?: (this: unknown, key: string, value: unknown) => unknown
+  ): string {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+      throw new TypeError('framework-json-v1 payload is not a JSON value.');
+    }
+    const encoded =
+      replacer === undefined
+        ? JSON.stringify(value, frameworkJsonV1Replacer)
+        : stringifyWithReplacer(value, replacer, encodeBytes);
+    if (schema !== undefined) {
+      validateFrameworkJsonV1Value(JSON.parse(encoded), schema, '$', false);
+    }
+    return encoded;
+  };
 }
 
 // Keep custom callback captures off the default encoding path.
 function stringifyWithReplacer(
   value: unknown,
-  replacer: (this: unknown, key: string, value: unknown) => unknown
+  replacer: (this: unknown, key: string, value: unknown) => unknown,
+  encodeBytes: (bytes: Uint8Array) => string
 ): string {
   return JSON.stringify(value, function (key, item) {
     const transformed = replacer.call(this, key, item);
-    return frameworkJsonV1Value(transformed, transformed);
+    return frameworkJsonV1Value(transformed, transformed, encodeBytes);
   });
 }
 
-//  Module-level so JSON.stringify does not allocate a fresh closure per
-//  encoded message. On the root call `this` is the {'': value} wrapper, so
-//  this[key] resolves the raw (pre-toJSON) source for every key including ''.
-function frameworkJsonV1Replacer(
-  this: Record<string, unknown>,
-  key: string,
-  item: unknown
+function frameworkJsonV1Value(
+  source: unknown,
+  item: unknown,
+  encodeBytes: (bytes: Uint8Array) => string
 ): unknown {
-  return frameworkJsonV1Value(this[key], item);
-}
-
-function frameworkJsonV1Value(source: unknown, item: unknown): unknown {
   if (typeof source === 'number' && !Number.isFinite(source)) {
     throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
   }
@@ -61,7 +70,7 @@ function frameworkJsonV1Value(source: unknown, item: unknown): unknown {
     return source.toString(10);
   }
   if (source instanceof Uint8Array) {
-    return encodeBase64(source);
+    return encodeBytes(source);
   }
   if (source instanceof Date) {
     throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
@@ -80,14 +89,17 @@ export function parseFrameworkJsonV1(
   text: string,
   options: FrameworkJsonParseOptions = {},
   schema?: ZLinkJsonSchema,
-  reviver?: (this: unknown, key: string, value: unknown) => unknown
+  reviver?: (this: unknown, key: string, value: unknown) => unknown,
+  decodeBytes: (value: string) => Uint8Array = decodeBase64
 ): unknown {
   if (text.charCodeAt(0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
-  new JsonPropertyScanner(text, options).scan();
+  new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
-  return schema === undefined ? parsed : validateFrameworkJsonV1Value(parsed, schema, '$', true);
+  return schema === undefined
+    ? parsed
+    : validateFrameworkJsonV1Value(parsed, schema, '$', true, decodeBytes);
 }
 
 //  Sticky pattern shared across scans; matching happens synchronously so the
@@ -103,7 +115,8 @@ function validateFrameworkJsonV1Value(
   value: unknown,
   schema: ZLinkJsonSchema,
   path: string,
-  decode: boolean
+  decode: boolean,
+  decodeBytes: (value: string) => Uint8Array = decodeBase64
 ): unknown {
   switch (schema.type) {
     case 'boolean':
@@ -140,8 +153,8 @@ function validateFrameworkJsonV1Value(
       }
       if (!hasCanonicalBase64Padding(value as string))
         schemaFailure(path, 'canonical padded RFC 4648 base64');
-      // decodeBase64 returns fresh storage owned by this value.
-      return decode ? decodeBase64(value as string) : value;
+      // The selected decoder returns fresh storage owned by this value.
+      return decode ? decodeBytes(value as string) : value;
     }
     case 'enum':
       if (typeof value !== 'string' || !schema.names.includes(value)) {
@@ -151,31 +164,42 @@ function validateFrameworkJsonV1Value(
     case 'nullable':
       return value === null
         ? null
-        : validateFrameworkJsonV1Value(value, schema.value, path, decode);
+        : validateFrameworkJsonV1Value(value, schema.value, path, decode, decodeBytes);
     case 'array':
       if (!Array.isArray(value)) schemaFailure(path, 'an array');
       return (value as unknown[]).map((item, index) =>
-        validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode)
+        validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes)
       );
     case 'record': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
       const result: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = validateFrameworkJsonV1Value(item, schema.values, `${path}.${name}`, decode);
+        result[name] = validateFrameworkJsonV1Value(
+          item,
+          schema.values,
+          `${path}.${name}`,
+          decode,
+          decodeBytes
+        );
       }
       return decode ? result : value;
     }
     case 'object': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
       const input = value as Record<string, unknown>;
-      for (const name of schema.required) {
+      const { properties, required } = schema;
+      for (let index = 0; index < required.length; index++) {
+        const name = required[index]!;
         if (!Object.prototype.hasOwnProperty.call(input, name)) {
           throw new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
         }
       }
       const result: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(input)) {
-        const propertySchema: unknown = schema.properties[name];
+      const entries = Object.entries(input);
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index]!;
+        const name = entry[0];
+        const propertySchema: unknown = properties[name];
         if (propertySchema === undefined) {
           if (schema.additionalProperties === false) {
             throw new TypeError(`framework-json-v1 property '${path}.${name}' is not allowed.`);
@@ -183,10 +207,11 @@ function validateFrameworkJsonV1Value(
           continue;
         }
         result[name] = validateFrameworkJsonV1Value(
-          item,
+          entry[1],
           propertySchema as ZLinkJsonSchema,
           `${path}.${name}`,
-          decode
+          decode,
+          decodeBytes
         );
       }
       return decode ? result : value;
@@ -222,6 +247,28 @@ function schemaFailure(path: string, expected: string): never {
   throw new TypeError(`framework-json-v1 value '${path}' must be ${expected}.`);
 }
 
+interface KnownProperty {
+  readonly schema: ZLinkJsonSchema;
+  readonly mask: number;
+}
+
+const propertyPlans = new WeakMap<object, ReadonlyMap<string, KnownProperty>>();
+
+function knownProperties(
+  properties: Readonly<Record<string, ZLinkJsonSchema>>
+): ReadonlyMap<string, KnownProperty> {
+  const cached = propertyPlans.get(properties);
+  if (cached !== undefined) return cached;
+  const plan = new Map<string, KnownProperty>();
+  let index = 0;
+  for (const [name, schema] of Object.entries(properties)) {
+    plan.set(name, { schema, mask: index >= 32 ? 0 : 1 << index });
+    index++;
+  }
+  if (Object.isFrozen(properties)) propertyPlans.set(properties, plan);
+  return plan;
+}
+
 class JsonPropertyScanner {
   private index = 0;
   private readonly firstEscape: number;
@@ -234,20 +281,23 @@ class JsonPropertyScanner {
     this.firstEscape = escape === -1 ? text.length : escape;
   }
 
-  scan(): void {
-    this.skipWhitespace();
-    this.scanValue([]);
+  scan(schema?: ZLinkJsonSchema): void {
+    this.scanValue(this.options.onDuplicateProperty === undefined ? undefined : [], schema);
     this.skipWhitespace();
     if (this.index !== this.text.length) this.fail('trailing data');
   }
 
-  private scanValue(path: readonly string[]): void {
+  private scanValue(path: readonly string[] | undefined, schema?: ZLinkJsonSchema): void {
     this.skipWhitespace();
     const token = this.text[this.index];
-    if (token === '{') return this.scanObject(path);
-    if (token === '[') return this.scanArray(path);
+    if (token === '{' || token === '[') {
+      while (schema?.type === 'nullable') schema = schema.value;
+      return token === '{'
+        ? this.scanObject(path, schema)
+        : this.scanArray(path, schema?.type === 'array' ? schema.items : undefined);
+    }
     if (token === '"') {
-      this.scanString();
+      this.scanString(false);
       return;
     }
     if (token === 't') return this.scanLiteral('true');
@@ -256,41 +306,57 @@ class JsonPropertyScanner {
     this.scanNumber();
   }
 
-  private scanObject(path: readonly string[]): void {
+  private scanObject(path: readonly string[] | undefined, schema?: ZLinkJsonSchema): void {
     this.index++;
     this.skipWhitespace();
     if (this.text[this.index] === '}') {
       this.index++;
       return;
     }
-    const properties = new Set<string>();
+    const plan = schema?.type === 'object' ? knownProperties(schema.properties) : undefined;
+    const recordValue = schema?.type === 'record' ? schema.values : undefined;
+    let seen = 0;
+    let other: Set<string> | undefined;
     for (;;) {
-      this.skipWhitespace();
       if (this.text[this.index] !== '"') this.fail('object property name');
-      const property = this.scanString();
-      if (properties.has(property)) {
+      const property = this.scanString(true)!;
+      const known = plan?.get(property);
+      const mask = known?.mask ?? 0;
+      let duplicate: boolean;
+      if (mask === 0) {
+        other ??= new Set();
+        duplicate = other.has(property);
+        other.add(property);
+      } else {
+        duplicate = (seen & mask) !== 0;
+        seen |= mask;
+      }
+      if (duplicate) {
         if (this.options.onDuplicateProperty !== undefined) {
-          this.options.onDuplicateProperty(property, path);
+          this.options.onDuplicateProperty(property, path ?? []);
         } else {
           throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
         }
       }
-      properties.add(property);
       if (this.options.rejectPropertyName?.(property) === true) {
         throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
       }
       this.skipWhitespace();
       if (this.text[this.index] !== ':') this.fail("':' after object property");
       this.index++;
-      this.scanValue(this.options.onDuplicateProperty === undefined ? path : [...path, property]);
+      this.scanValue(
+        path === undefined ? undefined : [...path, property],
+        known?.schema ?? recordValue
+      );
       this.skipWhitespace();
       const delimiter = this.text[this.index++];
       if (delimiter === '}') return;
       if (delimiter !== ',') this.fail("',' or '}' after object property");
+      this.skipWhitespace();
     }
   }
 
-  private scanArray(path: readonly string[]): void {
+  private scanArray(path: readonly string[] | undefined, itemSchema?: ZLinkJsonSchema): void {
     this.index++;
     this.skipWhitespace();
     if (this.text[this.index] === ']') {
@@ -298,7 +364,7 @@ class JsonPropertyScanner {
       return;
     }
     for (;;) {
-      this.scanValue(this.options.onDuplicateProperty === undefined ? path : [...path, '[]']);
+      this.scanValue(path === undefined ? undefined : [...path, '[]'], itemSchema);
       this.skipWhitespace();
       const delimiter = this.text[this.index++];
       if (delimiter === ']') return;
@@ -306,7 +372,7 @@ class JsonPropertyScanner {
     }
   }
 
-  private scanString(): string {
+  private scanString(readProperty: boolean): string | undefined {
     const text = this.text;
     const start = this.index;
     let index = start + 1;
@@ -315,7 +381,7 @@ class JsonPropertyScanner {
     const end = text.indexOf('"', index);
     if (end !== -1 && end < this.firstEscape) {
       this.index = end + 1;
-      return text.slice(index, end);
+      return readProperty ? text.slice(index, end) : undefined;
     }
     let sawEscape = false;
     for (;;) {
@@ -326,11 +392,8 @@ class JsonPropertyScanner {
       const character = text[index++];
       if (character === '"') {
         this.index = index;
-        //  Without escapes the token content is verbatim; the outer
-        //  JSON.parse pass still rejects any raw control characters.
-        return sawEscape
-          ? (JSON.parse(text.slice(start, index)) as string)
-          : text.slice(start + 1, index - 1);
+        if (sawEscape) return JSON.parse(text.slice(start, index)) as string;
+        return readProperty ? text.slice(start + 1, index - 1) : undefined;
       }
       if (character === '\\') {
         sawEscape = true;

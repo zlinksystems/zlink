@@ -70,7 +70,7 @@ final class ZLinkAcceptedJournalTestRecords {
                 owner,
                 owner,
                 operation,
-                metadata(metadata),
+                metadata,
                 wire.encodeApplicationPayload(applicationPayload));
     }
 

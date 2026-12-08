@@ -45,7 +45,6 @@ public enum ZlinkStreamErrorCode
     RequestTimeout,
     ConnectTimeout,
     FrameDecodeFailed,
-    FrameTooLarge,
     SendFailed,
     CompressionFailed,
     TlsValidationFailed,

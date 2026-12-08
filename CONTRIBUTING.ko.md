@@ -138,7 +138,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 - 바인딩·framework 전체 범위는 `scripts/gate/{bindings-gate,framework-gate,cross-language-e2e}.sh <tag>`로
   돌리고 결과는 `zlink-work/gates/<tag>/results.txt`에서 본다. 새 worktree가 gate까지 돌 수 있게
   되는 절차(머신 설치 한 번, 로컬 패키지 링크, `rebuild-dev → gate`)는
-  내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/dev/worktree-setup.ko.md`)가 소유한다.
+  내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/ops/worktree-setup.ko.md`)가 소유한다.
   gate는 한 번에 하나만 돌리되 머신 부하와 관계없이 진행한다. 시스템은 부하 아래에서도 동작해야
   하므로, 부하에서 깨지는 테스트는 시험이나 제품의 결함으로 보고 원인을 고친다. 단독 재실행 통과를
   판정 근거로 쓰지 않으며, timeout·허용치를 늘리거나 단언을 약하게 하지 않는다.
@@ -177,10 +177,18 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 - **작업 진행 방식(2026-09-10부터)**: 모든 작업은 GitHub Issue로 등록하고, Issue마다 브랜치
   `<area>/<issue번호>-<slug>` + worktree에서 작업한 뒤 PR로 main에 넣는다. main은 PR로만 바뀐다
   (문서만 바꾸는 수정도 같다. 예외는 릴리스 태그뿐이다). Milestone은 릴리스, Project 보드는
-  진행 상태. 상세는 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/dev/development-workflow.ko.md`)가
-  소유한다.
+  진행 상태다.
 - 브랜치·commit·push·merge는 사용자가 명시적으로 요청할 때만 하고, 작업 branch는 Issue 브랜치
   규칙을 따른다(`AGENTS.md` §1).
+- PR을 열기 전에 `scripts/dev/pre-pr.sh`를 실행하고 마지막 `pre-pr:` 요약 줄을 PR
+  본문에 첨부한다. 기본 실행은 최신 `origin/main`을 병합하고 선택된 Linux x64 검사를
+  실행한다. PyYAML을 설치한 Python 3과 실행할 검사의 도구 체계를 준비한다. 언어
+  전체 시험에는 실행 중인 Redis의 `ZLINK_REDIS_TEST_ENDPOINT`(`host:port`)가 필요하다.
+  현재 HEAD를 유지하려면 `--no-merge`를, 검사 대상을 지정하려면 `--only docs,format`처럼
+  구성요소를 나열한다.
+  Node 20 또는 22가 `PATH`에 없으면 해당 버전의 bin 디렉터리를 `PRE_PR_NODE20` 또는
+  `PRE_PR_NODE22`로 지정한다. C++ 빌드 병렬 수의 기본값은 2이며 `BUILD_PARALLEL`로
+  바꿀 수 있다.
 - 커밋 메시지: `<모듈>: <한 줄 요약>` + 본문에 원인·수정·근거 수치·gate 결과. 리팩토링은 항목
   (불필요 코드 제거 / 책임 분리 / 명명)이 diff에서 구분되게 한다.
 - 번호 규칙(Core `MAJOR.MINOR`, binding `CORE_MAJOR.CORE_MINOR.N`, framework `MAJOR.MINOR.HOTFIX`)은
@@ -200,7 +208,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
   secret). 언어별 순서는 Core(`core/vX.Y.Z` 태그 + `build.yml` dispatch) → binding
   (`<language>/vX.Y.N`) → framework(`framework-<language>/vA.B.C`)이며, 워크플로우·트리거·
   채널·확인 명령은 [`doc/building/release-pipeline.ko.md`](doc/building/release-pipeline.ko.md)가
-  소유한다. 계정·secret은 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/building/release-accounts.ko.md`),
+  소유한다. 계정·secret은 내부 문서(비공개 저장소 zlink-systems/docs의 `zlink/ops/release-accounts.ko.md`),
   ConanCenter·vcpkg는 PR 방식([`doc/building/pr-drafts/`](doc/building/pr-drafts/)).
 - 지원 플랫폼은 linux-x64·linux-arm64·macos-arm64·windows-x64 넷이다. Intel Mac은
   Core부터 지원하지 않으며 CI matrix·prebuild에 넣지 않는다.

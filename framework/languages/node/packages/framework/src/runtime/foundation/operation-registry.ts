@@ -1,4 +1,5 @@
-import { createAbortError } from '../abort';
+import { UINT64_MAX } from '@zlink-systems/stream-wire';
+import { createAbortError, NORMAL_COMPLETION } from '../abort';
 export interface OperationClock {
   now(): number;
 }
@@ -20,11 +21,24 @@ export class OperationCancelledError extends Error {
   }
 }
 
-export interface OperationHandle<T> {
+// Snapshot fields on the existing pending entry, populated only for Node direct debug.
+export interface NodeRequestProgress {
+  nodeRequestStartedMs?: number;
+  routeSelectedMs?: number;
+  routeGeneration?: bigint;
+  peerAdmittedMs?: number;
+  bindingSubmittedMs?: number;
+  bindingAdmittedMs?: number;
+  replyReceivedMs?: number;
+  localDispatchMs?: number;
+}
+
+export interface OperationHandle<T> extends NodeRequestProgress {
   readonly id: bigint;
   readonly deadlineMs: number | undefined;
+  readonly signal: AbortSignal;
   readonly promise?: Promise<T>;
-  complete(value: T, retentionMs?: number): boolean;
+  complete(value: T): boolean;
   fail(reason: unknown): boolean;
   takeFailure(reason: unknown): boolean;
   resolveCaller(value: T): boolean;
@@ -35,7 +49,7 @@ export interface OperationHandle<T> {
   clearFailureDispatcher(dispatcher: (reason: unknown) => void): void;
   setObserver(observer: OperationObserver<T, unknown>, context?: unknown): void;
   deferCompletion(): void;
-  reply(value: T, retentionMs?: number): boolean;
+  reply(value: T): boolean;
   replyFailure(reason: unknown): boolean;
   setSignal(signal: AbortSignal | undefined): void;
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean;
@@ -56,32 +70,39 @@ export interface OperationObserver<T, Context> {
 }
 
 class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObserver<T, Context> {
+  declare deadlinePosition?: number;
+  declare nodeRequestStartedMs?: number;
+  declare routeSelectedMs?: number;
+  declare routeGeneration?: bigint;
+  declare peerAdmittedMs?: number;
+  declare bindingSubmittedMs?: number;
+  declare bindingAdmittedMs?: number;
+  declare replyReceivedMs?: number;
+  declare localDispatchMs?: number;
   promise?: Promise<T>;
   resolve?: (value: T | PromiseLike<T>) => void;
   reject?: (reason: unknown) => void;
   observer?: OperationObserver<T, Context>;
   failureDispatcher?: (reason: unknown) => void;
-  private terminalRetentionMs = 0;
-  private signal?: AbortSignal;
+  private stop?: AbortController;
   private callerValue?: (value: unknown) => unknown;
   private callerFailure?: (error: unknown) => unknown;
   constructor(
     private readonly registry: OperationRegistry<T, Context>,
     readonly id: bigint,
-    public deadlineMs: number | undefined,
+    readonly deadlineMs: number | undefined,
     public context: Context | undefined
   ) {}
-  complete(value: T, retentionMs = this.terminalRetentionMs): boolean {
+  complete(value: T): boolean {
     if (this.promise !== undefined) this.observer = undefined;
-    return this.registry.complete(this.id, value, retentionMs);
+    return this.registry.complete(this.id, value);
   }
-  reply(value: T, retentionMs = 0): boolean {
+  reply(value: T): boolean {
     if (!this.isPending()) return false;
     if (this.promise === undefined || this.observer === undefined)
-      return this.registry.complete(this.id, value, retentionMs);
+      return this.registry.complete(this.id, value);
     const observer = this.observer;
     this.observer = this;
-    if (observer !== this) this.terminalRetentionMs = retentionMs;
     observer.operationCompleted(this.id, value, this.context);
     return true;
   }
@@ -94,17 +115,19 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     observer.operationFailed(this.id, reason, this.context);
     return true;
   }
+  get signal(): AbortSignal {
+    if (this.stop === undefined && !this.isPending()) return AbortSignal.abort(createAbortError());
+    return (this.stop ??= new AbortController()).signal;
+  }
   setSignal(signal: AbortSignal | undefined): void {
-    this.signal = signal;
-    if (signal?.aborted === true) this.handleEvent();
-    else signal?.addEventListener('abort', this, { once: true });
+    if (signal?.aborted === true) this.fail(signal.reason ?? createAbortError());
+    else signal?.addEventListener('abort', this, { once: true, signal: this.signal });
   }
-  handleEvent(): void {
-    this.fail(this.signal?.reason ?? createAbortError());
+  handleEvent(event: Event): void {
+    this.fail((event.target as AbortSignal).reason ?? createAbortError());
   }
-  private detachSignal(): void {
-    this.signal?.removeEventListener('abort', this);
-    this.signal = undefined;
+  endAdmission(): void {
+    this.stop?.abort(NORMAL_COMPLETION);
   }
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean {
     if (this.resolve === undefined || this.reject === undefined) return false;
@@ -166,7 +189,6 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   operationCompleted(): void {}
   operationFailed(): void {}
   resolveCaller(value: T): boolean {
-    this.detachSignal();
     const resolve = this.resolve,
       reject = this.reject,
       map = this.callerValue;
@@ -183,7 +205,6 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     return true;
   }
   rejectCaller(reason: unknown): boolean {
-    this.detachSignal();
     const reject = this.reject,
       map = this.callerFailure;
     this.resolve = undefined;
@@ -202,11 +223,6 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   }
 }
 type Entry<T, Context> = RegistryOperation<T, Context>;
-interface RetainedContext<Context> {
-  context: Context;
-  deadlineMs: number;
-}
-type IndexedOperation<T, Context> = Entry<T, Context> | RetainedContext<Context>;
 
 const DEADLINE_ROTATION_MS = 256;
 
@@ -216,25 +232,21 @@ const systemClock: OperationClock = {
 
 /** Owns request completion so reply, timeout, cancellation, and shutdown race safely. */
 export class OperationRegistry<T, Context = unknown> {
-  private readonly entries = new Map<bigint, IndexedOperation<T, Context>>();
+  private readonly entries = new Map<bigint, Entry<T, Context>>();
   private nextId = 1n;
-  private lastVisitMs: number;
-  private deadlineCursor?: MapIterator<[bigint, IndexedOperation<T, Context>]>;
-  /**
-   * A lower bound of the earliest pending deadline. Completed entries only
-   * leave it early; a full expiry pass replaces it with the exact value.
-   */
-  private earliestDeadlineMs = Number.POSITIVE_INFINITY;
-  private scanEarliestDeadlineMs = Number.POSITIVE_INFINITY;
+  private nextRotationMs: number;
+  private reservedVisitMs = Infinity;
+  // A min-heap of references into entries. The table alone grants the terminal.
+  // Keep the root slot allocated across an empty registry.
+  private readonly deadlines: Array<Entry<T, Context> | undefined> = [undefined];
   private closed = false;
-  private pendingCount = 0;
 
   constructor(
     private readonly clock: OperationClock = systemClock,
     private readonly onPendingChanged?: () => void,
     private readonly terminalError: (reason: unknown) => unknown = (reason) => reason
   ) {
-    this.lastVisitMs = this.clock.now();
+    this.nextRotationMs = this.clock.now() + DEADLINE_ROTATION_MS;
   }
 
   register(
@@ -247,7 +259,7 @@ export class OperationRegistry<T, Context = unknown> {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
       throw new RangeError('timeoutMs must be a non-negative finite number.');
     }
-    const id = this.nextId++;
+    const id = this.allocateId();
     const deadlineMs =
       timeoutOwner === 'registry'
         ? (absoluteDeadlineMs ?? this.clock.now() + timeoutMs)
@@ -257,15 +269,13 @@ export class OperationRegistry<T, Context = unknown> {
       entry.resolve = resolve;
       entry.reject = reject;
     });
-    this.entries.set(id, entry);
-    this.notePending(deadlineMs);
+    this.registerPending(entry);
     return entry as PendingOperation<T>;
   }
 
   handle(id: bigint): OperationHandle<T> {
     const entry = this.entries.get(id);
-    if (!(entry instanceof RegistryOperation))
-      throw new Error(`Operation ${id} has no active registry entry.`);
+    if (entry === undefined) throw new Error(`Operation ${id} has no active registry entry.`);
     return entry;
   }
 
@@ -279,13 +289,18 @@ export class OperationRegistry<T, Context = unknown> {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
       throw new RangeError('timeoutMs must be a non-negative finite number.');
     }
-    const id = this.nextId++;
+    const id = this.allocateId();
     const deadlineMs = this.clock.now() + timeoutMs;
     const entry = new RegistryOperation(this, id, deadlineMs, context);
     entry.observer = observer;
-    this.entries.set(id, entry);
-    this.notePending(deadlineMs);
+    this.registerPending(entry);
     return id;
+  }
+
+  /** Reserves an ID in the same sequence as registered requests. */
+  allocateId(): bigint {
+    if (this.nextId > UINT64_MAX) throw new RangeError('Operation registry ID space is exhausted.');
+    return this.nextId++;
   }
 
   deadline(id: bigint): number | undefined {
@@ -317,19 +332,22 @@ export class OperationRegistry<T, Context = unknown> {
   /** The time the next expiry pass has work, as a lower bound (spec 08 §4.2). */
   nextDeadlineMs(): number {
     if (this.entries.size === 0) return Number.POSITIVE_INFINITY;
-    if (this.deadlineCursor !== undefined)
-      return Math.min(this.lastVisitMs, this.earliestDeadlineMs);
-    return Math.min(this.earliestDeadlineMs, this.lastVisitMs + DEADLINE_ROTATION_MS);
+    // Keep the deadline offered to the scheduler even if that operation completes.
+    const deadline = this.deadlines[0]?.deadlineMs ?? Infinity;
+    if (deadline < this.nextRotationMs && deadline < this.reservedVisitMs) {
+      this.reservedVisitMs = deadline;
+    }
+    return Math.min(this.nextRotationMs, this.reservedVisitMs);
   }
 
-  private notePending(deadlineMs: number | undefined): void {
-    this.pendingCount++;
-    const earlier = deadlineMs !== undefined && deadlineMs < this.earliestDeadlineMs;
-    if (earlier) this.earliestDeadlineMs = deadlineMs;
-    if (earlier || this.pendingCount === 1) this.onPendingChanged?.();
+  private registerPending(entry: Entry<T, Context>): void {
+    this.entries.set(entry.id, entry);
+    const firstPending = this.entries.size === 1;
+    const earlier = this.scheduleDeadline(entry);
+    if (earlier || firstPending) this.onPendingChanged?.();
   }
 
-  complete(id: bigint, value: T, terminalContextRetentionMs = 0): boolean {
+  complete(id: bigint, value: T): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
     entry.failureDispatcher = undefined;
@@ -337,13 +355,12 @@ export class OperationRegistry<T, Context = unknown> {
     entry.observer = undefined;
     if (observer !== undefined) observer.operationCompleted(id, value, entry.context);
     else entry.resolveCaller(value);
-    this.retainTerminal(id, entry, terminalContextRetentionMs);
     entry.context = undefined;
     return true;
   }
 
-  reply(id: bigint, value: T, terminalContextRetentionMs = 0): boolean {
-    return this.pendingEntry(id)?.reply(value, terminalContextRetentionMs) ?? false;
+  reply(id: bigint, value: T): boolean {
+    return this.pendingEntry(id)?.reply(value) ?? false;
   }
 
   fail(id: bigint, reason: unknown): boolean {
@@ -381,7 +398,9 @@ export class OperationRegistry<T, Context = unknown> {
   clear(reason: unknown): void {
     this.failAll(reason);
     this.entries.clear();
-    this.resetEmptyIndex();
+    this.deadlines.length = 1;
+    this.deadlines[0] = undefined;
+    this.reservedVisitMs = Infinity;
   }
 
   close(reason = 'Operation registry closed.'): void {
@@ -389,7 +408,9 @@ export class OperationRegistry<T, Context = unknown> {
     this.closed = true;
     for (const id of this.entries.keys()) this.cancel(id, reason);
     this.entries.clear();
-    this.resetEmptyIndex();
+    this.deadlines.length = 1;
+    this.deadlines[0] = undefined;
+    this.reservedVisitMs = Infinity;
   }
 
   failAll(reason: unknown): void {
@@ -397,36 +418,17 @@ export class OperationRegistry<T, Context = unknown> {
   }
 
   get size(): number {
-    return this.pendingCount;
+    return this.entries.size;
   }
 
   expire(nowMs: number, turnDeadlineMs: number): number {
     if (this.entries.size === 0) return 0;
+    this.nextRotationMs = nowMs + DEADLINE_ROTATION_MS;
+    this.reservedVisitMs = Infinity;
     let expired = 0;
-    if (this.deadlineCursor === undefined) {
-      this.lastVisitMs = nowMs;
-      this.deadlineCursor = this.entries.entries();
-      this.scanEarliestDeadlineMs = Number.POSITIVE_INFINITY;
-    }
-    const cursor = this.deadlineCursor;
-    while (this.clock.now() < turnDeadlineMs) {
-      const current = cursor.next();
-      if (current.done === true) {
-        this.deadlineCursor = undefined;
-        // Entries registered during the pass are appended and were scanned.
-        this.earliestDeadlineMs = this.scanEarliestDeadlineMs;
-        break;
-      }
-      const [id, entry] = current.value;
-      if (entry.deadlineMs === undefined) continue;
-      if (entry.deadlineMs <= nowMs) {
-        if (!this.isPending(id)) {
-          this.entries.delete(id);
-          if (this.entries.size === 0) this.resetEmptyIndex();
-        } else if (this.fail(id, new OperationTimeoutError(id))) expired++;
-      } else if (entry.deadlineMs < this.scanEarliestDeadlineMs) {
-        this.scanEarliestDeadlineMs = entry.deadlineMs;
-      }
+    for (let next = this.deadlines[0]; next !== undefined; next = this.deadlines[0]) {
+      if (!(next.deadlineMs! <= nowMs && this.clock.now() < turnDeadlineMs)) break;
+      if (this.fail(next.id, new OperationTimeoutError(next.id))) expired++;
     }
     return expired;
   }
@@ -435,31 +437,75 @@ export class OperationRegistry<T, Context = unknown> {
     const entry = this.pendingEntry(id);
     if (entry === undefined) return undefined;
     this.entries.delete(id);
-    if (this.entries.size === 0) this.resetEmptyIndex();
-    this.pendingCount--;
-    if (this.pendingCount === 0) this.onPendingChanged?.();
+    if (this.entries.size === 0) {
+      this.deadlines[0] = undefined;
+      this.reservedVisitMs = Infinity;
+    } else {
+      this.removeDeadline(entry);
+    }
+    entry.endAdmission();
+    if (this.entries.size === 0) this.onPendingChanged?.();
     return entry;
   }
 
-  private resetEmptyIndex(): void {
-    this.deadlineCursor = undefined;
-    this.earliestDeadlineMs = Number.POSITIVE_INFINITY;
-    this.scanEarliestDeadlineMs = Number.POSITIVE_INFINITY;
+  private scheduleDeadline(entry: Entry<T, Context>): boolean {
+    const deadline = entry.deadlineMs;
+    if (deadline === undefined || Number.isNaN(deadline)) return false;
+    const heap = this.deadlines;
+    if (heap[0] === undefined) {
+      heap[0] = entry;
+      return deadline < Infinity;
+    }
+    this.siftDeadlineUp(entry, heap.length);
+    return entry.deadlinePosition === 0;
+  }
+
+  private removeDeadline(entry: Entry<T, Context>): void {
+    let position = entry.deadlinePosition ?? 0;
+    const heap = this.deadlines;
+    if (heap[position] !== entry) return;
+    if (heap.length === 1) {
+      heap[0] = undefined;
+      return;
+    }
+    const last = heap.pop()!;
+    if (entry === last) return;
+    if (last.deadlineMs! < entry.deadlineMs!) {
+      this.siftDeadlineUp(last, position);
+      return;
+    }
+    for (let child = position * 2 + 1; child < heap.length; child = position * 2 + 1) {
+      if (child + 1 < heap.length && heap[child + 1]!.deadlineMs! < heap[child]!.deadlineMs!) {
+        child++;
+      }
+      const next = heap[child]!;
+      if (last.deadlineMs! <= next.deadlineMs!) break;
+      heap[position] = next;
+      next.deadlinePosition = position;
+      position = child;
+    }
+    heap[position] = last;
+    last.deadlinePosition = position;
+  }
+
+  private siftDeadlineUp(entry: Entry<T, Context>, position: number): void {
+    const heap = this.deadlines;
+    while (position > 0) {
+      const parent = Math.floor((position - 1) / 2);
+      const previous = heap[parent]!;
+      if (previous.deadlineMs! <= entry.deadlineMs!) break;
+      heap[position] = previous;
+      previous.deadlinePosition = position;
+      position = parent;
+    }
+    heap[position] = entry;
+    entry.deadlinePosition = position;
   }
 
   private pendingEntry(id: bigint): Entry<T, Context> | undefined {
     const entry = this.entries.get(id);
-    return entry instanceof RegistryOperation &&
-      (entry.resolve !== undefined || entry.observer !== undefined)
+    return entry !== undefined && (entry.resolve !== undefined || entry.observer !== undefined)
       ? entry
       : undefined;
-  }
-
-  private retainTerminal(id: bigint, entry: Entry<T, Context>, retentionMs: number): void {
-    if (this.closed || entry.context === undefined || retentionMs === 0) return;
-    const retained = { context: entry.context, deadlineMs: this.clock.now() + retentionMs };
-    this.entries.set(id, retained);
-    this.earliestDeadlineMs = Math.min(this.earliestDeadlineMs, retained.deadlineMs);
-    this.onPendingChanged?.();
   }
 }

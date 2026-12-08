@@ -92,6 +92,8 @@ function exposeLegacyTestSpotAsMeshNode(spotNode) {
   const connectPeerRid = spotNode.connectPeerRid?.bind(spotNode);
   const dispose = spotNode.dispose?.bind(spotNode);
   Object.assign(spotNode, {
+    routeMeshState: () => spotNode.status().state,
+    visitRouteMeshPeers: () => 0,
     setBind(endpoint) {
       spotNode.setRouterBind(endpoint);
     },
@@ -2636,6 +2638,7 @@ test('framework runtime host starts registered stream nodes and disposes their r
                   else signal?.addEventListener('abort', () => resolve(false), { once: true });
                 });
               },
+              wake() {},
               markDrained() {},
               dispose() {}
             };
@@ -2845,6 +2848,7 @@ test('framework runtime host attaches stream SessionRelay to registered SpotNode
                   else signal?.addEventListener('abort', () => resolve(false), { once: true });
                 });
               },
+              wake() {},
               markDrained() {},
               dispose() {}
             };

@@ -4,10 +4,11 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="Zlink" Version="1.23.0" />
-    <PackageVersion Include="Zlink.Framework" Version="0.32.0" />
-    <PackageVersion Include="Zlink.Framework.AspNetCore" Version="0.32.0" />
-    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="0.32.0" />
-    <PackageVersion Include="Zlink.Stream.Connector" Version="0.32.0" />
+    <PackageVersion Include="Zlink" Version="1.27.0" />
+    <PackageVersion Include="Zlink.Framework" Version="0.35.0" />
+    <PackageVersion Include="Zlink.Framework.AspNetCore" Version="0.35.0" />
+    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="0.35.0" />
+    <PackageVersion Include="Zlink.Stream.Connector" Version="0.35.0" />
+    <PackageVersion Include="Zlink.NetworkSync.Server" Version="0.35.0" />
   </ItemGroup>
 </Project>

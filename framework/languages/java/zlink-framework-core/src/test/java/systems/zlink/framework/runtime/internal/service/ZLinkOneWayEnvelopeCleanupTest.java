@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.contracts.messaging.MessageTesting.assertConsumed;
+
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 
@@ -10,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.testsupport.ChildJvm;
 
 import java.nio.file.Files;
 import java.util.Map;
@@ -33,7 +36,7 @@ public final class ZLinkOneWayEnvelopeCleanupTest {
 
     @Test
     void cleanupDoesNotCreateNativeMessages() throws Exception {
-        ZLinkServiceSendHeaderAllocationTest.runInAllocationJvm(getClass());
+        ChildJvm.runInAllocationJvm(getClass());
     }
 
     @Test
@@ -163,7 +166,7 @@ public final class ZLinkOneWayEnvelopeCleanupTest {
                                     .getCause());
                 }
             }
-            assertThrows(IllegalStateException.class, body::refCount);
+            assertConsumed(body);
         }
     }
 }

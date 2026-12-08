@@ -18,5 +18,9 @@ public interface ZLinkSessionContext {
 
     ZLinkSessionActors actors();
 
+    default ZLinkConnectTokens connectTokens() {
+        return (token, clientId) -> Optional.empty();
+    }
+
     CompletionStage<Void> close();
 }

@@ -1,15 +1,21 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { logs } = require('@opentelemetry/api-logs');
+const { metrics } = require('@opentelemetry/api');
+const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 
 const framework = require('../packages/framework/dist');
 const nestjs = require('../packages/nestjs/dist');
 const locations = require('../packages/framework-locations-redis/dist');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { OutageStore, until, configureOutage } = require('./outage-control');
+const { decodeActorAuthorityPayload } = require('../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 const { decodeActorJoin28 } = require(
   '../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated.js'
 );
@@ -21,8 +27,31 @@ const ACTOR_JOIN_WIRE_COMMAND = 28;
 const RELOCATION_ACTOR_TYPE = 'cross-lang-relocation-actor-type';
 const mode = process.argv[2];
 const args = parseArgs(process.argv.slice(3));
+const eventOutput = fs.createWriteStream(null, { fd: 1, autoClose: false });
+let pendingEventWrites = Promise.resolve();
+let eventWriteError;
+eventOutput.on('error', error => {
+  eventWriteError ??= error;
+});
+const failJoinCompletion = process.env.ZLINK_CROSS_FAIL_JOIN_COMPLETION === '1';
+const lateRequestTimeout = process.env.ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS;
+const joinSetup = process.env.ZLINK_CROSS_JOIN_SETUP === '1';
 let userSpotTargetJoined;
 let resolveUserSpotTargetJoined;
+let outageStore;
+let actorCreations = 0;
+let probeExecutions = 0;
+
+function locationStore(builder, keyPrefix, target) {
+  const store = new locations.ZLinkRedisLocationStore({
+    url: `redis://${require_('redis-endpoint')}`,
+    keyPrefix: `${keyPrefix}:location`
+  });
+  if (!args['outage-control-prefix']) return store;
+  const profile = configureOutage(builder);
+  outageStore = new OutageStore(store, args, appendEvent, target, profile);
+  return outageStore;
+}
 
 function parseArgs(argv) {
   const values = {};
@@ -42,9 +71,25 @@ function require_(name) {
   return value;
 }
 
+function queueEventWrite(write) {
+  pendingEventWrites = pendingEventWrites.then(write).catch(error => {
+    eventWriteError ??= error;
+  });
+}
+
 function appendEvent(line) {
-  console.log(line);
-  if (args['event-file']) fs.appendFileSync(args['event-file'], `${line}\n`);
+  queueEventWrite(async () => {
+    const row = `${line}\n`;
+    await new Promise((resolve, reject) => {
+      eventOutput.write(row, error => error ? reject(error) : resolve());
+    });
+    if (args['event-file']) await fs.promises.appendFile(args['event-file'], row);
+  });
+}
+
+async function flushEvents() {
+  await pendingEventWrites;
+  if (eventWriteError) throw eventWriteError;
 }
 
 async function waitForEvent(file, marker) {
@@ -65,7 +110,9 @@ async function waitForEvent(file, marker) {
 }
 
 function appendFlow(line) {
-  if (args['event-file']) fs.appendFileSync(`${args['event-file']}.flow`, `${line}\n`);
+  if (args['event-file']) {
+    queueEventWrite(() => fs.promises.appendFile(`${args['event-file']}.flow`, `${line}\n`));
+  }
 }
 
 function writeReady() {
@@ -76,7 +123,7 @@ function errorKindName(kind) {
   return framework.ZLinkFrameworkErrorKind[kind] ?? String(kind ?? 'InternalFailure');
 }
 
-function installMessageFlowCapture() {
+function installMessageFlowCapture(label = 'node-user-spot-join') {
   if (!args['event-file']) return undefined;
   fs.writeFileSync(`${args['event-file']}.flow`, '');
   const provider = new LoggerProvider({
@@ -84,7 +131,7 @@ function installMessageFlowCapture() {
       onEmit(record) {
         const fields = record.attributes;
         appendFlow(
-          `zlink flow: label=node-user-spot-join`
+          `zlink flow: label=${label}`
           + ` phase=${fields.phase ?? '<null>'}`
           + ` surface=${fields.surface ?? '<null>'}`
           + ` kind=${fields.message_kind ?? '<null>'}`
@@ -121,7 +168,8 @@ function installCanonicalWireProbe(app, meshName) {
   serviceTransport.requestService = function requestServiceWithCanonicalProbe(
     targetNodeRid,
     parts,
-    timeoutMs
+    timeoutMs,
+    ...requestOptions
   ) {
     if (parts[0]?.[3] === ACTOR_JOIN_WIRE_COMMAND) {
       try {
@@ -148,7 +196,7 @@ function installCanonicalWireProbe(app, meshName) {
     if (parts[0]?.[3] === 25) {
       appendEvent(`stateful-25-wire|target=${targetNodeRid}|bytes=${parts[0].length}`);
     }
-    return originalRequestService.call(this, targetNodeRid, parts, timeoutMs);
+    return originalRequestService.call(this, targetNodeRid, parts, timeoutMs, ...requestOptions);
   };
 
   if (args['force-private-join'] === '1') {
@@ -196,7 +244,7 @@ function installCanonicalWireProbe(app, meshName) {
   };
 }
 
-function installCanonicalReceiverProbe(app) {
+function installCanonicalReceiverProbe(app, meshName) {
   const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
   const receiver = runtime.boundSessionRelay?.actorJoins;
   if (receiver === undefined || typeof receiver.prepareCanonicalActorJoin !== 'function') {
@@ -225,6 +273,24 @@ function installCanonicalReceiverProbe(app) {
       throw error;
     }
   };
+
+  const senderRid = process.env.ZLINK_CROSS_LATE_SENDER_RID;
+  if (senderRid) {
+    const stateful = runtime.spotNodeRuntime.meshNode(meshName).stateful;
+    const originalIngress = stateful.handleIngress;
+    stateful.handleIngress = function observeLateActorIngress(ingress, record, ...rest) {
+      if (
+        ingress.sourceRoutingId === senderRid &&
+        (record.kind === 'actorSend' || record.kind === 'actorRequest') &&
+        record.target.actor.actorId === require_('actor-id')
+      ) {
+        appendEvent(
+          `late-actor-owner-ingress|kind=${record.kind}|source=${senderRid}|actor=${record.target.actor.actorId}`
+        );
+      }
+      return originalIngress.call(this, ingress, record, ...rest);
+    };
+  }
 }
 
 class UserSpotActorCreateReq {
@@ -250,6 +316,12 @@ class UserSpotProbeReq {
   constructor(marker) { this.marker = marker; }
 }
 
+class UserSpotLateSend {
+  constructor(marker) {
+    this.marker = marker;
+  }
+}
+
 class UserSpotDiscoveryProbeHandler {
   async handle(request) {
     return { marker: request.marker, nodeRid: require_('node-rid') };
@@ -259,6 +331,8 @@ Injectable()(UserSpotDiscoveryProbeHandler);
 
 class RelocationActor {
   constructor(actorId, context) {
+    this.instanceId = randomUUID();
+    this.creationCount = ++actorCreations;
     this.actorId = actorId;
     this.context = context;
     this.stateVersion = 0;
@@ -267,8 +341,16 @@ class RelocationActor {
 
   async onJoinCompleted(completion) {
     if (completion.status === 'failed') {
-      appendEvent(`user-spot-join-failed|kind=${errorKindName(completion.kind)}`);
+      appendEvent(
+        `user-spot-join-failed|kind=${errorKindName(completion.kind)}|actor=${this.actorId}`
+      );
       return;
+    }
+    if (failJoinCompletion && completion.status === 'accepted') {
+      appendEvent(
+        `late-actor-completion-throw|actor=${this.actorId}|nodeRid=${require_('node-rid')}`
+      );
+      throw new Error('cross-language Join completion failure');
     }
     appendEvent(`user-spot-join-completed|status=${completion.status}`);
   }
@@ -314,7 +396,11 @@ class RelocationEntrySpot {
     return { accepted: true };
   }
 
-  async onJoinedActor() {}
+  // The Framework calls this after committing an existing Actor's Entry Spot membership.
+  async onJoinedActor(actor) {
+    appendEvent(`entry-spot-joined|actor=${actor.actorId}|nodeRid=${require_('node-rid')}`);
+    resolveUserSpotTargetJoined?.();
+  }
   async onLeaveActor() {}
   async onDisconnectActor() {}
 }
@@ -349,7 +435,13 @@ class BeginUserSpotJoinHandler {
       .joinSpot(request.targetSpotId, new UserSpotJoinReq(request.marker))
       .timeout(30_000)
       .defer();
-    return { accepted: true, actorId: actor.actorId, targetSpotId: request.targetSpotId };
+    return {
+      accepted: true,
+      actorId: actor.actorId,
+      spotId: request.targetSpotId,
+      nodeRid: require_('node-rid'),
+      marker: request.marker
+    };
   }
 }
 Injectable()(BeginUserSpotJoinHandler);
@@ -359,14 +451,48 @@ nestjs.zlinkEntrySpotActorRequestHandler({
   packetName: 'BeginUserSpotJoinReq'
 })(BeginUserSpotJoinHandler);
 
+class BeginEntrySpotJoinReq {
+  constructor(marker) {
+    this.marker = marker;
+  }
+}
+
+class EntrySpotJoinReq {
+  constructor(marker) {
+    this.marker = marker;
+  }
+}
+
+class BeginEntrySpotJoinHandler {
+  async handle(_spot, actor, _context, request) {
+    actor.context.joinEntrySpot(new EntrySpotJoinReq(request.marker)).timeout(30_000).defer();
+    return {
+      accepted: true,
+      actorId: actor.actorId,
+      spotId: String(actor.context.spotId),
+      nodeRid: require_('node-rid'),
+      marker: request.marker
+    };
+  }
+}
+Injectable()(BeginEntrySpotJoinHandler);
+nestjs.zlinkSpotActorRequestHandler({
+  actor: () => RelocationActor,
+  spot: () => RelocationUserSpot,
+  packetName: 'BeginEntrySpotJoinReq'
+})(BeginEntrySpotJoinHandler);
+
 class SourceProbeHandler {
   async handle(_spot, actor, _context, request) {
+    probeExecutions += 1;
     return {
       actorId: actor.actorId,
       spotId: String(actor.context.spotId),
       nodeRid: require_('node-rid'),
       stateVersion: actor.stateVersion,
-      marker: request.marker
+      marker: request.marker,
+      instanceId: actor.instanceId,
+      creationCount: actor.creationCount
     };
   }
 }
@@ -379,6 +505,7 @@ nestjs.zlinkEntrySpotActorRequestHandler({
 
 class TargetProbeHandler {
   async handle(_spot, actor, _context, request) {
+    probeExecutions += 1;
     const nodeRid = require_('node-rid');
     appendEvent(`user-spot-probe-served|nodeRid=${nodeRid}|actor=${actor.actorId}`);
     return {
@@ -396,7 +523,66 @@ nestjs.zlinkSpotActorRequestHandler({
   packetName: 'UserSpotProbeReq'
 })(TargetProbeHandler);
 
-async function userSpotJoinSource() {
+class TargetLateSendHandler {
+  async handle(_spot, actor, _context, request) {
+    appendEvent(`late-actor-send-executed|actor=${actor.actorId}|marker=${request.marker}`);
+  }
+}
+nestjs.zlinkSpotActorSendHandler({
+  actor: () => RelocationActor,
+  spot: () => RelocationUserSpot,
+  packetName: 'UserSpotLateSend'
+})(TargetLateSendHandler);
+
+async function probeSealedActor(actorClient, actorId, requestFile) {
+  try {
+    await actorClient.sendToActor(actorId, new UserSpotLateSend('late-send')).submit();
+    appendEvent('late-actor-send|submitted=true');
+  } catch (error) {
+    appendEvent(`late-actor-send|submitted=false|message=${error.message}`);
+  }
+  await until(() => fs.existsSync(requestFile), 'late Actor request gate', 30_000);
+  const started = performance.now();
+  let kind = 'success';
+  let message = '';
+  try {
+    await actorClient
+      .requestToActor(actorId, new UserSpotProbeReq('late-request'))
+      .timeout(Number(lateRequestTimeout))
+      .submit();
+  } catch (error) {
+    kind =
+      error instanceof framework.ZLinkFrameworkException
+        ? errorKindName(error.kind).toLowerCase()
+        : error.constructor.name;
+    message = error.message;
+  }
+  appendEvent(
+    `late-actor-request|kind=${kind}|elapsedMs=${Math.floor(performance.now() - started)}|message=${message}`
+  );
+}
+
+async function prepareJoinDiagnostics() {
+  if (process.env.ZLINK_CROSS_JOIN_FLOW_FILE) {
+    // The worker starts lazily. Wait for its exporter before admitting the Join.
+    const {
+      messageFlowDelivery
+    } = require('../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
+    const delivery = messageFlowDelivery();
+    await delivery.ready;
+    assert.ok(delivery.enabled(), 'User Spot Join diagnostics worker has no log provider');
+  }
+}
+
+async function waitForFile(file, description, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function userSpotJoinSource(afterJoin) {
   const meshName = require_('mesh-name');
   const actorId = require_('actor-id');
   const targetSpotId = require_('spot-id');
@@ -409,10 +595,7 @@ async function userSpotJoinSource() {
       useFactory: () => {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
-        builder.addLocationStore(new locations.ZLinkRedisLocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:location`
-        }));
+        builder.addLocationStore(locationStore(builder, keyPrefix, false));
         builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
           url: `redis://${require_('redis-endpoint')}`,
           keyPrefix: `${keyPrefix}:relocation`
@@ -421,11 +604,15 @@ async function userSpotJoinSource() {
           .listen(require_('bind-endpoint'))
           .routingId(require_('node-rid'))
           .setPlacementWeight(100);
+        mesh.channel(meshName).server();
+        if (lateRequestTimeout) {
+          mesh.objects().client();
+          return builder.build();
+        }
         mesh.addRequestHandler(
           'UserSpotDiscoveryProbeReq',
           UserSpotDiscoveryProbeHandler
         );
-        mesh.channel(meshName).server();
         const objects = mesh.objects().server();
         objects.addEntrySpot(RelocationEntrySpot, RELOCATION_ACTOR_TYPE);
         objects.addActorFactory(
@@ -436,21 +623,24 @@ async function userSpotJoinSource() {
         return builder.build();
       }
     })],
-    providers: [
-      RelocationActorFactory,
-      RelocationActorAdapter,
-      RelocationEntrySpot,
-      BeginUserSpotJoinHandler,
-      SourceProbeHandler,
-      UserSpotDiscoveryProbeHandler
-    ]
+    providers: lateRequestTimeout
+      ? []
+      : [
+          RelocationActorFactory,
+          RelocationActorAdapter,
+          RelocationEntrySpot,
+          BeginUserSpotJoinHandler,
+          SourceProbeHandler,
+          UserSpotDiscoveryProbeHandler
+        ]
   })(UserSpotJoinSourceModule);
 
   const app = await NestFactory.createApplicationContext(
     UserSpotJoinSourceModule,
     { logger: false, abortOnError: false }
   );
-  installCanonicalWireProbe(app, meshName);
+  await prepareJoinDiagnostics();
+  if (!lateRequestTimeout) installCanonicalWireProbe(app, meshName);
   writeReady();
 
   const routeMesh = app.get(nestjs.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
@@ -461,34 +651,62 @@ async function userSpotJoinSource() {
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  appendEvent('user-spot-source-peer-ready|ready=true');
+  const endpoint = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false })
+    .getListenerStatus('routeMesh', meshName).endpoint;
+  appendEvent(`user-spot-source-peer-ready|ready=true|endpoint=${endpoint}`);
+  const actorClient = app.get(nestjs.ZLINK_ACTOR_CLIENT, { strict: false });
   const startFile = require_('start-file');
-  const startDeadline = Date.now() + 60_000;
-  while (!fs.existsSync(startFile)) {
-    if (Date.now() >= startDeadline) {
-      throw new Error('timed out waiting for the reciprocal discovery barrier');
-    }
-    await new Promise(resolve => setTimeout(resolve, 25));
+  await waitForFile(startFile, 'the reciprocal discovery barrier', 60_000);
+
+  if (lateRequestTimeout) {
+    await probeSealedActor(actorClient, actorId, `${startFile}.request`);
+    return;
   }
 
+  if (joinSetup) {
+    const query = app.get(nestjs.ZLINK_LOCATION_RUNTIME_QUERY, { strict: false });
+    await until(async () => {
+      const { items } = await query.listMeshNodeDescriptors(meshName);
+      return items.some(
+        (descriptor) =>
+          String(descriptor.rid) === require_('node-rid') &&
+          descriptor.state === framework.ZLinkFrameworkRuntimeState.Serving &&
+          descriptor.entrySpotId !== undefined &&
+          descriptor.objectCapabilities.some(
+            (capability) =>
+              capability.stableType === RELOCATION_ACTOR_TYPE && capability.entryAccepted
+          )
+      );
+    }, 'setup Actor placement descriptor');
+  }
   const actorManager = app.get(nestjs.ZLINK_ACTOR_MANAGER, { strict: false });
-  const created = await actorManager
-    .getOrCreate(actorId, RELOCATION_ACTOR_TYPE)
-    .inMesh(meshName)
-    .request(new UserSpotActorCreateReq(7))
-    .timeout(15_000)
-    .submit();
-  appendEvent(`user-spot-source-actor-created|status=${created.status}|node=${created.actor?.nodeRid}`);
+  const createActor = async (id, event) => {
+    const created = await actorManager
+      .getOrCreate(id, RELOCATION_ACTOR_TYPE)
+      .inMesh(meshName)
+      .request(new UserSpotActorCreateReq(7))
+      .timeout(15_000)
+      .submit();
+    appendEvent(`${event}|status=${created.status}|node=${created.actor?.nodeRid}`);
+  };
+  const requestUserSpotJoin = async (id) => {
+    const reply = await actorClient
+      .requestToActor(id, new BeginUserSpotJoinReq(targetSpotId, 'canonical-28'))
+      .timeout(45_000)
+      .submit();
+    appendEvent(
+      `user-spot-join-request-reply|accepted=${reply.accepted === true}` +
+        `|actor=${reply.actorId}|spot=${reply.spotId}`
+    );
+  };
 
-  const actorClient = app.get(nestjs.ZLINK_ACTOR_CLIENT, { strict: false });
-  const reply = await actorClient
-    .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, 'canonical-28'))
-    .timeout(45_000)
-    .submit();
-  appendEvent(
-    `user-spot-join-request-reply|accepted=${reply.accepted === true}`
-    + `|actor=${reply.actorId}|spot=${reply.targetSpotId}`
-  );
+  await createActor(actorId, 'user-spot-source-actor-created');
+  if (outageStore) {
+    await runOutageSource(app, actorManager, actorClient, actorId, targetSpotId);
+    await new Promise(() => {});
+  }
+  await requestUserSpotJoin(actorId);
+  await afterJoin?.({ createActor, requestUserSpotJoin, app, flowProvider });
 
   if (process.env.ZLINK_NODE_JAVA_STATEFUL_PROBE === '1') {
     const javaEvents = path.join(path.dirname(require_('event-file')), 'java-user-spot-target.events');
@@ -550,15 +768,31 @@ async function userSpotJoinSource() {
   }
 
   await new Promise(() => {});
-  await app.close();
-  await flowProvider?.shutdown();
 }
 
-async function userSpotJoinTarget() {
+class TargetResumeReader extends MetricReader {
+  async onForceFlush() {}
+  async onShutdown() {}
+
+  async published(meshName) {
+    const { resourceMetrics } = await this.collect();
+    return resourceMetrics.scopeMetrics
+      .flatMap((scope) => scope.metrics)
+      .some(
+        (metric) =>
+          metric.descriptor.name === 'zlink.relocation.target_resume' &&
+          metric.dataPoints.some((point) => point.attributes.mesh_name === meshName)
+      );
+  }
+}
+
+async function userSpotJoinTarget(afterProbe) {
   const meshName = require_('mesh-name');
   const spotId = require_('spot-id');
   const keyPrefix = args['redis-key-prefix'] ?? 'zlink-cross-user-spot-join';
   const flowProvider = installMessageFlowCapture();
+  const resumeReader = failJoinCompletion ? new TargetResumeReader() : undefined;
+  if (resumeReader) metrics.setGlobalMeterProvider(new MeterProvider({ readers: [resumeReader] }));
   userSpotTargetJoined = new Promise(resolve => {
     resolveUserSpotTargetJoined = resolve;
   });
@@ -569,10 +803,7 @@ async function userSpotJoinTarget() {
       useFactory: () => {
         const builder = nestjs.zlinkFramework();
         builder.configureDispatch().messageFlow('normal');
-        builder.addLocationStore(new locations.ZLinkRedisLocationStore({
-          url: `redis://${require_('redis-endpoint')}`,
-          keyPrefix: `${keyPrefix}:location`
-        }));
+        builder.addLocationStore(locationStore(builder, keyPrefix, true));
         builder.addRelocationStore(new locations.ZLinkRedisRelocationStore({
           url: `redis://${require_('redis-endpoint')}`,
           keyPrefix: `${keyPrefix}:relocation`
@@ -603,7 +834,10 @@ async function userSpotJoinTarget() {
       RelocationEntrySpot,
       RelocationUserSpot,
       BeginUserSpotJoinHandler,
-      TargetProbeHandler
+      BeginEntrySpotJoinHandler,
+      SourceProbeHandler,
+      TargetProbeHandler,
+      ...(failJoinCompletion ? [TargetLateSendHandler] : [])
     ]
   })(UserSpotJoinTargetModule);
 
@@ -611,8 +845,29 @@ async function userSpotJoinTarget() {
     UserSpotJoinTargetModule,
     { logger: false, abortOnError: false }
   );
-  installCanonicalReceiverProbe(app);
+  await prepareJoinDiagnostics();
+  installCanonicalReceiverProbe(app, meshName);
   const spots = app.get(nestjs.ZLINK_SPOT_MANAGER, { strict: false });
+  const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
+  if (failJoinCompletion) {
+    runtime.errorSink.onRuntimeTaskException(({ taskName, error }) => {
+      appendEvent(
+        `owner-runtime-task-error|task=${taskName}|type=${error.name}|message=${error.message}`
+      );
+    });
+  }
+  let serving = false;
+  for await (const observed of runtime.observe()) {
+    if (observed.status.state === framework.ZLinkFrameworkRuntimeState.Serving) {
+      serving = true;
+      break;
+    }
+    if (observed.status.state === framework.ZLinkFrameworkRuntimeState.Error
+      || observed.status.state === framework.ZLinkFrameworkRuntimeState.Stopped) {
+      throw new Error(`Framework runtime reached ${observed.status.state} before serving`);
+    }
+  }
+  if (!serving) throw new Error('Framework runtime observation ended before serving');
   const created = await spots
     .getOrCreate(spotId, 'cross-lang-relocation-user-spot-type')
     .inMesh(meshName)
@@ -628,16 +883,89 @@ async function userSpotJoinTarget() {
   // User-Spot join transfers ownership. A cell that wants the create itself to
   // travel here passes --placement-weight 100 and gives the source 0 instead.
   const runtimeOptions = app.get(nestjs.ZLINK_ROUTE_MESH_RUNTIME_OPTIONS, { strict: false });
-  runtimeOptions.mesh(meshName).placementWeight =
-    Number.parseInt(args['placement-weight'] ?? '0', 10);
+  const weight = Number.parseInt(args['placement-weight'] ?? '0', 10);
+  runtimeOptions.mesh(meshName).placementWeight = weight;
+  if (failJoinCompletion) {
+    const query = app.get(nestjs.ZLINK_LOCATION_RUNTIME_QUERY, { strict: false });
+    await until(async () => {
+      const { items } = await query.listMeshNodeDescriptors(meshName);
+      return items.some(
+        (descriptor) =>
+          String(descriptor.rid) === require_('node-rid') && descriptor.placementWeight === weight
+      );
+    }, 'owner placement weight publication');
+  }
   writeReady();
 
   const actorClient = app.get(nestjs.ZLINK_ACTOR_CLIENT, { strict: false });
-  void probeUserSpotTarget(actorClient, created.spot.nodeRid);
+  if (outageStore) {
+    await runOutageTarget(app, actorClient, created.spot.nodeRid);
+    await new Promise(() => {});
+  }
+  if (resumeReader) {
+    await until(() => resumeReader.published(meshName), 'Join target resume');
+    appendEvent(`late-actor-owner-resumed|nodeRid=${created.spot.nodeRid}`);
+  } else {
+    const targetNodeRid = created.spot.nodeRid;
+    if (await probeUserSpotTarget(actorClient, targetNodeRid)) {
+      await afterProbe?.(actorClient, targetNodeRid);
+    }
+  }
 
   await new Promise(() => {});
+}
+
+function restartActorId() {
+  return `${require_('actor-id')}-restart`;
+}
+
+async function joinRestartActor({ createActor, requestUserSpotJoin, app, flowProvider }) {
+  // The harness restarts the same RID after SIGTERM. Close its owner before exiting.
+  process.off('SIGTERM', exitOnTerm);
+  const shutdown = new Promise((resolve) => {
+    process.once('SIGTERM', resolve);
+  });
+
+  const actorId = restartActorId();
+  await createActor(actorId, 'entry-join-restart-actor-created');
+  await requestUserSpotJoin(actorId);
+  await shutdown;
   await app.close();
   await flowProvider?.shutdown();
+  await exitAfterEvents(143);
+}
+
+// The harness gives the User Spot node weight 0. Both Actors must join the
+// other node's Entry Spot, with a restart between the two attempts.
+async function entryJoinBack(actorClient, ownNodeRid) {
+  const actorId = require_('actor-id');
+  const begin = async (id, phase) => {
+    const reply = await actorClient
+      .requestToActor(id, new BeginEntrySpotJoinReq(phase))
+      .timeout(45_000)
+      .submit();
+    appendEvent(
+      `entry-join-request-reply|phase=${phase}|accepted=${reply.accepted === true}|actor=${reply.actorId}`
+    );
+  };
+  await begin(actorId, 'join');
+  const { reply, failure } = await probeActorOwner(
+    actorClient,
+    actorId,
+    'entry-join-probe',
+    (nodeRid) => nodeRid !== ownNodeRid
+  );
+  if (reply) {
+    appendEvent(
+      `entry-join-probe|actor=${actorId}|nodeRid=${reply.nodeRid}|originRid=${ownNodeRid}`
+    );
+  } else {
+    appendEvent(`entry-join-probe-timeout|actor=${actorId}|last=${failure}`);
+  }
+  // The harness releases this barrier after the second Actor joins the User Spot
+  // and the replacement Entry Spot descriptor is published.
+  await waitForFile(require_('restart-file'), 'the home node restart barrier', 120_000);
+  await begin(restartActorId(), 'restart');
 }
 
 async function probeUserSpotTarget(actorClient, targetNodeRid) {
@@ -650,48 +978,214 @@ async function probeUserSpotTarget(actorClient, targetNodeRid) {
     return;
   }
 
+  const { reply, failure } = await probeActorOwner(
+    actorClient,
+    require_('actor-id'),
+    'target-owner-probe',
+    (nodeRid) => nodeRid === targetNodeRid
+  );
+  if (!reply) {
+    appendEvent(`user-spot-probe-timeout|targetRid=${targetNodeRid}|failure=${failure}`);
+    return false;
+  }
+  appendEvent(
+    `user-spot-probe|nodeRid=${reply.nodeRid}|targetRid=${targetNodeRid}` +
+      `|actor=${reply.actorId}|stateVersion=${reply.stateVersion}`
+  );
+  return true;
+}
+
+async function probeActorOwner(actorClient, actorId, marker, matchesOwner) {
   const deadline = Date.now() + 90_000;
-  let lastFailure = 'none';
+  let failure = 'none';
   while (Date.now() < deadline) {
     try {
       const reply = await actorClient
-        .requestToActor(require_('actor-id'), new UserSpotProbeReq('target-owner-probe'))
+        .requestToActor(actorId, new UserSpotProbeReq(marker))
         .timeout(5_000)
         .submit();
-      if (reply.nodeRid === targetNodeRid) {
-        appendEvent(
-          `user-spot-probe|nodeRid=${reply.nodeRid}|targetRid=${targetNodeRid}`
-          + `|actor=${reply.actorId}|stateVersion=${reply.stateVersion}`
-        );
-        return;
-      }
-      lastFailure = `unexpected-owner:${reply.nodeRid}`;
+      if (matchesOwner(reply.nodeRid)) return { reply };
+      failure = `unexpected-owner:${reply.nodeRid}`;
     } catch (error) {
-      lastFailure = `${errorKindName(error?.kind)}:${String(error?.message ?? error)}`;
+      failure = `${errorKindName(error?.kind)}:${String(error?.message ?? error)}`;
     }
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  appendEvent(`user-spot-probe-timeout|targetRid=${targetNodeRid}|failure=${lastFailure}`);
+  return { failure };
+}
+
+async function runOutageSource(app, actorManager, actorClient, actorId, targetSpotId) {
+  const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
+  const probe = marker => actorClient.requestToActor(actorId, new UserSpotProbeReq(marker))
+    .timeout(5_000).submit();
+  let initial;
+  let join;
+  await outageStore.commands(async phase => {
+    switch (phase) {
+      case 'steady': {
+        initial = await probe('outage-steady');
+        outageStore.owner = runtime.locationOwner.currentRuntime.currentOwnerToken;
+        outageStore.baseline = await outageStore.observer.readAuthority(outageStore.authorityKey);
+        assert.equal(outageStore.baseline.kind, 'snapshot');
+        assert.equal(decodeActorAuthorityPayload(outageStore.baseline.payload)?.state, 'ready');
+        assert.equal(outageStore.baseline.ownerLeaseGeneration, outageStore.owner.leaseGeneration);
+        appendEvent(`outage-identity|instance=${initial.instanceId}|creations=${initial.creationCount}`
+          + `|object=${outageStore.baseline.objectGeneration}|authority=${outageStore.baseline.authorityOwnerGeneration}`
+          + `|lease=${outageStore.owner.leaseGeneration}`);
+        break;
+      }
+      case 'outage':
+        outageStore.beginOutage(runtime.locationOwner.currentRuntime);
+        await until(() => outageStore.failed, 'actual Store failure');
+        await outageStore.captureOutage();
+        break;
+      case 'expired':
+        await until(async () => (await outageStore.observer.readOwnerLease(outageStore.owner.ownerId)).kind === 'missing', 'old lease expiry');
+        break;
+      case 'recover':
+        outageStore.recovering = true;
+        outageStore.outage = false;
+        await until(() => outageStore.newOwner, 'new lease claim');
+        appendEvent(`outage-new-lease|old=${outageStore.owner.leaseGeneration}|new=${outageStore.newOwner.leaseGeneration}`);
+        break;
+      case 'release-descriptor':
+        await outageStore.release('descriptor');
+        break;
+      case 'release-cas':
+        await outageStore.release('cas');
+        break;
+      case 'partial': {
+        const pending = args['outage-order'] === 'descriptor-first' ? 'cas' : 'descriptor';
+        await until(() => outageStore.holds.has(pending), `${pending} remains held`);
+        const before = probeExecutions;
+        await assert.rejects(probe('outage-partial'), error =>
+          error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown);
+        assert.equal(probeExecutions, before);
+        appendEvent('outage-partial|kind=ShuttingDown|handlers=0');
+        break;
+      }
+      case 'resumed': {
+        assert(outageStore.preserved, 'Preserve confirmation missing');
+        assert(outageStore.newOwner, 'new owner lease missing');
+        assert.notEqual(outageStore.newOwner.leaseGeneration, outageStore.owner.leaseGeneration);
+        assert(Number.isFinite(outageStore.descriptorConfirmed), 'descriptor confirmation missing');
+        assert(Number.isFinite(outageStore.casConfirmed), 'CAS confirmation missing');
+        await until(() => runtime.locationOwner.currentRuntime.boundExecutionUsable, 'source execution gate resumed');
+        const reply = await probe('outage-resumed');
+        assert.equal(reply.instanceId, initial.instanceId);
+        assert.equal(reply.creationCount, initial.creationCount);
+        const fence = runtime.actorHandoff.options.currentOwnerFence(actorId);
+        assert.equal(fence.ownerLeaseGeneration, String(outageStore.newOwner.leaseGeneration));
+        appendEvent(`outage-resumed|instance=${reply.instanceId}|creations=${reply.creationCount}|lease=${fence.ownerLeaseGeneration}`);
+        outageStore.recovering = false;
+        break;
+      }
+      case 'relocation':
+        join = Promise.resolve(actorClient.requestToActor(actorId,
+          new BeginUserSpotJoinReq(targetSpotId, 'outage-relocation'))
+          .timeout(45_000).submit()).then(
+          value => ({ value }), error => ({ error }));
+        break;
+      case 'completed': {
+        const result = await join;
+        if (result.error) throw result.error;
+        assert.equal(result.value.accepted, true);
+        // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
+        const authority = await outageStore.observer.readAuthority(outageStore.authorityKey);
+        assert.equal(authority.kind, 'snapshot');
+        assert.notEqual(authority.ownerId, outageStore.owner.ownerId);
+        assert.equal(authority.objectGeneration, outageStore.baseline.objectGeneration);
+        break;
+      }
+      default: throw new Error(`unsupported source outage command ${phase}`);
+    }
+  });
+}
+
+async function runOutageTarget(app, actorClient, targetNodeRid) {
+  const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
+  const actorManager = app.get(nestjs.ZLINK_ACTOR_MANAGER, { strict: false });
+  const actorId = require_('actor-id');
+  await outageStore.commands(async phase => {
+    switch (phase) {
+      case 'steady':
+        outageStore.owner = runtime.locationOwner.currentRuntime.currentOwnerToken;
+        outageStore.armed = true;
+        break;
+      case 'staged': {
+        await until(() => outageStore.holds.has('commit'), 'target NewOwner CAS');
+        const found = await actorManager.find(actorId);
+        assert.equal(String(found.nodeRid), require_('peer-rid'));
+        assert.equal(probeExecutions, 0);
+        assert.equal(runtime.actorHandoff.options.currentOwnerFence(actorId), undefined);
+        appendEvent('outage-staged|find=source|handlers=0|fence=absent');
+        break;
+      }
+      case 'commit': await outageStore.release('commit'); break;
+      case 'completed':
+        await until(() => userSpotTargetJoined && runtime.actorManager.publishedState(actorId), 'target publication');
+        await userSpotTargetJoined;
+        for (const marker of ['outage-target', 'outage-followup']) {
+          const reply = await actorClient.requestToActor(actorId, new UserSpotProbeReq(marker))
+            .timeout(5_000).submit();
+          assert.equal(reply.nodeRid, String(targetNodeRid));
+          assert.equal(reply.marker, marker);
+        }
+        appendEvent(`outage-completed|nodeRid=${targetNodeRid}|messages=2`);
+        break;
+      default: throw new Error(`unsupported target outage command ${phase}`);
+    }
+  });
 }
 
 async function main() {
+  if (mode === 'actor-destroy-owner' || mode === 'actor-destroy-caller') {
+    const { actorDestroyHost } = require('./actor-destroy-host');
+    const flowProvider = installMessageFlowCapture('node-actor-destroy');
+    try {
+      await actorDestroyHost(mode === 'actor-destroy-owner', args, require_, appendEvent, writeReady);
+    } finally {
+      await flowProvider?.shutdown();
+    }
+    return;
+  }
   if (mode !== 'user-spot-join-source'
     && mode !== 'user-spot-join-source-multiattempt'
     && mode !== 'user-spot-target') {
     throw new Error(`unsupported mode '${mode}'`);
   }
+  const scenario =
+    args['entry-join'] === '1' ? { afterJoin: joinRestartActor, afterProbe: entryJoinBack } : {};
   if (mode === 'user-spot-target') {
-    await userSpotJoinTarget();
+    await userSpotJoinTarget(scenario.afterProbe);
     return;
   }
-  await userSpotJoinSource();
+  await userSpotJoinSource(scenario.afterJoin);
 }
 
-main().catch(error => {
+async function exitAfterEvents(status) {
+  try {
+    await flushEvents();
+  } catch (error) {
+    console.error(error);
+    status = 1;
+  }
+  process.exit(status);
+}
+
+function exitOnTerm() {
+  void exitAfterEvents(143);
+}
+
+process.once('SIGTERM', exitOnTerm);
+
+main().then(flushEvents).catch(error => {
   const kind = error instanceof framework.ZLinkFrameworkException
     ? errorKindName(error.kind)
     : 'InternalFailure';
-  appendEvent(`user-spot-join-failed|kind=${kind}|message=${String(error?.message ?? error)}`);
-  console.error(`Node User-Spot Join source failed: ${error?.stack ?? error}`);
-  process.exit(1);
+  if (mode !== 'actor-destroy-owner' && mode !== 'actor-destroy-caller') {
+    appendEvent(`user-spot-join-failed|kind=${kind}|message=${String(error?.message ?? error)}`);
+  }
+  console.error(`Node cross-language host '${mode}' failed: ${error?.stack ?? error}`);
+  return exitAfterEvents(1);
 });

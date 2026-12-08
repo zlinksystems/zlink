@@ -1,3 +1,4 @@
+import { goldenPath, generatedPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -12,11 +13,11 @@ import {
 
 function goldenEnvelope(): Buffer {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/relocation-envelope-v1.json', 'utf8')
+    readFileSync(goldenPath('relocation-envelope-v1.json'), 'utf8')
   ) as { readonly logicalHex: string };
   const projection = JSON.parse(
     readFileSync(
-      '../../runtime/protocol/generated/fixtures/relocation-envelope-v1-pilot.json',
+      generatedPath('fixtures/relocation-envelope-v1-pilot.json'),
       'utf8'
     )
   ) as { readonly hex: string };

@@ -1,11 +1,45 @@
 package zlink_test
 
 import (
+	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
 	zlink "zlink.systems/zlink"
 )
+
+func TestWelcomeMessageRoundTripsLargeValues(t *testing.T) {
+	ctx := newContext(t)
+	defer ctx.Close()
+	pub, err := ctx.PubSocket()
+	if err != nil {
+		t.Fatalf("Context.PubSocket() error = %v", err)
+	}
+	defer pub.Close()
+
+	for _, size := range []int{16, 255, 256, 257, 1024} {
+		t.Run(fmt.Sprintf("%d_bytes", size), func(t *testing.T) {
+			want := bytes.Repeat([]byte{'w'}, size)
+			message, err := zlink.NewMessage(want)
+			if err != nil {
+				t.Fatalf("NewMessage() error = %v", err)
+			}
+			defer message.Close()
+			if err := pub.SetWelcomeMessage(message); err != nil {
+				t.Fatalf("SetWelcomeMessage() error = %v", err)
+			}
+			got, err := pub.WelcomeMessage()
+			if err != nil {
+				t.Fatalf("WelcomeMessage() error = %v", err)
+			}
+			defer got.Close()
+			if !bytes.Equal(got.Data(), want) {
+				t.Fatalf("WelcomeMessage() length = %d, want %d", len(got.Data()), size)
+			}
+		})
+	}
+}
 
 func TestCommonTypedOptions(t *testing.T) {
 	ctx := newContext(t)
@@ -134,6 +168,23 @@ func TestSocketSpecificOptions(t *testing.T) {
 	if got, err := router.RoutingID(); err != nil || !got.Equal(rid) {
 		t.Fatalf("RoutingID() = (%v, %v), want (%v, nil)", got, err, rid)
 	}
+	if got, err := router.Mandatory(); err != nil || !got {
+		t.Fatalf("Mandatory() = (%v, %v), want (true, nil)", got, err)
+	}
+	if got, err := router.Probe(); err != nil || !got {
+		t.Fatalf("Probe() = (%v, %v), want (true, nil)", got, err)
+	}
+	if got, err := router.Handover(); err != nil || !got {
+		t.Fatalf("Handover() = (%v, %v), want (true, nil)", got, err)
+	}
+	if err := router.SetLinger(250 * time.Millisecond); err != nil {
+		t.Fatalf("SetLinger() error = %v", err)
+	}
+	direct, err := router.Linger()
+	viaFacade, facadeErr := router.CommonOptions().Linger()
+	if err != nil || facadeErr != nil || direct != viaFacade || direct != 250*time.Millisecond {
+		t.Fatalf("Linger() direct = (%v, %v), via CommonOptions = (%v, %v), want 250ms from both", direct, err, viaFacade, facadeErr)
+	}
 	if err := router.SetRequestTimeout(123 * time.Millisecond); err != nil {
 		t.Fatalf("SetRequestTimeout() error = %v", err)
 	}
@@ -148,6 +199,12 @@ func TestSocketSpecificOptions(t *testing.T) {
 	}
 	if err := dealer.SetRequestTimeout(123 * time.Millisecond); err != nil {
 		t.Fatalf("Dealer.SetRequestTimeout() error = %v", err)
+	}
+	if got, err := dealer.Probe(); err != nil || !got {
+		t.Fatalf("Dealer.Probe() = (%v, %v), want (true, nil)", got, err)
+	}
+	if got, err := dealer.RequestTimeout(); err != nil || got != 123*time.Millisecond {
+		t.Fatalf("Dealer.RequestTimeout() = (%v, %v), want (123ms, nil)", got, err)
 	}
 
 	xpub, _ := ctx.XPubSocket()
@@ -191,15 +248,8 @@ func TestSocketSpecificOptions(t *testing.T) {
 	if err := sub.SetSubscription("alpha"); err != nil {
 		t.Fatalf("SetSubscription() error = %v", err)
 	}
-	filter, isPattern, err := sub.SubscriptionAt(0)
-	if err != nil {
-		t.Fatalf("SubscriptionAt() error = %v", err)
-	}
-	if filter != "alpha" {
-		t.Fatalf("SubscriptionAt() filter = %q, want %q", filter, "alpha")
-	}
-	if isPattern {
-		t.Fatalf("SubscriptionAt() isPattern = true, want false")
+	if entry, found, err := sub.SubscriptionAt(0); err != nil || !found || entry != (zlink.Subscription{Filter: "alpha"}) {
+		t.Fatalf("SubscriptionAt(0) = (%+v, %v, %v), want (alpha, true, nil)", entry, found, err)
 	}
 	if got, err := sub.TopicsCount(); err != nil || got < 1 {
 		t.Fatalf("TopicsCount() = (%d, %v), want (>=1, nil)", got, err)

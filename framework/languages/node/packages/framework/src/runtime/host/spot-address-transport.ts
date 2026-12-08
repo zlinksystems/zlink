@@ -11,7 +11,8 @@ import {
   ZLinkDispatchMessageKind,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { awaitWithAbort } from '../abort';
+import { awaitWithAbort, isAbortError, NORMAL_COMPLETION } from '../abort';
+import type { ZLinkRequestSourceResolver } from '../locations/request-source-resolver';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import {
   closeMeshCompletion,
@@ -30,6 +31,7 @@ import {
   type ZLinkChannelEnvelopeCodecRegistry
 } from '../channels/channel-envelope';
 import { flowIfEnabled } from '../diagnostics';
+import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -58,6 +60,8 @@ import type {
 export interface ZLinkHostSpotAddressTransportOptions {
   readonly requests?: RequestRuntime;
   readonly resolver: () => ZLinkSpotRouteResolver | undefined;
+  readonly requestSources?: () => ZLinkRequestSourceResolver | undefined;
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly routed: ZLinkSpotRoutedTransport;
   readonly meshNames: () => readonly string[];
   readonly isMeshConfigured?: (meshName: string) => boolean;
@@ -113,7 +117,16 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const activationDeadlineUnixMs = BigInt(
       Math.round(Date.now() + this.options.defaultRequestTimeoutMs)
     );
-    const resolution = await this.resolveExisting(spotId, undefined, call);
+    const routeShutdown = this.options.shutdownSignal?.();
+    let resolution: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined;
+    try {
+      resolution = await this.resolveExisting(spotId, routeShutdown, call);
+    } catch (error) {
+      if (routeShutdown?.aborted === true && isAbortError(error)) {
+        return { status: ZLinkSubmitStatus.Shutdown };
+      }
+      throw error;
+    }
     const existing = resolution !== undefined && !('kind' in resolution) ? resolution : undefined;
     if (resolution !== undefined && 'kind' in resolution)
       call = this.reactivationCall(resolution, call);
@@ -168,7 +181,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           existing.routerChannelId,
           existing.stableType,
           existing.targetNodeRid,
-          reason
+          reason,
+          error
         );
         throw error;
       }
@@ -176,7 +190,16 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     if (!call.instanceSpot) {
       return { status: ZLinkSubmitStatus.TargetNotFound };
     }
-    const selected = this.selectMissingTarget(spotId, call, resolution);
+    const shutdown = this.options.shutdownSignal?.();
+    let selected: MissingTargetSelection;
+    try {
+      selected = await this.selectMissingTarget(spotId, call, resolution, shutdown);
+    } catch (error) {
+      if (shutdown?.aborted === true && isAbortError(error)) {
+        return { status: ZLinkSubmitStatus.Shutdown };
+      }
+      throw error;
+    }
     if (selected.kind === 'unsupported') {
       this.traceInstanceAddress(
         ZLinkMessageFlowOutcome.Dropped,
@@ -220,27 +243,44 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const encoded = this.encode(ZLinkChannelMessageKind.Command, selected.meshName, message);
     const sourceSpotId =
       call.sourceSpot === undefined ? undefined : String(call.sourceSpot.routingId);
-    const mapped = classifySubmitResult(
-      await selected.node.sendToMissingInstanceSpot(
-        selected.target,
-        encoded,
-        activationDeadlineUnixMs,
-        sourceSpotId,
-        call.metadata
-      ),
-      'Instance Spot submission'
-    );
-    this.traceInstanceAddress(
-      submitResultFlowOutcome(mapped.status),
-      ZLinkDispatchMessageKind.Send,
-      spotId,
-      message,
-      selected.meshName,
-      selected.target.stableType,
-      selected.target.targetNodeRid,
-      mapped.status === ZLinkSubmitStatus.Submitted ? undefined : submitResultReason(mapped.status)
-    );
-    return mapped;
+    try {
+      const mapped = classifySubmitResult(
+        await selected.node.sendToMissingInstanceSpot(
+          selected.target,
+          encoded,
+          activationDeadlineUnixMs,
+          sourceSpotId,
+          call.metadata
+        ),
+        'Instance Spot submission'
+      );
+      this.traceInstanceAddress(
+        submitResultFlowOutcome(mapped.status),
+        ZLinkDispatchMessageKind.Send,
+        spotId,
+        message,
+        selected.meshName,
+        selected.target.stableType,
+        selected.target.targetNodeRid,
+        mapped.status === ZLinkSubmitStatus.Submitted
+          ? undefined
+          : submitResultReason(mapped.status)
+      );
+      return mapped;
+    } catch (error) {
+      this.traceInstanceAddress(
+        ZLinkMessageFlowOutcome.Dropped,
+        ZLinkDispatchMessageKind.Send,
+        spotId,
+        message,
+        selected.meshName,
+        selected.target.stableType,
+        selected.target.targetNodeRid,
+        addressedInstanceErrorReason(error),
+        error
+      );
+      throw error;
+    }
   }
 
   requestToSpotAddress<TReply = unknown>(
@@ -394,9 +434,24 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         `Spot '${String(spotId)}' has no Ready authority.`
       );
     }
-    const selected = this.selectMissingTarget(spotId, call, current);
+    const selected = await waitRequestReply(
+      this.selectMissingTarget(spotId, call, current, deadline.signal),
+      'Instance Spot placement',
+      deadline.operation,
+      () => deadline.close()
+    );
     if (selected.kind === 'capacity') {
-      throw missingInstancePlacementCapacity(spotId, call.instanceSpotType);
+      const error = missingInstancePlacementCapacity(spotId, call.instanceSpotType);
+      this.reportInstanceRequestError(
+        spotId,
+        request,
+        error,
+        call.initialMeshName,
+        undefined,
+        call.instanceSpotType,
+        ZLinkDispatchErrorReason.Backpressure
+      );
+      throw error;
     }
     if (selected.kind === 'unsupported') {
       const error = createInternalFrameworkException(
@@ -428,9 +483,11 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       throw error;
     }
     const deadlineUnixMs = BigInt(deadline.deadlineUnixMs);
+    const packetName = resolveFrameworkPacketName(request, undefined, 'Channel');
     const encoded = this.encodeAtDeadline(
       ZLinkChannelMessageKind.Request,
       selected.meshName,
+      packetName,
       request,
       deadline.deadlineUnixMs
     );
@@ -438,36 +495,56 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const table = this.options.completions(selected.meshName);
     if (table === undefined)
       throw new Error(`MeshNode '${selected.meshName}' completion table is not started.`);
-    const completionPromise = table.submit(
-      () =>
-        selected.node.requestToMissingInstanceSpot(
-          selected.target,
-          encoded,
-          deadlineUnixMs,
-          call.sourceSpot === undefined ? undefined : String(call.sourceSpot.routingId),
-          call.metadata,
-          call.onAdmitted,
-          deadline.operation
-        ),
-      deadline.signal,
-      deadline.operation
-    );
-    this.traceInstanceAddress(
-      ZLinkMessageFlowOutcome.Sent,
-      ZLinkDispatchMessageKind.Request,
-      spotId,
-      request,
-      selected.meshName,
-      selected.target.stableType,
-      selected.target.targetNodeRid
-    );
-    const completion = await completionPromise;
     try {
-      if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
-        const error = missingInstanceRequestFailure(
-          completion.terminalResult,
-          completion.failureErrno
+      const completionPromise = table.submit(
+        () =>
+          selected.node.requestToMissingInstanceSpot(
+            selected.target,
+            encoded,
+            deadlineUnixMs,
+            call.sourceSpot === undefined ? undefined : String(call.sourceSpot.routingId),
+            call.metadata,
+            call.onAdmitted,
+            deadline.operation
+          ),
+        deadline.signal,
+        deadline.operation
+      );
+      this.traceInstanceAddress(
+        ZLinkMessageFlowOutcome.Sent,
+        ZLinkDispatchMessageKind.Request,
+        spotId,
+        request,
+        selected.meshName,
+        selected.target.stableType,
+        selected.target.targetNodeRid
+      );
+      const completion = await completionPromise;
+      try {
+        if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
+          const error = missingInstanceRequestFailure(
+            completion.terminalResult,
+            completion.failureErrno,
+            completion.cause
+          );
+          throw error;
+        }
+        const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs, packetName);
+        this.traceInstanceAddress(
+          ZLinkMessageFlowOutcome.ReplyReceived,
+          ZLinkDispatchMessageKind.Request,
+          spotId,
+          request,
+          selected.meshName,
+          selected.target.stableType,
+          selected.target.targetNodeRid
         );
+        return reply;
+      } finally {
+        closeMeshCompletion(completion);
+      }
+    } catch (error) {
+      if (!isPreAdmissionStaleRoute(error)) {
         this.reportInstanceRequestError(
           spotId,
           request,
@@ -477,21 +554,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           selected.target.stableType,
           addressedInstanceErrorReason(error)
         );
-        throw error;
       }
-      const reply = decodeChannelReply<TReply>(completion.parts, this.options.codecs);
-      this.traceInstanceAddress(
-        ZLinkMessageFlowOutcome.ReplyReceived,
-        ZLinkDispatchMessageKind.Request,
-        spotId,
-        request,
-        selected.meshName,
-        selected.target.stableType,
-        selected.target.targetNodeRid
-      );
-      return reply;
-    } finally {
-      closeMeshCompletion(completion);
+      throw error;
     }
   }
 
@@ -504,7 +568,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     instanceSpotType: string | undefined,
     reason: ZLinkDispatchErrorReason
   ): void {
-    this.options.dispatchErrors?.report({
+    if (this.options.dispatchErrors?.captureEnabled() !== true) return;
+    this.options.dispatchErrors.report({
       surface: ZLinkDispatchErrorSurface.InstanceSpot,
       messageKind: ZLinkDispatchMessageKind.Request,
       packetName: resolveFrameworkPacketName(request, undefined, 'Channel'),
@@ -526,7 +591,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     meshName: string | undefined,
     instanceSpotType: string | undefined,
     targetRid: string | undefined,
-    errorReason?: ZLinkDispatchErrorReason
+    errorReason?: ZLinkDispatchErrorReason,
+    error?: unknown
   ): void {
     const flow = flowIfEnabled(this.options.dispatchErrors?.flow, outcome);
     if (flow === undefined) return;
@@ -539,7 +605,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       targetRid,
       spotId: String(spotId),
       instanceSpotType,
-      errorReason
+      errorReason,
+      ...dispatchErrorDetails(error)
     });
   }
 
@@ -578,11 +645,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     return { ...call, initialMeshName: route.meshName, instanceSpotType: route.stableType };
   }
 
-  private selectMissingTarget(
+  private async selectMissingTarget(
     spotId: RoutingId,
     call: ZLinkSpotAddressCallOptions,
-    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
-  ): MissingTargetSelection {
+    current: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined,
+    signal?: AbortSignal
+  ): Promise<MissingTargetSelection> {
     const configuredMeshes = this.options.meshNames();
     if (
       call.initialMeshName !== undefined &&
@@ -613,6 +681,36 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
     const meshNames =
       call.initialMeshName === undefined ? configuredMeshes : [call.initialMeshName];
+    const requestSources = this.options.requestSources?.();
+    if (requestSources !== undefined) {
+      const meshName = meshNames[0]!;
+      const node = this.options.meshNode(meshName);
+      if (node === undefined) return { kind: 'unavailable' };
+      const placement = await requestSources.selectInstancePlacement(
+        meshName,
+        call.instanceSpotType,
+        node,
+        signal
+      );
+      if (placement.kind !== 'selected') {
+        return placement.kind === 'unsupported' && current !== undefined
+          ? { kind: 'unavailable' }
+          : placement;
+      }
+      return {
+        kind: 'selected',
+        meshName,
+        node,
+        target: {
+          targetNodeRid: String(placement.descriptor.rid),
+          targetNodeGeneration: placement.descriptor.lifecycleGeneration,
+          descriptorVersion: placement.descriptor.descriptorRevision.toString(),
+          targetMeshName: meshName,
+          targetSpotId: String(spotId),
+          stableType: placement.stableType
+        }
+      };
+    }
     const distinctTypes = [
       ...new Set(
         meshNames.flatMap(
@@ -709,13 +807,14 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
   private encodeAtDeadline(
     kind: ZLinkChannelMessageKind,
     meshName: string,
+    packetName: string,
     payload: unknown,
     deadlineUnixMs: number
   ): readonly MessageLike[] {
     return encodeChannelEnvelopePartsAtDeadline(
       kind,
       meshName,
-      undefined,
+      packetName,
       payload,
       deadlineUnixMs,
       undefined,
@@ -729,11 +828,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
 
 function missingInstanceRequestFailure(
   result: number,
-  nativeErrno: number
+  failureCode: number,
+  cause?: unknown
 ): ZLinkFrameworkException {
-  const canonical = isCanonicalWireReplyTerminal(result, nativeErrno);
+  const canonical = isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
-    ? internalFrameworkErrorKindFromWireReply(result, nativeErrno)
+    ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;
   const kind = !canonical
     ? ZLinkFrameworkInternalErrorKind.RequestProtocolError
@@ -752,7 +852,8 @@ function missingInstanceRequestFailure(
               : (wireKind ?? ZLinkFrameworkInternalErrorKind.RequestFailed);
   return createInternalFrameworkException(
     kind,
-    `Instance Spot request failed with result ${result} and errno ${nativeErrno}.`
+    `Instance Spot request failed with result ${result} and service-wire failure code ${failureCode}.`,
+    cause
   );
 }
 
@@ -896,7 +997,7 @@ function createSpotAddressDeadline(
       return Math.max(1, Math.ceil(remainingMs));
     },
     close() {
-      controller.abort();
+      controller.abort(NORMAL_COMPLETION);
       parent?.removeEventListener('abort', abort);
     }
   };

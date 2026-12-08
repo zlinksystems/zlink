@@ -3,33 +3,34 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
-import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
-import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.spots.ZLinkSpot;
-import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
-import systems.zlink.framework.spots.ZLinkSpotContext;
-import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
-import systems.zlink.framework.spots.ZLinkSpotRelocationReadyCompletion;
-import systems.zlink.framework.spots.ZLinkSpotRelocationReadyOutcome;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.LiveSpot;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.SnapshotAdapter;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -60,6 +61,11 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     private static final String SPOT_ID = "room-a";
     private static final RoutingId SOURCE_RID = RoutingId.from("source-node");
     private static final RoutingId TARGET_RID = RoutingId.from("target-node");
+
+    @org.junit.jupiter.api.AfterEach
+    void clearCaptureCheck() {
+        SnapshotAdapter.captureCheck.set(null);
+    }
 
     @Test
     void pendingUserSpotStateLaneReturnsSealAndAbortStagesWithoutWaiting() throws Exception {
@@ -385,15 +391,66 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     @Test
     void confirmedTargetCommitReportsCleanupFailuresOnceWithoutChangingSettlement()
             throws Exception {
-        exercisePreparedSource(true);
+        exercisePreparedSource(true, null);
     }
 
     @Test
     void capturesLiveSpotAndPreparesVerifiedImmutableRootBeforeSourceCommit() throws Exception {
-        exercisePreparedSource(false);
+        exercisePreparedSource(false, null);
     }
 
-    private void exercisePreparedSource(boolean failingPostCommitCleanup) throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void precommitAbortReleasesCapturedReplyFence(boolean relayFromAbortedTarget) throws Exception {
+        exercisePreparedSource(
+                false, relayFromAbortedTarget ? AbortReplyCheck.OLD_RELAY : AbortReplyCheck.REBIND);
+    }
+
+    @Test
+    void precommitAbortClearsReplyFenceWhenBindCompletesAfterRestore() throws Exception {
+        exercisePreparedSource(false, AbortReplyCheck.BIND_PENDING);
+    }
+
+    private static byte[] readSealedParticipantPayload(
+            systems.zlink.framework.locationprovider.ZLinkLocationStore store, String authorityKey)
+            throws Exception {
+        var authorityRecord =
+                assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                        store.read(
+                                        systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkProviderAuthorityRepositoryTestAccess
+                                                .authorityKey(authorityKey),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get());
+        String relocationId =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(authorityRecord.value().bytes())
+                        .path("aggregate")
+                        .path("relocation")
+                        .path("relocationId")
+                        .asText();
+        var participantKey =
+                new systems.zlink.framework.locationprovider.ZLinkStoreKey(
+                        "zlink:v11:aggregate-inventory:"
+                                + relocationId
+                                + ":1:participant:0:authorityPayload");
+        return assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                        store.read(participantKey, () -> false).toCompletableFuture().get())
+                .value()
+                .bytes();
+    }
+
+    private enum AbortReplyCheck {
+        REBIND,
+        OLD_RELAY,
+        BIND_PENDING
+    }
+
+    private void exercisePreparedSource(
+            boolean failingPostCommitCleanup, AbortReplyCheck abortReplyCheck) throws Exception {
         SnapshotAdapter.captured.set(null);
         ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
         ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
@@ -432,6 +489,16 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             .get();
             assertNotNull(created.spot());
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
+            String authorityKey =
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID);
+            byte[] sourceAuthorityPayload =
+                    assertInstanceOf(
+                                    ZLinkAuthoritySnapshot.class,
+                                    repository
+                                            .read(authorityKey, NEVER)
+                                            .toCompletableFuture()
+                                            .get())
+                            .payload();
             repository
                     .updateMeshNode(
                             descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
@@ -458,6 +525,15 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             nodeRegistration.relocatableActorFactories(),
                             runtime);
 
+            SnapshotAdapter.captureCheck.set(
+                    () ->
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkProviderAuthorityRepositoryTestAccess
+                                    .assertRelocationPhase(
+                                            locations,
+                                            systems.zlink.framework.runtime.locations
+                                                    .ZLinkAuthorityKeyCodec.spot(SPOT_ID),
+                                            "preparing"));
             ZLinkUserSpotRetireSourceBuilder.PreparedSource prepared =
                     builder.prepare(
                                     SPOT_ID,
@@ -466,7 +542,15 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                     new CompletableFuture<>())
                             .toCompletableFuture()
                             .get();
+            assertArrayEquals(
+                    sourceAuthorityPayload,
+                    readSealedParticipantPayload(locations, authorityKey),
+                    "the sealed participant bytes retain the source authority location");
 
+            if (abortReplyCheck != null) {
+                exerciseReplyFenceAbort(runtime, prepared, abortReplyCheck);
+                return;
+            }
             if (failingPostCommitCleanup) {
                 var reports = new AtomicInteger();
                 var cleanupAttempts = new AtomicInteger();
@@ -547,6 +631,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                             .executeRemote(request, NEVER)
                                             .toCompletableFuture()
                                             .join());
+                    ZLinkTelemetryTestFence.awaitIdle();
                     assertEquals(1, reports.get());
                     assertEquals(1, cleanupAttempts.get());
                     assertEquals(1, completed.get());
@@ -589,6 +674,11 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                     "source capture must not publish target-local authority");
 
             prepared.abortPrecommit().toCompletableFuture().get();
+            systems.zlink.framework.runtime.internal.locations
+                    .ZLinkProviderAuthorityRepositoryTestAccess.assertRelocationPhase(
+                    locations,
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(SPOT_ID),
+                    "");
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
 
             assertEquals(
@@ -613,6 +703,130 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                     SnapshotAdapter.captured.get(),
                     "target admission must finish before sealing and Capture");
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
+        }
+    }
+
+    private static void exerciseReplyFenceAbort(
+            ZLinkSpotRuntime runtime,
+            ZLinkUserSpotRetireSourceBuilder.PreparedSource prepared,
+            AbortReplyCheck check)
+            throws Exception {
+        byte[] accepted =
+                ZLinkAcceptedJournalTestRecords.spot(
+                        "source-spot", SPOT_ID, 41, "room.query", Map.of(), new byte[] {1});
+        AtomicInteger replies = new AtomicInteger();
+        var received =
+                new ZLinkBackendReceived(
+                        ZLinkBackendRequestResult.OK,
+                        Optional.of(RoutingId.from("journal-node")),
+                        Optional.of(SPOT_ID),
+                        Optional.of(41L),
+                        new byte[0],
+                        accepted,
+                        List.of(),
+                        parts -> replies.incrementAndGet(),
+                        () -> {});
+        runtime.registerRelocationReply(accepted, received, SPOT_ID, 1).releaseForRelocation();
+        var context = (DefaultSpotContext) LiveSpot.last.get().context();
+        var queued =
+                context.enqueueAcceptedDispatch(
+                        accepted, () -> CompletableFuture.completedFuture(null), () -> {});
+        var relayFailure = new IllegalStateException("target relay failed before commit");
+        var client =
+                (ZLinkRelocationTransitionClient)
+                        Proxy.newProxyInstance(
+                                ZLinkRelocationTransitionClient.class.getClassLoader(),
+                                new Class<?>[] {ZLinkRelocationTransitionClient.class},
+                                (proxy, method, arguments) -> {
+                                    assertEquals("relay", method.getName());
+                                    return CompletableFuture.failedFuture(relayFailure);
+                                });
+        CompletableFuture<Void> lateBind = null;
+        if (check == AbortReplyCheck.BIND_PENDING) {
+            var routesLane = runtime.relocationReplyRoutes.stateLane;
+            var started = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            assertTrue(
+                    routesLane.tryPost(
+                            () -> {
+                                started.complete(null);
+                                return release;
+                            }));
+            try {
+                started.get(5, TimeUnit.SECONDS);
+                lateBind =
+                        prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
+                                .toCompletableFuture();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (ZLinkStateLaneTestAccess.queuedTurnCount(routesLane) == 0
+                        && !lateBind.isDone()
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(1);
+                }
+                assertEquals(
+                        1,
+                        ZLinkStateLaneTestAccess.queuedTurnCount(routesLane),
+                        "reply bind must be queued before abort");
+                prepared.abortPrecommit().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(lateBind.isDone(), "reply bind must still be pending after restore");
+            } finally {
+                release.complete(null);
+            }
+            // Observe completion before checking whether the late bind left a target on the route.
+            lateBind.handle((ignored, failure) -> null).get(5, TimeUnit.SECONDS);
+        } else {
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
+                                            .toCompletableFuture()
+                                            .join());
+            assertSame(relayFailure, failure.getCause());
+            prepared.abortPrecommit().toCompletableFuture().get();
+        }
+        long attempt = prepared.stageRequest().fence().aggregateGeneration();
+        queued.toCompletableFuture().get();
+
+        if (check != AbortReplyCheck.REBIND) {
+            var relay =
+                    new ZLinkSpotRelocationReplyRoutes.Relay(
+                            new ZLinkSpotRelocationReplyRoutes.OperationId(1, 2),
+                            41,
+                            SPOT_ID,
+                            1,
+                            "journal-owner",
+                            1,
+                            RoutingId.from("journal-node"),
+                            1,
+                            prepared.stageRequest().targetNodeGeneration(),
+                            attempt,
+                            0,
+                            List.of(new byte[] {1}));
+            assertEquals(
+                    ZLinkSpotRelocationReplyRoutes.Ack.NOT_ACKNOWLEDGED,
+                    runtime.relayRelocationReply(relay, TARGET_RID).toCompletableFuture().get());
+            assertEquals(0, replies.get());
+        }
+        if (check == AbortReplyCheck.BIND_PENDING) {
+            var completedRelay = lateBind;
+            var failure = assertThrows(CompletionException.class, completedRelay::join);
+            assertEquals(
+                    "source relocation relay boundary is terminal",
+                    failure.getCause().getMessage());
+        }
+        if (check != AbortReplyCheck.OLD_RELAY) {
+            runtime.bindRelocationRepliesAsync(
+                            Map.of(
+                                    "spot",
+                                    List.of(
+                                            new ZLinkSerialExecutionQueue.QueuedRecord(
+                                                    1, accepted))),
+                            RoutingId.from("replacement-target"),
+                            9,
+                            attempt + 1)
+                    .toCompletableFuture()
+                    .join();
         }
     }
 
@@ -917,48 +1131,6 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 1);
     }
 
-    public static final class LiveSpot implements ZLinkSpot<ZLinkActor> {
-        private static final AtomicReference<LiveSpot> last = new AtomicReference<>();
-        private static final List<String> events = new CopyOnWriteArrayList<>();
-        private final ZLinkSpotContext context;
-
-        public LiveSpot(ZLinkSpotContext context) {
-            this.context = context;
-            last.set(this);
-        }
-
-        @Override
-        public ZLinkSpotContext context() {
-            return context;
-        }
-
-        @Override
-        public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
-                String actorId, ZLinkMessage request) {
-            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
-        }
-
-        @Override
-        public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
-            return CompletableFuture.completedFuture(null);
-        }
-
-        @Override
-        public CompletionStage<Void> onLeaveActor(ZLinkActor actor) {
-            return CompletableFuture.completedFuture(null);
-        }
-
-        @Override
-        public CompletionStage<Void> onRelocationReadyCompleted(
-                ZLinkSpotRelocationReadyCompletion completion) {
-            events.add(
-                    completion.outcome() == ZLinkSpotRelocationReadyOutcome.CONTINUED
-                            ? "continued"
-                            : "relocated");
-            return CompletableFuture.completedFuture(null);
-        }
-    }
-
     public static final class TestActor implements ZLinkActor {
         private static final AtomicReference<TestActor> last = new AtomicReference<>();
         private final ZLinkActorContext context;
@@ -978,23 +1150,6 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         @Override
         public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
             return CompletableFuture.completedFuture(new TestActor(context));
-        }
-    }
-
-    public static final class SnapshotAdapter implements ZLinkSpotRelocationAdapter<LiveSpot> {
-        private static final AtomicReference<LiveSpot> captured = new AtomicReference<>();
-
-        @Override
-        public CompletionStage<byte[]> capture(
-                LiveSpot spot, ZLinkRelocationCancellation cancellation) {
-            captured.set(spot);
-            return CompletableFuture.completedFuture(new byte[] {7, 4, 1});
-        }
-
-        @Override
-        public CompletionStage<Void> restore(
-                LiveSpot spot, byte[] state, ZLinkRelocationCancellation cancellation) {
-            return CompletableFuture.completedFuture(null);
         }
     }
 }

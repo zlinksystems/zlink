@@ -381,6 +381,16 @@ process에 있어도 같은 판정을 거친다. Session owner의 binding aggreg
 검증하며, Session owner는 Actor authority를 다시 조회하지 않는다. Relocation seal과 route 적용은 유효한 current binding의
 close를 지연시키지 않는다.
 
+**Close는 같은 binding으로 먼저 제출된 reply와 push 뒤에 수행한다.** Actor owner는 close 요청을 그 binding의
+reply·push와 같은 순서로 Session owner에 보내고, Session owner는 먼저 받은 reply·push를 Core에 제출한 뒤 physical
+connection close를 시작한다. 이 순서를 위한 별도 timer·ack·재전송은 두지 않으며, 먼저 제출된 송신이 끝나지 않으면
+command 54의 기존 deadline으로 끝난다. Core에 수락된 write의 완료는
+[STREAM session §4.1](01-stream-session.ko.md#41-transport-종료-경계)이 소유한다.
+
+앞 turn의 handler가 반환한 reply는 그 Actor의 다음 turn이 열리기 전에 이 순서에 등록된다. 그래서 다음 turn에서
+요청한 close도 앞 turn의 reply 뒤에 Core에 제출된다. 이 순서는 Core 제출 순서이며, client가 reply를 받아 처리했다는
+확인이 아니다. 그런 확인이 필요하면 application protocol로 한다. (#4889)
+
 Close reply는 transport close terminal을 전달하며, 이 close가 일으킨 §7의 disconnect callback·tombstone·local cleanup
 완료를 기다리지 않는다. Binding 정리와 Actor 통지는 §7이 한 번 수행하며, close 요청 경로는 binding을 따로 해제하지
 않는다. Command 54의 request/reply는 기존 correlation·deadline·취소·오류 terminal 계약을 따른다.
@@ -421,6 +431,31 @@ Actor gate와 lifecycle lane을 사용한다. `SpotWide`에서는 shared Spot ga
 `PerActor` Actor에서는 Actor gate를 사용한다. Session callback의 실행 문맥에서 직접 호출하거나
 중복 bind 판정을 위한 별도 queue·gate·current 상태를 두지 않는다. 판정과 그 결과의 binding 반영은
 같은 Actor owner 순서에서 수행한다.
+
+**Callback을 호출하지 않는 bind는 Actor gate를 기다리지 않는다.** Current가 없거나, 같은 physical Session의
+idempotent 재제출이거나, callback이 없는 bind는 사용자 코드를 실행하지 않는 infrastructure 진행이다.
+Actor owner는 §5의 fence 검증 뒤 이 bind의 binding 반영을 Actor gate·lifecycle lane에 넣지 않고 바로
+확정한다([Handler turn과 execution gate §1·§13](../01-execution/02-handler-turn-and-execution-gate.ko.md)).
+Actor gate를 쓰는지는 callback을 호출하는지 하나로 정한다.
+
+**Actor가 bind 통지 callback을 정의했으면 Actor owner는 bind를 확정하는 같은 Actor handler 순서 안에서 그 callback을 한 번
+호출한다.** 인자는 확정한 binding identity다. Callback은 bind 결과를 바꾸지 않는다. 이 bind는 callback을 호출하므로 Actor gate를
+사용하고, callback이 없으면 지금처럼 gate를 기다리지 않는다. Actor가 자기 차례에서 destroy를 시작한 뒤 도착한 bind는 §12의
+결과로 끝난다. 기본 구현은 아무것도 하지 않는다.
+
+Callback은 bind를 확정한 뒤 실행되므로 그 실패는 bind 결과와 incoming bind reply를 바꾸지 않는다. Callback이 예외로 끝나면
+Framework는 그 예외를 runtime task 예외로 한 번 보고하고 Actor를 계속 실행한다. 실행 제한 시간은 위 `SessionReplacementCallbackTimeout`이며,
+넘으면 callback에 취소를 전달하고 같은 방식으로 한 번 보고한다. Actor 종료나 runtime 종료로 취소된 callback은 보고하지 않는다.
+
+| 언어 | 공개 callback |
+| --- | --- |
+| .NET | `ValueTask OnSessionBoundAsync(ZLinkSessionBindingIdentity incoming, CancellationToken cancellationToken)` |
+| Java | `default CompletionStage<Void> onSessionBound(ZLinkSessionBindingIdentity incoming, ZLinkActorCallbackCancellation cancellation)` |
+| Kotlin | `open suspend fun onSessionBoundSuspending(incoming: ZLinkSessionBindingIdentity, cancellation: ZLinkActorCallbackCancellation)` |
+| Node.js | `onSessionBound?(incoming: ZLinkSessionBindingIdentity, signal: AbortSignal): void \| Promise<void>` |
+| C++ | `task_t<void> on_session_bound(const actor_session_binding_identity_t &incoming, std::stop_token)` |
+
+인자 type과 취소 표현은 각 언어의 중복 bind callback(`OnDuplicateBindAsync`·`onDuplicateBind`·`on_duplicate_bind`)과 같다.
 
 Callback 실행 제한 시간은 server 설정 `SessionReplacementCallbackTimeout`이며 기본값은 `30,000 ms`다.
 이 값은 Actor owner의 중복 bind callback에도 적용한다. 제한 시간 안에 결과가 없으면 incoming bind를 `DeadlineExceeded`로
@@ -530,6 +565,15 @@ all-settled 규칙을 사용한다. Automatic 통지와 public `NotifyDisconnect
 최대 한 번 실행한다. Automatic 통지는 lifecycle deadline 안에서 callback terminal을
 기다린 뒤 tombstone과 local cleanup을 진행하며, deadline 또는 callback failure가
 발생해도 나머지 binding cleanup을 계속한다.
+
+**수락한 relay가 통지보다 먼저.** Session owner는 binding마다, 연결 종료를 관찰하기 전에 수락한
+packet callback 중 그 binding의 Actor로 relay를 고를 수 있는 callback이 relay 제출 또는 terminal에
+이를 때까지 그 binding의 automatic 통지 제출을 미룬다. 따라서 연결을 닫기 직전에 보낸 `Send`도
+수락됐다면 같은 Actor queue에서 disconnect 통지보다 먼저 처리된다. 이 대기는 위 lifecycle deadline을
+넘지 않는다. Deadline이 지나면 남은 callback을 기다리지 않고 통지를 제출하며, 그 뒤에 제출되는
+relay는 `Unavailable`로 끝나고 message-flow에 `outcome=dropped`로 기록한다. 이 대기는 그 binding의
+통지 제출만 미루며 다른 binding·다른 Session의 handler와 infrastructure task는 막지 않는다
+([§10](#10-실행과-수명)).
 
 Public logical notification도 해당 callback terminal을 기다린 뒤 그 binding을
 tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
@@ -653,7 +697,7 @@ message를 source route로 다시 제출하며 reply를 만들지 않는다. Rel
 
 ### 8.2 Control message 42·43·44
 
-Command 42와 43은 Session seal의 설치 request와 reply를 전달한다. Command 43은 seal 설치 결과(`sealResult`)만 전달하며 Session message sequence나 high-water는 포함하지 않는다. `sealResult`는 `sealed`(1) 또는 `bindingAbsent`(2)이고, `bindingAbsent`의 판정과 처리는 §8.3이 소유한다. **Session owner가 command 42를 거부하면 command 43을 보내지 않는다.** 거부는 §4의 descriptor 부재와 §8.3의 불일치·protocol error다. Session owner는 거부를 [message flow](../06-observability/03-message-flow-tracing.ko.md)에 남기고, coordinator는 아래 "실패"의 seal 대기 deadline으로 그 participant의 실패를 확정한다.
+Command 42와 43은 Session seal의 설치 request와 reply를 전달한다. Command 43은 seal 설치 결과(`sealResult`)만 전달하며 Session message sequence나 high-water는 포함하지 않는다. `sealResult`는 `sealed`(1) 또는 `bindingAbsent`(2)이고, `bindingAbsent`의 판정과 처리는 §8.3이 소유한다. **Session owner가 command 42를 거부하면 command 43을 보내지 않는다.** 거부는 §4의 descriptor 부재와 §8.3의 불일치·protocol error다. Session owner는 거부를 [message flow](../06-observability/03-message-flow-tracing.ko.md)에 남기고, coordinator는 아래 "실패"의 seal 대기 deadline으로 그 participant의 실패를 확정한다. **Command 42는 한 번만 제출하고 application 수준에서 재전송하지 않는다.** Command 43이 그 deadline까지 오지 않는 경우도 같은 실패이며, 재전송 주기나 별도 response 대기를 두지 않는다. 전달은 server 간 TCP의 순서와 재전송에 맡긴다.
 
 Command 44는 target runtime의 commit 또는 relocation coordinator의 relay-ready accepted
 전 abort를 전달하는 one-way control이다. **Command 44는 response 없이 한 번만 제출하고
@@ -799,7 +843,8 @@ turn과 Actor turn을 shared lock이나 callback stack으로 합치지 않는다
 
 Request와 binding operation completion, binding update, relocation barrier와
 disconnect cleanup은 infrastructure task에서 진행한다. Session 또는 Actor application
-callback이 비동기 작업을 기다리는 동안에도 진행해야 한다.
+callback이 비동기 작업을 기다리는 동안에도 진행해야 한다. 예외는 §7의 수락한 relay 대기 하나이며,
+그 대기도 해당 binding의 disconnect 통지 제출만 lifecycle deadline까지 미룬다.
 
 Actor owner host의 Relocate는 §8의 barrier를 사용한다. Session owner host의 Relocate와
 Shutdown은 신규 session·binding을 거부하고 accepted callback·reply·cleanup을
@@ -861,6 +906,7 @@ session이나 새 binding의 reply로 사용하지 않는다. 서로 다른 sess
 | 조건 | 결과 |
 |---|---|
 | `ActorRef` 위치가 stale하고 Message Follow route도 없다. | `Unavailable`로 끝난다. |
+| ActorRef로 지정한 Actor의 authority가 없다(생성된 적 없거나 destroy로 지워졌다). | `NotFound`로 끝난다. Route가 없는 `Unavailable`과 구분하며, 같은 ref로 다시 시도해도 성공하지 않는다([Framework API §19](../00-foundation/06-framework-api.ko.md#19-오류-kind)). |
 | `ObjectGeneration`이 다르다. | `InvalidOperation`으로 끝난다. |
 | Actor가 relocation pre-commit seal 상태다. | `Unavailable`로 끝난다. |
 | Actor factory가 없다. | `NotFound`로 끝난다. 등록되지 않은 type이므로 재시도로 해결되지 않는다. |
@@ -988,6 +1034,8 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
 - `NotifyDisconnected`와 physical disconnect가 경쟁해도 같은 binding에 대한 callback은 최대 한
   번이다.
 - Disconnect 통지 뒤에도 Actor는 destroy되지 않고 Spot membership도 그대로다.
+- Actor가 reply를 반환한 뒤 다음 handler 순서에서 close를 요청하면 client는 그 reply를 받은 뒤 연결 종료를
+  관찰한다. push 뒤 close도 같다.
 - Client가 재접속하면 이전 binding이 복원되지 않고 새 bind가 필요하다.
 - Session owner와 Actor owner가 다른 언어여도 disconnect 통지는 §7의 본문 형식으로 같은 binding
   identity를 전하며, Actor owner는 같은 binding이면 callback을 실행하고 다른 current binding이 있으면

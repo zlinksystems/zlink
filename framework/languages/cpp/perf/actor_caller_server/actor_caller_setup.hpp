@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 // §10.9 and §10.10 preparation: one unbound Actor per logical stream, created through the public manager during setup
@@ -13,8 +13,10 @@ namespace perf
 inline json create_actors (role_t &role, const std::atomic<bool> &stopping)
 {
     const auto &config = role.config;
-    wait_for_public (role, stopping, [&] { return role.mesh.load ()->snapshot (*config.mesh_name).ready_peer_count > 0; },
-                     "a ready Actor node peer");
+    wait_for_public (
+      role, stopping,
+      [&] { return role.mesh.load ()->snapshot (*config.mesh_name)->ready_peer_count > 0; },
+      "a ready Actor node peer");
     auto &manager = role.service<fw::actor_manager_t> ();
     std::mutex gate;
     std::uint64_t created = 0, existing = 0;

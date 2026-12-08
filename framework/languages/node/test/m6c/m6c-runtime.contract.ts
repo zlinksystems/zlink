@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -64,7 +65,7 @@ import {
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+    readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly command: number; readonly hex: string }[] };
   const sealBytes = Buffer.from(
     fixture.canonical.find((entry) => entry.command === 42)!.hex,
@@ -458,7 +459,7 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
 
 test('canonical command 33 and 46 match the shared reply-relay byte fixture', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/reply-relay-v1.json', 'utf8')
+    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
@@ -552,7 +553,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
 
 test('batch-3 reply-relay hand/generated codecs are byte-equal and reject the same malformed bytes', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/reply-relay-v1.json', 'utf8')
+    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
   ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
@@ -645,6 +646,49 @@ test('Retire preflight precedes publication and starts every ready unit without 
   assert.ok(states.includes('retiring'));
   assert.ok(states.includes('draining'));
   assert.equal(states.at(-1), 'completed');
+});
+
+test('Two successfully completed units leave the relocation batch completed', async () => {
+  let resolveFirst!: () => void;
+  let resolveLast!: () => void;
+  const first = new Promise<void>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const last = new Promise<void>((resolve) => {
+    resolveLast = resolve;
+  });
+  const runtime = new ServiceMaintenanceRuntime({
+    preflight: async () => true,
+    publishState: () => undefined,
+    forceStop: () => undefined
+  });
+  for (const [index, promise] of [first, last].entries()) {
+    runtime.enqueue({
+      id: `completed-${index}`,
+      ready: () => true,
+      relocate: () => promise
+    });
+  }
+
+  let bothStarted = false;
+  const unobserve = runtime.observe(({ activeOutbound }) => {
+    if (activeOutbound === 2) {
+      bothStarted = true;
+      setImmediate(resolveFirst);
+    } else if (activeOutbound === 1 && bothStarted) {
+      let release = Promise.resolve();
+      for (let step = 0; step < 3; step++) release = release.then(() => {});
+      void release.then(resolveLast);
+    }
+  });
+  try {
+    const terminal = await runtime.start('retire', 1_000);
+    assert.equal(terminal.queued, 0);
+    assert.equal(terminal.activeOutbound, 0);
+    assert.equal(terminal.state, 'completed', terminal.terminalError?.toString());
+  } finally {
+    unobserve();
+  }
 });
 
 test('external maintenance abort cancels an admitted relocation unit', async () => {
@@ -897,13 +941,13 @@ test('mailbox seal captures queued work, holds new ingress, and restores or rela
   assert.equal(mailbox.tryClaim('application', 16, 1_024), undefined);
   const infrastructure = mailbox.tryClaim('infrastructure', 4, 256);
   assert.ok(infrastructure);
-  assert.equal(firstPart(infrastructure.records[0]!), 'probe');
+  assert.equal(firstPart(infrastructure.records![0]!), 'probe');
   assert.equal(mailbox.release(infrastructure), true);
 
   assert.equal(mailbox.abortRelocation(first), true);
   const restored = mailbox.tryClaim('application', 16, 1_024);
   assert.ok(restored);
-  assert.deepEqual(restored.records.map(firstPart), ['one', 'two', 'three']);
+  assert.deepEqual(restored.records!.map(firstPart), ['one', 'two', 'three']);
   assert.equal(mailbox.release(restored), true);
 
   assert.equal(mailbox.tryEnqueue(mailboxRecord('spot:room', 'application', 'four')), true);
@@ -927,7 +971,7 @@ test('relocation ingress hold adds no relocation-specific message or byte cap', 
   assert.equal(byCount.tryEnqueue(mailboxRecord('spot:count', 'application', 'overflow')), true);
   assert.equal(byCount.abortRelocation(countSeal), true);
   const restored = byCount.tryClaim('application', 2048, 32 * 1024 * 1024);
-  assert.equal(restored?.records.length, 1025);
+  assert.equal(restored?.records!.length, 1025);
   assert.ok(restored);
   assert.equal(byCount.release(restored), true);
   byCount.close();
@@ -1157,12 +1201,12 @@ test('concrete standalone Actor owner preserves external membership and exact ge
   assert.equal(events.at(-1), 'source-abort:actor:solo');
 });
 
-test('concrete Instance Spot aggregate preserves Actor membership and relocation payload', async () => {
+test('concrete User Spot aggregate preserves Actor membership and relocation payload', async () => {
   const events: string[] = [];
   const captureOwner = new ServiceRelocationObjectCaptureOwner();
   const spot = captureUnit(events, {
-    authorityKey: 'instance:match:42',
-    objectKind: 'instance_spot',
+    authorityKey: 'user:match:42',
+    objectKind: 'user_spot',
     stableType: 'match',
     objectGeneration: 5n,
     authorityOwnerGeneration: 8n,
@@ -1183,7 +1227,7 @@ test('concrete Instance Spot aggregate preserves Actor membership and relocation
     timers: []
   });
 
-  const captured = await captureOwner.captureInstanceSpotAggregate(
+  const captured = await captureOwner.captureUserSpotAggregate(
     '44444444-4444-4444-8444-444444444444',
     3n,
     spot,
@@ -1191,7 +1235,7 @@ test('concrete Instance Spot aggregate preserves Actor membership and relocation
     [
       {
         actorKey: 'actor:player',
-        spotKey: 'instance:match:42',
+        spotKey: 'user:match:42',
         spotObjectGeneration: 5n,
         membershipEpoch: 12n
       }
@@ -1200,14 +1244,40 @@ test('concrete Instance Spot aggregate preserves Actor membership and relocation
 
   assert.deepEqual(
     captured.envelope.participants.map((participant) => participant.objectKind),
-    ['instance_spot', 'actor']
+    ['user_spot', 'actor']
   );
   assert.equal(captured.envelope.memberships[0]?.membershipEpoch, 12n);
   await captured.abortSource();
-  assert.deepEqual(events.slice(-2), [
-    'source-abort:actor:player',
-    'source-abort:instance:match:42'
-  ]);
+  assert.deepEqual(events.slice(-2), ['source-abort:actor:player', 'source-abort:user:match:42']);
+});
+
+test('concrete Instance Spot captures only its Spot payload and timers', async () => {
+  const events: string[] = [];
+  const owner = new ServiceRelocationObjectCaptureOwner();
+  const spot = captureUnit(events, {
+    authorityKey: 'instance:match:42',
+    objectKind: 'instance_spot',
+    stableType: 'match',
+    objectGeneration: 5n,
+    authorityOwnerGeneration: 8n,
+    state: 'instance-state',
+    journal: 'instance-journal',
+    queuedMessages: [],
+    timers: []
+  });
+  const captured = await owner.captureInstanceSpotAggregate(
+    '44444444-4444-4444-8444-444444444444',
+    3n,
+    spot
+  );
+  assert.deepEqual(
+    captured.envelope.participants.map(({ objectKind }) => objectKind),
+    ['instance_spot']
+  );
+  assert.deepEqual(captured.envelope.memberships, []);
+  assert.equal(captured.envelope.participants[0]!.applicationState.toString(), 'instance-state');
+  await captured.abortSource();
+  assert.equal(events.at(-1), 'source-abort:instance:match:42');
 });
 
 function captureUnit(

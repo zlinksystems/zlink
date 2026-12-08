@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "runtime/mesh/application_dispatch_terminal_owner.hpp"
 
@@ -35,6 +35,7 @@
 #include <exception>
 #include <future>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -147,6 +148,10 @@ class spot_node_builder_state_t
     std::shared_ptr<activation_admission_t> activation_admission =
       std::make_shared<activation_admission_t> ();
     std::weak_ptr<service::mesh_node_t> native_node;
+    // This node's own RID. The builder fixes the snapshot routing id before start and
+    // nothing writes it afterwards, so attach_native_node publishes it once and every
+    // later reader (message-flow markers) reads the immutable value without a lane turn.
+    node_rid_t node_rid;
     std::function<task_t<spot_create_result_t> (bool,
                                                 std::optional<spot_id_t>,
                                                 std::string,
@@ -168,6 +173,8 @@ class spot_node_builder_state_t
     // Install before node start; clear after node stop. Only tests wait in this callback.
     handler_invocation_callback_t handler_invocation_for_tests;
     runtime::location_lifecycle_t *location_lifecycle = nullptr;
+    std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)>
+      discarded_authority_cleanup;
     std::shared_ptr<runtime::spot_address_resolver_t> spot_location_resolver;
     std::optional<service_provider_t> root_services;
     std::shared_ptr<std::atomic_bool> drain_flag;
@@ -196,8 +203,28 @@ class spot_node_builder_state_t
     /* Destruction requested from an active handler is deferred until the
      * borrowed instance is no longer in use. Packets are rejected as soon as
      * that intent is accepted. */
-    std::set<std::string> retiring_actor_keys;
-    std::set<std::string> destroying_actors;
+    struct actor_destroy_t
+    {
+        explicit actor_destroy_t (std::uint64_t generation) : generation (generation) {}
+
+        const std::uint64_t generation;
+        // Lane-owned. Set once the Closing CAS succeeded.
+        bool closing_accepted = false;
+        task_completion_source_t<bool> accepted;
+        task_completion_source_t<bool> terminal;
+    };
+    std::map<std::string, std::shared_ptr<actor_destroy_t>> destroying_actors;
+    /* Spec 04-actor-model 6.8: until the Closing CAS succeeds, a failed CAS
+     * leaves the Actor Ready, so a request in that window is retryable. After
+     * it succeeds the incarnation is gone. Lane only. */
+    std::optional<framework_error_kind_t> actor_destroy_rejection (const std::string &key) const
+    {
+        const auto found = destroying_actors.find (key);
+        if (found == destroying_actors.end ())
+            return std::nullopt;
+        return found->second->closing_accepted ? framework_error_kind_t::not_found
+                                               : framework_error_kind_t::unavailable;
+    }
     std::set<std::string> destroyed_actor_keys;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
@@ -256,6 +283,12 @@ class spot_node_builder_state_t
     std::function<task_t<zlink::submit_result_t> (const zlink::routing_id_t &,
                                                   std::vector<zlink::message_t>)>
       actor_leave_notification_sender;
+    enum class source_leave_match_t
+    {
+        open,
+        closed,
+        matched
+    };
     struct pending_remote_source_cleanup_t
     {
         actor_ref_t source_actor;
@@ -266,46 +299,27 @@ class spot_node_builder_state_t
         spot_id_t target_spot_id;
         runtime::protocol::relocation_target_fence_t target_identity;
         std::chrono::steady_clock::time_point not_before;
-        // True once submit_remote_actor_leave has validated and accepted the
-        // OnLeave command for this transfer (idempotency guard against a
-        // duplicate/retried command; does NOT mean the callback has run).
+        source_leave_match_t leave_match = source_leave_match_t::open;
+        // The retired instance is retained solely for the one-way membership callback.
         bool leave_submitted = false;
-        // OnLeave is a one-way notification the target sends back to the
-        // source after commit (spec 15: source membership cleanup must not
-        // run ahead of the OnLeave callback). submit_remote_actor_leave only
-        // *queues* the callback onto the source Spot's serial executor and
-        // returns immediately, so leave_submitted flips true well before the
-        // callback actually executes. The sweep must hold the erase --
-        // which OnLeave's own dispatch needs the local Actor instance to
-        // still be registered for -- until the callback has actually
-        // finished (leave_completed), except as a last-resort bound if the
-        // notification is genuinely lost (target crash, partition) or there
-        // is no OnLeave handler to await: leave_deadline.
         bool leave_completed = false;
+        std::optional<runtime::protocol::actor_route_fence_t> settled_leave;
         std::chrono::steady_clock::time_point leave_deadline;
+        std::shared_ptr<lane_completion_waiter_t> close_completion;
+        std::shared_ptr<void> source_instance;
+        std::shared_ptr<spot_context_state_t> source_context;
     };
     std::vector<pending_remote_source_cleanup_t> pending_remote_source_cleanups;
-    // A canonical routed Join can deliver the target's one-way OnLeave
-    // command before the source has observed the Join completion and
-    // installed its exact source-cleanup/Message-Follow fence.  A command
-    // without the source Spot generation cannot safely run against the live
-    // Spot until that fence exists, so retain the already authority-validated
-    // identity and replay it when complete_remote_actor_transfer publishes the
-    // matching cleanup. Its lifetime is owned by the exact source_remote move,
-    // not MessageFollowDuration (which may legitimately be zero).
+    // Command 29 can arrive before the source observes the confirmed target commit.
+    // The exact source move owns the early notification until commit or cancellation.
     struct pending_remote_actor_leave_t
     {
         std::string transfer_id;
         actor_ref_t source_actor;
         spot_id_t source_spot_id;
         spot_id_t target_spot_id;
+        std::uint64_t source_spot_generation = 0;
         runtime::protocol::actor_route_fence_t target_fence;
-        // The early node-send already owns an application-mailbox
-        // reservation. Keep that exact terminal with the deferred command so
-        // replay can transfer it into the source Spot lifecycle lane without
-        // a second capacity decision.
-        std::function<void ()> transfer_owner_reservation;
-        std::size_t transferred_owner_byte_cost = 0;
     };
     std::vector<pending_remote_actor_leave_t> pending_remote_actor_leaves;
     struct actor_factory_registration_t
@@ -324,8 +338,12 @@ class spot_node_builder_state_t
         std::function<task_t<std::vector<std::byte>> (void *, std::stop_token)> capture;
         std::function<task_t<void> (void *, std::vector<std::byte>, std::stop_token)> restore;
         bool duplicate_bind_is_default = false;
+        bool session_bound_is_default = false;
     };
-    std::function<task_t<result_t<void>> (actor_ref_t)> destroy_actor_registry;
+    using actor_close_authority_t = std::function<task_t<void> (actor_ref_t, std::string)>;
+    using actor_delete_authority_t = std::function<task_t<void> (actor_ref_t)>;
+    actor_close_authority_t close_actor_authority;
+    actor_delete_authority_t delete_actor_authority;
     std::function<result_t<void> (const actor_ref_t &)> update_actor_registry_ref;
     std::function<task_t<std::optional<zlink::message_t>> (
       const actor_ref_t &,
@@ -380,6 +398,8 @@ class spot_node_builder_state_t
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
         std::vector<std::uint8_t> admission_reply;
+        std::uint64_t source_spot_generation = 0;
+        std::chrono::steady_clock::time_point deadline;
     };
     std::map<std::string, actor_join_relocation_recovery_t> actor_join_relocation_recoveries;
     // Message Follow relays messages that reach the committed source route
@@ -389,6 +409,22 @@ class spot_node_builder_state_t
     std::set<std::pair<std::uint64_t, std::uint64_t>> committed_join_locations;
     std::set<std::pair<std::uint64_t, std::uint64_t>> delivered_join_completions;
     std::set<std::pair<std::uint64_t, std::uint64_t>> delivering_join_completions;
+    struct join_delivery_work_t
+    {
+        explicit join_delivery_work_t (std::pair<std::uint64_t, std::uint64_t> id) : operation (id)
+        {
+        }
+
+        const std::pair<std::uint64_t, std::uint64_t> operation;
+        task_completion_source_t<void> terminal;
+        // Observation only. The task terminal owns all drain decisions.
+        std::atomic<const char *> waiting{"actor_callback"};
+    };
+    // The node lane owns each delivery through its native ready and claim cleanup.
+    std::set<std::shared_ptr<join_delivery_work_t>> pending_join_delivery_work;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void ()> join_delivery_drain_wait_probe;
+#endif
     std::shared_ptr<runtime::stateful::relocation_store_port_t> relocation_store;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
     /* Address → (type, id) lookup for instance-identity public surfaces
@@ -568,7 +604,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     {
         _spot_queue = std::move (spot_queue);
         if (!_spot_queue && _worker_executor) {
-            _spot_queue = std::make_shared<queue_t> (*_worker_executor,
+            _spot_queue = std::make_shared<queue_t> (_worker_executor,
                                                      runtime::serial_execution_queue_options_t{},
                                                      queue_t::error_handler_t{}, _spot_policy);
         }
@@ -697,19 +733,33 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
         auto release = std::exchange (preparation->release_aliases, {});
         if (!release)
             return preparation->terminal.task ();
-        auto settle = [preparation, release = std::move (release)] (result_t<void> result) mutable {
+        // The terminal is published after the lifecycle barrier has completed. Barrier
+        // completion releases the node and schedules the next drain on the executors, so a
+        // waiter that resumes at the terminal (the host closing its executors after a
+        // failed startup) must not run ahead of that tail.
+        auto settle = [preparation, release = std::move (release)] (
+                        result_t<void> result, const auto &complete_barrier) mutable {
             std::atomic_store (&preparation->admission,
                                std::shared_ptr<const preparation_t::admission_t>{});
             // The terminal publisher consumes this operation's alias chain once;
             // every other publisher waits for the same task.
             result = release (std::move (result));
+            try {
+                complete_barrier (result);
+            }
+            catch (...) {
+                preparation->terminal.complete (result);
+                throw;
+            }
             preparation->terminal.complete (result);
             return result;
         };
         const auto activated = preparation->lifecycle->activate_async (
           [self = shared_from_this (), cleanup = std::move (cleanup), settle] (auto complete) {
               auto finish = [settle, complete] (result_t<void> result) mutable {
-                  complete (settle (std::move (result)));
+                  (void) settle (std::move (result), [&complete] (const result_t<void> &settled) {
+                      complete (settled);
+                  });
               };
               if (!cleanup) {
                   finish (result_t<void>::success ());
@@ -724,7 +774,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
               }
           });
         if (!activated)
-            settle (activated);
+            (void) settle (activated, [] (const result_t<void> &) {});
         return preparation->terminal.task ();
     }
 
@@ -825,13 +875,15 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
         return _state_lane->run ([this] { return timer_queues_on_lane (); }).get ();
     }
 
-    void cancel_timer (const std::string &timer_name)
+    void cancel_timers ()
     {
-        if (!_state_lane || _state_lane->is_on_lane ()) {
-            cancel_timer_on_lane (timer_name);
-            return;
-        }
-        _state_lane->run ([this, &timer_name] { cancel_timer_on_lane (timer_name); }).get ();
+        const auto take_queues = [this] { return std::exchange (_timer_queues, {}); };
+        const auto queues = !_state_lane || _state_lane->is_on_lane ()
+                              ? take_queues ()
+                              : _state_lane->run (take_queues).get ();
+        for (const auto &[_, queue] : queues)
+            if (queue)
+                queue->cancel_pending ();
     }
 
     bool uses_spot_execution_gate () const noexcept { return _spot_policy.allows_turn_yield (); }
@@ -888,6 +940,57 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
               work (std::move (complete));
           },
           std::move (options));
+    }
+
+    bool execute_actor_lifecycle (const actor_executor_ptr_t &executor,
+                                  std::string name,
+                                  queue_t::async_work_t work,
+                                  std::function<void ()> rejected)
+    {
+        runtime::serial_work_options_t options;
+        options.lane = runtime::serial_work_lane_t::lifecycle;
+        options.holds_application_while_waiting = true;
+        options.completion = [rejected] (result_t<void> result) {
+            if (!result)
+                rejected ();
+        };
+        const auto gate = uses_spot_execution_gate () ? _spot_queue : queue_ptr_t{};
+        auto callback_name = name;
+        return execute_actor (
+          executor, std::move (name),
+          [gate, name = std::move (callback_name), work = std::move (work),
+           rejected] (auto actor_complete) mutable {
+              if (!gate) {
+                  work (std::move (actor_complete));
+                  return;
+              }
+              runtime::serial_work_options_t callback_options;
+              callback_options.lane = runtime::serial_work_lane_t::lifecycle;
+              callback_options.holds_application_while_waiting = true;
+              callback_options.completion = [actor_complete, rejected] (result_t<void> result) {
+                  if (!result) {
+                      rejected ();
+                      actor_complete ([] {});
+                  }
+              };
+              const auto posted = gate->try_post_async (
+                std::move (name),
+                [work = std::move (work), actor_complete] (auto spot_complete) mutable {
+                    work ([spot_complete, actor_complete] (std::function<void ()> finish) {
+                        spot_complete ([finish = std::move (finish), actor_complete] {
+                            if (finish)
+                                finish ();
+                            actor_complete ([] {});
+                        });
+                    });
+                },
+                std::move (callback_options));
+              if (!posted) {
+                  rejected ();
+                  actor_complete ([] {});
+              }
+          },
+          std::move (options), false, rejected);
     }
 
     bool actor_queue_closed (const std::string &actor_id) const noexcept
@@ -1097,17 +1200,6 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
         return result;
     }
 
-    void cancel_timer_on_lane (const std::string &timer_name)
-    {
-        assert_on_lane ();
-        const auto found = _timer_queues.find (timer_name);
-        if (found == _timer_queues.end ())
-            return;
-        if (found->second)
-            found->second->cancel_pending ();
-        _timer_queues.erase (found);
-    }
-
     std::vector<queue_ptr_t> close_on_lane ()
     {
         assert_on_lane ();
@@ -1145,6 +1237,36 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     std::map<std::string, queue_ptr_t> _timer_queues;
     std::shared_ptr<const actor_executor_map_t> _actor_executor_snapshot =
       std::make_shared<actor_executor_map_t> ();
+};
+
+class spot_timer_registry_t
+{
+    using timer_ptr_t = std::shared_ptr<timer_state_t>;
+    using snapshot_t = std::vector<timer_ptr_t>;
+
+    struct snapshot_iterator_t
+    {
+        snapshot_t timers;
+        std::size_t position = 0;
+
+        const timer_ptr_t &operator* () const { return timers[position]; }
+        void operator++ () { ++position; }
+        bool operator!= (std::default_sentinel_t) const { return position != timers.size (); }
+    };
+
+  public:
+    timer_ptr_t push_back (const timer_ptr_t &timer);
+    void erase (const timer_ptr_t &timer);
+    snapshot_t snapshot () const;
+
+    // Node maintenance can inspect the registry while application timers run.
+    operator snapshot_t () const { return snapshot (); }
+    auto begin () const { return snapshot_iterator_t{snapshot ()}; }
+    auto end () const { return std::default_sentinel; }
+
+  private:
+    mutable std::mutex _mutex;
+    snapshot_t _timers;
 };
 
 class spot_context_state_t : public std::enable_shared_from_this<spot_context_state_t>
@@ -1302,6 +1424,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     bool admit (bool claim = false,
                 const instance_spot_retained_message_t *retained_record = nullptr);
     framework_exception_t admission_error () const;
+    static framework_exception_t target_not_found (std::string message);
     // Admits a timer callback claim; payload is selected in its execution turn.
     bool admit_timer_fire (const std::shared_ptr<runtime::serial_execution_queue_t> &queue = {});
     // Counts a lifecycle callback that its lane admitted earlier.
@@ -1379,7 +1502,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
     std::map<std::type_index, spot_actor_admission_callbacks_t> actor_admissions;
     std::weak_ptr<service::spot_t> native_spot;
-    std::vector<std::shared_ptr<timer_state_t>> timers;
+    spot_timer_registry_t timers;
     std::shared_ptr<service_scope_t> activation_scope;
     std::map<std::type_index, std::shared_ptr<void>> timer_handler_instances;
     std::shared_ptr<void> spot_instance;
@@ -1823,6 +1946,16 @@ class spot_context_access_t final
     }
 };
 
+inline void record_actor_generation_unlocked (spot_node_builder_state_t &state,
+                                              const std::string &key,
+                                              std::uint64_t generation)
+{
+    const auto destroy = state.destroying_actors.find (key);
+    if (destroy != state.destroying_actors.end () && destroy->second->generation != generation)
+        state.destroying_actors.erase (destroy);
+    state.actor_generations[key] = generation;
+}
+
 inline void record_actor_route_unlocked (spot_node_builder_state_t &state,
                                          const std::string &key,
                                          spot_route_t route,
@@ -1830,7 +1963,7 @@ inline void record_actor_route_unlocked (spot_node_builder_state_t &state,
 {
     state.actor_spot_ids[key] = route.spot_id;
     state.actor_routes[key] = std::move (route);
-    state.actor_generations[key] = generation;
+    record_actor_generation_unlocked (state, key, generation);
 }
 
 inline void record_actor_spot_location_unlocked (spot_node_builder_state_t &state,
@@ -1840,7 +1973,7 @@ inline void record_actor_spot_location_unlocked (spot_node_builder_state_t &stat
 {
     state.actor_spot_ids[key] = std::move (spot_id);
     state.actor_routes.erase (key);
-    state.actor_generations[key] = generation;
+    record_actor_generation_unlocked (state, key, generation);
 }
 
 inline void record_actor_context_route_unlocked (spot_node_builder_state_t &state,
@@ -1872,19 +2005,18 @@ class spot_node_runtime_t
     struct spot_relocation_unit_t
     {
         spot_id_t spot_id;
+        placement_object_kind_t kind;
         std::string spot_type;
+        std::uint64_t object_generation;
+        bool per_actor_shell = false;
         std::vector<actor_ref_t> actors;
     };
     struct relocation_units_t
     {
         std::vector<spot_relocation_unit_t> spots;
         std::vector<actor_ref_t> standalone_actors;
-    };
-    struct remote_actor_transfer_t
-    {
-        spot_id_t source_spot_id;
-        zlink::message_t state;
-        std::string relocation_content_type;
+
+        bool empty () const noexcept { return spots.empty () && standalone_actors.empty (); }
     };
     explicit spot_node_runtime_t (std::shared_ptr<spot_node_builder_state_t> state);
 
@@ -1918,17 +2050,17 @@ class spot_node_runtime_t
       const spot_id_t &spot_id,
       std::string packet_name,
       std::string content_type,
-      std::vector<std::uint8_t> payload,
+      zlink::message_t payload,
       std::map<std::string, std::string> metadata,
-      bool request,
-      std::string correlation_id,
+      const runtime::protocol::instance_spot_activation_header_t &activation,
       service_provider_t &services,
       serializer_registry_t &serializers,
       std::function<void ()> accept_activation,
       std::optional<std::string> flow_id = std::nullopt,
       std::optional<flow_origin_t> flow_origin = std::nullopt,
       std::function<void ()> *accepted_turn_terminal = nullptr,
-      std::shared_ptr<const instance_spot_retained_message_t> retained_message = {});
+      std::shared_ptr<const instance_spot_retained_message_t> retained_message = {},
+      std::optional<runtime::flow_value_t> *terminal_flow = nullptr);
     std::optional<spot_info_t> find_spot (spot_id_t spot_id) const;
     bool matches_instance_activation (const std::string &spot_id,
                                       const std::string &stable_type,
@@ -1958,8 +2090,9 @@ class spot_node_runtime_t
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
                     std::stop_token cancellation = {});
-    task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref);
-    task_t<result_t<bool>> release_local_actor_async (actor_ref_t actor);
+    task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
+                                          std::optional<std::string> entry_spot = std::nullopt,
+                                          std::string expected_store_version = {});
     void record_actor_spot (const actor_ref_t &actor_ref, spot_id_t spot_id);
     std::optional<spot_route_t> actor_route (const actor_ref_t &actor_ref) const;
     bool matches_actor_message_follow_source (
@@ -2004,7 +2137,7 @@ class spot_node_runtime_t
                                                 std::uint64_t membership_epoch);
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
-    void request_location_execution_discard (
+    task_t<void> request_location_execution_discard (
       runtime::serial_execution_queue_t::execution_admission_t allowed);
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
@@ -2023,10 +2156,12 @@ class spot_node_runtime_t
     std::size_t active_user_spot_count () const;
     task_t<std::size_t> active_user_spot_count_async () const;
     task_t<std::pair<std::size_t, std::size_t>> monitoring_counts_async () const;
+    std::size_t local_actor_count () const;
     /* Actors still joined to this node's spots, for the drain handoff pass
      * (graceful-drain-handoff §5.2). */
     std::vector<actor_ref_t> local_actor_refs () const;
     task_t<bool> relocation_ready_async () const;
+    task_t<relocation_units_t> read_relocation_units () const;
     task_t<relocation_units_t> relocation_units () const;
     void begin_relocation_readiness ();
     task_t<void> begin_relocation_readiness_async ();
@@ -2048,7 +2183,7 @@ class spot_node_runtime_t
     // actor_leave_notification_sender's comment for why this cannot go
     // through send_spot_mesh_parts_exact.
     task_t<zlink::submit_result_t>
-    send_actor_leave_notification (const zlink::routing_id_t &target_node_rid,
+    send_actor_leave_notification (zlink::routing_id_t target_node_rid,
                                    runtime::messaging::message_parts_t parts) const;
     task_t<std::optional<std::uint64_t>>
     resolve_spot_generation (const zlink::routing_id_t &target_node_rid,
@@ -2059,7 +2194,11 @@ class spot_node_runtime_t
     // admit_remote_actor_to_spot. The transport deliberately does not own
     // these authority decisions.
     result_t<std::uint64_t>
-    resolve_wire_actor_join_target (const runtime::protocol::spot_route_fence_t &fence) const;
+    resolve_wire_actor_join_target (const runtime::protocol::spot_route_fence_t &fence,
+                                    bool entry = false) const;
+    task_t<std::uint64_t>
+    resolve_wire_actor_join_target_async (const runtime::protocol::spot_route_fence_t &fence,
+                                          bool entry) const;
     std::vector<spot_context_t> active_contexts () const;
     // Empty success means no handler matched; an admitted handler owns the returned task.
     result_t<std::optional<task_t<zlink::message_t>>>
@@ -2085,7 +2224,8 @@ class spot_node_runtime_t
       runtime::serial_execution_queue_t::async_completion_t application_completed = {},
       runtime::application_dispatch_terminal_owner_t *local_terminal = nullptr);
     void set_route_client (route_client_t route_client);
-    void on_destroy_actor (std::function<task_t<result_t<void>> (actor_ref_t)> destroy_actor);
+    void on_destroy_actor (spot_node_builder_state_t::actor_close_authority_t close,
+                           spot_node_builder_state_t::actor_delete_authority_t remove);
     void on_actor_ref_updated (std::function<result_t<void> (const actor_ref_t &)> update_actor);
     void on_actor_packet_relay (std::function<task_t<std::optional<zlink::message_t>> (
                                   const actor_ref_t &,
@@ -2155,22 +2295,30 @@ class spot_node_runtime_t
                                              std::function<task_t<void> ()> admission,
                                              std::function<void (result_t<void>)> rejected,
                                              std::function<void ()> completed = {});
-    std::optional<bool> validate_actor_join_relocation_prepare (
-      const runtime::protocol::relocation_prepare_t &prepare) const;
+    task_t<std::optional<result_t<void>>> validate_actor_join_relocation_prepare (
+      const runtime::protocol::relocation_prepare_t &prepare,
+      std::chrono::steady_clock::time_point received_at = {},
+      std::chrono::steady_clock::time_point deadline = {},
+      std::shared_ptr<task_completion_source_t<void>> ready = {}) const;
+    // A successful result is true when this attempt installed Join recovery.
     task_t<bool>
     consume_actor_join_recovery_async (runtime::stateful::frozen_object_state_t &frozen,
                                        runtime::stateful::object_ref_t target,
-                                       runtime::protocol::relocation_prepare_t prepare);
+                                       runtime::protocol::relocation_prepare_t prepare,
+                                       std::chrono::steady_clock::time_point deadline,
+                                       std::stop_token cancellation);
     /* Undo a consume_actor_join_recovery_async that a later staging step rejected.
      * Keyed on the wire stable type rather than the local actor-type index:
      * an Actor that has never been created on this node has no index entry
      * yet, which is exactly the case that leaks (15 §4.2). */
     task_t<void> discard_actor_join_recovery_async (std::string stable_type,
-                                                    runtime::stateful::object_ref_t target);
+                                                    runtime::stateful::object_ref_t target,
+                                                    std::string handoff_id);
     task_t<void>
     abort_relocation_materialization_async (std::vector<runtime::stateful::object_ref_t> targets);
-    std::optional<runtime::actor_authority_payload_t>
-    actor_relocation_authority (const runtime::stateful::object_ref_t &target) const;
+    std::optional<runtime::stateful::actor_relocation_spot_t>
+    actor_relocation_target_spot (const runtime::stateful::object_ref_t &target,
+                                  const runtime::protocol::relocation_prepare_t &prepare) const;
     // handoff_backlog holds the in-flight packets the source preserved while the
     // actor was moving (§10.2-2). They are enqueued on the target actor's
     // dispatch queue before the committed location is published (§10.2-3), and
@@ -2229,13 +2377,13 @@ class spot_node_runtime_t
     next_management_activity_async () const;
     task_t<std::optional<std::chrono::steady_clock::time_point>>
     advance_management_async (bool include_next_activity = true);
-    std::size_t cleanup_expired_actor_admissions ();
     std::size_t
     cleanup_expired_actor_admissions_at (std::chrono::steady_clock::time_point now,
                                          std::function<void ()> after_coordinator_snapshot = {});
     task_t<std::size_t> cleanup_expired_actor_admissions_at_async (
       std::chrono::steady_clock::time_point now,
       std::function<void ()> after_coordinator_snapshot = {});
+    task_t<void> discard_unclaimed_actor_admissions_async ();
     bool stage_session_relocation_route (const std::string &transfer_id,
                                          std::vector<std::uint8_t> route,
                                          std::string actor_type,
@@ -2254,21 +2402,19 @@ class spot_node_runtime_t
     // markers instead of allocating a second ID.
     std::optional<std::string> reserved_actor_transfer_id (const actor_ref_t &actor_ref) const;
     result_t<std::shared_ptr<deferred_barrier_t>>
-    reserve_actor_join_barrier (const actor_ref_t &actor_ref);
+    reserve_actor_join_barrier (const actor_ref_t &actor_ref,
+                                bool pending_relocation_request = false);
+    bool reserved_with_pending_relocation_request (const actor_ref_t &actor_ref) const;
     std::pair<std::uint64_t, std::uint64_t>
     actor_join_operation_id (std::string_view transfer_id) const;
     task_t<result_t<void>>
     deliver_actor_join_completion (const actor_ref_t &actor_ref,
                                    const actor_join_completion_t &completion,
-                                   std::optional<spot_id_t> source_spot_id = std::nullopt);
+                                   const char *stop_deadline_message = nullptr);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     actor_application_queue (std::string_view actor_id) const;
     task_t<bool> notify_actor_application_ready (
       std::string actor_id, std::function<std::optional<runtime::serial_prefix_work_t> ()> take);
-    task_t<void> accept_actor_application_ready (
-      std::string actor_id,
-      std::shared_ptr<runtime::serial_execution_queue_t> queue,
-      std::function<std::optional<runtime::serial_prefix_work_t> ()> take);
     task_t<void> seal_actor_application_suffix (const actor_ref_t &actor_ref,
                                                 std::function<void ()> seal);
     task_t<std::vector<std::shared_ptr<runtime::serial_application_record_t>>>
@@ -2282,7 +2428,6 @@ class spot_node_runtime_t
     // the commit request and once more after the ack for packets that raced it.
     std::vector<handoff_packet_t> take_actor_handoff_backlog (const actor_ref_t &actor_ref);
     bool actor_transfer_in_progress (const actor_ref_t &actor_ref) const;
-    task_t<bool> actor_transfer_in_progress_async (actor_ref_t actor) const;
     // Node-local knowledge required to admit a wire actorJoin(28): the
     // stable type string (never carried on that wire body — reconstructing
     // an actor_ref_t requires it) and the actor's current membership epoch
@@ -2290,7 +2435,8 @@ class spot_node_runtime_t
     // node has never created/known is reported std::nullopt rather than
     // guessed, so the caller can reject cleanly).
     std::optional<std::string> resolve_actor_type (std::string_view actor_id) const;
-    std::optional<std::uint64_t> resolve_actor_membership_epoch (std::string_view actor_id) const;
+    task_t<std::optional<std::uint64_t>>
+    resolve_actor_membership_epoch (std::string actor_id) const;
     // Same resolution join_actor_to_entry_spot_erased performs internally,
     // exposed so a caller building an actorJoin(28) accepted reply can name
     // the entry Spot it actually joined (entry=true requests carry an
@@ -2327,22 +2473,30 @@ class spot_node_runtime_t
                                   const runtime::stateful::object_ref_t &target,
                                   const std::optional<runtime::stateful::object_ref_t> &target_spot,
                                   std::stop_token cancellation = {});
-    bool
-    commit_relocation_materialization (const std::vector<runtime::stateful::object_ref_t> &targets);
+    bool commit_relocation_materialization (
+      const std::vector<runtime::stateful::object_ref_t> &targets,
+      const std::function<void ()> &before_actor_join_completion = {},
+      const std::function<void ()> &actor_join_dispatch_open = {});
     task_t<void>
     retire_relocation_source (const std::vector<runtime::stateful::object_ref_t> &sources);
-    task_t<result_t<remote_actor_transfer_t>> transfer_actor_out (const actor_ref_t &actor_ref,
-                                                                  std::string transfer_id = {},
-                                                                  bool capture_state = true);
-    task_t<result_t<void>>
+    task_t<result_t<std::string>> transfer_actor_out (const actor_ref_t &actor_ref,
+                                                      std::string transfer_id,
+                                                      std::uint64_t previous_owner_generation,
+                                                      const spot_id_t &source_spot_id,
+                                                      std::uint64_t source_spot_generation,
+                                                      const zlink::routing_id_t &target_node,
+                                                      std::uint64_t target_node_generation);
+    task_t<void> receive_actor_left (runtime::protocol::actor_left_command_t command,
+                                     std::vector<std::uint8_t> sender,
+                                     std::uint64_t sender_generation);
+
+    task_t<result_t<bool>>
     submit_remote_actor_leave_async (std::string transfer_id,
                                      actor_ref_t source_actor,
                                      spot_id_t source_spot_id,
                                      std::uint64_t source_spot_generation,
                                      spot_id_t target_spot_id,
-                                     runtime::protocol::actor_route_fence_t target_fence,
-                                     std::function<void ()> transfer_owner_reservation = {},
-                                     std::size_t transferred_owner_byte_cost = 0);
+                                     runtime::protocol::actor_route_fence_t target_fence);
     void fail_remote_actor_transfer (
       const actor_ref_t &actor_ref,
       bool reconcile,
@@ -2356,6 +2510,9 @@ class spot_node_runtime_t
       actor_ref_t actor_ref,
       std::string actor_key,
       std::optional<runtime::protocol::actor_route_fence_t> source_fence = std::nullopt);
+    // Drops pending ActorLeft notifications when an unsettled source stops.
+    // The move, backlog, and Store authority have their own owners.
+    task_t<void> discard_source_actor_leaves (actor_ref_t actor_ref);
     task_t<void>
     complete_remote_actor_transfer (const actor_ref_t &source_actor,
                                     const actor_ref_t &target_actor,
@@ -2367,9 +2524,11 @@ class spot_node_runtime_t
     // Emits an internal transfer lifecycle boundary through the configured
     // public message-flow observer. The transfer id is both the correlation
     // key and lifecycle flow key so role-server evidence can join source and
-    // target events without parsing runtime logs. Hot-path callers that build
-    // marker/transfer-id strings must gate on actor_transfer_marker_enabled()
-    // so an off/errors mode pays no allocation (spec 26 §4).
+    // target events without parsing runtime logs. The source RID is the
+    // node's own immutable RID, so the marker hands one event to the observer
+    // and never waits for a lane turn (spec 26 §4). Hot-path callers
+    // that build marker/transfer-id strings must gate on
+    // actor_transfer_marker_enabled() so an off/errors mode pays no allocation.
     bool actor_transfer_marker_enabled (
       message_flow_result_t result = message_flow_result_t::succeeded) const noexcept;
     void emit_actor_transfer_marker (std::string marker,
@@ -2455,6 +2614,10 @@ class spot_node_runtime_t
     execution_queue_on_lane (const runtime::stateful::object_ref_t &object);
     result_t<bool> validate_local_actor_release_on_lane (const actor_ref_t &actor_ref) const;
     result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref);
+    void erase_local_actor_on_lane (const actor_ref_t &actor_ref);
+    task_t<void>
+    finish_actor_destroy (actor_ref_t actor,
+                          std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);
     static task_t<void>
     retire_relocation_source_in (spot_node_runtime_t self,
                                  std::vector<runtime::stateful::object_ref_t> sources);
@@ -2464,9 +2627,23 @@ class spot_node_runtime_t
       std::string actor_key,
       std::optional<runtime::protocol::actor_route_fence_t> source_fence);
     task_t<std::vector<runtime::stateful::object_inventory_t>> local_actor_inventory_async () const;
+    task_t<std::size_t> local_actor_count_async () const;
+    template <typename TContains>
+    static bool is_active_local_actor (
+      std::string_view node_rid, const runtime::stateful::object_ref_t &owner,
+      runtime::stateful::object_state_t status, TContains &&contains)
+    {
+        return owner.node_id == node_rid
+               && (status == runtime::stateful::object_state_t::ready
+                   || status == runtime::stateful::object_state_t::moving)
+               && contains ();
+    }
     static void filter_local_actor_inventory_on_lane (
       const spot_node_builder_state_t &state,
       std::vector<runtime::stateful::object_inventory_t> &inventory);
+    static relocation_units_t collect_relocation_units_on_lane (
+      const spot_node_builder_state_t &state,
+      const std::vector<runtime::stateful::object_inventory_t> &inventory);
     std::size_t active_user_spot_count_on_lane () const;
     std::optional<std::string> spot_name_for_unlocked (const spot_id_t &spot_id) const;
 
@@ -2475,15 +2652,8 @@ class spot_node_runtime_t
                         bool relocation_restore = false,
                         bool publish = true);
 
-    task_t<std::size_t> settle_abandoned_actor_leave_reservations_async (
-      std::function<void ()> after_coordinator_snapshot = {});
-    task_t<void>
-    emit_actor_transfer_marker_async (std::string marker,
-                                      const actor_ref_t &actor_ref,
-                                      std::string transfer_id,
-                                      std::optional<spot_id_t> spot_id = std::nullopt,
-                                      std::optional<node_rid_t> target_node_rid = std::nullopt,
-                                      std::exception_ptr exception = nullptr) const;
+    task_t<std::size_t>
+    sweep_abandoned_actor_leaves_async (std::function<void ()> after_coordinator_snapshot = {});
 
     static std::string actor_key (const actor_ref_t &actor_ref)
     {
@@ -2539,6 +2709,8 @@ class spot_node_runtime_t
 
     result_t<std::shared_ptr<spot_context_state_t>>
     find_active_remote_actor_join_target (const spot_id_t &target_spot_id) const;
+    result_t<std::shared_ptr<spot_context_state_t>>
+    find_active_remote_actor_join_target_on_lane (const spot_id_t &target_spot_id) const;
     template <typename TJoinResult>
     static task_t<void>
     run_actor_join_admission_task (spot_node_runtime_t runtime,
@@ -2630,13 +2802,18 @@ class spot_node_runtime_t
                                              std::string transfer_id,
                                              bool reuse_active_actor_queue,
                                              std::function<bool ()> stop_requested);
+    static task_t<void> accept_actor_application_ready (
+      spot_node_runtime_t owner,
+      std::string actor_id,
+      std::shared_ptr<runtime::serial_execution_queue_t> queue,
+      std::function<std::optional<runtime::serial_prefix_work_t> ()> take);
     void deliver_actor_join_completion_async (
       actor_ref_t actor_ref,
       actor_join_completion_t completion,
-      std::optional<spot_id_t> source_spot_id,
       std::function<void (result_t<void>)> completed,
       std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery =
-        {});
+        {},
+      const char *stop_deadline_message = nullptr);
     void enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
                                        std::vector<handoff_packet_t> backlog,
                                        service_provider_t &services,

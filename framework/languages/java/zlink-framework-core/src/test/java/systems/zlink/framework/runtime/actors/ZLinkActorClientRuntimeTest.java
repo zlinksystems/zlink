@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConfigResult;
@@ -26,17 +28,19 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinEntrySpotResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -57,6 +61,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -72,20 +77,200 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class ZLinkActorClientRuntimeTest {
+    private static final systems.zlink.framework.runtime.internal.service
+                    .ZLinkServiceOperationRegistry
+            OPERATIONS =
+                    new systems.zlink.framework.runtime.internal.service
+                            .ZLinkServiceOperationRegistry(
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN, "closed"),
+                            () ->
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                            "timed out"));
+
+    @org.junit.jupiter.api.AfterAll
+    static void closeOperations() {
+        OPERATIONS.close();
+    }
+
+    @Test
+    void unavailableBeforeReceiveRecordsCallerTerminalOnce() {
+        var options =
+                new systems.zlink.framework.runtime.configuration
+                        .ZLinkDispatchOptionsRegistration();
+        options.messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.DETAILED);
+        var tracer =
+                new systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer(
+                        options,
+                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                                .reflection(),
+                        Runnable::run);
+        var records = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(tracer.getClass().getName());
+        var listener =
+                new java.util.logging.Handler() {
+                    public void publish(java.util.logging.LogRecord record) {
+                        records.add(record.getMessage());
+                    }
+
+                    public void flush() {}
+
+                    public void close() {}
+                };
+        logger.addHandler(listener);
+        try {
+            var node = new RequestFailingSpotNode(RequestResult.NOT_CONNECTED);
+            var client =
+                    new ZLinkActorClientRuntime(
+                            () -> node,
+                            new ZLinkStoreLocationResolvers(
+                                    ZLinkRegisteredLocationStores.fromUnified(
+                                            storeWithActor("actor-1")),
+                                    new ZLinkLocationOptions()),
+                            new ZLinkJsonMessageSerializer(),
+                            Duration.ofSeconds(5),
+                            CompletableFuture.completedFuture(null),
+                            tracer::captureEnabled);
+            client.setFlowTracer(tracer);
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    client.requestToActor("actor-1", new Ping("unavailable"))
+                                            .submit(Pong.class)
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ((ZLinkFrameworkException) failure.getCause()).kind());
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            var terminals =
+                    records.stream()
+                            .filter(
+                                    line ->
+                                            line.contains("phase=completed")
+                                                    && line.contains("actor=actor-1")
+                                                    && line.contains("outcome=failed"))
+                            .toList();
+            assertEquals(1, terminals.size(), records.toString());
+            assertTrue(terminals.getFirst().contains("flow="));
+            assertEquals(1, node.requestAttempts);
+        } finally {
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(listener);
+        }
+    }
+
+    @Test
+    void actorSendEncodeFailureRecordsOneErrorAndPreservesCallerFailure() {
+        var options =
+                new systems.zlink.framework.runtime.configuration
+                        .ZLinkDispatchOptionsRegistration();
+        options.messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.DETAILED);
+        var tracer =
+                new systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer(
+                        options,
+                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                                .reflection(),
+                        Runnable::run);
+        var records = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(tracer.getClass().getName());
+        var listener =
+                new java.util.logging.Handler() {
+                    public void publish(java.util.logging.LogRecord record) {
+                        if (record.getMessage().contains(" packet=SnapshotForEncodeFailure")) {
+                            records.add(record.getMessage());
+                        }
+                    }
+
+                    public void flush() {}
+
+                    public void close() {}
+                };
+        logger.addHandler(listener);
+        try {
+            var node = new RecordingSpotNode();
+            var typedJson = new ZLinkJsonMessageSerializer();
+            var thrown = new java.util.concurrent.atomic.AtomicReference<RuntimeException>();
+            ZLinkMessageSerializer serializer =
+                    new ZLinkMessageSerializer() {
+                        @Override
+                        public <T> ZLinkEncodedPayload serialize(T value) {
+                            try {
+                                return typedJson.serialize(value);
+                            } catch (RuntimeException failure) {
+                                var wrapper =
+                                        new IllegalArgumentException("encode wrapper", failure);
+                                thrown.set(wrapper);
+                                throw wrapper;
+                            }
+                        }
+
+                        @Override
+                        public <T> T deserialize(ZLinkEncodedPayload payload, Class<T> type) {
+                            return typedJson.deserialize(payload, type);
+                        }
+                    };
+            var client =
+                    new ZLinkActorClientRuntime(
+                            () -> node,
+                            new ZLinkStoreLocationResolvers(
+                                    ZLinkRegisteredLocationStores.fromUnified(
+                                            storeWithActor("actor-1")),
+                                    new ZLinkLocationOptions()),
+                            serializer,
+                            Duration.ofSeconds(5),
+                            CompletableFuture.completedFuture(null),
+                            tracer::captureEnabled);
+            client.setFlowTracer(tracer);
+            var flow =
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.create(
+                            systems.zlink.framework.monitoring.ZLinkFlowOrigin.APPLICATION);
+            CompletionException failure;
+            try (var scope =
+                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.enter(
+                            flow)) {
+                failure =
+                        assertThrows(
+                                CompletionException.class,
+                                () ->
+                                        client.sendToActor(
+                                                        "actor-1",
+                                                        new SnapshotForEncodeFailure(null))
+                                                .submit()
+                                                .toCompletableFuture()
+                                                .join());
+            }
+
+            assertSame(thrown.get(), failure.getCause());
+            assertEquals(0, node.sendAttempts);
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            assertEquals(1, records.size(), records.toString());
+            String record = records.getFirst();
+            assertTrue(record.contains("event_id=zlink.dispatch_error"), record);
+            assertTrue(record.contains("outcome=failed"), record);
+            assertTrue(record.contains("reason=encode_error"), record);
+            assertTrue(record.contains("action=fail_caller"), record);
+            assertTrue(record.contains("flow=" + flow.flowId()), record);
+            assertFalse(record.contains("phase="), record);
+            assertTrue(
+                    record.contains("error_message=" + thrown.get().getCause().getMessage()),
+                    record);
+            assertTrue(record.contains("Property 'value' does not allow null."), record);
+        } finally {
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(listener);
+        }
+    }
+
     @Test
     void actorErrorPayloadFollowsSharedVectors() throws Exception {
-        var current = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null
-                && !java.nio.file.Files.isRegularFile(
-                        current.resolve("runtime/conformance/actor-error-payload-v1.json")))
-            current = current.getParent();
-        if (current == null) throw new IllegalStateException("Actor Error fixture was not found");
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        current.resolve(
-                                                "runtime/conformance/actor-error-payload-v1.json")));
+                                        ZLinkWireFiles.conformance("actor-error-payload-v1.json")));
         for (var vector : fixture.get("cases")) {
             var parts = new java.util.ArrayList<Message>();
             for (var part : vector.get("parts"))
@@ -118,19 +303,11 @@ final class ZLinkActorClientRuntimeTest {
 
     @Test
     void actorReplyDecoderFollowsSharedFramingVectors() throws Exception {
-        var current = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null
-                && !java.nio.file.Files.isRegularFile(
-                        current.resolve("runtime/conformance/actor-reply-framing-v1.json"))) {
-            current = current.getParent();
-        }
-        if (current == null) throw new IllegalStateException("Actor reply fixture was not found");
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        current.resolve(
-                                                "runtime/conformance/actor-reply-framing-v1.json")));
+                                        ZLinkWireFiles.conformance("actor-reply-framing-v1.json")));
         for (var vector : fixture.get("cases")) {
             var parts = new java.util.ArrayList<Message>();
             for (var part : vector.get("parts")) {
@@ -166,20 +343,12 @@ final class ZLinkActorClientRuntimeTest {
         }
     }
 
-    @jdk.jfr.Name("zlink.ActorBackendSubmit")
-    static final class ActorBackendSubmit extends jdk.jfr.Event {}
+    private record ActorTypedReceiverSubmission(
+            boolean pendingRegistered, Object pendingReceiver, Object backendReceiver) {}
 
     @Test
     void actorTypedReceiverExistsBeforeBackendSubmit() throws Exception {
-        systems.zlink.framework.runtime.binding.ZLinkJavaRequestCompletionCostTest
-                .launchAllocationProbe(getClass(), "actor");
-    }
-
-    public static void main(String[] args) throws Exception {
-        new ZLinkActorClientRuntimeTest().verifyActorTypedReceiver();
-    }
-
-    private void verifyActorTypedReceiver() throws Exception {
+        var backendSubmission = new CompletableFuture<ActorTypedReceiverSubmission>();
         var bindingReply = new CompletableFuture<List<Message>>();
         var client =
                 new ZLinkActorClientRuntime(
@@ -192,9 +361,48 @@ final class ZLinkActorClientRuntimeTest {
                                             SendFlags flags,
                                             Duration timeout,
                                             CompletableFuture<Void> admission) {
-                                        new ActorBackendSubmit().commit();
                                         admission.complete(null);
                                         return bindingReply;
+                                    }
+
+                                    @Override
+                                    public <T> void requestToActor(
+                                            ZLinkServiceM6BWireCodec.ActorRouteFence actor,
+                                            List<Message> parts,
+                                            SendFlags flags,
+                                            Duration timeout,
+                                            CompletableFuture<Void> admission,
+                                            java.util.function.Function<List<Message>, T>
+                                                    decodeReply,
+                                            Consumer<T> discardReply,
+                                            java.util.function.Function<Throwable, Throwable>
+                                                    mapFailure,
+                                            systems.zlink.framework.runtime.internal.service
+                                                                    .ZLinkServiceOperationRegistry
+                                                                    .Operation<
+                                                            T>
+                                                    completion) {
+                                        backendSubmission.complete(
+                                                new ActorTypedReceiverSubmission(
+                                                        systems.zlink.framework.runtime.internal
+                                                                .service
+                                                                .ZLinkServiceOperationRegistryTesting
+                                                                .pendingRegistered(OPERATIONS),
+                                                        systems.zlink.framework.runtime.internal
+                                                                .service
+                                                                .ZLinkServiceOperationRegistryTesting
+                                                                .pendingReceiver(OPERATIONS),
+                                                        completion));
+                                        super.requestToActor(
+                                                actor,
+                                                parts,
+                                                flags,
+                                                timeout,
+                                                admission,
+                                                decodeReply,
+                                                discardReply,
+                                                mapFailure,
+                                                completion);
                                     }
                                 },
                         new ZLinkStoreLocationResolvers(
@@ -202,67 +410,116 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
-        var file = java.nio.file.Files.createTempFile("actor-receiver-", ".jfr");
+                        Duration.ofSeconds(5));
         try {
-            try (var recording = new jdk.jfr.Recording()) {
-                recording.enable("jdk.ObjectAllocationOutsideTLAB").withStackTrace();
-                recording.enable("jdk.DataLoss");
-                recording.enable("zlink.ActorBackendSubmit");
-                recording.start();
-                client.requestToActor("actor-1", new Ping("hello")).submit(Pong.class);
-                recording.stop();
-                recording.dump(file);
-            }
-            var events = jdk.jfr.consumer.RecordingFile.readAllEvents(file);
-            assertFalse(
-                    events.stream()
-                            .anyMatch(e -> e.getEventType().getName().equals("jdk.DataLoss")));
-            var submit =
-                    events.stream()
-                            .filter(
-                                    e ->
-                                            e.getEventType()
-                                                    .getName()
-                                                    .equals("zlink.ActorBackendSubmit"))
-                            .findFirst()
-                            .orElseThrow();
-            long prepared =
-                    events.stream()
-                            .filter(
-                                    e -> {
-                                        if (!e.getEventType()
-                                                        .getName()
-                                                        .equals("jdk.ObjectAllocationOutsideTLAB")
-                                                || !e.getClass("objectClass")
-                                                        .getName()
-                                                        .equals(
-                                                                systems.zlink.framework.runtime
-                                                                        .internal.service
-                                                                        .ZLinkServiceOperationRegistry
-                                                                        .Operation.class
-                                                                        .getName())) return false;
-                                        var stack = e.getStackTrace();
-                                        assertFalse(stack.isTruncated());
-                                        var top = stack.getFrames().getFirst().getMethod();
-                                        return top.getType()
-                                                        .getName()
-                                                        .equals(
-                                                                systems.zlink.framework.runtime
-                                                                        .internal.service
-                                                                        .ZLinkServiceOperationRegistry
-                                                                        .class
-                                                                        .getName())
-                                                && top.getName().equals("prepareOperation")
-                                                && e.getStartTime().isBefore(submit.getStartTime());
-                                    })
-                            .count();
-            assertEquals(
-                    1, prepared, "one final typed receiver must exist before backend submission");
+            var result =
+                    client.requestToActor("actor-1", new Ping("hello"))
+                            .submit(Pong.class)
+                            .toCompletableFuture();
+            var submission = backendSubmission.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(
+                    submission.pendingRegistered(),
+                    "the final receiver must be registered before backend submission");
+            assertSame(
+                    result,
+                    submission.pendingReceiver(),
+                    "the registered receiver must be the public stage result");
+            assertSame(
+                    result,
+                    submission.backendReceiver(),
+                    "the backend must receive the registered final receiver");
         } finally {
             bindingReply.completeExceptionally(new IllegalStateException("test cleanup"));
-            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "entry-spot, false, actor-b, false, false",
+        "per-actor-spot, false, actor-b, false, false",
+        "per-actor-spot, false, actor-a, false, true",
+        "shared-spot, true, actor-a, false, false",
+        "shared-spot, true, actor-a, true, true",
+        "shared-spot, true, actor-b, true, false"
+    })
+    void requestAdmissionFollowsActorClaimAndTerminal(
+            String spot, boolean shared, String sourceActor, boolean yield, boolean accepted) {
+        var submissions = new java.util.concurrent.atomic.AtomicInteger();
+        var node =
+                new RecordingSpotNode() {
+                    @Override
+                    public CompletionStage<List<Message>> requestToActor(
+                            ZLinkServiceM6BWireCodec.ActorRouteFence target,
+                            List<Message> parts,
+                            SendFlags flags,
+                            Duration timeout,
+                            CompletableFuture<Void> admission) {
+                        submissions.incrementAndGet();
+                        admission.complete(null);
+                        return CompletableFuture.completedFuture(reply("ok"));
+                    }
+                };
+        var client =
+                new ZLinkActorClientRuntime(
+                        () -> node,
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(
+                                        storeWithActor("actor-b")),
+                                new ZLinkLocationOptions()),
+                        new ZLinkJsonMessageSerializer(),
+                        Duration.ofSeconds(5));
+        var execution =
+                new ZLinkSuspendInvocationContext.ApplicationExecution(
+                        spot, sourceActor, shared, shared, "actor-b"::equals);
+        try (var worker = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var policy =
+                    shared
+                            ? ZLinkExecutionLanePolicy.spot()
+                            : ZLinkExecutionLanePolicy.actorDelivery();
+            var queue = new ZLinkSerialExecutionQueue(worker, policy);
+            try {
+                var turn =
+                        queue.enqueue(
+                                () -> {
+                                    try (var ignored =
+                                            ZLinkSuspendInvocationContext.enterApplicationExecution(
+                                                    execution)) {
+                                        var call =
+                                                client.requestToActor("actor-b", new Ping("hello"));
+                                        if (accepted) {
+                                            var result =
+                                                    yield
+                                                            ? call.yield(Pong.class)
+                                                            : call.submit(Pong.class);
+                                            return result.thenAccept(
+                                                    value -> assertEquals("ok", value.value()));
+                                        }
+                                        var failure =
+                                                assertThrows(
+                                                        ZLinkFrameworkException.class,
+                                                        () -> {
+                                                            if (yield) call.yield(Pong.class);
+                                                            else call.submit(Pong.class);
+                                                        });
+                                        assertEquals(
+                                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                                                failure.kind());
+                                        assertEquals(0, submissions.get());
+                                        if (yield) {
+                                            ZLinkSuspendInvocationContext.requireYieldAllowed(
+                                                    "another call");
+                                        }
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                },
+                                null);
+                turn.toCompletableFuture()
+                        .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                        .join();
+                assertEquals(accepted ? 1 : 0, submissions.get());
+            } finally {
+                queue.close();
+            }
         }
     }
 
@@ -291,14 +548,14 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
         var caller =
                 client.requestToActor("actor-1", new Ping("hello"))
                         .submit(Pong.class)
                         .toCompletableFuture();
         submitted.get(1, java.util.concurrent.TimeUnit.SECONDS);
         assertTrue(caller.cancel(false));
+        bindingReply.handle((reply, failure) -> null).get(1, java.util.concurrent.TimeUnit.SECONDS);
         assertTrue(
                 bindingReply.isCancelled(), "caller cancellation did not reach binding operation");
     }
@@ -328,7 +585,6 @@ final class ZLinkActorClientRuntimeTest {
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
                         Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create(),
                         ready);
         var caller =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -352,8 +608,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofMillis(80),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofMillis(80));
 
         CompletionException failure =
                 assertThrows(
@@ -393,8 +648,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         codecs.serializerWithFallback(new ZLinkJsonMessageSerializer()),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         client.sendToActor(
                         "actor-1",
@@ -426,8 +680,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         codecs.serializerWithFallback(new ZLinkJsonMessageSerializer()),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         Pong reply =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -448,8 +701,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionException failure =
                 assertThrows(
@@ -475,8 +727,7 @@ final class ZLinkActorClientRuntimeTest {
                                 ZLinkRegisteredLocationStores.fromUnified(store),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         client.sendToActor("actor-1", new Ping("hello")).metadata("trace-id", "send-1").submit();
         Pong pong =
@@ -512,8 +763,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture().join();
 
@@ -532,8 +782,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-direct", 17)),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
         client.sendToActor("actor-direct", new Ping("hello")).submit();
         Pong pong =
                 client.requestToActor("actor-direct", new Ping("hello"))
@@ -584,8 +833,7 @@ final class ZLinkActorClientRuntimeTest {
                                 ZLinkRegisteredLocationStores.fromUnified(store),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofMillis(250),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofMillis(250));
 
         var result = client.sendToActor("actor-1", new Ping("hello")).submit();
 
@@ -605,8 +853,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionStage<Void> result = client.sendToActor("actor-1", new Ping("hello")).submit();
 
@@ -629,7 +876,6 @@ final class ZLinkActorClientRuntimeTest {
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
                         Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create(),
                         runtimeReady);
 
         CompletionStage<Void> result = client.sendToActor("actor-1", new Ping("hello")).submit();
@@ -655,7 +901,6 @@ final class ZLinkActorClientRuntimeTest {
                                     new ZLinkLocationOptions()),
                             new ZLinkJsonMessageSerializer(),
                             Duration.ofMillis(250),
-                            ZLinkTestAdmissionFactory.create(),
                             runtimeReady);
             var pending =
                     client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture();
@@ -684,8 +929,7 @@ final class ZLinkActorClientRuntimeTest {
                                             storeWithActor("actor-1")),
                                     new ZLinkLocationOptions()),
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofSeconds(5),
-                            ZLinkTestAdmissionFactory.create());
+                            Duration.ofSeconds(5));
 
             var result = client.sendToActor("actor-1", new Ping("hello")).submit();
 
@@ -722,8 +966,7 @@ final class ZLinkActorClientRuntimeTest {
                             () -> node,
                             locations,
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofSeconds(5),
-                            ZLinkTestAdmissionFactory.create());
+                            Duration.ofSeconds(5));
 
             var result = client.sendToActor("actor-1", new Ping("hello")).submit();
             assertEquals(7, node.sentRoute.actor().generation());
@@ -754,8 +997,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionException error =
                 assertThrows(
@@ -786,8 +1028,7 @@ final class ZLinkActorClientRuntimeTest {
                         () -> node,
                         locations,
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         var result =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -822,8 +1063,7 @@ final class ZLinkActorClientRuntimeTest {
                                                 "{\"code\":\"not_found\",\"message\":\"stale\"}")),
                         locations,
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         var result =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -869,8 +1109,7 @@ final class ZLinkActorClientRuntimeTest {
                             () -> node,
                             locations,
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofSeconds(5),
-                            ZLinkTestAdmissionFactory.create());
+                            Duration.ofSeconds(5));
 
             var result =
                     client.requestToActor("actor-1", new Ping("hello"))
@@ -900,8 +1139,7 @@ final class ZLinkActorClientRuntimeTest {
                         () -> node,
                         locations,
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         var result =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -935,8 +1173,7 @@ final class ZLinkActorClientRuntimeTest {
                         () -> node,
                         locations,
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         var result =
                 client.requestToActor("actor-1", new Ping("hello"))
@@ -968,8 +1205,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         try (ZLinkRequestMetricProbe metrics = ZLinkRequestMetricProbe.install()) {
             assertThrows(
@@ -999,7 +1235,6 @@ final class ZLinkActorClientRuntimeTest {
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
                         Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create(),
                         runtimeReady);
 
         try (ZLinkRequestMetricProbe metrics = ZLinkRequestMetricProbe.install()) {
@@ -1010,6 +1245,7 @@ final class ZLinkActorClientRuntimeTest {
 
             assertEquals(1L, metrics.inflight("recording", "actor"));
             assertTrue(result.cancel(false));
+            result.handle((reply, failure) -> null).get(1, java.util.concurrent.TimeUnit.SECONDS);
             assertEquals(0L, metrics.inflight("recording", "actor"));
             assertEquals(1L, metrics.durationCount("recording", "actor", "cancelled"));
 
@@ -1029,8 +1265,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionException error =
                 assertThrows(
@@ -1071,8 +1306,7 @@ final class ZLinkActorClientRuntimeTest {
                                             storeWithActor("actor-1")),
                                     new ZLinkLocationOptions()),
                             new ZLinkJsonMessageSerializer(),
-                            Duration.ofSeconds(5),
-                            ZLinkTestAdmissionFactory.create());
+                            Duration.ofSeconds(5));
 
             CompletionException error =
                     assertThrows(
@@ -1101,8 +1335,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionException error =
                 assertThrows(
@@ -1128,8 +1361,7 @@ final class ZLinkActorClientRuntimeTest {
                                         storeWithActor("actor-1")),
                                 new ZLinkLocationOptions()),
                         new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5),
-                        ZLinkTestAdmissionFactory.create());
+                        Duration.ofSeconds(5));
 
         CompletionException error =
                 assertThrows(
@@ -1261,6 +1493,8 @@ final class ZLinkActorClientRuntimeTest {
                                 header, body.getBytes(StandardCharsets.UTF_8))));
     }
 
+    private record SnapshotForEncodeFailure(String value) {}
+
     private record Ping(String value) {}
 
     private record Pong(String value) {}
@@ -1329,6 +1563,12 @@ final class ZLinkActorClientRuntimeTest {
 
     private static class RecordingSpotNode
             implements ZLinkInternalSpotNode, ZLinkTestAdmissionFactory.Backend {
+        @Override
+        public systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
+                operationRegistry() {
+            return OPERATIONS;
+        }
+
         @Override
         public java.util.concurrent.CompletionStage<
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived>
@@ -1415,7 +1655,8 @@ final class ZLinkActorClientRuntimeTest {
         public void rememberActorAuthority(
                 ZLinkBackendActorRef actor,
                 long authorityOwnerGeneration,
-                long ownerLeaseGeneration) {
+                long ownerLeaseGeneration,
+                long targetNodeGeneration) {
             knownAuthorityOwnerGeneration = authorityOwnerGeneration;
             knownOwnerLeaseGeneration = ownerLeaseGeneration;
         }
@@ -1424,9 +1665,14 @@ final class ZLinkActorClientRuntimeTest {
         public void observeActorAuthority(
                 ZLinkBackendActorRef actor,
                 long authorityOwnerGeneration,
-                long ownerLeaseGeneration) {
+                long ownerLeaseGeneration,
+                long targetNodeGeneration) {
             if (knownAuthorityOwnerGeneration < authorityOwnerGeneration) {
-                rememberActorAuthority(actor, authorityOwnerGeneration, ownerLeaseGeneration);
+                rememberActorAuthority(
+                        actor,
+                        authorityOwnerGeneration,
+                        ownerLeaseGeneration,
+                        targetNodeGeneration);
             }
         }
 
@@ -1501,15 +1747,6 @@ final class ZLinkActorClientRuntimeTest {
                 RoutingId targetNodeRid,
                 String targetSpotId,
                 List<Message> parts,
-                Duration timeout) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public CompletionStage<ZLinkBackendActorJoinEntrySpotResult> joinActorEntrySpot(
-                ZLinkBackendActorRef actor,
-                RoutingId targetNodeRid,
-                Message request,
                 Duration timeout) {
             throw new UnsupportedOperationException();
         }
@@ -1677,7 +1914,8 @@ final class ZLinkActorClientRuntimeTest {
                                             .Operation<
                                     Object>)
                             completion;
-            typed.completeExceptionally(
+            OPERATIONS.completeExceptionally(
+                    typed.id(),
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, "request timed out"));
         }
@@ -1690,7 +1928,7 @@ final class ZLinkActorClientRuntimeTest {
                                             .Operation<
                                     Object>)
                             completion;
-            typed.completeExceptionally(mapFailure.apply(failure));
+            OPERATIONS.completeExceptionally(typed.id(), mapFailure.apply(failure));
         }
 
         private void assertRequestPartsReleased() {

@@ -51,12 +51,15 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -90,8 +93,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
-                                java.nio.file.Path.of(
-                                                "../../../runtime/protocol/fixtures/bind-registration-v1.json")
+                                ZLinkWireFiles.protocolFixture("bind-registration-v1.json")
                                         .toFile());
         for (var vector : fixture.get("cases")) {
             try (var context = Zlink.createContext();
@@ -104,7 +106,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 try (Message create = Message.from("create")) {
                     actor = target.createActor("registration-actor", create);
                 }
-                target.rememberActorAuthority(actor, 41, 1);
+                target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
                 var route =
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 actor, node.lifecycleGeneration(), 41, 1);
@@ -179,7 +181,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("registration-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 1);
@@ -440,6 +442,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 targetRid.toString(),
                                 target.lifecycleGeneration() + 1,
+                                0L,
                                 List.of(stale))
                         .toCompletableFuture()
                         .join();
@@ -449,6 +452,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 targetRid.toString(),
                                 target.lifecycleGeneration(),
+                                0L,
                                 List.of(current))
                         .toCompletableFuture()
                         .join();
@@ -490,6 +494,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 target.spotId(),
                                 target.lifecycleGeneration(),
+                                0L,
                                 List.of(payload));
                 try {
                     assertTrue(send.toCompletableFuture().isDone());
@@ -520,6 +525,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 target.spotId(),
                                 target.lifecycleGeneration(),
+                                0L,
                                 List.of(packet, payload, contentType))
                         .toCompletableFuture()
                         .join();
@@ -657,7 +663,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = spots.createActor("owner-actor", create);
             }
-            spots.rememberActorAuthority(actor, 41, 1);
+            spots.rememberActorAuthority(actor, 41, 1, spots.localNodeGeneration());
             var staleActor =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
@@ -798,7 +804,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     .rememberActorAuthority(
                             sourceRoute.actor(),
                             sourceRoute.authorityOwnerGeneration(),
-                            sourceRoute.ownerLeaseGeneration());
+                            sourceRoute.ownerLeaseGeneration(),
+                            sourceRoute.targetNodeGeneration());
             for (int index = 0; index < 3; index++) {
                 List<Message> parts =
                         List.of(
@@ -919,7 +926,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = sourceSpots.createActor("moving-actor", 7, create);
             }
-            sourceSpots.rememberActorAuthority(actor, 11, 3);
+            sourceSpots.rememberActorAuthority(actor, 11, 3, sourceSpots.localNodeGeneration());
             var sourceRoute =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, source.lifecycleGeneration(), 11, 3);
@@ -1091,7 +1098,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 try (Message create = Message.from("create")) {
                     actor = spots.createActor("published-actor", 4, create);
                 }
-                spots.rememberActorAuthority(actor, 8, 23);
+                spots.rememberActorAuthority(actor, 8, 23, spots.localNodeGeneration());
                 var route =
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 actor, node.lifecycleGeneration(), 8, 23);
@@ -1333,7 +1340,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = spots.createActor("dispatch-failure-actor", create);
             }
-            spots.rememberActorAuthority(actor, 11, 3);
+            spots.rememberActorAuthority(actor, 11, 3, spots.localNodeGeneration());
             spots.entrySpot()
                     .onDispatchEvent(
                             new ZLinkInternalAsyncSpotDispatchHandler() {
@@ -1517,7 +1524,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = spots.createActor("follow-retired-actor", create);
             }
-            spots.rememberActorAuthority(actor, 11, 3);
+            spots.rememberActorAuthority(actor, 11, 3, spots.localNodeGeneration());
 
             AtomicInteger relayAttempts = new AtomicInteger();
             AtomicInteger localDispatches = new AtomicInteger();
@@ -1635,14 +1642,20 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             try (Message request = Message.from("request")) {
                 completion =
-                        source.requestToSpot(
-                                        nodeRid,
-                                        targetRid.toString(),
-                                        target.lifecycleGeneration(),
-                                        null,
-                                        List.of(request),
+                        submitSpotRequest(
+                                        node.operationRegistry(),
                                         Duration.ofSeconds(1),
-                                        null)
+                                        operation ->
+                                                source.requestToSpot(
+                                                        nodeRid,
+                                                        targetRid.toString(),
+                                                        target.lifecycleGeneration(),
+                                                        0,
+                                                        null,
+                                                        List.of(request),
+                                                        node.operationRegistry(),
+                                                        operation,
+                                                        null))
                                 .toCompletableFuture();
             }
 
@@ -1669,22 +1682,28 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             try (Message request = Message.from("request")) {
                 result =
-                        source.requestToSpot(
-                                        nodeRid,
-                                        targetRid.toString(),
-                                        target.lifecycleGeneration(),
-                                        null,
-                                        List.of(request),
+                        submitSpotRequest(
+                                        node.operationRegistry(),
                                         Duration.ofMillis(20),
-                                        null)
+                                        operation ->
+                                                source.requestToSpot(
+                                                        nodeRid,
+                                                        targetRid.toString(),
+                                                        target.lifecycleGeneration(),
+                                                        0,
+                                                        null,
+                                                        List.of(request),
+                                                        node.operationRegistry(),
+                                                        operation,
+                                                        null))
                                 .toCompletableFuture();
             }
 
             ExecutionException failure =
                     assertThrows(ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
             assertEquals(
-                    RequestResult.TIMED_OUT,
-                    ((ZlinkRequestException) failure.getCause()).getResult());
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             try (var queued = target.recvRoute(ZLinkBackendRecvMode.DONT_WAIT)) {
                 assertNotNull(queued);
             }
@@ -1693,6 +1712,16 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
     @Test
     void remoteSpotSendAndRequestUseTheExactRouteFence() throws Exception {
+        remoteSpotSendAndRequestUseTheExactRouteFence(false);
+    }
+
+    @Test
+    void remoteSpotRequestContinuesTheRegisteredSourceEntry() throws Exception {
+        remoteSpotSendAndRequestUseTheExactRouteFence(true);
+    }
+
+    private void remoteSpotSendAndRequestUseTheExactRouteFence(boolean registered)
+            throws Exception {
         String endpoint = "inproc://jvm-m6b-remote-" + System.nanoTime();
         RoutingId leftRid = RoutingId.from("jvm-m6b-remote-left");
         RoutingId rightRid = RoutingId.from("jvm-m6b-remote-right");
@@ -1749,6 +1778,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 leftRid,
                                 targetRid.toString(),
                                 target.lifecycleGeneration(),
+                                left.lifecycleGeneration(),
                                 List.of(message))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
@@ -1765,6 +1795,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 UUID operationId =
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
                                 .next();
+                var operation =
+                        ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
+                                operationId);
+                var handoff = new CompletableFuture<ZLinkBackendReceived>();
                 var envelope =
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.create(
                                 1,
@@ -1779,21 +1813,53 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
                                         .encodeHeader(envelope);
                         Message message = Message.from("remote-request")) {
-                    reply =
-                            source.requestToSpot(
-                                            leftRid,
-                                            targetRid.toString(),
-                                            target.lifecycleGeneration(),
-                                            new byte[0],
-                                            List.of(header, message),
-                                            Duration.ofSeconds(2),
-                                            caller,
-                                            operationId,
-                                            null)
-                                    .toCompletableFuture();
+                    if (registered) {
+                        reply =
+                                caller.submit(
+                                        operation,
+                                        Duration.ofSeconds(2),
+                                        () -> handoff,
+                                        ZLinkBackendReceived::close);
+                        source.requestToSpot(
+                                        leftRid,
+                                        targetRid.toString(),
+                                        target.lifecycleGeneration(),
+                                        left.lifecycleGeneration(),
+                                        new byte[0],
+                                        List.of(header, message),
+                                        caller,
+                                        operation,
+                                        null)
+                                .whenComplete(
+                                        (received, failure) -> {
+                                            if (failure != null)
+                                                handoff.completeExceptionally(failure);
+                                            else handoff.complete(received);
+                                        });
+                    } else {
+                        reply =
+                                caller.submit(
+                                        operation,
+                                        Duration.ofSeconds(2),
+                                        () ->
+                                                source.requestToSpot(
+                                                        leftRid,
+                                                        targetRid.toString(),
+                                                        target.lifecycleGeneration(),
+                                                        left.lifecycleGeneration(),
+                                                        new byte[0],
+                                                        List.of(header, message),
+                                                        caller,
+                                                        operation,
+                                                        null),
+                                        ZLinkBackendReceived::close);
+                    }
                 }
                 ZLinkBackendReceived pending = firstRequest.get(2, TimeUnit.SECONDS);
                 assertEquals(1, caller.pendingCount());
+                if (registered) {
+                    assertTrue(caller.isPending(operationId));
+                }
                 var meshRegistry = right.operationRegistry();
                 assertEquals(0, meshRegistry.pendingCount());
                 assertEquals(
@@ -1816,14 +1882,20 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             source.rememberSpotAuthority(leftRid, targetRid.toString(), staleGeneration, 77, 1);
             try (Message message = Message.from("remote-stale-address")) {
                 reply =
-                        source.requestToSpot(
-                                        leftRid,
-                                        targetRid.toString(),
-                                        staleGeneration,
-                                        null,
-                                        List.of(message),
+                        submitSpotRequest(
+                                        right.operationRegistry(),
                                         Duration.ofSeconds(2),
-                                        null)
+                                        operation ->
+                                                source.requestToSpot(
+                                                        leftRid,
+                                                        targetRid.toString(),
+                                                        staleGeneration,
+                                                        left.lifecycleGeneration(),
+                                                        null,
+                                                        List.of(message),
+                                                        right.operationRegistry(),
+                                                        operation,
+                                                        null))
                                 .toCompletableFuture();
             }
             try (ZLinkBackendReceived received = reply.get(2, TimeUnit.SECONDS)) {
@@ -1845,14 +1917,20 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             CompletableFuture<ZLinkBackendReceived> stale;
             try (Message message = Message.from("stale-source")) {
                 stale =
-                        source.requestToSpot(
-                                        leftRid,
-                                        targetRid.toString(),
-                                        target.lifecycleGeneration(),
-                                        null,
-                                        List.of(message),
+                        submitSpotRequest(
+                                        right.operationRegistry(),
                                         Duration.ofSeconds(2),
-                                        null)
+                                        operation ->
+                                                source.requestToSpot(
+                                                        leftRid,
+                                                        targetRid.toString(),
+                                                        target.lifecycleGeneration(),
+                                                        left.lifecycleGeneration(),
+                                                        null,
+                                                        List.of(message),
+                                                        right.operationRegistry(),
+                                                        operation,
+                                                        null))
                                 .toCompletableFuture();
             }
             try (ZLinkBackendReceived received = stale.get(2, TimeUnit.SECONDS)) {
@@ -1926,6 +2004,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 leftRid,
                                 targetSpotId,
                                 target.lifecycleGeneration(),
+                                left.lifecycleGeneration(),
                                 sendMetadata,
                                 List.of(head, body))
                         .toCompletableFuture()
@@ -1941,14 +2020,20 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message head = Message.from(requestHead);
                     Message body = Message.from(requestBody)) {
                 reply =
-                        source.requestToSpot(
-                                        leftRid,
-                                        targetSpotId,
-                                        target.lifecycleGeneration(),
-                                        requestMetadata,
-                                        List.of(head, body),
+                        submitSpotRequest(
+                                        right.operationRegistry(),
                                         Duration.ofSeconds(2),
-                                        null)
+                                        operation ->
+                                                source.requestToSpot(
+                                                        leftRid,
+                                                        targetSpotId,
+                                                        target.lifecycleGeneration(),
+                                                        left.lifecycleGeneration(),
+                                                        requestMetadata,
+                                                        List.of(head, body),
+                                                        right.operationRegistry(),
+                                                        operation,
+                                                        null))
                                 .toCompletableFuture();
             }
             try (ZLinkBackendReceived received = requested.get(2, TimeUnit.SECONDS);
@@ -2035,6 +2120,58 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         actor.generation() + 1)),
                                         List.of(staleAddress),
                                         SendFlags.DONT_WAIT));
+            }
+        }
+    }
+
+    @Test
+    void directActorAdmissionDistinguishesIncarnationFromOwner() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            node.setRoutingId(RoutingId.from("recreated-admission"));
+            node.setBind("inproc://recreated-admission-" + System.nanoTime());
+            node.start();
+            installLocalActorAuthority(node);
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef previous;
+            try (var create = Message.from("create")) {
+                previous = target.createActor("recreated", create);
+            }
+            target.rememberActorAuthority(previous, 41, 1, node.lifecycleGeneration());
+            var cached = actorRoute(node, previous);
+            target.destroyActor(previous, Duration.ofSeconds(1))
+                    .toCompletableFuture()
+                    .get(1, TimeUnit.SECONDS);
+            ZLinkBackendActorRef current;
+            try (var create = Message.from("create")) {
+                current = target.createActor("recreated", previous.generation() + 1, create);
+            }
+            target.rememberActorAuthority(current, 42, 1, node.lifecycleGeneration());
+            var source =
+                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                            node.routingId(), node.lifecycleGeneration(), "test-owner", 1);
+            try (var payload = Message.from("same-incarnation")) {
+                assertFalse(
+                        target.enqueueRemoteActor(
+                                source,
+                                new ZLinkServiceM6BWireCodec.ActorMessage(
+                                        false,
+                                        0,
+                                        null,
+                                        null,
+                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                                current, node.lifecycleGeneration(), 41, 1)),
+                                List.of(payload),
+                                ignored -> {}));
+            }
+            try (var payload = Message.from("previous-incarnation")) {
+                assertTrue(
+                        target.enqueueRemoteActor(
+                                source,
+                                new ZLinkServiceM6BWireCodec.ActorMessage(
+                                        false, 0, null, null, cached),
+                                List.of(payload),
+                                ignored -> {}));
             }
         }
     }
@@ -2167,8 +2304,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = left.spotNode().createActor("actor-remote", create);
             }
-            left.spotNode().rememberActorAuthority(actor, 89, 1);
-            right.spotNode().rememberActorAuthority(actor, 89, 1);
+            left.spotNode().rememberActorAuthority(actor, 89, 1, left.lifecycleGeneration());
+            right.spotNode().rememberActorAuthority(actor, 89, 1, left.lifecycleGeneration());
 
             awaitAdmitted(right);
 
@@ -2212,7 +2349,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             ZLinkBackendActorRef staleAddress =
                     new ZLinkBackendActorRef(leftRid, actor.actorId(), actor.generation() + 1);
-            right.spotNode().rememberActorAuthority(staleAddress, 89, 1);
+            right.spotNode()
+                    .rememberActorAuthority(staleAddress, 89, 1, left.lifecycleGeneration());
             try (Message request = Message.from("remote-actor-progress")) {
                 reply =
                         right.spotNode()
@@ -2550,7 +2688,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             stream.startSessionService();
             long firstBindingGeneration = node.bindingGenerationSeed();
-            stream.bindActor(sessionRid, actor, 1)
+            stream.bindActor(sessionRid, actor, 1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -2569,7 +2707,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             assertEquals(sessionRid, delivered.get(1, TimeUnit.SECONDS));
 
-            stream.bindActor(sessionRid, actor, 2)
+            stream.bindActor(sessionRid, actor, 2, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -2654,7 +2792,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("unbind-snapshot-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 1);
@@ -2721,7 +2859,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("linearized-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 1);
@@ -2791,7 +2929,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("route-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 7);
+            target.rememberActorAuthority(actor, 41, 7, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 7);
@@ -2835,7 +2973,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("owner-turn-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 7);
+            target.rememberActorAuthority(actor, 41, 7, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 7);
@@ -2896,7 +3034,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("two-owners-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 1);
@@ -2934,7 +3072,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var local =
                     target.bindStreamSession(
                             localSessionRid, actor, 9, 1, null, Duration.ofSeconds(1));
-            target.publishStreamSession(localSessionRid, actor, 9, 1, null, 41);
+            target.publishStreamSession(localSessionRid, actor, 9, 1, 1, null, 41);
             release.complete(null);
             assertTrue(remote.toCompletableFuture().get(5, TimeUnit.SECONDS));
             local.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -2962,7 +3100,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("actor-owner-epoch", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, actorNode.lifecycleGeneration(), 41, 1);
@@ -3027,7 +3165,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = target.createActor("duplicate-bind-actor", create);
             }
-            target.rememberActorAuthority(actor, 41, 1);
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
             var route =
                     new ZLinkServiceM6BWireCodec.ActorRouteFence(
                             actor, node.lifecycleGeneration(), 41, 1);
@@ -3085,9 +3223,23 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                                                         cancellation) {
                                                                     assertTrue(
                                                                             ownerTurn.isOnLane());
+                                                                    var currentRoute =
+                                                                            target
+                                                                                    .boundSessionRoute(
+                                                                                            actorRef);
+                                                                    if (currentRoute.isEmpty()
+                                                                            || currentRoute
+                                                                                    .orElseThrow()
+                                                                                    .isSamePhysicalSession(
+                                                                                            incoming,
+                                                                                            incomingSessionRid)) {
+                                                                        return CompletableFuture
+                                                                                .completedFuture(
+                                                                                        Optional
+                                                                                                .empty());
+                                                                    }
                                                                     currentIdentity.set(
-                                                                            target.boundSessionRoute(
-                                                                                            actorRef)
+                                                                            currentRoute
                                                                                     .orElseThrow()
                                                                                     .sessionBindingIdentity());
                                                                     incomingIdentity.set(incoming);
@@ -3268,7 +3420,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 var actor =
                         new ZLinkBackendActorRef(
                                 RoutingId.from("ended-actor-node"), "ended-actor", 1);
-                stream.bindActor(session, actor, 1)
+                stream.bindActor(session, actor, 1, 1)
                         .submit(Duration.ofSeconds(1))
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
@@ -3337,7 +3489,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     RoutingId.from("disconnected-close-actor-node"),
                                     "disconnected-close-actor",
                                     1),
-                            1)
+                            1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -3468,8 +3620,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message create = Message.from("create")) {
                 actor = actorNode.spotNode().createActor("actor-bound-remote", create);
             }
-            actorNode.spotNode().rememberActorAuthority(actor, 73, 1);
-            sessionNode.spotNode().rememberActorAuthority(actor, 73, 1);
+            actorNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 73, 1, actorNode.lifecycleGeneration());
+            sessionNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 73, 1, actorNode.lifecycleGeneration());
 
             awaitAdmitted(sessionNode, actorNodeRid);
             // The first bound push below travels in the reverse direction.
@@ -3488,9 +3644,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         if (method.getName().equals("requestBoundActor")) {
                                             return CompletableFuture.completedFuture(List.of());
                                         }
-                                        if ((method.getName().equals("sendAsync")
-                                                        || method.getName()
-                                                                .equals("admitSessionControl"))
+                                        if (method.getName().equals("admitActorBound")) {
+                                            return java.lang.reflect.InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                        }
+                                        if (method.getName().equals("sendAsync")
                                                 && arguments[1] instanceof ZLinkStreamHeader header
                                                 && header.kind()
                                                         == ZLinkStreamMessageKind.CONTROL) {
@@ -3541,7 +3699,9 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             assertEquals(sessionRid, ingress.get(1, TimeUnit.SECONDS));
 
-            sessionNode.spotNode().rememberActorAuthority(actor, 74, 1);
+            sessionNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 74, 1, actorNode.lifecycleGeneration());
             try (Message push =
                     Message.from(
                             ZLinkStreamFrameCodec.encode(
@@ -3583,7 +3743,9 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             assertEquals(List.of("push-one", "push-after-unsettled"), pushed);
             assertEquals(List.of(1, 1), pushedSlots);
-            sessionNode.spotNode().rememberActorAuthority(actor, 73, 1);
+            sessionNode
+                    .spotNode()
+                    .rememberActorAuthority(actor, 73, 1, actorNode.lifecycleGeneration());
 
             sessionOwner
                     .bind(
@@ -3866,8 +4028,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message packet = Message.from("Packet");
                     Message payload = Message.from("queued")) {
                 var request =
-                        sourceNode
-                                .requestInstanceSpot(
+                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                        sourceNode,
                                         route,
                                         "orders",
                                         null,
@@ -3956,8 +4118,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             try (Message packet = Message.from("Packet");
                     Message payload = Message.from("late")) {
                 var request =
-                        sourceNode
-                                .requestInstanceSpot(
+                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                        sourceNode,
                                         route,
                                         "orders",
                                         null,
@@ -3973,6 +4135,78 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 assertEquals(
                         ZLinkFrameworkErrorKind.REJECTED,
                         ((ZLinkFrameworkException) failure.getCause()).kind());
+            }
+        }
+    }
+
+    @Test
+    void remoteRawInstanceRequestEndsOnOperationDeadline() throws Exception {
+        assertRawInstanceRequestEndsOnOperationDeadline();
+    }
+
+    private static void assertRawInstanceRequestEndsOnOperationDeadline() throws Exception {
+        String endpoint = "inproc://jvm-m6b-operation-deadline-" + System.nanoTime();
+        RoutingId targetRid = RoutingId.from("jvm-m6b-operation-deadline-target");
+        RoutingId sourceRid = RoutingId.from("jvm-m6b-operation-deadline-source");
+        String spotId = "jvm-m6b-operation-deadline-spot";
+        try (var context = Zlink.createContext();
+                var targetNode = new ZLinkJavaRawMeshNode(context, "mesh");
+                var sourceNode = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            targetNode.setRoutingId(targetRid);
+            targetNode.setBind(endpoint);
+            targetNode.setObjectRole(ZLinkMeshNodeObjectRole.SERVER);
+            sourceNode.setRoutingId(sourceRid);
+            sourceNode.setBind("inproc://jvm-m6b-operation-deadline-source-" + System.nanoTime());
+            targetNode.start();
+            sourceNode.start();
+            sourceNode.connectPeer(endpoint, targetRid);
+            awaitAdmitted(sourceNode, targetRid);
+
+            ZLinkJavaRawSpotNode spots = (ZLinkJavaRawSpotNode) targetNode.spotNode();
+            spots.registerInstanceSpotType("orders");
+            var route = instanceRoute(targetNode, spotId, 41);
+            spots.registerInstanceSpotAuthority("orders", route);
+            spots.activateInstanceSpot(route, "orders")
+                    .toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS);
+
+            ZLinkInternalMeshNode sender = sourceNode;
+            try (Message packet = Message.from("Packet");
+                    Message payload = Message.from("held")) {
+                var submission =
+                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpotUntilOperationTimeout(
+                                        sender,
+                                        route,
+                                        "orders",
+                                        null,
+                                        new byte[0],
+                                        List.of(packet, payload),
+                                        Duration.ofMillis(300))
+                                .toCompletableFuture()
+                                .get(2, TimeUnit.SECONDS);
+                var operationFailure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> submission.operation().get(3, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, operationFailure.getCause())
+                                .kind());
+                var producerFailure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () ->
+                                        submission
+                                                .producer()
+                                                .toCompletableFuture()
+                                                .get(1, TimeUnit.SECONDS));
+                assertTrue(
+                        producerFailure.getCause() instanceof ZLinkFrameworkException,
+                        producerFailure.getCause().toString());
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, producerFailure.getCause())
+                                .kind());
             }
         }
     }
@@ -4101,6 +4335,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 target.spotId(),
                                 target.lifecycleGeneration(),
+                                0L,
                                 List.of(accepted))
                         .toCompletableFuture()
                         .join();
@@ -4116,6 +4351,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                         nodeRid,
                                                         target.spotId(),
                                                         target.lifecycleGeneration(),
+                                                        0L,
                                                         List.of(rejected))
                                                 .toCompletableFuture()
                                                 .join());
@@ -4166,6 +4402,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 nodeRid,
                                 target.spotId(),
                                 target.lifecycleGeneration(),
+                                0L,
                                 List.of(held))
                         .toCompletableFuture()
                         .join();
@@ -4304,5 +4541,19 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             ZLinkJavaRawMeshNode node, String spotId, long generation) {
         return new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                 node.routingId(), 1, spotId, generation, "owner", 1, 1, "version");
+    }
+
+    static CompletableFuture<ZLinkBackendReceived> submitSpotRequest(
+            ZLinkServiceOperationRegistry registry,
+            Duration timeout,
+            java.util.function.Function<
+                            ZLinkServiceOperationRegistry.Operation<ZLinkBackendReceived>,
+                            CompletionStage<ZLinkBackendReceived>>
+                    submission) {
+        var operation =
+                ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return registry.submit(
+                operation, timeout, () -> submission.apply(operation), ZLinkBackendReceived::close);
     }
 }

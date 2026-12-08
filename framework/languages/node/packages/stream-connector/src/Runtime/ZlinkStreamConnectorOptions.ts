@@ -1,4 +1,3 @@
-import { ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES } from '../Contracts/ZlinkStreamConnectorOptions';
 import {
   RequiredZlinkStreamConnectorOptions,
   ZlinkStreamCompression,
@@ -11,8 +10,6 @@ import {
 } from '../Contracts';
 import { connectorError } from './ZlinkStreamSupport';
 import { inferTransport } from './Transport/ZlinkStreamEndpoint';
-
-export { ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES as ZLINK_STREAM_DEFAULT_PAYLOAD_SIZE } from '../Contracts/ZlinkStreamConnectorOptions';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
@@ -44,6 +41,7 @@ export function normalizeOptions(
     transport: inferredTransport,
     connectTimeoutMs: options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
     requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    maxAdmissionWaitMs: options.maxAdmissionWaitMs,
     waitTimeoutMs: options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
     heartbeat: {
       enabled: options.heartbeat?.enabled ?? true,
@@ -60,8 +58,6 @@ export function normalizeOptions(
           ? DEFAULT_RECONNECT_MAX_ATTEMPTS
           : options.reconnect.maxAttempts
     },
-    maxSendPayloadSize: options.maxSendPayloadSize ?? ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES,
-    maxReceivePayloadSize: options.maxReceivePayloadSize ?? ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES,
     dispatchMode: options.dispatchMode ?? ZlinkStreamDispatchMode.Manual,
     compression: options.compression ?? ZlinkStreamCompression.Lz4,
     compressionCodec: options.compressionCodec,
@@ -71,9 +67,10 @@ export function normalizeOptions(
   };
   validatePositive(normalized.connectTimeoutMs, 'ConnectTimeout');
   validatePositive(normalized.requestTimeoutMs, 'RequestTimeout');
+  if (normalized.maxAdmissionWaitMs !== undefined) {
+    validatePositive(normalized.maxAdmissionWaitMs, 'MaxAdmissionWait');
+  }
   validatePositive(normalized.waitTimeoutMs, 'WaitTimeout');
-  validatePositive(normalized.maxSendPayloadSize, 'MaxSendPayloadSize');
-  validatePositive(normalized.maxReceivePayloadSize, 'MaxReceivePayloadSize');
   validateHeartbeat(normalized.heartbeat);
   validateReconnect(normalized.reconnect);
   if (options.heartbeat?.enabled !== undefined && typeof options.heartbeat.enabled !== 'boolean') {

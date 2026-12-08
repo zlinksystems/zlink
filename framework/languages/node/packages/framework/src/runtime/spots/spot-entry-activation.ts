@@ -37,6 +37,7 @@ import type {
 } from '../backend/contracts';
 import type { ZLinkDispatchErrorReporter } from '../channels';
 import { ZLinkConfigurationException } from '../configuration';
+import { ZLinkExecutionBarrier } from '../execution';
 import { ZLinkWorkerRuntime } from '../workers';
 import { disposeLifecycleHandlers } from '../handlers/handler-instance-scope';
 import {
@@ -51,7 +52,11 @@ import {
   applyEntrySpotHandlerRegistrations,
   DefaultZLinkSpotHandlerRegistry
 } from './spot-handler-registry';
-import { DefaultZLinkSpotOutbound, type ZLinkSpotRoutedTransport } from './spot-outbound';
+import {
+  DefaultZLinkSpotOutbound,
+  type ZLinkSpotAddressTransport,
+  type ZLinkSpotRoutedTransport
+} from './spot-outbound';
 import { createFreshProviderInstance } from './spot-provider';
 import { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import { ZLinkSpotSerialExecutor } from './spot-serial-executor';
@@ -67,7 +72,6 @@ import {
 } from '../actors/actor-handoff';
 import type {
   ZLinkEntryActorRuntime,
-  ZLinkSpotActorTransferRuntime,
   ZLinkSpotActorHandoffRuntime,
   ZLinkSpotBoundSessionRuntime
 } from './spot-runtime-ports';
@@ -89,6 +93,7 @@ interface ZLinkEntrySpotActivationOptions {
   readonly fanoutClient?: ZLinkFanoutClient;
   readonly spotPublisherClient?: ZLinkSpotPublisherClient;
   readonly routedTransport?: ZLinkSpotRoutedTransport;
+  readonly addressTransport?: ZLinkSpotAddressTransport;
   readonly spotRouterChannelIdForMesh?: (meshName: string) => string;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
@@ -97,7 +102,6 @@ interface ZLinkEntrySpotActivationOptions {
   readonly workerRuntime?: ZLinkWorkerRuntime;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly entryActorRuntime?: ZLinkEntryActorRuntime;
-  readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
   readonly boundSessionRuntime?: ZLinkSpotBoundSessionRuntime;
   readonly actorHandoffRuntime?: ZLinkSpotActorHandoffRuntime;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
@@ -145,6 +149,12 @@ export class ZLinkEntrySpotActivation {
       () => executionAllowed,
       (actorId) => options.entryActorRuntime?.resolveActor(actorId)
     );
+    const executionBarrier = new ZLinkExecutionBarrier();
+    executionBarrier.setExecutionPolicy(
+      () => executionAllowed,
+      () => this.entrySpot
+    );
+    this.spotSerialExecutor.setExecutionBarrier(executionBarrier);
     // Entry Spot lifecycle, timers and detached continuations use this serial
     // executor. Actor packets use the target actor mailbox.
     this.outbound = new DefaultZLinkSpotOutbound({
@@ -152,6 +162,7 @@ export class ZLinkEntrySpotActivation {
       channelClient: options.channelClient,
       spotPublisherClient: options.spotPublisherClient,
       routedTransport: options.routedTransport,
+      addressTransport: options.addressTransport,
       spotRouterChannelIdForMesh: options.spotRouterChannelIdForMesh,
       meshName: options.spotNodeName
     });
@@ -159,6 +170,7 @@ export class ZLinkEntrySpotActivation {
       options.metrics,
       () => options.dispatchErrors?.flow.flowCreationEnabled() ?? true
     );
+    this.timers.setExecutionBarrier(executionBarrier);
     this.workerRuntime = options.workerRuntime ?? new ZLinkWorkerRuntime();
     this.context = createEntrySpotContext({
       spotId: String(options.nativeSpot.routingId),
@@ -205,17 +217,7 @@ export class ZLinkEntrySpotActivation {
       spotId: () => String(this.options.nativeSpot.routingId),
       registry: this.actorHandlers,
       resolveActor: (targetActorId) => this.options.entryActorRuntime?.resolveActor(targetActorId),
-      routeBeforeLocal: (delivery) =>
-        this.options.entryActorRuntime?.routePacket(
-          delivery.actorId,
-          delivery.parts,
-          delivery.returnResponse,
-          delivery.remoteBoundSessionTarget,
-          delivery.fallbackActorRef,
-          delivery.origin,
-          delivery.requestTerminal,
-          delivery.messageFollowOrigin
-        ),
+      membership: this.options.entryActorRuntime?.actorIngressMembership,
       onDisconnectActor: (actor) => this.notifyDisconnectActor(actor),
       actorResponseSender: this.options.boundSessionRuntime?.sendActorResponse.bind(
         this.options.boundSessionRuntime
@@ -313,7 +315,7 @@ export class ZLinkEntrySpotActivation {
   }
 
   async initialize(): Promise<void> {
-    await this.serial.execute(() => this.entrySpot.onInitialize?.());
+    await this.serial.executeLifecycleOperation(() => this.entrySpot.onInitialize?.());
     this.attachActorJoinDispatch();
     this.initialized = true;
     this.options.metrics?.recordSpotCount(this.options.spotNodeName, 'entry', 1);
@@ -332,7 +334,7 @@ export class ZLinkEntrySpotActivation {
     };
     if (this.initialized) {
       await cleanup(() =>
-        this.serial.execute(() =>
+        this.serial.executeLifecycleOperation(() =>
           invokeSpotClosing(
             this.entrySpot.onClosing?.bind(this.entrySpot),
             ZLinkSpotCloseReason.HostShutdown,
@@ -367,9 +369,20 @@ export class ZLinkEntrySpotActivation {
     );
   }
 
-  notifyJoinActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
+  notifyJoinActor(
+    actor: ZLinkActor,
+    signal?: AbortSignal,
+    onCallbackFailure?: (error: unknown) => void
+  ): Promise<void> {
     throwIfAborted(signal);
-    return this.serial.execute(() => notifyEntryActorJoined(this.entrySpot, actor));
+    return this.serial.execute(async () => {
+      try {
+        await notifyEntryActorJoined(this.entrySpot, actor);
+      } catch (error) {
+        if (onCallbackFailure === undefined) throw error;
+        onCallbackFailure(error);
+      }
+    });
   }
 
   /**
@@ -380,10 +393,11 @@ export class ZLinkEntrySpotActivation {
   async commitServiceActorJoin(
     actor: ZLinkActor,
     handoffBacklog: readonly ZLinkActorHandoffPacket[] = [],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     throwIfAborted(signal);
-    const notifyJoined = () => this.notifyJoinActor(actor, signal);
+    const notifyJoined = () => this.notifyJoinActor(actor, signal, onCallbackFailure);
     if (this.options.entryActorRuntime === undefined) {
       await notifyJoined();
     } else {
@@ -394,16 +408,24 @@ export class ZLinkEntrySpotActivation {
     }
   }
 
-  executeActor<T>(actorId: string, operation: () => Promise<T>): Promise<T> {
-    return this.spotSerialExecutor.executeActor(actorId, operation);
+  executeActor<T>(
+    actorId: string,
+    operation: () => Promise<T>,
+    onFailure?: (error: unknown) => T
+  ): Promise<T> {
+    return this.spotSerialExecutor.executeActorLifecycle(actorId, operation, onFailure);
   }
 
   discardActor(actorId: string, error: unknown): void {
     this.spotSerialExecutor.discardActor(actorId, error);
   }
 
-  terminateActor(actorId: string, terminal: () => Promise<void>): Promise<void> {
-    return this.spotSerialExecutor.terminateActor(actorId, terminal);
+  terminateActor(
+    actorId: string,
+    publishClosing: () => Promise<void>,
+    terminal: () => Promise<void>
+  ) {
+    return this.spotSerialExecutor.terminateActor(actorId, publishClosing, terminal);
   }
 
   /**
@@ -419,18 +441,7 @@ export class ZLinkEntrySpotActivation {
       actors: {
         resolveActor: (actorId) => this.options.entryActorRuntime?.resolveActor(actorId),
         getTarget: () => this.entrySpot,
-        defaultAccept: true,
-        transfer:
-          this.options.actorTransferRuntime === undefined
-            ? { kind: 'disabled' }
-            : {
-                kind: 'enabled',
-                runtime: this.options.actorTransferRuntime
-              },
-        commitTransferredActor: async (actor, backlog) => {
-          await this.commitEntryActorTransaction(actor);
-          return await this.replayActorBacklog(actor, backlog);
-        }
+        defaultAccept: true
       },
       packets: {
         handle: (delivery) => this.dispatchActorPacket(delivery),
@@ -453,17 +464,6 @@ export class ZLinkEntrySpotActivation {
     this.actorDispatch = dispatch;
   }
 
-  private async commitEntryActorTransaction(actor: ZLinkActor): Promise<void> {
-    const notifyJoined = () =>
-      this.serial.execute(() => notifyEntryActorJoined(this.entrySpot, actor));
-    const runtime = this.options.entryActorRuntime;
-    if (runtime === undefined) {
-      await notifyJoined();
-      return;
-    }
-    await runtime.commitActorTransaction(actor, notifyJoined);
-  }
-
   notifyLeaveActor(
     actor: ZLinkActor,
     signal?: AbortSignal,
@@ -479,9 +479,20 @@ export class ZLinkEntrySpotActivation {
     return this.serial.execute(() => this.entrySpot.onDisconnectActor?.(actor));
   }
 
-  async dispatchActorPacket(delivery: ZLinkActorPacketDelivery): Promise<unknown> {
+  async dispatchActorPacket(
+    delivery: ZLinkActorPacketDelivery,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
+    workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
+  ): Promise<unknown> {
     return dispatchActorPacketInMailbox(
-      (operation) => this.spotSerialExecutor.executeActor(delivery.actorId, operation),
+      (operation) =>
+        this.spotSerialExecutor.executeActor(
+          delivery.actorId,
+          operation,
+          workOptions,
+          undefined,
+          preparation
+        ),
       () =>
         this.actorPacketDispatch.admitDelivery(
           undefined,

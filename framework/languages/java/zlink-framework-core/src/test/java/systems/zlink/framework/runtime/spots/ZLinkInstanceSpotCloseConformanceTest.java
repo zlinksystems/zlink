@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -13,6 +14,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaReadyRouteTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -32,7 +34,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -105,13 +110,13 @@ final class ZLinkInstanceSpotCloseConformanceTest {
     }
 
     @Test
-    void readyCommitRebuildsSharedCapacityConflictWithoutReinitializing() throws Exception {
+    void readyCommitAppliesBesideSharedCapacityChangeWithoutReinitializing() throws Exception {
         String spotId = "java-instance-ready-conflict-" + UUID.randomUUID();
         Observation observation = new Observation(false, false);
         observation.closingRelease.complete(null);
         current = observation;
         ObservedStore store = new ObservedStore(spotId, observation);
-        store.readyCapacityConflicts.set(1);
+        store.changeCapacityBeforeReady.set(true);
         var options = new DefaultZLinkFrameworkOptions();
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
@@ -137,7 +142,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                             .submit(Reply.class)
                             .toCompletableFuture()
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertEquals(0, store.readyCapacityConflicts.get());
+            assertFalse(store.changeCapacityBeforeReady.get());
             assertEquals(List.of(reply.generation()), observation.initializations);
             assertEquals(List.of(reply.generation()), observation.configureGenerations);
             var ready = snapshot(new ZLinkProviderLocationRepository(store), spotId);
@@ -370,12 +375,14 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                             observeUntil(
                                             runtime.routeMeshRuntime().observe(MESH, 8),
                                             status ->
-                                                    status.isReady() && status.readyPeerCount() > 0)
+                                                    status.isReady() && status.readyPeerCount() > 0,
+                                            null)
                                     .get(WAIT.toSeconds(), TimeUnit.SECONDS);
                             observeUntil(
                                             sourceRuntime.routeMeshRuntime().observe(MESH, 8),
                                             status ->
-                                                    status.isReady() && status.readyPeerCount() > 0)
+                                                    status.isReady() && status.readyPeerCount() > 0,
+                                            null)
                                     .get(WAIT.toSeconds(), TimeUnit.SECONDS);
                             long sourceGeneration =
                                     backend.mesh.peers().stream()
@@ -507,6 +514,78 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         }
     }
 
+    static void runSuccessorClose(JsonNode scenario) throws Exception {
+        assertEquals("successor-context-close-retains-next-intent", scenario.path("name").asText());
+        String spotId = "java-successor-close-" + UUID.randomUUID();
+        Observation observation = new Observation(false, false);
+        current = observation;
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.addLocationStore(new ObservedStore(spotId, observation));
+        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
+        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+        options.addRouteMesh(MESH)
+                .listen("inproc://" + spotId)
+                .setRoutingId(RoutingId.from(spotId))
+                .objects()
+                .server()
+                .addEntrySpot(Entry.class)
+                .addInstanceSpotFactory(
+                        TYPE, Instance.class, factory -> factory.disableRelocation());
+        try (ArrivalLog flow = new ArrivalLog(spotId);
+                var runtime =
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options, new ZLinkJavaBackendAdapterFactory())) {
+            try {
+                awaitServing(runtime);
+                runtime.route()
+                        .requestToSpot(spotId, new InitialProbe())
+                        .instanceSpot(TYPE)
+                        .inMesh(MESH)
+                        .timeout(WAIT)
+                        .submit(Reply.class)
+                        .toCompletableFuture()
+                        .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                runtime.route()
+                        .sendToSpot(spotId, new CloseProbe())
+                        .instanceSpot(TYPE)
+                        .inMesh(MESH)
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                observation.closingEntered.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var first = pending(runtime, spotId, true, new PendingProbe("close"));
+                flow.ownerArrival.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var second = pending(runtime, spotId, true);
+                flow.secondOwnerArrival.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                observation.closingRelease.complete(null);
+                Reply firstReply = first.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                Reply secondReply = second.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var expected = scenario.path("expect");
+                List<Integer> incarnations =
+                        List.of(
+                                observation.initializations.indexOf(firstReply.generation()) + 1,
+                                observation.initializations.indexOf(secondReply.generation()) + 1);
+                assertEquals(
+                        expected.path("handlerIncarnations").get(0).asInt(), incarnations.get(0));
+                assertEquals(
+                        expected.path("handlerIncarnations").get(1).asInt(), incarnations.get(1));
+                assertEquals(
+                        expected.path("closeResults").get(0).asBoolean(),
+                        observation.closeResult.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+                assertEquals(
+                        expected.path("closeResults").get(1).asBoolean(),
+                        observation.successorClose.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+                assertEquals(2, observation.terminals.get());
+                assertEquals(2, observation.closingCalls.get());
+                assertEquals("durable-state", firstReply.restored());
+                assertEquals("durable-state", secondReply.restored());
+            } finally {
+                observation.closingRelease.complete(null);
+            }
+        }
+    }
+
     static void runBranch(JsonNode branch) throws Exception {
         String name = branch.path("name").asText();
         assertTrue(BRANCHES.contains(name), "unknown close branch " + name);
@@ -599,24 +678,24 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                 store.deleteRequested.get(WAIT.toSeconds(), TimeUnit.SECONDS);
                 AtomicInteger terminalCount = new AtomicInteger();
                 var serializer = new ZLinkJsonMessageSerializer();
-                CompletableFuture<Throwable> terminal;
-                try (Message payload =
-                        Message.from(serializer.serialize(new PendingProbe()).bytes())) {
-                    terminal =
-                            ZLinkJavaReadyRouteTestAccess.rejectReadyRequest(
-                                    backend.mesh,
-                                    route,
-                                    true,
-                                    new ZLinkSpotRouteMessages(serializer)
-                                            .encodeRequest(
-                                                    MESH,
-                                                    Optional.of(PendingProbe.class.getSimpleName()),
-                                                    payload,
-                                                    null,
-                                                    Map.of(),
-                                                    null),
-                                    terminalCount);
-                }
+                // The request parts hold this payload, and raw ingress owns them: its rejection
+                // callback closes them. Closing the payload here as well double-closed the
+                // native handle (INVALID_HANDLE, #5355).
+                Message payload = Message.from(serializer.serialize(new PendingProbe()).bytes());
+                CompletableFuture<Throwable> terminal =
+                        ZLinkJavaReadyRouteTestAccess.rejectReadyRequest(
+                                backend.mesh,
+                                route,
+                                true,
+                                new ZLinkSpotRouteMessages(serializer)
+                                        .encodeRequest(
+                                                MESH,
+                                                Optional.of(PendingProbe.class.getSimpleName()),
+                                                payload,
+                                                null,
+                                                Map.of(),
+                                                null),
+                                terminalCount);
                 long deadline = System.nanoTime() + WAIT.toNanos();
                 while (!terminal.isDone()
                         && activation
@@ -763,6 +842,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 options, new ZLinkJavaBackendAdapterFactory())) {
             try {
+                awaitServing(runtime);
                 if (!host.equals("Serving")) {
                     String holdId = spotId + "-hold";
                     var hold =
@@ -783,21 +863,66 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                             .toCompletableFuture()
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS);
                 }
-                try (ZLinkFrameworkRuntime target =
-                        targetOptions == null
-                                ? null
-                                : ZLinkFrameworkRuntimeTestAccess.start(
-                                        targetOptions, new ZLinkJavaBackendAdapterFactory())) {
-                    awaitServing(runtime);
+                long targetStartStartedAt =
+                        targetOptions == null ? Long.MIN_VALUE : System.nanoTime();
+                long targetStartCompletedAt = Long.MIN_VALUE;
+                ZLinkFrameworkRuntime target;
+                try {
+                    target =
+                            targetOptions == null
+                                    ? null
+                                    : ZLinkFrameworkRuntimeTestAccess.start(
+                                            targetOptions, new ZLinkJavaBackendAdapterFactory());
+                    if (targetOptions != null) targetStartCompletedAt = System.nanoTime();
+                } catch (Exception | AssertionError failure) {
+                    failure.addSuppressed(
+                            new AssertionError(
+                                    peerReadinessTrace(
+                                            targetStartStartedAt,
+                                            targetStartCompletedAt,
+                                            Long.MIN_VALUE,
+                                            Long.MIN_VALUE,
+                                            runtime.routeMeshRuntime().snapshot(MESH),
+                                            null)));
+                    throw failure;
+                }
+                try (target) {
                     if (host.equals("Relocating")) {
-                        observeUntil(
-                                        runtime.routeMeshRuntime().observe(MESH, 8),
-                                        status -> status.isReady() && status.readyPeerCount() > 0)
-                                .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-                        observeUntil(
-                                        target.routeMeshRuntime().observe(MESH, 8),
-                                        status -> status.isReady() && status.readyPeerCount() > 0)
-                                .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                        AtomicLong sourceReadyFirstObservedAt = new AtomicLong(Long.MIN_VALUE);
+                        AtomicLong targetReadyFirstObservedAt = new AtomicLong(Long.MIN_VALUE);
+                        try {
+                            observeUntil(
+                                            runtime.routeMeshRuntime().observe(MESH, 8),
+                                            status ->
+                                                    status.isReady() && status.readyPeerCount() > 0,
+                                            (status, ready) -> {
+                                                if (ready)
+                                                    sourceReadyFirstObservedAt.compareAndSet(
+                                                            Long.MIN_VALUE, System.nanoTime());
+                                            })
+                                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                            observeUntil(
+                                            target.routeMeshRuntime().observe(MESH, 8),
+                                            status ->
+                                                    status.isReady() && status.readyPeerCount() > 0,
+                                            (status, ready) -> {
+                                                if (ready)
+                                                    targetReadyFirstObservedAt.compareAndSet(
+                                                            Long.MIN_VALUE, System.nanoTime());
+                                            })
+                                    .get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                        } catch (Exception | AssertionError failure) {
+                            failure.addSuppressed(
+                                    new AssertionError(
+                                            peerReadinessTrace(
+                                                    targetStartStartedAt,
+                                                    targetStartCompletedAt,
+                                                    sourceReadyFirstObservedAt.get(),
+                                                    targetReadyFirstObservedAt.get(),
+                                                    runtime.routeMeshRuntime().snapshot(MESH),
+                                                    target.routeMeshRuntime().snapshot(MESH))));
+                            throw failure;
+                        }
                     }
                     CompletableFuture<Reply> initial =
                             runtime.route()
@@ -1151,11 +1276,12 @@ final class ZLinkInstanceSpotCloseConformanceTest {
 
     private static CompletableFuture<Reply> pending(
             ZLinkFrameworkRuntime runtime, String spotId, boolean intent) {
-        var request =
-                runtime.route()
-                        .requestToSpot(spotId, new PendingProbe())
-                        .inMesh(MESH)
-                        .timeout(WAIT);
+        return pending(runtime, spotId, intent, new PendingProbe());
+    }
+
+    private static CompletableFuture<Reply> pending(
+            ZLinkFrameworkRuntime runtime, String spotId, boolean intent, PendingProbe probe) {
+        var request = runtime.route().requestToSpot(spotId, probe).inMesh(MESH).timeout(WAIT);
         if (intent) request = request.instanceSpot(TYPE);
         Observation observation = current;
         return request.submit(Reply.class)
@@ -1207,7 +1333,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             CompletionStage<?> operation)
             throws Exception {
         CompletableFuture<Void> reached =
-                observeUntil(runtime.observe(), status -> status.state() == expected);
+                observeUntil(runtime.observe(), status -> status.state() == expected, null);
         try {
             CompletableFuture.anyOf(reached, operation.toCompletableFuture())
                     .get(WAIT.toSeconds(), TimeUnit.SECONDS);
@@ -1236,7 +1362,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
 
     private static <T> CompletableFuture<Void> observeUntil(
             Flow.Publisher<systems.zlink.framework.monitoring.ZLinkObservedStatus<T>> publisher,
-            java.util.function.Predicate<T> accepted) {
+            java.util.function.Predicate<T> accepted,
+            @Nullable BiConsumer<T, Boolean> observed) {
         CompletableFuture<Void> reached = new CompletableFuture<>();
         reached.orTimeout(WAIT.toSeconds(), TimeUnit.SECONDS);
         publisher.subscribe(
@@ -1248,7 +1375,9 @@ final class ZLinkInstanceSpotCloseConformanceTest {
 
                     public void onNext(
                             systems.zlink.framework.monitoring.ZLinkObservedStatus<T> value) {
-                        if (accepted.test(value.status())) reached.complete(null);
+                        boolean matched = accepted.test(value.status());
+                        if (observed != null) observed.accept(value.status(), matched);
+                        if (matched) reached.complete(null);
                     }
 
                     public void onError(Throwable error) {
@@ -1263,6 +1392,52 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                     }
                 });
         return reached;
+    }
+
+    private static String peerReadinessTrace(
+            long targetStartStartedAt,
+            long targetStartCompletedAt,
+            long sourceReadyFirstObservedAt,
+            long targetReadyFirstObservedAt,
+            @Nullable ZLinkMeshNodeSnapshot sourceLast,
+            @Nullable ZLinkMeshNodeSnapshot targetLast) {
+        return "target readiness timeline (elapsed ms from target start call): start="
+                + (targetStartStartedAt == Long.MIN_VALUE ? "not started" : "0")
+                + ", startReturned="
+                + (targetStartCompletedAt == Long.MIN_VALUE
+                        ? "not observed"
+                        : TimeUnit.NANOSECONDS.toMillis(
+                                targetStartCompletedAt - targetStartStartedAt))
+                + ", sourceReadyPeerFirstObserved="
+                + (sourceReadyFirstObservedAt == Long.MIN_VALUE
+                        ? "not observed"
+                        : TimeUnit.NANOSECONDS.toMillis(
+                                sourceReadyFirstObservedAt - targetStartStartedAt))
+                + ", targetReadyPeerFirstObserved="
+                + (targetReadyFirstObservedAt == Long.MIN_VALUE
+                        ? "not observed"
+                        : TimeUnit.NANOSECONDS.toMillis(
+                                targetReadyFirstObservedAt - targetStartStartedAt))
+                + "; sourceLastPeerState="
+                + (sourceLast == null
+                        ? "not observed"
+                        : sourceLast.state()
+                                + ", isReady="
+                                + sourceLast.isReady()
+                                + ", readyPeerCount="
+                                + sourceLast.readyPeerCount()
+                                + ", peers="
+                                + sourceLast.peers())
+                + "; targetLastPeerState="
+                + (targetLast == null
+                        ? "not observed"
+                        : targetLast.state()
+                                + ", isReady="
+                                + targetLast.isReady()
+                                + ", readyPeerCount="
+                                + targetLast.readyPeerCount()
+                                + ", peers="
+                                + targetLast.peers());
     }
 
     public record InitialProbe(String value) {
@@ -1283,7 +1458,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         }
     }
 
-    public record Reply(long generation, String restored) {}
+    public record Reply(long generation, @Nullable String restored) {}
 
     public static final class Instance implements ZLinkInstanceSpot {
         private final ZLinkInstanceSpotContext context;
@@ -1365,6 +1540,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         public CompletionStage<Reply> handle(Instance spot, PendingProbe request) {
             spot.observation.pendingGenerations.add(spot.context.objectGeneration());
             spot.observation.events.add("pendingIntentMessagesExecuted");
+            if (request.value().equals("close"))
+                spot.observation.successorClose = spot.context.close().toCompletableFuture();
             return CompletableFuture.completedFuture(
                     new Reply(spot.context.objectGeneration(), spot.restored));
         }
@@ -1484,6 +1661,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         final CompletableFuture<Void> closingRelease = new CompletableFuture<>();
         CompletableFuture<Void> hostCloseRelease = CompletableFuture.completedFuture(null);
         final CompletableFuture<Boolean> closeResult = new CompletableFuture<>();
+        volatile CompletableFuture<Boolean> successorClose;
         volatile String durableState;
         volatile ZLinkTimer oldTimer;
         volatile long deletedGeneration;
@@ -1503,7 +1681,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         private long originalGeneration;
         private long lastGeneration;
         final AtomicInteger missingPlacementAttempts = new AtomicInteger();
-        final AtomicInteger readyCapacityConflicts = new AtomicInteger();
+        final AtomicBoolean changeCapacityBeforeReady = new AtomicBoolean();
 
         /** One authority read answered with an earlier record, as a caller's racing read. */
         final java.util.concurrent.atomic.AtomicReference<ZLinkStoreReadResult> staleAuthorityRead =
@@ -1561,51 +1739,41 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                                     item ->
                                             item instanceof ZLinkStoreDelete write
                                                     && authority(write.key()));
-            var capacityPut =
+            var activeCapacity =
                     request.mutations().stream()
-                            .filter(ZLinkStorePut.class::isInstance)
-                            .map(ZLinkStorePut.class::cast)
-                            .filter(write -> !authority(write.key()))
+                            .filter(ZLinkStoreAdd.class::isInstance)
+                            .map(ZLinkStoreAdd.class::cast)
+                            .filter(
+                                    add ->
+                                            add.key().value().endsWith("\0spots\0active")
+                                                    && add.delta() == 1)
                             .findFirst();
-            boolean reserved =
-                    request.conditions().stream()
-                            .anyMatch(
-                                    condition ->
-                                            condition instanceof ZLinkStoreMissingCondition missing
-                                                    && authority(missing.key()));
-            if (put
-                    && !reserved
-                    && capacityPut.isPresent()
-                    && readyCapacityConflicts.getAndUpdate(remaining -> Math.max(0, remaining - 1))
-                            > 0) {
-                // Another Spot changes the shared capacity version while this reservation stays
-                // intact.
-                ZLinkStoreKey capacityKey = capacityPut.orElseThrow().key();
-                return inner.read(capacityKey, cancellation)
-                        .thenCompose(
-                                read -> {
-                                    var found = assertInstanceOf(ZLinkStoreReadFound.class, read);
-                                    return inner.write(
-                                            new ZLinkStoreWriteRequest(
-                                                    List.of(),
-                                                    List.of(
-                                                            new ZLinkStorePut(
-                                                                    capacityKey,
-                                                                    found.value().bytes(),
-                                                                    null))),
-                                            cancellation);
-                                })
-                        .thenCompose(ignored -> inner.write(request, cancellation));
-            }
+            boolean concurrentCapacityChange =
+                    put
+                            && activeCapacity.isPresent()
+                            && changeCapacityBeforeReady.compareAndSet(true, false);
             CompletableFuture<Void> hold = delete ? deleteHold : null;
             CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
             if (hold != null) {
                 deleteRequested.complete(null);
                 admitted = hold;
             }
+            if (concurrentCapacityChange) {
+                admitted =
+                        inner.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(), List.of(activeCapacity.orElseThrow())),
+                                        cancellation)
+                                .thenAccept(
+                                        result ->
+                                                assertInstanceOf(
+                                                        ZLinkStoreWriteApplied.class, result));
+            }
             return admitted.thenCompose(ignored -> inner.write(request, cancellation))
                     .thenCompose(
                             result -> {
+                                if (concurrentCapacityChange)
+                                    assertInstanceOf(ZLinkStoreWriteApplied.class, result);
                                 if (!(result instanceof ZLinkStoreWriteApplied))
                                     return CompletableFuture.completedFuture(result);
                                 if (delete) {
@@ -1672,6 +1840,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         private final Logger logger = Logger.getLogger(FLOW_LOGGER);
         private final String spotId;
         final CompletableFuture<String> ownerArrival = new CompletableFuture<>();
+        final CompletableFuture<String> secondOwnerArrival = new CompletableFuture<>();
         final CompletableFuture<Void> sendArrival = new CompletableFuture<>();
         final CompletableFuture<String> sendDropped = new CompletableFuture<>();
         final AtomicInteger sendDiagnosticCount = new AtomicInteger();
@@ -1701,7 +1870,10 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                     && spotId.equals(fields.get("spot"))
                     && PendingProbe.class.getSimpleName().equals(fields.get("packet"))
                     && fields.containsKey("corr")) {
-                ownerArrival.complete(fields.get("corr"));
+                String correlation = fields.get("corr");
+                if (!ownerArrival.complete(correlation)
+                        && !Objects.equals(ownerArrival.getNow(null), correlation))
+                    secondOwnerArrival.complete(correlation);
             }
             if ("received".equals(fields.get("phase"))
                     && spotId.equals(fields.get("spot"))

@@ -1,9 +1,9 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const test = require('node:test');
 const codec = require('../../packages/framework-locations-etcd/dist/internal/encoding');
 const golden = require(
-  path.resolve(__dirname, '../../../../runtime/protocol/golden/location-store-etcd-v1.json')
+  goldenPath('location-store-etcd-v1.json')
 );
 const bytes = (hex) => (hex === null ? null : Buffer.from(hex, 'hex'));
 

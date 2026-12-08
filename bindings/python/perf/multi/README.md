@@ -18,6 +18,10 @@ This suite must stay aligned with:
 The shell wrapper delegates directly to `run_benchmarks.py`, which orchestrates
 server and client processes without introducing a second benchmark contract.
 
+Set the latency window in positive whole seconds with `--latency-duration N`.
+The runner uses `PERF_MULTI_LATENCY_DURATION_SECONDS` when the option is omitted
+and defaults to the effective `--duration` when that variable is empty or unset.
+
 ## Patterns
 
 Canonical multi patterns are:
@@ -52,9 +56,10 @@ required by the perf policy and execution guide.
   failures remain `fail`
 
 The suite uses the recv path only. Server and client context I/O threads
-default to `1` for Python multi perf to avoid native callback threads
-contending on the GIL. Set `--io-threads 4` or `PERF_IO_THREADS=4` for an
-explicit C-baseline resource comparison.
+default to `4`, the same C-baseline resource condition as every other binding.
+`--io-threads 1` (or `PERF_IO_THREADS=1`) runs the one-thread variant, which
+was 2-8% faster at 1KiB and below but 1.6-2.3x slower at 16KiB and above on
+ws1 (ab98, 2026-12-03, `doc/perf/PERF_POLICY.md` multi defaults).
 
 `STREAM` uses the shared core `perf_stream_client`. Python passes a
 stream completion wait to that client so the slower public Python stream server

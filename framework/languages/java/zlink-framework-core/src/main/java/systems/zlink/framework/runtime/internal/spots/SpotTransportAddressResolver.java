@@ -3,14 +3,23 @@ package systems.zlink.framework.runtime.internal.spots;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.SpotHandle;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 public interface SpotTransportAddressResolver {
     default CompletionStage<Optional<SpotTransportAddress>> resolve(SpotHandle handle) {
@@ -53,6 +62,74 @@ public interface SpotTransportAddressResolver {
                 });
     }
 
+    static <T> void request(
+            SpotTransportAddressResolver resolver,
+            String spotId,
+            boolean instanceIntent,
+            Duration timeout,
+            LongSupplier nanoTime,
+            ZLinkServiceOperationRegistry operations,
+            CompletableFuture<T> result,
+            BiFunction<
+                            SpotTransportAddress,
+                            ZLinkServiceOperationRegistry.Operation<T>,
+                            CompletionStage<T>>
+                    submit,
+            Consumer<? super T> discardValue) {
+        if (operations == null) {
+            result.completeExceptionally(
+                    new ZLinkConfigurationException("Spot request owner is not configured"));
+            return;
+        }
+        long deadline = nanoTime.getAsLong() + timeout.toNanos();
+        var flow = ZLinkFlowContext.current();
+        var operation =
+                instanceIntent
+                        ? ZLinkServiceOperationRegistry.<T>prepareRequestOperation(
+                                ZLinkServiceOperationIds.next())
+                        : ZLinkServiceOperationRegistry.<T>prepareOperation(
+                                ZLinkServiceOperationIds.next());
+        ZLinkCompletionBridge.forwardCancellation(result, operation);
+        operations.<T>submitTerminal(
+                operation.id(),
+                deadline,
+                terminal ->
+                        ZLinkServiceCompletionDispatcher.deliver(
+                                        resolveForCall(resolver, spotId, instanceIntent))
+                                .whenComplete(
+                                        (address, failure) -> {
+                                            if (failure != null) {
+                                                terminal.accept(null, failure);
+                                                return;
+                                            }
+                                            ZLinkFlowContext.call(
+                                                    flow,
+                                                    () ->
+                                                            operations.<T>submitRegistered(
+                                                                    operation.id(),
+                                                                    finished -> {
+                                                                        var submitted =
+                                                                                submit.apply(
+                                                                                        address,
+                                                                                        operation);
+                                                                        submitted.whenComplete(
+                                                                                finished);
+                                                                        return submitted;
+                                                                    },
+                                                                    discardValue));
+                                        }),
+                discardValue,
+                operation);
+        operation.whenComplete(
+                (value, failure) -> {
+                    if (failure == null) {
+                        ZLinkCompletionBridge.completeOrDiscard(result, value, discardValue);
+                    } else {
+                        result.completeExceptionally(failure);
+                    }
+                });
+    }
+
     /**
      * Removes a cached positive route after the target reports that the resolved owner no longer
      * accepts it. Custom resolvers may keep this as a no-op when they do not cache routes.
@@ -61,13 +138,21 @@ public interface SpotTransportAddressResolver {
 
     /** Removes a stale positive route for the next call while retaining this call's terminal. */
     default <T> CompletionStage<T> observeTerminal(String spotId, CompletionStage<T> stage) {
+        CompletableFuture<T> caller =
+                systems.zlink.framework.runtime.internal.ZLinkCompletionBridge
+                        .newCancellationFuture();
+        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
+                caller, stage);
         stage.whenComplete(
-                (ignored, failure) -> {
-                    if (isStaleRoute(failure)) {
-                        invalidate(spotId);
-                    }
-                });
-        return stage;
+                        (value, failure) -> {
+                            if (isStaleRoute(failure)) invalidate(spotId);
+                        })
+                .whenComplete(
+                        (value, failure) -> {
+                            if (failure == null) caller.complete(value);
+                            else caller.completeExceptionally(failure);
+                        });
+        return caller;
     }
 
     static boolean isStaleRoute(Throwable failure) {

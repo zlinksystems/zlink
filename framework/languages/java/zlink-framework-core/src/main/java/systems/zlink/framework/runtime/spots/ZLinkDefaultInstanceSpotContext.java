@@ -8,6 +8,7 @@ import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
@@ -26,6 +27,16 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, SpotDispatchLine {
+    @Override
+    public void requireExecution() {
+        ZLinkSpotCloseCallAccess.requireExecution(dispatchQueue, true);
+    }
+
+    @Override
+    public CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return enqueueDispatch(operation);
+    }
+
     final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
     private final ZLinkSpotContextHost host;
     private final ZLinkWorkerPool workerPool;
@@ -47,6 +58,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     final ZLinkSpotTimerRegistry timers;
     private ZLinkInstanceSpot spot;
     private ZLinkInstanceSpotActivation activation;
+
+    private volatile Runnable onCloseSubmittedForTest = () -> {};
 
     DefaultInstanceSpotContext(
             ZLinkSpotContextHost host,
@@ -83,14 +96,23 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                         host.infrastructureExecutor(), ZLinkExecutionLanePolicy.spot());
         this.handlerInstances = host.createHandlerInstances();
         this.outbound = host.createContextOutbound(backendSpot, nodeRid);
+        execution = host.execution(this);
         this.timers =
                 host.createTimerRegistry(
                         backendSpot.spotId(),
                         handlerInstances,
-                        (timerName, operation) ->
-                                enqueueDispatch(() -> host.runWithOutbound(outbound, operation)));
-        execution = host.execution(this);
-        dispatchQueue.executionPolicy(execution);
+                        ZLinkSpotTimerRegistry.Dispatch.withExecution(
+                                () -> execution,
+                                (timerName, operation) ->
+                                        enqueueDispatch(
+                                                () -> host.runWithOutbound(outbound, operation))));
+        ZLinkSpotCloseCallAccess.executionPolicy(dispatchQueue, execution);
+        if (execution != null)
+            execution.onResume(
+                    () -> {
+                        dispatchQueue.resumePending();
+                        timers.resumePending();
+                    });
     }
 
     void bind(ZLinkInstanceSpot value, ZLinkInstanceSpotActivation owner) {
@@ -170,6 +192,29 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                                         },
                                         failure,
                                         discard));
+    }
+
+    ZLinkUserSpotRelocationBarrier relocationBarrier() {
+        return new ZLinkUserSpotRelocationBarrier(this, host.telemetryHost());
+    }
+
+    <T> CompletionStage<T> prepareRelocationTarget(Supplier<CompletionStage<T>> operation) {
+        return ZLinkSpotSerialExecutor.prepareRelocationTarget(
+                dispatchQueue, () -> runLifecycleExecution(operation));
+    }
+
+    CompletionStage<Void> initializeRelocation(ZLinkInstanceSpot spot) {
+        return dispatchQueue.continueActivationPreparation(
+                () ->
+                        runLifecycleExecution(
+                                () -> timers.runRelocationInitialization(spot::onInitialize)));
+    }
+
+    void stageTimerRelocationEnvelope(byte[] envelope) {
+        ClassLoader loader = spot.getClass().getClassLoader();
+        timers.stageRestore(
+                ZLinkSpotTimerRelocationEnvelope.decode(
+                        envelope, name -> DefaultSpotContext.loadTimerHandler(loader, name)));
     }
 
     CompletionStage<Void> confirmReady() {
@@ -323,10 +368,23 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return dispatchQueue;
     }
 
+    void retainClose(long ownerGeneration, ZLinkSpotCloseCoordinator coordinator) {
+        host.retainClosingCoordinator(spotId(), objectGeneration(), ownerGeneration, coordinator);
+    }
+
+    void releaseClose(long ownerGeneration, ZLinkSpotCloseCoordinator coordinator) {
+        host.releaseClosingCoordinator(spotId(), objectGeneration(), ownerGeneration, coordinator);
+    }
+
+    void setOnCloseSubmittedForTest(Runnable callback) {
+        onCloseSubmittedForTest = callback;
+    }
+
     CompletionStage<Void> enqueueClose(
             Supplier<CompletionStage<Void>> operation,
             java.util.function.Function<Object, CompletionStage<Void>> dispatch,
             java.util.function.BooleanSupplier committed) {
+        onCloseSubmittedForTest.run();
         CompletionStage<Void> close =
                 dispatchQueue.enqueueLifecycleTransition(
                         () -> runLifecycleExecution(operation),
@@ -338,11 +396,13 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     CompletionStage<Void> enqueueMessage(
             ZLinkBackendReceived received,
+            Supplier<byte[]> acceptedRecord,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
         return dispatchQueue.enqueueMessage(
                 received,
                 DefaultInstanceSpotContext::hasInstanceIntent,
+                acceptedRecord,
                 systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
                         received.parts(),
                         received.applicationMetadataSize(),
@@ -368,6 +428,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             String actorId,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
+            Runnable release,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
@@ -401,7 +462,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     @Override
     public CompletionStage<Boolean> close() {
-        return ZLinkSerialExecutionQueue.yieldCurrent(activation.closeExplicit());
+        ZLinkSpotCloseCallAccess.ensureAllowed(dispatchQueue);
+        return activation.closeExplicit();
     }
 
     @Override

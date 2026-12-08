@@ -3,7 +3,7 @@ import { routingIdsEqual } from '../routing-id';
 import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
 import { ZLinkSpotRelocationCoordinationMode, ZLinkUserSpotExecutionMode } from '../../contracts';
 import {
-  toFrameworkActorRef,
+  toFrameworkRoutingId,
   type DefaultZLinkActorManager,
   type ZLinkActorHandoffCoordinator
 } from '../actors';
@@ -105,41 +105,23 @@ export class ZLinkSpotRuntimeOptionsFactory {
             ?.notifyPrimaryEntrySpotActorLeft(actor, signal, actorRef, membershipEpoch) ??
           Promise.resolve()
       },
-      dispatchEntryActorPacket: (
-        origin,
-        actorId,
-        parts,
-        returnResponse,
-        remoteBoundSessionTarget,
-        fallbackActorRef,
-        requestTerminal,
-        messageFollowOrigin
-      ) => {
+      dispatchEntryActorDelivery: (delivery, preparation) => {
         const runtime = this.options.spotNodeRuntime();
         if (runtime === undefined) {
           throw new ZLinkConfigurationException(
             'Entry Spot actor packet dispatch requires the MeshNode runtime.'
           );
         }
-        return runtime.dispatchEntryActorPacket(
-          origin,
-          actorId,
-          parts,
-          returnResponse,
-          remoteBoundSessionTarget,
-          fallbackActorRef,
-          requestTerminal,
-          messageFollowOrigin
-        );
+        return runtime.dispatchEntryActorDelivery(delivery, preparation);
       },
-      dispatchEntryActorJoin: async (meshName, actor, handoffBacklog) => {
+      dispatchEntryActorJoin: async (meshName, actor, handoffBacklog, onCallbackFailure) => {
         const runtime = this.options.spotNodeRuntime();
         if (runtime === undefined) {
           throw new ZLinkConfigurationException(
             'Entry Spot actor join requires the MeshNode runtime.'
           );
         }
-        await runtime.dispatchEntryActorJoin(meshName, actor, handoffBacklog);
+        await runtime.dispatchEntryActorJoin(meshName, actor, handoffBacklog, onCallbackFailure);
       },
       admitEntryActorPacketPrefix: (meshName, actorId, records) => {
         const runtime = this.options.spotNodeRuntime();
@@ -150,15 +132,17 @@ export class ZLinkSpotRuntimeOptionsFactory {
         }
         return runtime.admitEntryActorPacketPrefix(meshName, actorId, records);
       },
-      executeEntryActor: (meshName, actorId, operation) => {
+      executeEntryActor: (meshName, actorId, operation, onFailure) => {
         const runtime = this.options.spotNodeRuntime();
         if (runtime === undefined) {
           throw new ZLinkConfigurationException(
             'Entry Spot Actor completion requires the MeshNode runtime.'
           );
         }
-        return runtime.executeEntryActor(meshName, actorId, operation);
+        return runtime.executeEntryActor(meshName, actorId, operation, onFailure);
       },
+      entryActorSerialExecutor: (meshName) =>
+        this.options.spotNodeRuntime()?.entryActivations.get(meshName)?.spotSerialExecutor,
       channelClient: new DefaultZLinkChannelClient(
         this.options.registration,
         this.options.channelTransport,
@@ -307,23 +291,23 @@ export class ZLinkSpotRuntimeOptionsFactory {
       actorLifecycleResolver: (actorId) => this.options.actorManager()?.getState(actorId)?.actor,
       actorDispatchOwnerResolver: (actorId) => {
         const state = this.options.actorManager()?.getState(actorId);
-        const actorRef =
-          state?.nativeActorRef === undefined
-            ? undefined
-            : toFrameworkActorRef(state.nativeActorRef, state.meshName ?? '');
-        const localNodeRid =
-          state?.meshName === undefined ? undefined : this.meshNodeRoutingId(state.meshName);
+        const nativeActorRef = state?.nativeActorRef;
+        const meshName = state?.meshName;
+        const localNodeRid = meshName === undefined ? undefined : this.meshNodeRoutingId(meshName);
         if (
           state?.actor === undefined ||
-          state.remoteActorPacketTarget !== undefined ||
-          actorRef === undefined ||
+          (state.remoteActorPacketTarget !== undefined &&
+            !routingIdsEqual(state.remoteActorPacketTarget.targetNodeRid, localNodeRid)) ||
+          nativeActorRef === undefined ||
+          meshName === undefined ||
           localNodeRid === undefined ||
-          !routingIdsEqual(actorRef.nodeRid, localNodeRid)
+          !routingIdsEqual(toFrameworkRoutingId(nativeActorRef.nodeRid), localNodeRid)
         ) {
           return {};
         }
         return {
-          actorRef,
+          nativeActorRef,
+          meshName,
           spotId: state.spotId
         };
       },

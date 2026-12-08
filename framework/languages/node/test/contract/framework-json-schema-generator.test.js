@@ -1,5 +1,6 @@
 'use strict';
 
+const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
@@ -90,7 +91,7 @@ test('build-time schema generator emits server and browser registries from TS DT
       pathToFileURL(path.join(nodeRoot, 'packages/stream-connector/dist/Contracts/ZlinkStreamJsonCodec.js')).href
     );
     const requiredPresenceFixture = fs.readFileSync(
-      path.join(nodeRoot, '../../runtime/protocol/golden/framework-json-required-presence.txt'),
+      goldenPath('framework-json-required-presence.txt'),
       'utf8'
     );
     for (const line of requiredPresenceFixture.trimEnd().split(/\r?\n/u)) {

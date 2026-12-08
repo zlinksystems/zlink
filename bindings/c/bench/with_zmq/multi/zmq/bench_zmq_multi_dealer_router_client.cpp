@@ -1,3 +1,4 @@
+#include "bench_zlink_multi.hpp"
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "perf_multi_client_helpers.hpp"
@@ -20,7 +21,6 @@ static const char *k_pattern = "MULTI_DEALER_ROUTER";
 static const int k_client_socket_type = ZLINK_SOCKET_DEALER;
 namespace perf_multi_echo = perf_multi_echo_policy;
 
-using perf_multi_client::close_client_monitors;
 using perf_multi_client::create_client_sockets;
 using perf_multi_client::is_supported_transport;
 using perf_multi_client::next_metric_run_id;
@@ -91,13 +91,6 @@ struct dealer_client_state_t
 
 template <typename Fn>
 void for_each_dealer_slot (std::vector<dealer_client_slot_t> &slots, const Fn &fn)
-{
-    for (size_t i = 0; i < slots.size (); ++i)
-        fn (&slots[i]);
-}
-
-template <typename Fn>
-void for_each_dealer_slot (const std::vector<dealer_client_slot_t> &slots, const Fn &fn)
 {
     for (size_t i = 0; i < slots.size (); ++i)
         fn (&slots[i]);
@@ -325,7 +318,7 @@ bool create_dealer_slots (dealer_client_state_t *state,
         return false;
 
     if (!create_client_sockets (ctx, transport, endpoint, settings, k_client_socket_type,
-                                &state->sockets, NULL)) {
+                                max_payload_size, &state->sockets, NULL)) {
         return false;
     }
 
@@ -356,7 +349,7 @@ void reset_active_metrics (dealer_client_state_t *state, uint32_t run_id, size_t
 
     perf_multi_echo::echo_reset_active_metrics (state, run_id, msg_size);
     for_each_dealer_slot (state->slots, [] (dealer_client_slot_t *slot) {
-        perf_multi_echo::echo_reset_slot_latency (slot);
+        slot->latency.reset ();
     });
 }
 
@@ -417,25 +410,6 @@ void stop_phase (dealer_client_state_t *state)
     });
 }
 
-bool build_latency_stats (const std::vector<dealer_client_slot_t> &slots,
-                          bench_latency_stats_t *latency_out,
-                          unsigned long long *latency_count_out)
-{
-    unsigned long long latency_count = 0;
-    double latency_sum_us = 0.0;
-    std::vector<double> latency_samples;
-
-    for_each_dealer_slot (slots, [&] (const dealer_client_slot_t *slot) {
-        perf_multi_echo::echo_append_slot_latency (slot, &latency_count, &latency_sum_us,
-                                                   &latency_samples);
-    });
-
-    if (latency_count_out)
-        *latency_count_out = latency_count;
-    return perf_multi_echo::echo_finalize_latency_stats (latency_count, latency_sum_us,
-                                                         latency_samples, latency_out);
-}
-
 bool run_single_size_case (dealer_client_state_t *state,
                            const multi_bench_settings_t &settings,
                            const std::string &lib_name,
@@ -455,7 +429,7 @@ bool run_single_size_case (dealer_client_state_t *state,
           service_dealer_slots))
         return false;
     if (!perf_multi_echo::echo_wait_phase_duration (
-          state, static_cast<double> (std::max (0, settings.warmup_seconds)),
+          state, static_cast<double> (resolve_comparison_warmup_seconds ()),
           service_dealer_slots)) {
         return false;
     }
@@ -486,7 +460,8 @@ bool run_single_size_case (dealer_client_state_t *state,
 
     unsigned long long latency_count = 0;
     bench_latency_stats_t latency;
-    const bool have_latency = build_latency_stats (state->slots, &latency, &latency_count);
+    const bool have_latency =
+      collect_comparison_echo_latency (state->slots, &latency, &latency_count);
 
     if (state->fatal.load (std::memory_order_acquire) || active_received == 0
         || latency_count == 0) {
@@ -497,8 +472,8 @@ bool run_single_size_case (dealer_client_state_t *state,
 
     const double throughput = static_cast<double> (active_received)
                               / static_cast<double> (std::max (1, settings.duration_seconds));
-    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency,
-                               metrics);
+    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency);
+    print_comparison_client_resources (lib_name, k_pattern, transport, msg_size, metrics);
     return true;
 }
 

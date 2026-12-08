@@ -1,5 +1,14 @@
+import { startActorTeardown } from '../actors/actor-runtime-state';
 import type { ZLinkExecutionPolicy } from '../admission';
-import { ZLinkUserSpotExecutionMode } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  ZLinkUserSpotExecutionMode
+} from '../../contracts';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import { ZLinkActorSerialExecutor } from '../actors';
 import type {
   ZLinkActorHandoffDispatch,
@@ -19,6 +28,15 @@ export type ZLinkActorPacketTurnDispatch = (
   serial: ZLinkSpotSerialTurnExecutor,
   ...args: Parameters<ZLinkActorHandoffDispatch>
 ) => ReturnType<ZLinkActorHandoffDispatch>;
+
+class ActorJoinCompletionSealedError extends ZLinkFrameworkException {
+  constructor() {
+    super(
+      ZLinkFrameworkErrorKind.Unavailable,
+      'Actor Join completion did not release application dispatch.'
+    );
+  }
+}
 
 /**
  * Owns every application serial unit that belongs to one Spot activation.
@@ -134,10 +152,17 @@ export class ZLinkSpotSerialExecutor {
   executeActor<T>(
     actorId: string,
     operation: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
-    workOptions?: ZLinkSerialWorkOptions
+    workOptions?: ZLinkSerialWorkOptions,
+    capture?: (serial: ZLinkSpotSerialTurnExecutor) => Promise<T> | T,
+    preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation
   ): Promise<T> {
     const serial = this.actorSerial(actorId);
-    return this.actorExecutor(actorId).execute(() => operation(serial), workOptions);
+    return this.actorExecutor(actorId).execute(
+      () => operation(serial),
+      workOptions,
+      capture === undefined ? undefined : () => capture(serial),
+      preparation
+    );
   }
 
   executeTimer<T>(
@@ -146,6 +171,46 @@ export class ZLinkSpotSerialExecutor {
     workOptions?: ZLinkSerialWorkOptions
   ): Promise<T> {
     return this.timerSerial(timerName).post(operation, workOptions);
+  }
+
+  executeActorLifecycle<T>(
+    actorId: string,
+    operation: () => Promise<T> | T,
+    onFailure?: (error: unknown) => T
+  ): Promise<T> {
+    const executor = this.actorExecutor(actorId);
+    const serial = this.actorSerial(actorId);
+    if (onFailure === undefined) {
+      return executor.execute(() => serial.execute(operation, { lane: 'lifecycle' }), {
+        lane: 'lifecycle'
+      });
+    }
+    return executor.execute(
+      () =>
+        serial.execute(
+          async () => {
+            try {
+              return await operation();
+            } catch (error) {
+              this.sealActorAfterFailedJoinCompletion(actorId, executor);
+              return onFailure(error);
+            }
+          },
+          { lane: 'lifecycle' }
+        ),
+      { lane: 'lifecycle' }
+    );
+  }
+
+  sealActorAfterFailedJoinCompletion(
+    actorId: string,
+    executor = this.actorExecutor(actorId)
+  ): void {
+    const sealed = new ActorJoinCompletionSealedError();
+    executor.scheduler.setExecutionPolicy(() => ({
+      executionDecision: () => 'lost',
+      executionFailure: () => sealed
+    }));
   }
 
   /** Admits held packets through the same Actor FIFO as ordinary ingress. */
@@ -167,7 +232,14 @@ export class ZLinkSpotSerialExecutor {
         workOptions: { payloadBytes: record.payloadBytes, onWithdrawable: record.onWithdrawable }
       }))
     );
-    const terminal = Promise.allSettled(terminals).then((outcomes) => {
+    const settled = terminals.map((terminal, index) =>
+      terminal.catch((error) => {
+        if (!(error instanceof ActorJoinCompletionSealedError)) throw error;
+        // Settle accepted requests through the existing handoff reply path.
+        records[index]!.reject(error);
+      })
+    );
+    const terminal = Promise.allSettled(settled).then((outcomes) => {
       const errors = outcomes.flatMap((outcome) =>
         outcome.status === 'rejected' ? [outcome.reason] : []
       );
@@ -206,12 +278,21 @@ export class ZLinkSpotSerialExecutor {
       executor.scheduler.discardPendingApplication(error);
   }
 
-  async terminateActor(actorId: string, terminal: () => Promise<void>): Promise<void> {
+  terminateActor(
+    actorId: string,
+    publishClosing: () => Promise<void>,
+    teardown: () => Promise<void>
+  ) {
     const executor = this.actorExecutor(actorId);
-    await executor.close();
-    await terminal();
-    if (this.actorExecutors.get(actorId) === executor) this.actorExecutors.delete(actorId);
-    this.actorSerials.delete(actorId);
+    return startActorTeardown(
+      () => executor.scheduler.closeAdmissionOnSuccess(publishClosing),
+      async () => {
+        await teardown();
+        if (this.actorExecutors.get(actorId) === executor) this.actorExecutors.delete(actorId);
+        this.actorSerials.delete(actorId);
+      },
+      executor.scheduler.whenIdle()
+    );
   }
 
   /**
@@ -289,6 +370,11 @@ export class ZLinkSpotSerialExecutor {
   }
 
   private throwIfClosing(): void {
-    if (this.closing) throw new Error('The Spot serial executor is closed.');
+    if (this.closing) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RequestRejected,
+        'The Spot serial executor is closed.'
+      );
+    }
   }
 }

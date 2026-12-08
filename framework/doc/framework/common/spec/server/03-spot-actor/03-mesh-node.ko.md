@@ -240,7 +240,10 @@ Framework는 다음 조건을 사용해 target을 선택한다.
 [Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)의
 owner lease 검증이다). 없지만 조건 2~4를 만족하고 placement weight가 양수인 node가 있으면 create operation의
 남은 deadline 안에서 기존 discovery 갱신을 기다려 다시 판정한다. 요청마다 Store를 다시 읽는 대기를 두지
-않는다. 둘 다 없으면 §5.1의 `Unavailable`로 끝낸다. Deadline이 끝나면 `DeadlineExceeded`다.
+않는다. 둘 다 없으면 `Unavailable`로 끝내기 전에 그 Mesh의 discovery를 Store에서 한 번
+새로 읽고, 같은 남은 deadline 안에서 조건 1~5를 다시 판정한다. 새로 읽은 결과는 기존 discovery
+관측에 반영해 다른 판정도 같은 결과를 본다. 방금 `Serving`이 된 replacement처럼 다음 discovery 갱신
+전에는 관측에 없는 node를 놓치지 않기 위해서다. 다시 판정해도 둘 다 없으면 §5.1의 `Unavailable`로 끝낸다. Deadline이 끝나면 `DeadlineExceeded`다.
 
 Framework는 선택한 node에 object를 배치할 자리를 예약하여 다른 생성 작업과
 capacity를 중복 사용하지 않게 한다. Application에 target RID나 owner token을
@@ -260,6 +263,8 @@ Framework는 MeshNode를 다음 순서로 시작한다.
    ID를 발급하고 instance를 초기화한다. Initialization이 끝나기 전에는 descriptor와
    resolver에 Entry Spot을 공개하지 않는다. 이 단계의 Fixed RID 재claim 대기는
    [§3.3](#33-fixed-rid)을 따른다.
+   Location Store 형식 전환이 끝나지 않은 Store면 이 단계의 다른 Store 작업보다 먼저
+   [Location Store §8.1](../05-location-relocation/02-location-store-redis.ko.md#81-v11에서-v12로-전환)을 실행한다.
 3. ROUTER를 bind한 뒤 다른 peer에 알릴 실제 endpoint를 확정한다.
 4. 필요한 정보를 모두 포함한 MeshNode descriptor를 공개하고 어떤 peer와 연결해야
    하는지 계산한다.
@@ -297,10 +302,24 @@ handshake만 admission한다.
 않을 수 있다. HELLO는 같은 identity에 대해 멱등이다. 이를 위해 별도 timer를 두지 않으며, ADMIT을 받으면
 다시 보내지 않는다.
 
-**선택 route에서 handshake로 admission을 확인하기 전에 그 route로 받은 handshake 밖의 record는 처리하지
-않고 버리며, 응답을 보내지 않는다.** 선택 route가 바뀐 뒤 상대가 새 route의 handshake보다 먼저 보낸
-record도 같다. 이렇게 잃은 request는 다시 보내지 않는다. 송신 측은 상대의 ADMIT를 받은 선택 route에서만
-request를 시작하므로([Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)) 이 손실은 선택 route가 바뀌는
+**HELLO 송신과 수락은 host의 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal)(shutdown·drain)에서만 닫는다.**
+Owner lease를 잃어 새 owner 작업을 받지 못하는 상태에서도 HELLO를 보내고 받는다. 그 상태에서도 이미 수락한
+작업의 reply, relay와 복구 요청에 연결이 필요하기 때문이다. 새 작업을 받을지는 Location runtime의 owner
+admission이 정하며 mesh admission이 다시 판정하지 않는다.
+
+**선택 route에서 REJECT를 받은 node는 그 route의 admission을 하지 않은 상태로 둔다.** 그 peer가 admitted였다면
+admitted 기록과 liveness admission을 지운다. REJECT는 connection intent를 제거하지 않으며, 그 뒤는 위의 ADMIT 대기
+규칙(HELLO를 liveness 관리 주기마다 다시 보냄)을 그대로 따른다. REJECT를 위한 별도 peer 상태나 timer는 두지 않는다.
+
+**수신 측은 선택 route에서 상대의 HELLO를 자신이 admit한 뒤 그 route로 받은 handshake 밖의 record를
+처리한다. 그 전에 받은 record는 처리하지 않고 버리며, 응답을 보내지 않는다.** 수신 판정에는 상대가 보낸
+ADMIT의 수신을 요구하지 않는다. 상대의 ADMIT 수신은 송신 측이 그 route를 쓸 수 있는지를 정하는 조건이다.
+송신 측은 상대의 ADMIT를 받은 선택 route에서만 request를 시작하고([Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)),
+상대는 HELLO를 admit한 뒤에만 ADMIT를 보낸다. 그래서 송신 측이 보낸 record는 수신 측이 admit한 뒤에
+도착한다. 수신 측이 자기 HELLO에 대한 ADMIT를 아직 받지 못했어도 그 record는 처리한다.
+
+선택 route가 바뀐 뒤 상대가 새 route의 handshake보다 먼저 보낸 record는 수신 측이 새 route에서 아직
+admit하지 않았으므로 버린다. 이렇게 잃은 request는 다시 보내지 않는다. 이 손실은 선택 route가 바뀌는
 경계에서만 생기며, 그 request는 binding의 typed 결과나 deadline으로 끝난다.
 
 Lifecycle generation은 0이 아닌 opaque equality token이다. 숫자 크기로 어느
@@ -485,7 +504,7 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   `Server`가 아닌 node의 descriptor에는 없다.
 - Entry Spot ID가 MeshNode와 같은 diagnostic prefix, 별도로 생성한 UUID v4를 사용하며 descriptor가
   lifecycle mapping을 공개한다.
-- Replacement lifecycle이 새 Entry Spot ID를 발급하고 Entry Spot authority 충돌에서 즉시 실패한다.
+- Replacement lifecycle이 새 Entry Spot ID를 발급하고, in-memory와 Redis provider가 descriptor 쓰기에서 Entry Spot ID 충돌을 같은 방식으로(판정하지 않음) 다룬다.
 - Stable type 중복과 relocation policy 생략이 startup에서 실패한다.
 - Placement weight는 `0`, 기본값 `100`과 상한 `10000`을 허용하고 `-1`과 `10001`은
   startup 설정과 runtime 변경에서 거부한다.
@@ -504,6 +523,10 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   endpoint에 다시 connect하면, 상대 node가 새 RID의 Hello를 받아 admission을 완료한다.
 - Intent를 제거한 peer의 endpoint·RID로 늦은 READY가 도착해도 그 peer가 다시 admitted 상태로
   보고되지 않는다.
+- 수신 node가 상대의 HELLO를 admit했지만 자기 HELLO에 대한 상대의 ADMIT를 아직 받지 못한 동안, 상대가
+  그 route로 보낸 Spot·Actor send와 Logical Multicast는 수신 node의 handler에 각각 한 번 전달된다.
+- 선택 route가 바뀐 뒤 새 route의 handshake보다 먼저 도착한 application record는 handler에 전달되지 않고
+  응답도 오지 않는다.
 
 ---
 

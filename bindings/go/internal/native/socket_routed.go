@@ -6,12 +6,28 @@ package native
 #include <stdint.h>
 #include <stdlib.h>
 #include "zlink.h"
+
+// The latest route generation belongs to the successful receive. Read it
+// before returning from the adapter, with no additional cgo transition.
+#cgo noescape go_router_recv
+#cgo nocallback go_router_recv
+static inline zlink_recv_result_t go_router_recv(
+    void *socket, const zlink_routing_id_t **source_rid,
+    zlink_reply_token_t *token, zlink_msg_t *parts, size_t capacity,
+    size_t *count, zlink_recv_flags_t flags, uint64_t *generation) {
+    zlink_recv_result_t result = zlink_router_recv(
+        socket, source_rid, token, parts, capacity, count, flags);
+    if (result == ZLINK_RECV_OK)
+        *generation = zlink_router_recv_route_generation(socket);
+    return result;
+}
 */
 import "C"
 
 import (
 	"context"
 	"time"
+	"zlink.systems/zlink/contracts"
 )
 
 type routedSocket struct {
@@ -21,16 +37,20 @@ type routedSocket struct {
 
 func (s *routedSocket) reply(rid RoutingID, token ReplyToken, parts ...*Message) error {
 	if token.owner == nil || token.value == 0 || token.owner != s.replyOwner {
-		return &SubmitError{Result: SubmitInvalidArgument, nativeErrno: int(C.EINVAL)}
+		return newSubmitError(SubmitInvalidArgument, int(C.EINVAL))
 	}
+	return s.submitReply(rid, token.value, parts...)
+}
+
+func (s *socketCore) submitReply(rid RoutingID, token uint64, parts ...*Message) error {
 	handle := s.raw()
 	if handle == nil {
-		return &SubmitError{Result: SubmitInvalidHandle, nativeErrno: int(C.EFAULT)}
+		return newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
 	}
-	target := rid.toC()
+	target := routingIDToC(rid)
 	return submitMultipartFromClones(parts, true, func(native *C.zlink_msg_t, count C.size_t) error {
 		rc79, errno79 := C.zlink_reply(
-			handle, &target, C.zlink_reply_token_t(token.value), native, count)
+			handle, &target, C.zlink_reply_token_t(token), native, count)
 		return submitErrorFromCall(rc79, errno79)
 	})
 }
@@ -38,31 +58,31 @@ func (s *routedSocket) reply(rid RoutingID, token ReplyToken, parts ...*Message)
 func (s *routedSocket) recvInto(out *Received, flags RecvFlags) error {
 	handle := s.raw()
 	if handle == nil {
-		return &RecvError{Result: RecvInvalidHandle, nativeErrno: int(C.EFAULT)}
+		return newRecvError(RecvInvalidHandle, int(C.EFAULT))
 	}
 	reuse := out.beginReceive()
 	var sourceRID *C.zlink_routing_id_t
 	var replyToken C.zlink_reply_token_t
-	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, count *C.size_t, recvFlags C.zlink_recv_flags_t) (C.zlink_recv_result_t, error) {
-		result, cerr := C.zlink_router_recv(
+	var generation C.uint64_t
+	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, recvFlags C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error) {
+		var count C.size_t
+		result, cerr := C.go_router_recv(
 			handle,
 			&sourceRID,
 			&replyToken,
 			native,
 			capacity,
-			count,
+			&count,
 			recvFlags,
+			&generation,
 		)
-		return result, cerr
+		return count, result, cerr
 	})
 	if err != nil {
 		return err
 	}
 
-	// Core reports the route generation of the record returned by the last
-	// successful zlink_router_recv; read it before any other data receive.
-	routeGeneration := uint64(C.zlink_router_recv_route_generation(s.raw()))
-	s.replaceRoutedReceived(out, routingIDFromCPtr(sourceRID), parts, uint64(replyToken), routeGeneration)
+	s.replaceRoutedReceived(out, routingIDFromCPtr(sourceRID), parts, uint64(replyToken), uint64(generation))
 	return nil
 }
 
@@ -74,23 +94,15 @@ func (s *routedSocket) replaceRoutedReceived(
 	routeGeneration uint64,
 ) {
 	var token ReplyToken
-	var reply func([]*Message) error
 	if tokenValue != 0 {
 		token = ReplyToken{owner: s.replyOwner, value: tokenValue}
-		reply = func(parts []*Message) error { return s.reply(routingID, token, parts...) }
 	}
-	var send func(context.Context, []sendBuilderPart) (SendSubmission, error)
-	if routingID.Size() > 0 {
-		send = func(ctx context.Context, builderParts []sendBuilderPart) (SendSubmission, error) {
-			return submitManagedSend(ctx, s.socketCore, &routingID, builderParts)
-		}
-	}
-	out.replace(routingID, parts, token, reply, send, routeGeneration)
+	out.replace(routingID, parts, token, s.socketCore, routeGeneration)
 }
 
 func (s *routedSocket) Recv(out *Received, flags RecvFlags) (bool, error) {
 	if out == nil {
-		return false, &RecvError{Result: RecvInvalidHandle, nativeErrno: int(C.EFAULT)}
+		return false, newRecvError(RecvInvalidHandle, int(C.EFAULT))
 	}
 	if err := s.recvInto(out, flags); err != nil {
 		if isNoData(err) {
@@ -119,13 +131,7 @@ func (s *RouterSocket) Reply(rid RoutingID, token ReplyToken) ReplyOp {
 	})
 }
 
-// RouterRoute is one selected ROUTER route: the peer routing id and the
-// opaque nonzero generation of the route Core selected for it. Compare
-// generations only for equality.
-type RouterRoute struct {
-	RoutingID       RoutingID
-	RouteGeneration uint64
-}
+type RouterRoute = contracts.RouterRoute
 
 // RoutesSnapshot returns every selected route atomically, one row per
 // routing id. A successful call clears PollRoute readiness unless a later

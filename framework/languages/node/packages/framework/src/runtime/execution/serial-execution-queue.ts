@@ -1,8 +1,18 @@
+import { FrameworkContextField, runOutsideFrameworkContext } from '../framework-context';
+import { bindFlowContext } from '../diagnostics/flow-context';
 import type { ZLinkExecutionPolicy } from '../admission';
+import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
+import {
+  currentApplicationJobPermit,
+  bindApplicationJobPermit
+} from '../application-jobs/application-job-queue-scope';
 import { macrotaskBoundary } from '../abort';
 import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
+import {
   diagnosticWorkName,
-  startOutsideStateLane,
   guardStateLaneCompletion,
   isStructuralGuardEnabled,
   trackDiagnosticCompletion
@@ -15,6 +25,7 @@ export interface ZLinkSerialWorkOptions {
   /** Transfers an unstarted durable record out of this FIFO in the owner turn. */
   readonly onWithdrawable?: (withdraw: () => boolean) => void;
   readonly lane?: ZLinkSerialWorkLane;
+  readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
   readonly payloadBytes?: number;
   readonly metadataBytes?: number;
 }
@@ -34,8 +45,10 @@ export const ZLINK_DEFAULT_SERIAL_SCHEDULER_OPTIONS: Required<ZLinkSerialSchedul
 export interface ZLinkSerialWorkRecord<T> {
   readonly acceptedSequence: bigint;
   readonly lane: ZLinkSerialWorkLane;
+  readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
   operation: () => Promise<T> | T;
   readonly context?: unknown;
+  readonly packetAdmission?: () => Promise<T> | T;
   resolve(value: T): void;
   reject(reason: unknown): void;
   /** Releases this owner's reservation exactly once after the real terminal. */
@@ -59,7 +72,8 @@ type SerialWorkRecord<T> = Omit<ZLinkSerialWorkRecord<T>, 'acceptedSequence'> & 
   readonly executionOwner?: object;
   readonly operationEnvelope: boolean;
   readonly mailbox?: ZLinkSerialExecutionQueue;
-  readonly preparation?: ZLinkSerialWorkPreparation;
+  preparation?: ZLinkSerialWorkPreparation;
+  applicationAdmission?: ApplicationJobPermitPort;
   preparationState: 'idle' | 'pending' | 'canceling' | 'ready' | 'failed';
   preparationController?: AbortController;
   preparationError?: unknown;
@@ -68,6 +82,8 @@ type SerialWorkRecord<T> = Omit<ZLinkSerialWorkRecord<T>, 'acceptedSequence'> & 
 interface ZLinkSerialAdmissionLane {
   readonly records: Array<SerialWorkRecord<unknown>>;
 }
+
+const currentLifecycleOperation = new FrameworkContextField<ZLinkSerialWorkRecord<unknown>>();
 
 /**
  * One event-loop serial execution queue per Spot, Actor mailbox, or Stream session.
@@ -87,7 +103,7 @@ export class ZLinkSerialExecutionQueue {
   private lifecycleStreak = 0;
   private lifecycleDebt = false;
   private claimStartedAt?: number;
-  private closed = false;
+  private closed: boolean | 'pending' | 'destroyed' = false;
   private executionPolicy?: ZLinkExecutionPolicy;
   private captureExecutionOwner?: () => object | undefined;
 
@@ -104,7 +120,8 @@ export class ZLinkSerialExecutionQueue {
   constructor(
     readonly executeRecord: (record: ZLinkSerialWorkRecord<unknown>) => Promise<void>,
     options: ZLinkSerialSchedulerOptions = {},
-    private readonly sharedOwner?: ZLinkSerialExecutionQueue
+    private readonly sharedOwner?: ZLinkSerialExecutionQueue,
+    private readonly bindApplicationOperation?: <T>(operation: () => T) => () => T
   ) {
     const configured = { ...ZLINK_DEFAULT_SERIAL_SCHEDULER_OPTIONS, ...options };
     validateNonNegative(configured.ownerTimeBudget, 'ownerTimeBudget');
@@ -119,10 +136,12 @@ export class ZLinkSerialExecutionQueue {
   submit<T>(
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
-    context?: unknown
+    context?: unknown,
+    packetAdmission?: () => Promise<T> | T,
+    preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
     try {
-      return this.admit(operation, options, context);
+      return this.admit(operation, options, context, preparation, false, packetAdmission);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -158,9 +177,17 @@ export class ZLinkSerialExecutionQueue {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    preparation?: ZLinkSerialWorkPreparation
+    preparation?: ZLinkSerialWorkPreparation,
+    packetAdmission?: () => Promise<T> | T
   ): Promise<T> {
-    return this.admit(operation, { ...options, lane: 'application' }, context, preparation);
+    return this.admit(
+      operation,
+      { ...options, lane: 'application' },
+      context,
+      preparation,
+      false,
+      packetAdmission
+    );
   }
 
   /**
@@ -170,9 +197,19 @@ export class ZLinkSerialExecutionQueue {
   submitPreAdmitted<T>(
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
-    context?: unknown
+    context?: unknown,
+    packetAdmission?: () => Promise<T> | T,
+    preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
-    return this.admit(operation, options, context);
+    return this.admit(
+      operation,
+      options,
+      context,
+      preparation,
+      false,
+      packetAdmission,
+      currentApplicationJobPermit()
+    );
   }
 
   /** Holds lifecycle FIFO through an operation result while its application turns can run. */
@@ -181,6 +218,10 @@ export class ZLinkSerialExecutionQueue {
     context?: ZLinkSerialLifecycleContext
   ): Promise<T> {
     return this.admit(operation, { lane: 'lifecycle' }, context, undefined, true);
+  }
+
+  get diagnosticActive(): boolean {
+    return this.activeRecord !== undefined;
   }
 
   get retainsApplicationForLifecycle(): boolean {
@@ -195,7 +236,18 @@ export class ZLinkSerialExecutionQueue {
   }
 
   discardPendingApplication(error: unknown): void {
-    for (const record of this.application.records.splice(0)) {
+    this.discardPendingLane(this.application, error);
+  }
+
+  /** Seals the gate and rejects both lanes' unstarted work. */
+  discardPending(error: unknown): void {
+    this.closeAdmission();
+    this.discardPendingLane(this.application, error);
+    this.discardPendingLane(this.lifecycle, error);
+  }
+
+  private discardPendingLane(lane: ZLinkSerialAdmissionLane, error: unknown): void {
+    for (const record of lane.records.splice(0)) {
       if (record.mailbox !== undefined) {
         record.mailbox.ownerMembership = undefined;
         record.mailbox.discardPendingApplication(error);
@@ -208,12 +260,6 @@ export class ZLinkSerialExecutionQueue {
       record.fail(error);
     }
     if (!this.hasPendingWork) this.resolveIdleWaiters();
-  }
-
-  get hasPendingDurableApplication(): boolean {
-    // Every application record accepted behind durable work inherits durable
-    // ownership, so the tail answers this without scanning the FIFO.
-    return this.application.records.at(-1)?.preparation !== undefined;
   }
 
   get hasPendingWork(): boolean {
@@ -242,8 +288,25 @@ export class ZLinkSerialExecutionQueue {
     this.closed = true;
   }
 
+  /**
+   * Blocks admission while a lifecycle close is accepted. A permanent close takes precedence.
+   * @internal
+   */
+  async closeAdmissionOnSuccess(accept: () => Promise<void>): Promise<void> {
+    if (this.admissionClosed) return await accept();
+    try {
+      this.closed = 'pending';
+      await accept().then(() => {
+        if (this.closed === 'pending') this.closed = 'destroyed';
+      });
+    } catch (error) {
+      if (this.closed === 'pending') this.closed = false;
+      throw error;
+    }
+  }
+
   get admissionClosed(): boolean {
-    return this.closed;
+    return this.closed !== false;
   }
 
   admit<T>(
@@ -251,9 +314,24 @@ export class ZLinkSerialExecutionQueue {
     options: ZLinkSerialWorkOptions | undefined,
     context?: unknown,
     preparation?: ZLinkSerialWorkPreparation,
-    operationEnvelope = false
+    operationEnvelope = false,
+    packetAdmission?: () => Promise<T> | T,
+    applicationAdmission?: ApplicationJobPermitPort
   ): Promise<T> {
-    if (this.closed) throw new Error('The serial execution queue is closed.');
+    if (this.closed === 'pending') {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable,
+        'Actor admission is closed while destroy is being accepted.'
+      );
+    }
+    if (this.closed !== false) {
+      throw createInternalFrameworkException(
+        this.closed === 'destroyed'
+          ? ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
+          : ZLinkFrameworkInternalErrorKind.RequestRejected,
+        'The serial execution queue is closed.'
+      );
+    }
     const lane = options?.lane ?? 'application';
     const target = lane === 'application' ? this.application : this.lifecycle;
     let released = false;
@@ -276,14 +354,25 @@ export class ZLinkSerialExecutionQueue {
       }
     };
     const executionOwner = lane === 'application' ? this.captureExecutionOwner?.() : undefined;
+    const boundOperation = bindFlowContext(
+      lane === 'application' ? (this.bindApplicationOperation?.(operation) ?? operation) : operation
+    );
     const record: SerialWorkRecord<T> = {
       acceptedSequence: 0n,
       lane,
-      operation,
+      lifecycleOwner:
+        options?.lifecycleOwner ??
+        (this.activeLifecycle !== undefined &&
+        currentLifecycleOperation.getStore() === this.activeLifecycle
+          ? this.activeLifecycle
+          : undefined),
+      operation: boundOperation,
       executionOwner,
       operationEnvelope,
       context,
+      packetAdmission,
       preparation,
+      applicationAdmission,
       preparationState: preparation === undefined ? 'ready' : 'idle',
       resolve: resolveResult,
       reject: rejectResult,
@@ -294,6 +383,12 @@ export class ZLinkSerialExecutionQueue {
       }
     };
     const previousLength = target.records.length;
+    const preceding = target.records.at(-1);
+    if (applicationAdmission !== undefined)
+      record.operation = bindApplicationJobPermit(
+        boundOperation,
+        () => record.applicationAdmission
+      );
     try {
       record.acceptedSequence = this.nextAcceptedSequence;
       target.records.push(record as SerialWorkRecord<unknown>);
@@ -304,6 +399,12 @@ export class ZLinkSerialExecutionQueue {
       release();
       throw error;
     }
+    if (
+      applicationAdmission !== undefined &&
+      lane === 'application' &&
+      (preceding?.preparation !== undefined || preceding?.applicationAdmission?.isReleased === true)
+    )
+      applicationAdmission.releaseAfterInternalProcessing();
     options?.onAdmitted?.();
     options?.onWithdrawable?.(() => {
       const index = target.records.indexOf(record as SerialWorkRecord<unknown>);
@@ -341,12 +442,10 @@ export class ZLinkSerialExecutionQueue {
       const queue = this;
       const scheduledConsumer = consumer;
       scheduledConsumer.scheduled = true;
-      startOutsideStateLane(() =>
-        queueMicrotask(() => {
-          scheduledConsumer.scheduled = false;
-          void queue.drain();
-        })
-      );
+      runOutsideFrameworkContext(queueMicrotask, () => {
+        scheduledConsumer.scheduled = false;
+        void queue.drain();
+      });
     }
   }
 
@@ -440,7 +539,12 @@ export class ZLinkSerialExecutionQueue {
             record.operation();
           } else if (record.operationEnvelope) {
             try {
-              const outcome = record.operation();
+              // Only lifecycle work and turns inherited from it carry the lifecycle owner.
+              const owner = record.lane === 'lifecycle' ? record : record.lifecycleOwner;
+              const outcome =
+                owner === undefined
+                  ? record.operation()
+                  : currentLifecycleOperation.run(owner, record.operation);
               void Promise.resolve(outcome).then(
                 (value) => {
                   record.resolve(value);
@@ -482,6 +586,25 @@ export class ZLinkSerialExecutionQueue {
   }
 
   private prepareSelected(record: SerialWorkRecord<unknown>): boolean {
+    const initial = record.applicationAdmission;
+    if (initial?.isReleased === true && record.preparation === undefined) {
+      let prepared: ApplicationJobPermitPort | undefined;
+      record.preparation = {
+        prepare: async (signal) => {
+          if (initial.reacquire === undefined)
+            throw new Error('Accepted ingress requires its host permit source.');
+          prepared = await initial.reacquire(signal);
+          record.applicationAdmission = prepared;
+          if (signal.aborted) {
+            prepared.releaseAfterInternalProcessing();
+            throw signal.reason;
+          }
+          prepared.markApplicationQueued();
+        },
+        cancel: () => prepared?.releaseAfterInternalProcessing()
+      };
+      record.preparationState = 'idle';
+    }
     if (
       record.lane === 'lifecycle' &&
       this.application.records.length > 0 &&
@@ -650,11 +773,12 @@ if (isStructuralGuardEnabled()) {
     this: ZLinkSerialExecutionQueue,
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
-    context?: unknown
+    context?: unknown,
+    packetAdmission?: () => Promise<T> | T
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(
-        submit.call(this, operation, options, context) as Promise<T>,
+        submit.call(this, operation, options, context, packetAdmission) as Promise<T>,
         `serial ${options?.lane ?? 'application'} ${diagnosticWorkName(operation)}`
       ),
       'serial completion'
@@ -666,11 +790,12 @@ if (isStructuralGuardEnabled()) {
     this: ZLinkSerialExecutionQueue,
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
-    context?: unknown
+    context?: unknown,
+    packetAdmission?: () => Promise<T> | T
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(
-        submitPreAdmitted.call(this, operation, options, context) as Promise<T>,
+        submitPreAdmitted.call(this, operation, options, context, packetAdmission) as Promise<T>,
         `serial ${options?.lane ?? 'application'} ${diagnosticWorkName(operation)}`
       ),
       'serial completion'
@@ -698,11 +823,19 @@ if (isStructuralGuardEnabled()) {
     operation: () => Promise<T> | T,
     options?: ZLinkSerialWorkOptions,
     context?: unknown,
-    preparation?: ZLinkSerialWorkPreparation
+    preparation?: ZLinkSerialWorkPreparation,
+    packetAdmission?: () => Promise<T> | T
   ): Promise<T> {
     return guardStateLaneCompletion(
       trackDiagnosticCompletion(
-        admitDurablePrefix.call(this, operation, options, context, preparation) as Promise<T>,
+        admitDurablePrefix.call(
+          this,
+          operation,
+          options,
+          context,
+          preparation,
+          packetAdmission
+        ) as Promise<T>,
         `serial durable ${diagnosticWorkName(operation)}`
       ),
       'serial completion'

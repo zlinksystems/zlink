@@ -4,6 +4,7 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 {
     private readonly ZLinkSessionActorsContext _actorSurface;
     private readonly ZLinkSessionClientContext _client;
+    private readonly ZLinkSessionConnectTokens _connectTokens;
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
@@ -16,7 +17,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         IZLinkSessionHandlerRegistry handlers,
         Func<ValueTask> closeAsync,
         Func<CancellationToken, ValueTask> closeByProxyAsync,
-        bool actorDispatchEnabled = true
+        bool actorDispatchEnabled = true,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null,
+        string? streamNodeName = null
     )
     {
         Runtime = runtime;
@@ -27,6 +30,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ActorCoordinator = new ZLinkSessionActorCoordinator(runtime, stream, actorDispatchEnabled);
         _client = new ZLinkSessionClientContext(this);
         _actorSurface = new ZLinkSessionActorsContext(this, ActorCoordinator);
+        _connectTokens = new ZLinkSessionConnectTokens(this, connectTokenVerification);
+        StreamNodeName = streamNodeName;
     }
 
     private ZLinkSessionStreamTransport Transport =>
@@ -37,6 +42,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     internal ZLinkSessionActorCoordinator ActorCoordinator { get; }
 
     internal ZLinkStreamSessionRuntime? SessionRuntime { get; set; }
+    internal string? StreamNodeName { get; }
+    internal bool IsAuthenticationDispatch => _authenticationAdmission is not null;
+    internal ZLinkSessionConnectTokens TokenLifecycle => _connectTokens;
 
     internal ZLinkCodecRegistryBuilder Codecs => Runtime.Registration.Codecs;
     internal IZlinkStreamCompressionCodec? CompressionCodec =>
@@ -57,13 +65,17 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public IZLinkSessionHandlerRegistry Handlers { get; }
 
+    public IZLinkConnectTokens ConnectTokens => _connectTokens;
+
     public ValueTask CloseAsync()
     {
+        _connectTokens.Close();
         return _closeAsync();
     }
 
     internal ValueTask CloseByProxyAsync(CancellationToken cancellationToken = default)
     {
+        _connectTokens.Close();
         return _closeByProxyAsync(cancellationToken);
     }
 
@@ -119,7 +131,20 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             Runtime.CleanupActorSessionsForSession(sessionRid);
     }
 
-    internal ZLinkSessionDispatchContext? EnterDispatch(ZlinkStreamHeader header)
+    private ZLinkAuthenticationAdmission.Lease? _authenticationAdmission;
+
+    internal ZLinkAuthenticationAdmission.Lease? AuthenticationAdmissionForReply(
+        ZlinkStreamHeader reply
+    ) =>
+        _currentDispatch?.RuntimeState is ZlinkStreamHeader request
+        && request.RequestSeq == reply.RequestSeq
+            ? _authenticationAdmission
+            : null;
+
+    internal ZLinkSessionDispatchContext? EnterDispatch(
+        ZlinkStreamHeader header,
+        ZLinkAuthenticationAdmission.Lease? authentication = null
+    )
     {
         var actor = header.ActorSlot is { } slot ? ActorCoordinator.FindActor(slot) : null;
         if (header.ActorSlot is not null && actor is null)
@@ -138,12 +163,14 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             actor,
             header
         );
+        _authenticationAdmission = authentication;
         return _currentDispatch;
     }
 
     internal void ExitDispatch()
     {
         _currentDispatch = null;
+        _authenticationAdmission = null;
     }
 
     internal bool Write(Message payload)
@@ -157,16 +184,27 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     internal ValueTask SendActorUnboundAsync(ushort slot) =>
         ZLinkStreamControlFrames.SendActorUnboundAsync(_stream, slot, CancellationToken.None);
 
+    internal async ValueTask<bool> SubmitOutboundAsync(Message payload)
+    {
+        // External streams expose boolean admission; native streams can retain a pending submission.
+        if (_stream is not ZLinkManagedStream)
+            return Write(payload);
+        await SubmitAsync(payload, header: null).ConfigureAwait(false);
+        return true;
+    }
+
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitAsync(
         Message payload,
-        ZlinkStreamHeader header
+        ZlinkStreamHeader? header
     )
     {
         try
         {
-            await Transport
-                .SubmitReplyAsync(header, payload, CancellationToken.None)
-                .ConfigureAwait(false);
+            await (
+                header is null
+                    ? Transport.SubmitAsync(payload, CancellationToken.None)
+                    : Transport.SubmitReplyAsync(header, payload, CancellationToken.None)
+            ).ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
         catch (ZlinkSubmitException error)
@@ -185,6 +223,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     internal void TraceWritten(ZlinkStreamHeader header)
     {
+        if (IsAuthenticationDispatch && header.Kind == ZlinkStreamMessageKind.Error)
+            _connectTokens.ErrorReplied();
         var outcome = header.Kind is ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error
             ? ZLinkMessageFlowOutcome.Replied
             : ZLinkMessageFlowOutcome.Sent;
@@ -266,7 +306,9 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken = default
     )
     {
-        return actors.BindActorAsync(context, actor, cancellationToken);
+        return context.TokenLifecycle.Enabled
+            ? BindCoreAsync(actor, cancellationToken)
+            : actors.BindActorAsync(context, actor, cancellationToken);
     }
 
     public ValueTask<IZLinkSessionActor> BindOrGetAsync(
@@ -274,7 +316,26 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken = default
     )
     {
-        return actors.BindOrGetActorAsync(context, actor, cancellationToken);
+        return context.TokenLifecycle.Enabled
+            ? BindCoreAsync(actor, cancellationToken)
+            : actors.BindOrGetActorAsync(context, actor, cancellationToken);
+    }
+
+    private async ValueTask<IZLinkSessionActor> BindCoreAsync(
+        ActorRef actor,
+        CancellationToken cancellationToken
+    )
+    {
+        if (context.TokenLifecycle.Enabled && !context.TokenLifecycle.CanBind)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                "Authentication failed."
+            );
+        var bound = await actors
+            .BindActorAsync(context, actor, cancellationToken)
+            .ConfigureAwait(false);
+        context.TokenLifecycle.Bound();
+        return bound;
     }
 
     public IZLinkSessionActor? Find(string actorId)

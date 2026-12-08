@@ -8,14 +8,19 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -36,12 +41,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
- * Builds the reversible source half of one Entry Spot Actor relocation from the live Actor and its
- * exact authority row.
+ * Builds the reversible source half of one Actor relocation from the live Actor and its exact
+ * authority row.
  */
 final class ZLinkStandaloneActorRelocationSourceBuilder {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkStandaloneActorRelocationSourceBuilder.class.getName());
     private static final int MAX_DESCRIPTORS = 65_536;
 
     private final String meshName;
@@ -139,7 +148,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     ? cancelled()
                     : failed(new IllegalStateException("Actor is not active locally: " + actorId));
         }
-        return admit(actorId, targetPolicy, cancellation)
+        return admit(actorId, targetPolicy, cancellation, true)
                 .thenCompose(admission -> sealAndCapture(actor, admission, null, cancellation));
     }
 
@@ -154,7 +163,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     ? cancelled()
                     : failed(new IllegalStateException("Actor is not active locally: " + actorId));
         }
-        return readOwned(actorId, cancellation, false)
+        return readOwned(actorId, cancellation)
                 .thenCompose(
                         owned ->
                                 listDescriptors(cancellation)
@@ -167,7 +176,13 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 sessionRoute(owned))))
                 .thenCompose(
                         admission ->
-                                validateDirectTargetSpot(goal, cancellation)
+                                (admission
+                                                        .target()
+                                                        .entrySpotId()
+                                                        .filter(goal.targetSpotId()::equals)
+                                                        .isPresent()
+                                                ? CompletableFuture.<Void>completedFuture(null)
+                                                : validateDirectTargetSpot(goal, cancellation))
                                         .thenCompose(
                                                 ignored ->
                                                         sealAndCapture(
@@ -189,7 +204,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     ? cancelled()
                     : failed(new IllegalStateException("Actor is not active locally: " + actorId));
         }
-        return admit(actorId, targetPolicy, cancellation)
+        return admit(actorId, targetPolicy, cancellation, false)
                 .thenApply(
                         admission -> {
                             if (admission.sessionRoute().isPresent() && sessionSealer == null) {
@@ -213,20 +228,54 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     private CompletionStage<Admission> admit(
             String actorId,
             ZLinkRelocationTargetPolicy targetPolicy,
-            ZLinkStoreCancellation cancellation) {
-        return readOwned(actorId, cancellation, true)
+            ZLinkStoreCancellation cancellation,
+            boolean requireCommittedShell) {
+        return ZLinkUserSpotRetireRuntime.readHostRelocationSource(
+                        readOwned(actorId, cancellation), Owned::snapshot)
                 .thenCompose(
                         owned ->
-                                listDescriptors(cancellation)
-                                        .thenApply(
-                                                descriptors ->
-                                                        new Admission(
-                                                                owned,
-                                                                selectTarget(
-                                                                        owned,
-                                                                        descriptors,
-                                                                        targetPolicy),
-                                                                sessionRoute(owned))));
+                                committedShell(owned, cancellation, requireCommittedShell)
+                                        .thenCompose(
+                                                shell ->
+                                                        listDescriptors(cancellation)
+                                                                .thenApply(
+                                                                        descriptors ->
+                                                                                new Admission(
+                                                                                        owned,
+                                                                                        selectTarget(
+                                                                                                owned,
+                                                                                                descriptors,
+                                                                                                targetPolicy,
+                                                                                                shell),
+                                                                                        sessionRoute(
+                                                                                                owned)))));
+    }
+
+    private CompletionStage<Optional<ZLinkAuthoritySnapshot>> committedShell(
+            Owned actor, ZLinkStoreCancellation cancellation, boolean required) {
+        if (!required || !actor.isUserSpotMember()) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        String spotId = actor.authority().currentSpotId();
+        return locations
+                .read(ZLinkAuthorityKeyCodec.spot(spotId), cancellation)
+                .thenApply(
+                        read -> {
+                            if (!(read instanceof ZLinkAuthoritySnapshot shell)
+                                    || shell.objectGeneration()
+                                            != actor.authority().currentSpotGeneration()
+                                    || shell.allocation().state()
+                                            != ZLinkPlacementAllocationState.ACTIVE
+                                    || shell.allocation().objectKind()
+                                            != ZLinkPlacementObjectKind.USER_SPOT
+                                    || shell.allocation().descriptor().rid().equals(localNodeRid)) {
+                                throw new ZLinkUserSpotRetireRuntime.RelocationBlockedException(
+                                        ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE,
+                                        "PerActor Spot shell has not committed on the target: "
+                                                + spotId);
+                            }
+                            return Optional.of(shell);
+                        });
     }
 
     private CompletionStage<PreparedSource> sealAndCapture(
@@ -234,6 +283,24 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             Admission admission,
             ZLinkActorJoinRelocationPort.Goal directJoin,
             ZLinkStoreCancellation cancellation) {
+        UUID relocationId = directJoin == null ? UUID.randomUUID() : directJoin.relocationId();
+        var fence = ZLinkAggregateFence.markerlessRelocation(relocationId);
+        var target = admission.target();
+        String targetSpotId =
+                directJoin == null ? hostTargetSpotId(admission) : directJoin.targetSpotId();
+        long targetSpotGeneration =
+                directJoin != null
+                        ? directJoin.targetSpotGeneration()
+                        : admission.owned().isUserSpotMember()
+                                ? admission.owned().authority().currentSpotGeneration()
+                                : target.lifecycleGeneration();
+        int targetSpotKind = target.entrySpotId().filter(targetSpotId::equals).isPresent() ? 1 : 2;
+        var phaseParticipants =
+                List.of(
+                        new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                ZLinkAuthorityKeyCodec.actor(admission.owned().actorId()),
+                                admission.owned().snapshot().objectGeneration(),
+                                admission.owned().snapshot().authorityOwnerGeneration()));
         var metrics =
                 new ZLinkRelocationMetricOperation(
                         meshName,
@@ -262,13 +329,29 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                             ZLinkRelocationCancellation relocationCancellation =
                                     cancellation::isCancellationRequested;
                             CompletionStage<byte[]> captured =
-                                    admission.owned().snapshotPolicy()
-                                            ? adapters.captureActor(
-                                                    admission.owned().stableType(),
-                                                    actor,
-                                                    relocationCancellation)
-                                            : CompletableFuture.completedFuture(new byte[0]);
-                            return captured.thenCompose(
+                                    coordinator
+                                            .prepareSource(
+                                                    phaseParticipants,
+                                                    ZLinkAuthorityKeyCodec.actor(
+                                                            admission.owned().actorId()),
+                                                    fence,
+                                                    target.applicationVersion(),
+                                                    ZLinkAggregateRelocationCoordinator
+                                                            ::inventoryAuthorityPayload,
+                                                    cancellation)
+                                            .thenCompose(
+                                                    ignored ->
+                                                            admission.owned().snapshotPolicy()
+                                                                    ? adapters.captureActor(
+                                                                            admission
+                                                                                    .owned()
+                                                                                    .stableType(),
+                                                                            actor,
+                                                                            relocationCancellation)
+                                                                    : CompletableFuture
+                                                                            .completedFuture(
+                                                                                    new byte[0]));
+                            return captured.thenApply(
                                             state -> {
                                                 byte[] applicationState =
                                                         Objects.requireNonNull(
@@ -276,24 +359,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                         "Actor Capture returned"
                                                                                 + " null")
                                                                 .clone();
-                                                UUID relocationId =
-                                                        directJoin == null
-                                                                ? UUID.randomUUID()
-                                                                : directJoin.relocationId();
-                                                String targetSpotId =
-                                                        directJoin == null
-                                                                ? admission
-                                                                        .target()
-                                                                        .entrySpotId()
-                                                                        .orElseThrow()
-                                                                : directJoin.targetSpotId();
-                                                long targetSpotGeneration =
-                                                        directJoin == null
-                                                                ? admission
-                                                                        .target()
-                                                                        .lifecycleGeneration()
-                                                                : directJoin.targetSpotGeneration();
-                                                int targetSpotKind = directJoin == null ? 1 : 2;
+
                                                 byte[] actorJoinRecovery = null;
                                                 if (directJoin != null) {
                                                     String relocationContentType =
@@ -412,15 +478,18 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 ? 0L
                                                                 : directJoin
                                                                         .advertisedReceiveChunkLimitBytes();
-                                                return sealSessionRoute(
+                                                var sealedRoute =
+                                                        sealSessionRoute(
                                                                 admission.owned(),
                                                                 relocationId,
                                                                 capturedRoute,
-                                                                admission.target())
+                                                                admission.target());
+                                                return sealedRoute
                                                         .thenApply(
                                                                 sessionRoute ->
                                                                         new PreparedSource(
                                                                                 metrics,
+                                                                                coordinator,
                                                                                 locations,
                                                                                 actors,
                                                                                 relocationReplies,
@@ -434,7 +503,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                 timerEnvelope,
                                                                                 stageRequest(
                                                                                         admission,
-                                                                                        relocationId,
+                                                                                        fence,
                                                                                         ZLinkCanonicalActorRelocationEnvelope
                                                                                                 .encode(
                                                                                                         relocationId,
@@ -476,23 +545,85 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                                                 ::route),
                                                                                         targetSpotId,
                                                                                         advertisedReceiveChunkLimitBytes),
-                                                                                targetSpotId));
+                                                                                targetSpotId))
+                                                        .exceptionallyCompose(
+                                                                failure ->
+                                                                        sealedRoute
+                                                                                .handle(
+                                                                                        (route,
+                                                                                                sealFailure) ->
+                                                                                                sealFailure
+                                                                                                                == null
+                                                                                                        ? route
+                                                                                                        : Optional
+                                                                                                                .<SealedSessionRoute>
+                                                                                                                        empty())
+                                                                                .thenCompose(
+                                                                                        route ->
+                                                                                                abortCapture(
+                                                                                                        admission
+                                                                                                                .owned(),
+                                                                                                        phaseParticipants
+                                                                                                                .getFirst(),
+                                                                                                        relocationId,
+                                                                                                        seal,
+                                                                                                        route,
+                                                                                                        failure)));
                                             })
-                                    .exceptionallyCompose(
-                                            failure -> {
-                                                relocationReplies
-                                                        .resumeActorTimersAfterRelocationAbort(
-                                                                admission.owned().actorId());
-                                                return actors.abortActorRelocationAsync(
-                                                                admission.owned().actorId(), seal)
-                                                        .thenCompose(
-                                                                ignored -> failed(unwrap(failure)));
-                                            });
+                                    .exceptionally(
+                                            failure ->
+                                                    abortCapture(
+                                                            admission.owned(),
+                                                            phaseParticipants.getFirst(),
+                                                            relocationId,
+                                                            seal,
+                                                            Optional.empty(),
+                                                            failure))
+                                    .thenCompose(stage -> stage);
                         })
                 .whenComplete(
                         (prepared, failure) -> {
                             if (failure != null) metrics.complete(null, false);
                         });
+    }
+
+    private CompletionStage<PreparedSource> abortCapture(
+            Owned owned,
+            ZLinkAggregateRelocationCoordinator.ExpectedParticipant primary,
+            UUID relocationId,
+            ZLinkSerialExecutionQueue.RelocationSeal seal,
+            Optional<SealedSessionRoute> sessionRoute,
+            Throwable failure) {
+        var source = owned.snapshot();
+        return coordinator
+                .abortSourceProgress(
+                        primary,
+                        relocationId,
+                        source.ownerId(),
+                        source.ownerLeaseGeneration(),
+                        () -> false)
+                .thenCompose(ignored -> actors.abortActorRelocationAsync(owned.actorId(), seal))
+                .thenCompose(
+                        restored -> {
+                            if (!restored) {
+                                return ZLinkStandaloneActorRelocationSourceBuilder.<Void>failed(
+                                        new IllegalStateException(
+                                                "Source relocation queue was lost during abort"));
+                            }
+                            relocationReplies.resumeActorTimersAfterRelocationAbort(
+                                    owned.actorId());
+                            return abortSessionRoute(
+                                    relocationReplies.telemetryHost(), sessionSealer, sessionRoute);
+                        })
+                .thenCompose(
+                        ignored ->
+                                coordinator.clearStandaloneSourceProgress(
+                                        primary,
+                                        relocationId,
+                                        source.ownerId(),
+                                        source.ownerLeaseGeneration(),
+                                        () -> false))
+                .thenCompose(ignored -> failed(unwrap(failure)));
     }
 
     private CompletionStage<Optional<ZLinkSerialExecutionQueue.RelocationSeal>> sealAtTurnBoundary(
@@ -543,8 +674,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         });
     }
 
-    private CompletionStage<Owned> readOwned(
-            String actorId, ZLinkStoreCancellation cancellation, boolean requireEntryMembership) {
+    CompletionStage<ZLinkAuthorityReadResult> readActorAuthority(
+            String actorId, ZLinkStoreCancellation cancellation) {
+        return locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation);
+    }
+
+    private CompletionStage<Owned> readOwned(String actorId, ZLinkStoreCancellation cancellation) {
         String key = ZLinkAuthorityKeyCodec.actor(actorId);
         return locations
                 .read(key, cancellation)
@@ -587,25 +722,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 "Actor relocation factory is not registered: "
                                                         + stableType));
                             }
-                            if (factory.relocationPolicy() instanceof RelocationPolicy.Disabled) {
-                                //  Spec 15 failure table: the Actor's relocation policy
-                                //  forbids cross-node movement — Rejected, not a generic
-                                //  failure. This is the sole, exhaustive gate for this
-                                //  condition in this builder: both prepare() (via
-                                //  selectTarget/hasCapability) and prepareDirectJoin() (via
-                                //  directTarget/hasCapabilityForType) always run this check
-                                //  first through readOwned(), so neither candidacy filter
-                                //  can ever see a Disabled-policy Actor to dissolve this
-                                //  fact into a generic Unavailable.
-                                return failed(
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.REJECTED,
-                                                "Actor relocation policy forbids cross-node "
-                                                        + "relocation: "
-                                                        + stableType));
-                            }
                             if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY
-                                    || requireEntryMembership && authority.currentSpotKind() != 1
                                     || !authority.actorId().equals(actorId)
                                     || !authority.stableType().equals(stableType)
                                     || !authority.nodeRid().equals(localNodeRid)
@@ -614,8 +731,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             != snapshot.objectGeneration()) {
                                 return failed(
                                         new IllegalStateException(
-                                                "live Entry Spot Actor differs from Location"
-                                                        + " authority"));
+                                                "live Actor differs from Location" + " authority"));
                             }
                             return CompletableFuture.completedFuture(
                                     new Owned(
@@ -696,7 +812,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
     private boolean hasCapabilityForType(String stableType, ZLinkMeshNodeDescriptor candidate) {
         var factory = factories.get(stableType);
-        if (factory == null || factory.relocationPolicy() instanceof RelocationPolicy.Disabled) {
+        if (factory == null) {
             return false;
         }
         ZLinkObjectMaintenancePolicyKind policy =
@@ -744,25 +860,48 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     private ZLinkMeshNodeDescriptor selectTarget(
             Owned actor,
             List<ZLinkMeshNodeDescriptor> descriptors,
-            ZLinkRelocationTargetPolicy targetPolicy) {
+            ZLinkRelocationTargetPolicy targetPolicy,
+            Optional<ZLinkAuthoritySnapshot> shell) {
         return ZLinkRelocationTargetSelector.select(
                 descriptors,
                 targetPolicy,
-                this::baseEligible,
+                candidate -> baseEligible(candidate, actor, shell),
                 candidate -> hasCapability(actor, candidate),
                 this::hasCapacity,
-                "No eligible Entry Spot Actor relocation target is Ready");
+                "No eligible Actor relocation target is Ready");
     }
 
-    private boolean baseEligible(ZLinkMeshNodeDescriptor candidate) {
-        if (!candidate.meshName().equals(meshName)
-                || candidate.rid().equals(localNodeRid)
-                || candidate.state() != ZLinkFrameworkRuntimeState.SERVING
-                || candidate.objectRole() != ZLinkMeshNodeObjectRole.SERVER
-                || candidate.entrySpotId().isEmpty()) {
-            return false;
-        }
-        return true;
+    private boolean baseEligible(
+            ZLinkMeshNodeDescriptor candidate,
+            Owned actor,
+            Optional<ZLinkAuthoritySnapshot> shell) {
+        return candidate.meshName().equals(meshName)
+                && !candidate.rid().equals(localNodeRid)
+                && candidate.state() == ZLinkFrameworkRuntimeState.SERVING
+                && candidate.objectRole() == ZLinkMeshNodeObjectRole.SERVER
+                && (actor.isUserSpotMember() || candidate.entrySpotId().isPresent())
+                && shell.map(
+                                owner ->
+                                        candidate
+                                                        .rid()
+                                                        .equals(
+                                                                owner.allocation()
+                                                                        .descriptor()
+                                                                        .rid())
+                                                && candidate.lifecycleGeneration()
+                                                        == owner.allocation()
+                                                                .descriptorLifecycleGeneration()
+                                                && candidate.ownerId().equals(owner.ownerId())
+                                                && candidate.leaseGeneration()
+                                                        == owner.ownerLeaseGeneration())
+                        .orElse(true);
+    }
+
+    private static String hostTargetSpotId(Admission admission) {
+        var authority = admission.owned().authority();
+        return admission.owned().isUserSpotMember()
+                ? authority.currentSpotId()
+                : admission.target().entrySpotId().orElseThrow();
     }
 
     private boolean hasCapability(Owned actor, ZLinkMeshNodeDescriptor candidate) {
@@ -788,7 +927,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
     private ZLinkSpotRetireControl.StageRequest stageRequest(
             Admission admission,
-            UUID relocationId,
+            ZLinkAggregateFence fence,
             byte[] relocationPayload,
             Optional<ZLinkSpotRetireControl.SessionRouteFence> sessionRoute,
             String targetSpotId,
@@ -796,7 +935,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         Owned actor = admission.owned();
         ZLinkMeshNodeDescriptor target = admission.target();
         return new ZLinkSpotRetireControl.StageRequest(
-                new ZLinkSpotRetireControl.Fence(relocationId, 1),
+                new ZLinkSpotRetireControl.Fence(fence.aggregateId(), fence.aggregateGeneration()),
                 localNodeRid,
                 localNodeGeneration,
                 actor.snapshot().ownerId(),
@@ -890,7 +1029,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         sealedResult ->
                                 sealedResult.sealed()
                                         ? Optional.of(new SealedSessionRoute(route, seal))
-                                        : Optional.empty())
+                                        : Optional.empty(),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .exceptionallyCompose(
                         failure ->
                                 CompletableFuture.failedFuture(
@@ -902,7 +1042,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     }
 
     private static CompletionStage<Void> abortSessionRoute(
-            ZLinkSessionRelocationPeerClient sessionSealer, Optional<SealedSessionRoute> context) {
+            ZLinkTelemetryOwner.Host telemetryHost,
+            ZLinkSessionRelocationPeerClient sessionSealer,
+            Optional<SealedSessionRoute> context) {
         if (context.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -923,7 +1065,22 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         null,
                         0,
                         0);
-        return sessionSealer.sendRoute(abort);
+        return sessionSealer
+                .sendRoute(abort)
+                .handle(
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        () ->
+                                                "session-route-abort-submit-failed actor="
+                                                        + sealedResult.route().actorId(),
+                                        unwrap(failure));
+                            }
+                            return null;
+                        });
     }
 
     private Optional<ZLinkSpotRetireControl.SessionRouteFence> capturedSessionRoute(
@@ -975,6 +1132,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
     static final class PreparedSource {
         final ZLinkRelocationMetricOperation metrics;
+        private final ZLinkAggregateRelocationCoordinator coordinator;
         private final ZLinkLocationRepository locations;
         private final ZLinkActorSessionCoordinator actors;
         private final ZLinkSpotRuntime relocationReplies;
@@ -1008,6 +1166,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
         private PreparedSource(
                 ZLinkRelocationMetricOperation metrics,
+                ZLinkAggregateRelocationCoordinator coordinator,
                 ZLinkLocationRepository locations,
                 ZLinkActorSessionCoordinator actors,
                 ZLinkSpotRuntime relocationReplies,
@@ -1022,6 +1181,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 ZLinkSpotRetireControl.StageRequest stageRequest,
                 String targetSpotId) {
             this.metrics = metrics;
+            this.coordinator = coordinator;
             this.locations = locations;
             this.actors = actors;
             this.relocationReplies = relocationReplies;
@@ -1324,26 +1484,18 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         }
 
         private CompletionStage<Void> bindCommittedReplies() {
-            ZLinkSpotRetireControl.ParticipantFence participant =
-                    stageRequest.participants().stream()
-                            .filter(value -> value.objectId().equals(owned.actorId()))
-                            .findFirst()
-                            .orElseThrow(
-                                    () ->
-                                            new IllegalStateException(
-                                                    "Actor relocation participant is missing"));
             return captureCompletion.thenCompose(
                     journal ->
-                            relocationReplies.bindCanonicalRelocationRepliesAsync(
-                                    Map.of("actor:" + owned.actorId(), journal),
+                            relocationReplies.bindRelocationRepliesAsync(
+                                    Map.of(
+                                            "actor:" + owned.actorId(),
+                                            java.util.stream.Stream.concat(
+                                                            seal.captured().stream(),
+                                                            journal.stream())
+                                                    .toList()),
                                     stageRequest.targetNodeRid(),
                                     stageRequest.targetNodeGeneration(),
-                                    Map.of(
-                                            owned.actorId(),
-                                            new ZLinkSpotRelocationReplyRoutes.CommittedFence(
-                                                    participant.authorityKey(),
-                                                    1L,
-                                                    stageRequest.fence().aggregateGeneration()))));
+                                    stageRequest.fence().aggregateGeneration()));
         }
 
         CompletionStage<Void> completeSourceQueueCommit() {
@@ -1396,6 +1548,14 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         }
 
         CompletionStage<Void> cleanupLocal() {
+            return cleanupLocal(false);
+        }
+
+        CompletionStage<Void> cleanupHostLocal() {
+            return cleanupLocal(owned.isUserSpotMember());
+        }
+
+        private CompletionStage<Void> cleanupLocal(boolean awaitTeardown) {
             try {
                 inStateLane(
                         () -> {
@@ -1415,7 +1575,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             () ->
                                                     relocationReplies.closeActorTimers(
                                                             owned.actorId())),
-                            () -> actors.retireCommittedRelocationSource(owned.actorId())));
+                            () ->
+                                    awaitTeardown
+                                            ? actors.completeRelocationSource(
+                                                    List.of(owned.actorId()))
+                                            : actors.retireCommittedRelocationSource(
+                                                    owned.actorId())));
         }
 
         /**
@@ -1465,6 +1630,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         }
 
         CompletionStage<Void> abort() {
+            var source = owned.snapshot();
+            var primary =
+                    new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                            ZLinkAuthorityKeyCodec.actor(owned.actorId()),
+                            source.objectGeneration(),
+                            source.authorityOwnerGeneration());
             try {
                 return stateLane
                         .runNowOrQueue(
@@ -1477,48 +1648,70 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 })
                         .thenCompose(
                                 retained ->
-                                        actors.abortRelocationMessageFollowAsync(sourceRoute())
+                                        coordinator
+                                                .abortSourceProgress(
+                                                        primary,
+                                                        stageRequest.fence().aggregateId(),
+                                                        source.ownerId(),
+                                                        source.ownerLeaseGeneration(),
+                                                        () -> false)
                                                 .thenCompose(
-                                                        ignored ->
-                                                                retained == null
-                                                                        ? actors
-                                                                                .abortActorRelocationAsync(
-                                                                                        owned
-                                                                                                .actorId(),
-                                                                                        seal)
-                                                                        : retained.handle(
-                                                                                        (commit,
-                                                                                                failure) ->
-                                                                                                failure
-                                                                                                                == null
-                                                                                                        ? commit
-                                                                                                                .abort()
-                                                                                                        : actors
-                                                                                                                .abortActorRelocationAsync(
-                                                                                                                        owned
-                                                                                                                                .actorId(),
-                                                                                                                        seal))
-                                                                                .thenCompose(
-                                                                                        stage ->
-                                                                                                stage)))
+                                                        ignoredAbort ->
+                                                                actors.abortRelocationMessageFollowAsync(
+                                                                                sourceRoute())
+                                                                        .thenCompose(
+                                                                                ignored ->
+                                                                                        retained
+                                                                                                        == null
+                                                                                                ? actors
+                                                                                                        .abortActorRelocationAsync(
+                                                                                                                owned
+                                                                                                                        .actorId(),
+                                                                                                                seal)
+                                                                                                : retained.handle(
+                                                                                                                (commit,
+                                                                                                                        failure) ->
+                                                                                                                        failure
+                                                                                                                                        == null
+                                                                                                                                ? commit
+                                                                                                                                        .abort()
+                                                                                                                                : actors
+                                                                                                                                        .abortActorRelocationAsync(
+                                                                                                                                                owned
+                                                                                                                                                        .actorId(),
+                                                                                                                                                seal))
+                                                                                                        .thenCompose(
+                                                                                                                stage ->
+                                                                                                                        stage))))
                         .thenCompose(
                                 restored -> {
                                     if (!restored) {
                                         throw new IllegalStateException(
                                                 "Actor relocation source queue was lost");
                                     }
-                                    return abortSessionRoute(sessionSealer, sealedSessionRoute)
+                                    relocationReplies.resumeActorTimersAfterRelocationAbort(
+                                            owned.actorId());
+                                    return abortSessionRoute(
+                                                    relocationReplies.telemetryHost(),
+                                                    sessionSealer,
+                                                    sealedSessionRoute)
                                             .thenCompose(
-                                                    ignored -> {
-                                                        relocationReplies
-                                                                .resumeActorTimersAfterRelocationAbort(
-                                                                        owned.actorId());
-                                                        return stateLane.runNowOrQueue(
-                                                                () -> {
-                                                                    terminal = true;
-                                                                    return null;
-                                                                });
-                                                    });
+                                                    ignored ->
+                                                            stateLane.runNowOrQueue(
+                                                                    () -> {
+                                                                        terminal = true;
+                                                                        return null;
+                                                                    }))
+                                            .thenCompose(
+                                                    ignored ->
+                                                            coordinator
+                                                                    .clearStandaloneSourceProgress(
+                                                                            primary,
+                                                                            relocationId,
+                                                                            source.ownerId(),
+                                                                            source
+                                                                                    .ownerLeaseGeneration(),
+                                                                            () -> false));
                                 });
             } catch (RuntimeException failure) {
                 return failed(failure);
@@ -1536,18 +1729,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         }
 
         private <T> T inStateLane(Supplier<T> work) {
-            try {
-                return stateLane.runAsync(work).toCompletableFuture().join();
-            } catch (CompletionException failure) {
-                Throwable cause = failure.getCause();
-                if (cause instanceof RuntimeException runtimeFailure) {
-                    throw runtimeFailure;
-                }
-                if (cause instanceof Error error) {
-                    throw error;
-                }
-                throw failure;
-            }
+            return stateLane.awaitResult(work);
         }
     }
 
@@ -1575,7 +1757,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             String stableType,
             ZLinkAuthoritySnapshot snapshot,
             ZLinkActorAuthorityPayloadCodec.ActorAuthority authority,
-            boolean snapshotPolicy) {}
+            boolean snapshotPolicy) {
+        boolean isUserSpotMember() {
+            return authority.currentSpotKind() == 2;
+        }
+    }
 
     private static String requireText(String value, String name) {
         if (value == null || value.isBlank() || value.indexOf('\0') >= 0) {

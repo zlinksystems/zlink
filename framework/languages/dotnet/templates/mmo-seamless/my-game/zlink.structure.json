@@ -6,14 +6,16 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario cross,border,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario cross,border,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario cross,border,reconnect,update"
       ]
     },
     "scenarios": ["cross", "border", "reconnect", "update"]
@@ -21,9 +23,9 @@
   "nodes": [
     { "id": "players", "role": "external", "title": "Players", "config": null },
     { "id": "session", "role": "session", "title": "Session node", "config": "server/config/session.json" },
-    { "id": "zoneA", "role": "zone", "title": "Zone node A", "config": "server/config/zone-a.json" },
-    { "id": "zoneB", "role": "zone", "title": "Zone node B", "config": "server/config/zone-b.json" },
-    { "id": "instance", "role": "instance", "title": "Instance node ×N", "config": "server/config/instance.json" },
+    { "id": "zoneA", "role": "zone", "title": "Play node A (zone)", "config": "server/config/zone-a.json" },
+    { "id": "zoneB", "role": "zone", "title": "Play node B (zone)", "config": "server/config/zone-b.json" },
+    { "id": "instance", "role": "instance", "title": "Play node ×N (dungeon)", "config": "server/config/instance.json" },
     { "id": "location", "role": "location-store", "title": "Location Store", "config": "docker-compose.yml" }
   ],
   "channels": [

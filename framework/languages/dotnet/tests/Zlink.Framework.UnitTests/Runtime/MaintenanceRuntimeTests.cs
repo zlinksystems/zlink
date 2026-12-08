@@ -8,6 +8,45 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class MaintenanceRuntimeTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FrameworkDiagnosticLogTests_Maintenance_completes_while_the_provider_is_blocked(
+        bool relocate
+    )
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkFrameworkMaintenanceRuntime>(
+            relocate
+                ? "zlink.runtime.host.relocation_changed"
+                : "zlink.runtime.host.termination_changed"
+        );
+        using var fixture = Create(logger: logger);
+        fixture.Runtime.MarkServing();
+        fixture.Executor.Complete.SetResult(null);
+        var operation = Task.Run(async () =>
+        {
+            if (relocate)
+                Assert.Equal(
+                    ZLinkFrameworkRelocationOutcome.Relocated,
+                    (
+                        await fixture.Runtime.RelocateAsync(
+                            new ZLinkFrameworkRelocationOptions
+                            {
+                                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                            }
+                        )
+                    ).Outcome
+                );
+            else
+                Assert.Equal(
+                    ZLinkFrameworkTerminationOutcome.Stopped,
+                    (await fixture.Runtime.ShutdownAsync()).Outcome
+                );
+        });
+        var log = await logger.AssertDeliveredWhileCompletingAsync(operation);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, log.Level);
+    }
+
     [Fact]
     public void Status_Reuses_Last_Publication_When_Public_Fields_Are_Unchanged()
     {
@@ -505,13 +544,18 @@ public sealed class MaintenanceRuntimeTests
 
     [Theory]
     [InlineData(ZLinkFrameworkRelocationMode.PlannedMaintenance, null, 7L)]
-    [InlineData(ZLinkFrameworkRelocationMode.RollingUpdate, 9L, 9L)]
+    [InlineData(ZLinkFrameworkRelocationMode.RollingUpdate, 8L, 8L)]
     public async Task Preflight_receives_mode_and_exact_effective_target_version(
         ZLinkFrameworkRelocationMode mode,
         long? requestedVersion,
         long expectedVersion
     )
     {
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/canonical-wire-regressions-v1.json");
+        using var wireFixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
+        var target = wireFixture.RootElement.GetProperty("A");
+        var fixtureSourceVersion = long.Parse(target.GetProperty("sourceApplicationVersion").GetString()!);
+        var fixtureTargetVersion = long.Parse(target.GetProperty("targetApplicationVersion").GetString()!);
         ZLinkFrameworkRelocationMode? observedMode = null;
         long? observedVersion = null;
         using var fixture = Create(
@@ -523,7 +567,7 @@ public sealed class MaintenanceRuntimeTests
                     ZLinkFrameworkRelocationReason.TargetUnavailable
                 );
             },
-            sourceApplicationVersion: 7
+            sourceApplicationVersion: fixtureSourceVersion
         );
         fixture.Runtime.MarkServing();
 
@@ -537,6 +581,8 @@ public sealed class MaintenanceRuntimeTests
 
         Assert.Equal(mode, observedMode);
         Assert.Equal(expectedVersion, observedVersion);
+        if (mode == ZLinkFrameworkRelocationMode.RollingUpdate)
+            Assert.Equal(fixtureTargetVersion, observedVersion);
         Assert.Equal(ZLinkFrameworkRelocationReason.TargetUnavailable, result.Reason);
     }
 
@@ -909,7 +955,8 @@ public sealed class MaintenanceRuntimeTests
             ValueTask<ZLinkFrameworkRelocationReason?>
         >? preflight = null,
         long sourceApplicationVersion = 0,
-        Func<bool>? flowCaptureEnabled = null
+        Func<bool>? flowCaptureEnabled = null,
+        Microsoft.Extensions.Logging.ILogger<ZLinkFrameworkMaintenanceRuntime>? logger = null
     )
     {
         var executor = new MaintenanceExecutor();
@@ -925,6 +972,7 @@ public sealed class MaintenanceRuntimeTests
             static _ => ValueTask.FromResult(true),
             static (_, _) => throw new NotSupportedException(),
             sourceApplicationVersion,
+            logger: logger,
             flowCaptureEnabled: flowCaptureEnabled
         );
         return new Fixture(runtime, drain, executor);

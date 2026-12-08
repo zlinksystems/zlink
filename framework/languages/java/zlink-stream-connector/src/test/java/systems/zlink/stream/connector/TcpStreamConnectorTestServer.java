@@ -15,6 +15,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 final class TcpStreamConnectorTestServer implements Closeable {
     private final ServerSocket server;
@@ -78,6 +80,38 @@ final class TcpStreamConnectorTestServer implements Closeable {
                 executor);
     }
 
+    CompletableFuture<ReceivedFrame> readApplicationFrameAsync() {
+        return readApplicationFrameAsync(this::readFrameAsync, this::sendAsync);
+    }
+
+    static CompletableFuture<ReceivedFrame> readApplicationFrameAsync(
+            Supplier<CompletableFuture<ReceivedFrame>> read,
+            BiFunction<ZLinkStreamWireProtocol.Header, byte[], CompletableFuture<Void>> send) {
+        return read.get()
+                .thenCompose(
+                        frame -> {
+                            if (frame.header().kind() != ZLinkStreamWireProtocol.KIND_CONTROL
+                                    || !frame.header()
+                                            .name()
+                                            .equals(
+                                                    ZLinkStreamReceiveDispatcher
+                                                            .HEARTBEAT_PING_NAME)) {
+                                return CompletableFuture.completedFuture(frame);
+                            }
+                            var pong =
+                                    new ZLinkStreamWireProtocol.Header(
+                                            ZLinkStreamWireProtocol.KIND_CONTROL,
+                                            ZLinkStreamWireProtocol.CODEC_RAW,
+                                            0,
+                                            null,
+                                            ZLinkStreamReceiveDispatcher.HEARTBEAT_PONG_NAME,
+                                            Map.of(),
+                                            null);
+                            return send.apply(pong, new byte[0])
+                                    .thenCompose(ignored -> readApplicationFrameAsync(read, send));
+                        });
+    }
+
     CompletableFuture<Void> sendAsync(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
         return sendRawAsync(encodedHeader, payload);
@@ -89,7 +123,7 @@ final class TcpStreamConnectorTestServer implements Closeable {
                 () -> {
                     try {
                         byte[] frame =
-                                ZLinkStreamWireProtocol.encodeFrame(header, payload, 64 * 1024);
+                                ZLinkStreamWireProtocol.encodeFrame(header, payload);
                         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
                         output.write(frame);
                         output.flush();
@@ -133,7 +167,6 @@ final class TcpStreamConnectorTestServer implements Closeable {
                 requestTimeout,
                 maxReconnectAttempts,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 heartbeatEnabled,
                 heartbeatInterval,
                 heartbeatTimeout,

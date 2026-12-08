@@ -19,7 +19,7 @@ final class StreamPayloadTest {
             try {
                 ConnectorTestAwait.await(connector.connect());
 
-                var requestFrame = server.readFrameAsync();
+                var requestFrame = server.readApplicationFrameAsync();
                 var replyFuture =
                         connector
                                 .request(payload("Echo", "copy-me"))

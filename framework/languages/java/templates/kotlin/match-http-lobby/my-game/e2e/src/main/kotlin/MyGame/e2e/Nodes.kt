@@ -6,27 +6,44 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 
 private const val RUN_ROOM_CAPACITY = 1
 
-private class Node(val id: String, module: String, config: Path, root: Path, logs: Path) {
+private const val DOCKER_CLEANUP_SECONDS = 120L
+
+private class Node(
+    val id: String,
+    module: String,
+    config: Path,
+    root: Path,
+    logs: Path,
+    private val foreground: Boolean,
+) {
     private val output = LinkedBlockingQueue<String>()
     val process =
         DockerRuntime.process(
-                listOf(
-                    Path.of(
-                            System.getProperty("java.home"),
-                            "bin",
-                            if (isWindows()) "java.exe" else "java",
-                        )
-                        .toString(),
-                    "--enable-native-access=ALL-UNNAMED",
-                    "-cp",
-                    (root.resolve("server/$module/build/install/$module/lib").toString() + "/*"),
-                    "MyGame.$module.ProgramKt",
-                    config.toString(),
-                ),
+                foregroundJavaPrefix(foreground) +
+                    listOf(
+                        Path.of(
+                                System.getProperty("java.home"),
+                                "bin",
+                                if (isWindows()) "java.exe" else "java",
+                            )
+                            .toString(),
+                        "--enable-native-access=ALL-UNNAMED",
+                        "-Dstdout.encoding=UTF-8",
+                        "-Dstderr.encoding=UTF-8",
+                        "-DMyGame.flowTarget=System.out",
+                        "-DMyGame.flowPrefix=FLOW ",
+                    ) +
+                    foregroundJavaFlags(foreground) +
+                    listOf(
+                        "-cp",
+                        (root.resolve("server/$module/build/install/$module/lib").toString() +
+                            "/*"),
+                        "MyGame.$module.ProgramKt",
+                        config.toString(),
+                    ),
                 config,
             )
             .directory(root.toFile())
@@ -34,20 +51,7 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
             .start()
     private val input = process.outputWriter()
 
-    init {
-        thread(name = "$id-output", isDaemon = true) {
-            logs.resolve("$id-stdout.log").toFile().bufferedWriter().use { writer ->
-                process.inputReader().useLines { lines ->
-                    lines.forEach {
-                        writer.appendLine(it)
-                        writer.flush()
-                        output.add(it)
-                    }
-                }
-            }
-            output.add(Control.PROCESS_EXIT + process.waitFor())
-        }
-    }
+    private val stdout = captureNodeOutput(id, process, logs, foreground, output)
 
     fun waitFor(prefix: String): String {
         val expires =
@@ -70,13 +74,23 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
 
     fun stop() {
         check(process.isAlive) { "$id exited unexpectedly: ${process.exitValue()}" }
+        if (foreground) println("[$id] Stopping")
         command(Control.SHUTDOWN)
-        waitFor(Control.STOPPED)
-        if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
+        val stopped = waitFor(Control.STOPPED)
+        if (DockerRuntime.enabled) {
+            check(stopped == Control.STOPPED) { "$id shutdown failed: $stopped" }
+            if (!process.waitFor(DOCKER_CLEANUP_SECONDS, TimeUnit.SECONDS)) {
+                System.err.println("infra cleanup delay: $id ${DOCKER_CLEANUP_SECONDS}s")
+                process.destroyForcibly().waitFor()
+                return
+            }
+        } else if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
             DockerRuntime.threadDump(process)
             error("$id failed to exit; thread dump is in $id-stdout.log")
         }
+        stdout.join()
         check(process.exitValue() == 0) { "$id shutdown exit: ${process.exitValue()}" }
+        if (foreground) println("[$id] Stopped")
     }
 
     fun cleanup() {
@@ -86,6 +100,7 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
                     process.destroyForcibly()
                     process.waitFor()
                 }
+                stdout.join()
             }
         ) {
             stop()
@@ -95,9 +110,14 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
 
 fun isWindows() = System.getProperty("os.name").startsWith("Windows")
 
-class Nodes(private val root: Path) : AutoCloseable {
+class Nodes(
+    private val root: Path,
+    private val foreground: Boolean = false,
+    logDirectory: Path? = null,
+) : AutoCloseable {
     private val runId = UUID.randomUUID().toString()
-    val logs: Path = root.resolve(".logs/run-$runId").also { Files.createDirectories(it) }
+    val logs: Path =
+        (logDirectory ?: root.resolve(".logs/run-$runId")).also { Files.createDirectories(it) }
     private val project = "my-game-$runId"
     private val nodes = mutableMapOf<String, Node>()
     private val configs = mutableMapOf<String, Path>()
@@ -108,6 +128,9 @@ class Nodes(private val root: Path) : AutoCloseable {
 
     var lobbyEndpoint: String = ""
         private set
+
+    fun target() =
+        ScenarioTarget(ServerEndpoints(mapOf("Session" to endpoint), lobbyEndpoint), this)
 
     private fun compose(vararg args: String): String {
         val process =
@@ -137,8 +160,10 @@ class Nodes(private val root: Path) : AutoCloseable {
 
     fun start() {
         if (!DockerRuntime.enabled) {
+            if (foreground) println("[Redis] Starting")
             composeStarted = true
             compose("up", "-d", "--wait")
+            if (foreground) println("[Redis] Ready")
         }
         val redis = if (DockerRuntime.enabled) "redis:6379" else compose("port", "redis", "6379")
         val structure = Json.mapper.readTree(root.resolve("zlink.structure.json").toFile())
@@ -157,11 +182,11 @@ class Nodes(private val root: Path) : AutoCloseable {
                 )
             val config =
                 source.copy(
-                    roomCapacity = RUN_ROOM_CAPACITY,
+                    roomCapacity = if (foreground) source.roomCapacity else RUN_ROOM_CAPACITY,
                     redisEndpoint = redis,
                     keyPrefix = "my-game:$runId:",
                     meshEndpoint = "tcp://127.0.0.1:0",
-                    streamEndpoint = if (role == Roles.SESSION) "tcp://127.0.0.1:0" else null,
+                    streamEndpoint = if (role == Roles.SESSION) "ws://127.0.0.1:0" else null,
                     httpEndpoint = if (role == Roles.LOBBY) "http://127.0.0.1:0" else null,
                     sessionEndpoint = if (role == Roles.LOBBY) endpoint else null,
                 )
@@ -176,10 +201,18 @@ class Nodes(private val root: Path) : AutoCloseable {
     }
 
     private fun startNode(id: String): com.fasterxml.jackson.databind.JsonNode {
+        if (foreground) println("[$id] Starting")
         val generationLogs =
             logs.resolve("$id-${UUID.randomUUID()}").also { Files.createDirectories(it) }
         val node =
-            Node(id, requireNotNull(modules[id]), requireNotNull(configs[id]), root, generationLogs)
+            Node(
+                id,
+                requireNotNull(modules[id]),
+                requireNotNull(configs[id]),
+                root,
+                generationLogs,
+                foreground,
+            )
         nodes[id] = node
         return Json.mapper.readTree(node.waitFor(Control.READY).removePrefix(Control.READY))
     }
@@ -197,9 +230,10 @@ class Nodes(private val root: Path) : AutoCloseable {
         startNode(id)
     }
 
-    fun restartLobby() {
+    fun restartLobby(): ScenarioTarget {
         requireNotNull(nodes["lobby"]).stop()
         lobbyEndpoint = startNode("lobby")["httpEndpoint"].asText()
+        return target()
     }
 
     override fun close() {
@@ -214,6 +248,7 @@ class Nodes(private val root: Path) : AutoCloseable {
         if (composeStarted) {
             try {
                 compose("down", "--volumes", "--remove-orphans")
+                if (foreground) println("[Redis] Stopped")
             } catch (error: Exception) {
                 if (failure == null) failure = error else failure.addSuppressed(error)
             }

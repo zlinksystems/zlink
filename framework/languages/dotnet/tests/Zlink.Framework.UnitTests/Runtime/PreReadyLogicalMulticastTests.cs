@@ -127,8 +127,9 @@ public sealed class PreReadyLogicalMulticastTests
                     Hang
                 )
             );
-            Assert.True(SpinWait.SpinUntil(() => parts.All(IsDisposed), Hang));
-            Assert.All(parts, part => Assert.Throws<ObjectDisposedException>(() => part.Size));
+            Assert.True(
+                SpinWait.SpinUntil(() => parts.All(MessageTestAssertions.IsDisposed), Hang)
+            );
             if (outcome == Outcome.Accept)
             {
                 await provider
@@ -159,19 +160,6 @@ public sealed class PreReadyLogicalMulticastTests
         Reject,
         InitializeFailure,
         StoreFailure,
-    }
-
-    private static bool IsDisposed(Message part)
-    {
-        try
-        {
-            _ = part.Size;
-            return false;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
     }
 
     private sealed class Probe(bool holdInitialize, Outcome outcome)

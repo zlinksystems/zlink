@@ -220,36 +220,27 @@ public sealed class test_optimization_guard
 
         foreach (string client in clients)
         {
-            string source = File.ReadAllText(Path.Combine(sourceRoot, client));
-            int round = source.IndexOf("int roundStart = 0;",
-                StringComparison.Ordinal);
-            Assert.True(round >= 0, client);
-
-            int poll = source.IndexOf("PollSocketEvents(", round,
-                StringComparison.Ordinal);
-            Assert.True(poll > round, client);
-
-            int receiveDrain = source.IndexOf("HandleClientEvent(", poll,
-                StringComparison.Ordinal);
-
-            Assert.True(receiveDrain > poll, client);
-            Assert.Contains(
-                "for (int attempts = 0; attempts < slots.Length; attempts++)",
-                source, StringComparison.Ordinal);
-            Assert.Contains("if (slot.AdmissionPending)", source,
-                StringComparison.Ordinal);
-            Assert.Contains(
-                "while (Stopwatch.GetTimestamp() < benchDeadlineTicks)", source,
-                StringComparison.Ordinal);
+            string source = ReadSourceForOrderedChecks(Path.Combine(sourceRoot, client));
+            // Each socket gets a public completion owner before submission.
+            // The send loop and echo drain use that same poller for completion and POLLIN.
+            AssertSourceOrder(source, client,
+                "Array.Fill(eventMasks, SocketPollIn | PollEventFlags.PollCompletion);",
+                "PollSocketEvents(pollManager, sockets, eventMasks, 0);",
+                "new MultiSenderRotation(slots.Length)",
+                "for (; visited < slots.Length;)",
+                "slots[rotation.Index]",
+                "if (slot.AdmissionPending) { rotation.Advance(); visited++; continue; }",
+                "StartAdmission(slot, replies, schedule, RecordAccepted)",
+                "rotation.Accepted()",
+                "while (Stopwatch.GetTimestamp() < benchDeadlineTicks)",
+                "var (submitted, visitedAll) = SubmitDue();",
+                "int completionWaitMs = submitted ? 0",
+                "PollSocketEvents(pollManager, sockets, eventMasks, completionWaitMs);",
+                "for (int i = 0; i < readyCount; i++) HandleClientEvent(pollManager, slots,",
+                "await replies.WaitAsync(",
+                "timeoutMs => PollSocketEvents(pollManager, sockets, eventMasks, timeoutMs)",
+                "for (int i = 0; i < readyCount; i++) HandleClientEvent(pollManager, slots,");
             Assert.Contains("submission.Result == SubmitResult.Ok", source,
-                StringComparison.Ordinal);
-            Assert.Contains(
-                "SocketPollIn | PollEventFlags.PollCompletion", source,
-                StringComparison.Ordinal);
-            Assert.Contains(
-                "PollSocketEvents(pollManager, sockets, eventMasks, 0);", source,
-                StringComparison.Ordinal);
-            Assert.Contains("int completionWaitMs = submittedAny", source,
                 StringComparison.Ordinal);
             Assert.DoesNotContain("admissionSignal.", source,
                 StringComparison.Ordinal);
@@ -278,18 +269,22 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
-    public void message_vector_move_captures_errno_before_dispose()
+    public void message_vector_adoption_captures_errno_before_dispose()
     {
         string source = File.ReadAllText(Path.Combine(BindingRoot(), "src",
             "Zlink", "Runtime", "Messaging", "Message.NativeVector.cs"));
-        int move = source.IndexOf("var rc = NativeMethods.zlink_msg_move(ref msg.",
+        Assert.Contains("result[i] = MoveFromNative(ref src[i]);", source,
             StringComparison.Ordinal);
-        Assert.True(move >= 0);
-        int capture = source.IndexOf("var errno = NativeMethods.GetLastPInvokeError();",
-            move, StringComparison.Ordinal);
-        int dispose = source.IndexOf("msg.Dispose();", move,
-            StringComparison.Ordinal);
-        Assert.True(capture > move && capture < dispose);
+        AssertSourceOrder(source, "Message.NativeVector.cs",
+            "var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);",
+            "throw ZlinkException.CreateConfigException((ConfigResult)rc);",
+            "result.Dispose();");
+
+        string errors = File.ReadAllText(Path.Combine(BindingRoot(), "src",
+            "Zlink", "Runtime", "Errors", "ZlinkException.Native.cs"));
+        AssertSourceOrder(errors, "ZlinkException.Native.cs",
+            "CreateConfigException(ConfigResult result)",
+            "return new ZlinkConfigException(result, NativeMethods.GetLastPInvokeError());");
     }
 
     [Fact]
@@ -298,15 +293,23 @@ public sealed class test_optimization_guard
         string sourceRoot = Path.Combine(BindingRoot(), "perf", "multi",
             "Zlink.BindingBench.Multi", "src");
 
-        string dealerDealer = File.ReadAllText(Path.Combine(sourceRoot,
-            "PerfMultiDealerDealerClient.cs"));
-        Assert.Contains("Array.Fill(completionMasks, PollEventFlags.PollCompletion)",
-            dealerDealer, StringComparison.Ordinal);
-        Assert.True(dealerDealer.IndexOf(
-                "PollSocketEvents(context, pollManager, activeClients,",
-                StringComparison.Ordinal)
-            < dealerDealer.IndexOf("sendTasks[i] = SendLoopAsync",
-                StringComparison.Ordinal));
+        const string dealerDealerClient = "PerfMultiDealerDealerClient.cs";
+        string dealerDealer = ReadSourceForOrderedChecks(Path.Combine(sourceRoot,
+            dealerDealerClient));
+        // Register the public completion owner for every active socket before
+        // either send window. Drive that owner before consuming pending admissions.
+        AssertSourceOrder(dealerDealer, dealerDealerClient,
+            "private static bool RunSendPhase(",
+            "pollManager.PollSockets(activeClients, PollEventFlags.PollCompletion, 0);",
+            "long sent = RunSendWindow(pollManager, activeClients,",
+            "RunSendWindow(pollManager, activeClients,",
+            "internal static long RunSendWindow(PollManager pollManager, List<ISocket> sockets,",
+            "void ProgressAdmissions(",
+            "pollManager.PollSockets(sockets, PollEventFlags.PollCompletion, waitMs);",
+            "admission.GetAwaiter().GetResult();",
+            "SendSubmission submission = PerfSocketIo.SendMeasurementAsync(",
+            "if (pending > 0) ProgressAdmissions(waitMs);",
+            "while (pending > 0) ProgressAdmissions(");
 
         string relay = File.ReadAllText(Path.Combine(sourceRoot,
             "PerfMultiRoutedRelayServer.cs"));
@@ -328,20 +331,39 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
-    public void single_request_perf_waits_only_for_backpressured_admission()
+    public void single_request_perf_polls_completions_inline_and_rejects_backpressure()
     {
-        string path = Path.Combine(BindingRoot(), "perf", "single",
-            "Zlink.BindingBench", "src", "PerfReqRep.cs");
-        string source = File.ReadAllText(path);
+        const string file = "PerfReqRep.cs";
+        string source = ReadSourceForOrderedChecks(Path.Combine(BindingRoot(),
+            "perf", "single", "Zlink.BindingBench", "src", file));
 
-        Assert.Contains("RequestSubmission submission = submit(message);", source,
-            StringComparison.Ordinal);
-        Assert.Contains("completionPoller.Add(requester,",
-            source, StringComparison.Ordinal);
-        Assert.Contains("submission.Reply", source,
-            StringComparison.Ordinal);
-        Assert.Contains("completionPoller.Wait(", source,
-            StringComparison.Ordinal);
+        AssertSourceOrder(source, file,
+            "poller.Add(requester, PollEventFlags.PollCompletion, 0);",
+            "return batch.Run(requester, replier, RunBatch);",
+            "void RunBatch()",
+            "RequestSubmission submitted = operation.Async();",
+            "if (submitted.Result != SubmitResult.Ok)",
+            "pending[i] = submitted.Reply;",
+            "while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)",
+            "poller.Wait(events, Timeout.InfiniteTimeSpan);",
+            "if (!completion.IsCompleted)",
+            "poller.Wait(events, TimeSpan.Zero);",
+            "while (!completion.IsCompleted)",
+            "TimeSpan timeout = batch.BatchWaitTimeout();",
+            "if (timeout == TimeSpan.Zero)",
+            "poller.Wait(events, timeout);",
+            "completion.GetAwaiter().GetResult();");
+        // Every non-OK submission, including BACKPRESSURED, fails at the call site.
+        Assert.Matches(
+            @"if \(submitted\.Result != SubmitResult\.Ok\) (?:\{ )?throw new InvalidOperationException\(",
+            source);
+        Assert.DoesNotMatch(@"\b(?:await|async)\b", source);
+        Assert.DoesNotContain(".Admitted", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Timeout(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequestTimeout", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".ContinueWith(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Task.Run(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("new Thread(", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -462,6 +484,25 @@ public sealed class test_optimization_guard
             Path.GetDirectoryName(file)!,
             "..", "..", "..", ".."));
         return Path.Combine(repoRoot, "bindings", "dotnet");
+    }
+
+    private static string ReadSourceForOrderedChecks(string path)
+    {
+        string source = File.ReadAllText(path);
+        source = Regex.Replace(source, @"(?m)^[ \t]*//[^\r\n]*", "");
+        return Regex.Replace(source, @"\s+", " ");
+    }
+
+    private static void AssertSourceOrder(string source, string file,
+        params string[] fragments)
+    {
+        int position = 0;
+        foreach (string fragment in fragments)
+        {
+            int found = source.IndexOf(fragment, position, StringComparison.Ordinal);
+            Assert.True(found >= 0, $"{file} is missing or has reordered `{fragment}`.");
+            position = found + fragment.Length;
+        }
     }
 
     private static HashSet<string> ReadPublicTypeDeclarations(string root)

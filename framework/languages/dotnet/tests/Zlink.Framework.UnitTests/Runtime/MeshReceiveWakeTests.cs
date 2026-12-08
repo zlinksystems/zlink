@@ -3,6 +3,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests;
@@ -286,10 +287,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(1, submissions);
         Assert.Equal(1, decodes);
         Assert.NotNull(decodedParts);
-        Assert.All(
-            decodedParts,
-            part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
-        );
+        Assert.All(decodedParts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Equal(0, node.PendingOperationCount);
         Assert.True(completion.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -313,6 +311,278 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ActorReplyRelayKeepsTheOriginalRegistryAcrossPhysicalMeshes()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = new ZLinkManagedMeshNode(context, "lookup-registry-owner");
+        await using var physical = new ZLinkManagedMeshNode(context, "lookup-physical-source");
+        var originalSource = SetRequestSource(owner);
+        physical.SetRoutingId(RoutingId.From("lookup-physical-source"));
+        var physicalSource = originalSource with
+        {
+            NodeRid = physical.RoutingId,
+            NodeGeneration = physical.AllocateOperationId().High,
+        };
+        physical.SetLocalRequestSourceFence(physicalSource);
+        var actor = CreateRegistrationActor(physical, "lookup-relay-actor");
+        var registered = new TaskCompletionSource<ZLinkManagedMeshNode.PendingOperation<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var caller = owner.RunDeadlineRequestAsync<int>(
+            RegistrationTimeout,
+            CancellationToken.None,
+            completion =>
+            {
+                try
+                {
+                    return BitConverter.ToInt32(Assert.Single(completion.Parts).AsReadOnlySpan());
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(completion.Parts);
+                }
+            },
+            (operation, _) =>
+            {
+                registered.SetResult(operation);
+                return Task.CompletedTask;
+            },
+            kind: MeshOperationKind.ActorRequest
+        );
+        var operation = await registered.Task.WaitAsync(CompletionBound);
+        var deadline = operation.Deadline;
+        await owner.BindActorRequestSourceAsync(operation, physical);
+        using var request = Message.From("request");
+        var submitted = physical.RequestToActorAsync(
+            actor,
+            [request],
+            RegistrationTimeout,
+            CancellationToken.None,
+            _ => 7,
+            static error => error,
+            null,
+            existingOperation: operation,
+            operationOwner: owner
+        );
+        Assert.Same(caller, submitted);
+        Assert.Equal(operation.OperationId, Assert.Single(DrainApplicationRequests(physical)));
+        Assert.Equal(1, owner.PendingOperationCount);
+        Assert.Equal(0, physical.PendingOperationCount);
+        Assert.Equal(deadline, operation.Deadline);
+        Assert.Same(operation, owner._operations[operation.OperationId.Low]);
+        using var wrong = Message.From(BitConverter.GetBytes(7));
+        Assert.Equal(
+            ZLinkRelocationReplyCompletionState.NotFound,
+            owner
+                .TryCompleteRelocationReply(Relay(operation.OperationId), [wrong], originalSource)
+                .State
+        );
+        Assert.False(caller.IsCompleted);
+        var target = new Zlink.Framework.Runtime.Spots.ZLinkRelocationReplyTarget(
+            (relay, payload) => owner.TryCompleteRelocationReply(relay, payload, physicalSource)
+        );
+        var relay = Relay(operation.OperationId);
+        var ack = await target.RelayAsync(
+            relay,
+            relay.Coordinator.NodeRid,
+            relay.Coordinator.NodeGeneration,
+            [Message.From(BitConverter.GetBytes(7))],
+            CancellationToken.None
+        );
+        Assert.NotNull(ack);
+        Assert.True(caller.IsCompletedSuccessfully);
+        Assert.Equal(7, await caller.WaitAsync(CompletionBound));
+        Assert.Equal(0, owner.PendingOperationCount);
+        Assert.Equal(0, physical.PendingOperationCount);
+    }
+
+    [Fact]
+    public async Task RelayForCompletedAcceptedOperationAcknowledgesAlreadyTerminal()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "relocation-completed-operation");
+        var source = SetRequestSource(node);
+        var actor = CreateRegistrationActor(node, "relocation-completed-operation-actor");
+        using var request = Message.From("request");
+        using var reply = Message.From(BitConverter.GetBytes(7));
+        var caller = RequestActor(
+            node,
+            actor,
+            request,
+            CancellationToken.None,
+            parts => BitConverter.ToInt32(Assert.Single(parts).AsReadOnlySpan())
+        );
+        var operation = Assert.Single(DrainApplicationRequests(node));
+        var relay = Relay(operation);
+        var accepted = node.TryCompleteRelocationReply(relay, [Message.From(reply)]);
+        Assert.Equal(ZLinkRelocationReplyCompletionState.TerminalReceived, accepted.State);
+        Assert.Equal(source, accepted.RequestSource);
+        Assert.Equal(7, await caller.WaitAsync(CompletionBound));
+        var payload = new[] { Message.From("late") };
+
+        var result = node.TryCompleteRelocationReply(relay, payload);
+
+        Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, result.State);
+        Assert.Equal(source, result.RequestSource);
+        Assert.True(MessageTestAssertions.IsDisposed(payload[0]));
+        Assert.Equal(0, node.PendingOperationCount);
+    }
+
+    [Fact]
+    public async Task RelayForUnissuedOperationDoesNotAcknowledge()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "relocation-unissued-operation");
+        SetRequestSource(node);
+        var lastIssued = node.AllocateOperationId();
+        var relay = Relay(new MeshOperationId(lastIssued.High, lastIssued.Low + 1));
+        var target = new Zlink.Framework.Runtime.Spots.ZLinkRelocationReplyTarget(
+            (record, payload) => node.TryCompleteRelocationReply(record, payload)
+        );
+
+        var ack = await target.RelayAsync(
+            relay,
+            relay.Coordinator.NodeRid,
+            relay.Coordinator.NodeGeneration,
+            [Message.From("unissued")],
+            CancellationToken.None
+        );
+
+        Assert.Null(ack);
+    }
+
+    [Fact]
+    public async Task FirstRelocationReplyAckWaitsForRequesterCompletion()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "relocation-first-ack");
+        SetRequestSource(node);
+        var registered = new TaskCompletionSource<MeshOperationId>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var completionEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseCompletion = new ManualResetEventSlim();
+        var failure = new InvalidOperationException("Controlled requester completion failure.");
+        var caller = node.RunDeadlineRequestAsync<int>(
+            RegistrationTimeout,
+            CancellationToken.None,
+            completion =>
+            {
+                ZLinkMessageParts.DisposeAll(completion.Parts);
+                throw failure;
+            },
+            (operation, _) =>
+            {
+                registered.SetResult(operation.OperationId);
+                return Task.CompletedTask;
+            },
+            kind: MeshOperationKind.ActorRequest,
+            mapFailure: error =>
+            {
+                completionEntered.SetResult();
+                releaseCompletion.Wait();
+                return error;
+            }
+        );
+        var relay = Relay(await registered.Task.WaitAsync(CompletionBound));
+        var target = new Zlink.Framework.Runtime.Spots.ZLinkRelocationReplyTarget(
+            (record, payload) => node.TryCompleteRelocationReply(record, payload)
+        );
+
+        var ack = target
+            .RelayAsync(
+                relay,
+                relay.Coordinator.NodeRid,
+                relay.Coordinator.NodeGeneration,
+                [Message.From("first result")],
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            await completionEntered.Task.WaitAsync(CompletionBound);
+            Assert.False(caller.IsCompleted);
+            Assert.False(ack.IsCompleted);
+        }
+        finally
+        {
+            releaseCompletion.Set();
+        }
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => caller));
+        var result = await ack.WaitAsync(CompletionBound);
+        Assert.Equal((byte)ZLinkRelocationReplyCompletionState.TerminalReceived, result?.Status);
+    }
+
+    [Fact]
+    public async Task RequestRegistryOnlyContainsRequestsWaitingForDirectOrRelayedReplies()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "registry-in-flight");
+        var source = SetRequestSource(node);
+        var actor = CreateRegistrationActor(node, "registry-in-flight-actor");
+        using var request = Message.From("request");
+        using var reply = Message.From(BitConverter.GetBytes(7));
+        const int requestCount = 6;
+        var completions = Enumerable
+            .Range(0, requestCount)
+            .Select(_ =>
+                RequestActor(
+                    node,
+                    actor,
+                    request,
+                    CancellationToken.None,
+                    parts => BitConverter.ToInt32(Assert.Single(parts).AsReadOnlySpan())
+                )
+            )
+            .ToArray();
+        Assert.Equal(requestCount, node.PendingOperationCount);
+
+        using var ready = new MeshReadyBatch();
+        node.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+        var completed = 0;
+        for (var index = 0; index < ready.Count; index++)
+        {
+            using var claim = ready.TakeClaim(index);
+            using var received = new MeshReceiveBatch();
+            Assert.True(claim.Receive(received, RecvFlags.DontWait));
+            for (var record = 0; record < received.Count; record++)
+            {
+                var receivedRequest = received[record];
+                var relay = Relay(receivedRequest.OperationId);
+                if (completed % 2 == 0)
+                {
+                    Assert.Equal(SubmitResult.Ok, receivedRequest.Reply([reply]));
+                }
+                else
+                {
+                    var accepted = node.TryCompleteRelocationReply(relay, [Message.From(reply)]);
+                    Assert.Equal(
+                        ZLinkRelocationReplyCompletionState.TerminalReceived,
+                        accepted.State
+                    );
+                    Assert.Equal(source, accepted.RequestSource);
+                }
+                completed++;
+                Assert.Equal(requestCount - completed, node.PendingOperationCount);
+
+                using var duplicate = Message.From("duplicate");
+                var discarded = node.TryCompleteRelocationReply(relay, [duplicate]);
+                Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, discarded.State);
+                Assert.Equal(source, discarded.RequestSource);
+                Assert.True(MessageTestAssertions.IsDisposed(duplicate));
+            }
+        }
+
+        Assert.Equal(requestCount, completed);
+        var results = await Task.WhenAll(completions).WaitAsync(CompletionBound);
+        Assert.All(results, result => Assert.Equal(7, result));
+        Assert.Equal(0, node.PendingOperationCount);
+    }
+
+    [Fact]
     public async Task DuplicateRelocationRegistrationPreservesTheOriginalReference()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -329,18 +599,18 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         var id = Assert.Single(DrainApplicationRequests(node));
         Assert.False(first.IsCompleted);
         Assert.Equal(1, node.PendingOperationCount);
+        Assert.Throws<InvalidOperationException>(() =>
+            node.RequestToActor(actor, [request], id, RegistrationTimeout)
+        );
         cancellation.Cancel();
         var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         Assert.Equal(cancellation.Token, canceled.CancellationToken);
         Assert.Equal(0, node.PendingOperationCount);
-        Assert.Throws<InvalidOperationException>(() =>
-            node.RequestToActor(actor, [request], id, RegistrationTimeout)
-        );
         var payload = new[] { Message.From("late") };
         var result = node.TryCompleteRelocationReply(Relay(id), payload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, result.State);
         Assert.Equal(source, result.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => payload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(payload[0]));
         Assert.True(first.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
         Assert.Equal(cancellation.Token, stillCanceled.CancellationToken);
@@ -375,7 +645,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         var late = node.TryCompleteRelocationReply(Relay(id), latePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, late.State);
         Assert.Equal(source, late.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => latePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(latePayload[0]));
         Assert.Equal(0, decodes);
         Assert.True(completion.IsCanceled);
         var stillCanceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -392,7 +662,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(source, accepted.RequestSource);
         Assert.Equal(7, await live.WaitAsync(CompletionBound));
         Assert.Equal(1, decodes);
-        Assert.Throws<ObjectDisposedException>(() => livePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(livePayload[0]));
         await node.Completions.CompletionDrained.WaitAsync(CompletionBound);
         Assert.Equal(0, node.PendingOperationCount);
     }
@@ -509,10 +779,41 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.Equal(0, pendingAfterReply);
         Assert.Same(original, failure);
         Assert.NotNull(decodedParts);
-        Assert.All(
-            decodedParts,
-            part => Assert.Throws<ObjectDisposedException>(() => part.AsReadOnlySpan())
+        Assert.All(decodedParts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
+    }
+
+    [Fact]
+    public async Task Lifecycle_payload_that_parses_as_a_header_counts_all_parts()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "lifecycle-payload-size");
+        using var controlPayload = ZLinkEnvelopeCodec.EncodeHeader(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Command,
+                "channel",
+                "message",
+                ZLinkEnvelopeCodec.DefaultContentType,
+                null,
+                null,
+                null,
+                null,
+                null
+            )
         );
+        var expectedBytes = (ulong)controlPayload.Size;
+
+        node.SetRoutingId(RoutingId.From("lifecycle-payload-size"));
+        node.CreateActor("lifecycle-payload-size-actor", [controlPayload]);
+
+        using var ready = new MeshReadyBatch();
+        node.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+        Assert.Equal(1, ready.Count);
+        using var claim = ready.TakeClaim(0);
+        using var received = new MeshReceiveBatch();
+        Assert.True(claim.Receive(received, RecvFlags.DontWait));
+        Assert.Equal(1, received.Count);
+        Assert.Equal(MeshRecordKind.SpotControl, received[0].Kind);
+        Assert.Equal(expectedBytes, received.GetApplicationPayloadBytes(0));
     }
 
     private static ActorRef CreateRegistrationActor(ZLinkManagedMeshNode node, string actorId)
@@ -1415,7 +1716,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
 
         public IReadOnlyList<RouterRoute> RoutesSnapshot() => inner.RoutesSnapshot();
 
-        public new bool Recv(Received result, RecvFlags flags = RecvFlags.None)
+        public override bool Recv(Received result, RecvFlags flags = RecvFlags.None)
         {
             if (ReceiveRealRecords)
             {
@@ -1500,6 +1801,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         private readonly IZlinkTimer _control = Systems.Zlink.Zlink.CreateTimer();
         private readonly ManualResetEventSlim _allowWait = new(false);
         private readonly object _lifetime = new();
+        private readonly Func<IZlinkSocket, IZlinkSocket>? _unwrap;
         private bool _disposed;
         private int _waitCount;
 
@@ -1531,7 +1833,16 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        internal ControlledReceivePoller() => _inner.Add(_control, ControlSlot);
+        internal ControlledReceivePoller(Func<IZlinkSocket, IZlinkSocket>? unwrap = null)
+        {
+            _unwrap = unwrap;
+            _inner.Add(_control, ControlSlot);
+        }
+
+        private IZlinkSocket NativeSocket(IZlinkSocket socket) =>
+            socket is EmptyIngressRouter adapter
+                ? adapter.Inner
+                : _unwrap?.Invoke(socket) ?? socket;
 
         internal void AllowWait() => _allowWait.Set();
 
@@ -1601,7 +1912,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 if (FailRearm)
                     throw new InvalidOperationException("Controlled receive rearm failure.");
             }
-            _inner.Modify(socket is EmptyIngressRouter adapter ? adapter.Inner : socket, events);
+            _inner.Modify(NativeSocket(socket), events);
             if ((events & PollEventFlags.PollIn) == 0)
                 SourcePaused.TrySetResult();
         }
@@ -1610,7 +1921,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
 
         public void Add(IZlinkSocket socket, PollEventFlags events, nuint slot)
         {
-            _inner.Add(socket is EmptyIngressRouter adapter ? adapter.Inner : socket, events, slot);
+            _inner.Add(NativeSocket(socket), events, slot);
             if ((events & PollEventFlags.PollIn) == 0)
                 SourcePaused.TrySetResult();
         }
@@ -1631,8 +1942,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
 
         public void ModifyFd(int fd, PollEventFlags events) => _inner.ModifyFd(fd, events);
 
-        public bool Remove(IZlinkSocket socket) =>
-            _inner.Remove(socket is EmptyIngressRouter adapter ? adapter.Inner : socket);
+        public bool Remove(IZlinkSocket socket) => _inner.Remove(NativeSocket(socket));
 
         public bool Remove(ISocketMonitor monitor) => _inner.Remove(monitor);
 

@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { UINT64_BYTES, UINT64_MAX } from '@zlink-systems/stream-wire';
 import type { ActorRef } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
+import { ZLINK_MESSAGE_FOLLOW_MAX_HOPS } from '../../contracts/Configuration/InternalDefaults';
 import type { ZLinkResolvedActorRoute } from '../locations';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
-
-export const ZLINK_MESSAGE_FOLLOW_MAX_HOPS = 8;
 
 export interface ZLinkActorMessageFollowOwnerFence {
   readonly ownerId: string;
@@ -34,18 +34,30 @@ type ActorRefWithMessageFollow = ActorRef & {
   readonly __zlinkMessageFollowContext?: ZLinkActorMessageFollowContext;
 };
 
+const messageFollowIdPrefix = randomBytes(UINT64_BYTES).toString('hex');
+let nextMessageFollowSequence = 1n;
+
 export function createMessageFollowId(): string {
-  return randomBytes(16).toString('hex');
+  if (nextMessageFollowSequence > UINT64_MAX) {
+    throw new RangeError('Actor Message Follow identity sequence is exhausted.');
+  }
+  return messageFollowIdPrefix + (nextMessageFollowSequence++).toString(16).padStart(16, '0');
 }
 
-export function createInitialActorMessageFollowContext(
-  route: ZLinkResolvedActorRoute,
+export function createInitialActorMessageFollowContext<
+  Route extends Pick<
+    ZLinkResolvedActorRoute,
+    'ownerId' | 'ownerLeaseGeneration' | 'ownerNodeGeneration' | 'authorityOwnerGeneration'
+  > & { readonly actorRef: Pick<ActorRef, 'nodeRid' | 'objectGeneration'> }
+>(
+  route: Route,
   parts: readonly Message[],
   request: boolean,
   deadlineUnixMs?: number,
   correlationId?: string,
   operationId = createMessageFollowId(),
-  replyRouteId = request ? createMessageFollowId() : undefined
+  replyRouteId = request ? createMessageFollowId() : undefined,
+  hopCount = 0
 ): ZLinkActorMessageFollowContext {
   const owner = ownerFence({
     ownerId: route.ownerId,
@@ -64,7 +76,7 @@ export function createInitialActorMessageFollowContext(
     correlationId,
     replyRouteId,
     request,
-    hopCount: 0,
+    hopCount,
     visitedOwners: [messageFollowOwnerFenceKey(owner)],
     payloadChecksumSha256: actorMessageFollowPayloadChecksum(parts)
   });

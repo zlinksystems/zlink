@@ -22,6 +22,7 @@ import glob
 import json
 import os
 import sys
+from dataclasses import asdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -31,6 +32,7 @@ from benchagg.analysis import (  # noqa: E402
     language_verdict,
     ordered_keys,
 )
+from benchagg import quick  # noqa: E402
 from benchagg.model import PAYLOAD_SIZES  # noqa: E402
 from benchagg.readers import ReportError, read_runs  # noqa: E402
 from benchagg.render import (  # noqa: E402
@@ -50,6 +52,10 @@ from benchagg.render import (  # noqa: E402
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--quick-measure", nargs=2, metavar=("PREVIOUS_DIR", "CURRENT_DIR"),
+        help="compare two adjacent ladder layers with matching recorded conditions (README §8.4)",
+    )
     parser.add_argument("--run", action="append", default=[], help="a run directory")
     parser.add_argument("--runs-glob", action="append", default=[], help="glob of run directories")
     parser.add_argument("--lang", default="dotnet", help="language under judgement")
@@ -72,7 +78,10 @@ def parse_args(argv=None):
         default="full",
         help="which sections to print",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.quick_measure and (args.run or args.runs_glob or args.format != "full"):
+        parser.error("--quick-measure takes two layer directories and uses the full report format")
+    return args
 
 
 def collect_run_dirs(args) -> list[str]:
@@ -97,6 +106,8 @@ def build(args):
     if not run_dirs:
         raise ReportError("no run directories given")
     run_set = read_runs(run_dirs)
+    if any(cell.quick_repetitions is not None for cell in run_set.cells):
+        raise ReportError("quick measurements require --quick-measure")
     rows = build_rows(run_set, min_runs_for_g5=args.min_runs)
     sizes = tuple(int(part) for part in args.payload_sizes.split(","))
     judgements = judge_language(rows, args.lang, args.baseline, sizes)
@@ -222,14 +233,30 @@ def as_json(args, run_set, rows, sizes, judgements) -> dict:
 def main(argv=None) -> int:
     args = parse_args(argv)
     try:
-        run_set, rows, sizes, judgements = build(args)
+        if args.quick_measure:
+            previous, current = args.quick_measure
+            comparisons = quick.compare_layers(previous, current)
+            report = quick.render(comparisons, previous, current)
+            if args.json_out:
+                data = {
+                    "schema": "with-grpc-quick-comparison-v1",
+                    "measurement_mode": "quick",
+                    "previous": previous,
+                    "current": current,
+                    "comparisons": [asdict(row) for row in comparisons],
+                }
+        else:
+            run_set, rows, sizes, judgements = build(args)
+            report = emit(args, run_set, rows, sizes, judgements)
+            if args.json_out:
+                data = as_json(args, run_set, rows, sizes, judgements)
     except ReportError as error:
         print(f"bench_aggregate: {error}", file=sys.stderr)
         return 2
-    print(emit(args, run_set, rows, sizes, judgements))
+    print(report)
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as handle:
-            json.dump(as_json(args, run_set, rows, sizes, judgements), handle, indent=2)
+            json.dump(data, handle, indent=2)
             handle.write("\n")
     return 0
 

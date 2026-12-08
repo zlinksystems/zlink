@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -161,6 +161,12 @@ actor_join_completion_from_erased (actor_join_completion_outcome_t outcome,
     }
     return actor_join_failed_t{operation_id_high, operation_id_low, error_kind};
 }
+
+template <typename TActor>
+task_t<void> invoke_actor_join_completed (TActor *actor, actor_join_completion_t completion)
+{
+    co_await actor->on_join_completed (completion);
+}
 } // namespace detail
 
 class actor_t
@@ -171,6 +177,14 @@ class actor_t
     virtual const actor_context_t &context () const noexcept = 0;
     virtual void configure () {}
     virtual task_t<void> on_join_completed (const actor_join_completion_t &)
+    {
+        return task_t<void> (result_t<void>::success ());
+    }
+    /// Runs after binding is committed, in the Actor lifecycle turn. Failure does not undo bind.
+    /// The host reports failures once and requests cancellation at SessionReplacementCallbackTimeout.
+    /// Actor/runtime shutdown cancellation is not reported. The default implementation is a no-op.
+    virtual task_t<void> on_session_bound (const actor_session_binding_identity_t &,
+                                           std::stop_token)
     {
         return task_t<void> (result_t<void>::success ());
     }
@@ -855,13 +869,17 @@ class session_actor_t
       std::uint64_t binding_token = 0,
       std::shared_ptr<detail::session_actor_binding_context_t> binding_context = {});
     result_t<std::uint64_t> reserve_relay_sequence ();
-    task_t<void> relay_internal (detail::stream_header_t header,
-                                 std::uint64_t relay_sequence,
-                                 const message_t &message);
-    request_task_t<message_t> relay_request_internal (detail::stream_header_t header,
-                                                      std::uint64_t relay_sequence,
-                                                      zlink::message_t payload,
-                                                      std::chrono::milliseconds timeout);
+    task_t<void>
+    relay_internal (detail::stream_header_t header,
+                    std::uint64_t relay_sequence,
+                    std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
+                    const message_t &message);
+    request_task_t<message_t>
+    relay_request_internal (detail::stream_header_t header,
+                            std::uint64_t relay_sequence,
+                            std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
+                            zlink::message_t payload,
+                            std::chrono::milliseconds timeout);
 
     std::shared_ptr<detail::actor_gateway_state_t> _state;
     actor_ref_t _ref;
@@ -1002,13 +1020,14 @@ spot_node_builder_t &spot_node_builder_t::add_actor_factory (
           std::uint64_t operation_id_high, std::uint64_t operation_id_low,
           const actor_ref_t *committed, const std::optional<message_t> &reply,
           framework_error_kind_t error_kind, bool) {
-          const auto completion = detail::actor_join_completion_from_erased (
-            outcome, operation_id_high, operation_id_low, committed, reply, error_kind);
-          return static_cast<TActor *> (actor)->on_join_completed (completion);
+          return detail::invoke_actor_join_completed (
+            static_cast<TActor *> (actor),
+            detail::actor_join_completion_from_erased (outcome, operation_id_high, operation_id_low,
+                                                       committed, reply, error_kind));
       },
       relocation, std::move (capture), std::move (restore),
-      std::is_same_v<decltype (&TActor::on_duplicate_bind),
-                     decltype (&actor_t::on_duplicate_bind)>);
+      std::is_same_v<decltype (&TActor::on_duplicate_bind), decltype (&actor_t::on_duplicate_bind)>,
+      std::is_same_v<decltype (&TActor::on_session_bound), decltype (&actor_t::on_session_bound)>);
 }
 
 } // namespace zlink::framework

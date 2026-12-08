@@ -15,9 +15,7 @@ import java.util.function.ToLongFunction;
 public final class ZLinkTopologyStatusSource<T> {
     private final ConcurrentHashMap<String, Source> sources = new ConcurrentHashMap<>();
     private final BiFunction<String, T, T> snapshot;
-    private final Function<T, Object> fingerprint;
-    private final BiFunction<T, Long, T> withSequence;
-    private final ToLongFunction<T> sequence;
+    private final Function<T, Object> deliveryFingerprint;
     private final Predicate<T> terminal;
     private final Predicate<T> preserve;
 
@@ -28,10 +26,37 @@ public final class ZLinkTopologyStatusSource<T> {
             ToLongFunction<T> sequence,
             Predicate<T> terminal,
             Predicate<T> preserve) {
+        this(
+                (key, previous) -> {
+                    T current = snapshot.apply(key, previous);
+                    if (previous == null) return withSequence.apply(current, 1L);
+                    if (Objects.equals(fingerprint.apply(previous), fingerprint.apply(current))) {
+                        return previous;
+                    }
+                    return withSequence.apply(
+                            current, Math.addExact(sequence.applyAsLong(previous), 1));
+                },
+                terminal,
+                preserve,
+                fingerprint);
+    }
+
+    /** The projection returns the previous status unchanged or a fully sequenced successor. */
+    public ZLinkTopologyStatusSource(
+            BiFunction<String, T, T> snapshot,
+            ToLongFunction<T> sequence,
+            Predicate<T> terminal,
+            Predicate<T> preserve) {
+        this(snapshot, terminal, preserve, sequence::applyAsLong);
+    }
+
+    private ZLinkTopologyStatusSource(
+            BiFunction<String, T, T> snapshot,
+            Predicate<T> terminal,
+            Predicate<T> preserve,
+            Function<T, Object> deliveryFingerprint) {
         this.snapshot = snapshot;
-        this.fingerprint = fingerprint;
-        this.withSequence = withSequence;
-        this.sequence = sequence;
+        this.deliveryFingerprint = deliveryFingerprint;
         this.terminal = terminal;
         this.preserve = preserve;
     }
@@ -101,7 +126,7 @@ public final class ZLinkTopologyStatusSource<T> {
                     sourceKey,
                     (key, source) -> {
                         if (source.status == previous) {
-                            source.publishSnapshot(projected);
+                            source.status = projected;
                             published[0] = true;
                         }
                         return source;
@@ -118,11 +143,10 @@ public final class ZLinkTopologyStatusSource<T> {
         private Source(String key) {
             this.key = key;
             status = snapshot.apply(key, null);
-            publishSnapshot(projectSnapshot(status));
             publisher =
                     ZLinkStatusPublisher.create(
                             () -> source(key).status,
-                            fingerprint,
+                            deliveryFingerprint,
                             ignored -> key,
                             ZLinkStatusPublisher.MINIMUM_CAPACITY,
                             terminal,
@@ -130,21 +154,7 @@ public final class ZLinkTopologyStatusSource<T> {
         }
 
         private T projectSnapshot(T previous) {
-            return sequence.applyAsLong(previous) == 0 || terminal.test(previous)
-                    ? previous
-                    : snapshot.apply(key, previous);
-        }
-
-        /** Publishes before registration or inside this source key's map compute turn. */
-        private void publishSnapshot(T current) {
-            long previousSequence = sequence.applyAsLong(status);
-            if (previousSequence != 0 && terminal.test(status)) {
-                return;
-            }
-            if (previousSequence == 0
-                    || !Objects.equals(fingerprint.apply(status), fingerprint.apply(current))) {
-                status = withSequence.apply(current, Math.addExact(previousSequence, 1));
-            }
+            return terminal.test(previous) ? previous : snapshot.apply(key, previous);
         }
     }
 }

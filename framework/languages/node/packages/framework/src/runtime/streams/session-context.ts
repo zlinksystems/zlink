@@ -1,9 +1,12 @@
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
+import { isRelocationDebugEnabled, relocationDebug, relocationDebugTerminal } from '../diagnostics';
 import type {
   ActorRef,
   RoutingId,
   Type,
   ZLinkActor,
   ZLinkBoundSession,
+  ZLinkConnectTokens,
   ZLinkMessage,
   ZLinkSessionActor,
   ZLinkSessionActors,
@@ -30,7 +33,11 @@ import {
 import type { ServiceActorRef } from '../foundation/service-stateful-registry';
 import type { ServiceRetiredBoundSessionRouteFence } from '../foundation/service-stateful-wire-codec';
 import { ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
-import { type ZLinkSubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
+import {
+  ZLinkSubmitStatus,
+  type ZLinkSubmitResult,
+  requireOneWayCompletion
+} from '../messaging/submission-result';
 
 import {
   ZLinkStreamHeaderFlags,
@@ -44,8 +51,12 @@ import {
   DefaultZLinkSessionSendCall
 } from './session-calls';
 import { ZLinkSessionLocalActorBindings } from './session-local-actors';
+import { SessionConnectTokens, type ConnectTokenVerification } from './connect-token-verification';
 
 export interface ZLinkSessionContextStream extends ZLinkStream {
+  readonly shutdownTransportClosed?: boolean;
+  isShutdownForced?(): boolean;
+  captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
   enqueueActorBound?(actorSlot: number, actorId: string): Promise<void>;
@@ -73,7 +84,7 @@ interface ZLinkSessionContextRuntime {
     compressed: boolean,
     payload: unknown
   ): Promise<ZLinkSubmitResult>;
-  decompressPayload(payload: Message): Message;
+  decompressPayload(payload: Message, maxMessageSize: number): Message;
   bind(
     context: DefaultZLinkSessionContext,
     actor: ZLinkActor | ActorRef,
@@ -115,10 +126,13 @@ export interface ZLinkBoundSessionFactory {
 export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   readonly client: ZLinkSessionClient;
   readonly actors: ZLinkSessionActors;
+  readonly connectTokens: ZLinkConnectTokens;
+  readonly tokenLifecycle: SessionConnectTokens;
   private readonly handlerRegistry: DefaultZLinkSessionHandlerRegistry;
   readonly handlers: ZLinkSessionHandlerRegistry;
   private readonly localActors = new ZLinkSessionLocalActorBindings<DefaultZLinkSessionActor>();
   private currentDispatchHeader: ZLinkStreamFrameHeader | undefined;
+  private completeDispatchAdmission: (() => void) | undefined;
   private currentReplyClaimed = false;
   private actorBindingReplacementHandler?: ZLinkActorBindingReplacementHandler;
   private frameWrittenObserver?: (
@@ -139,8 +153,17 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     private readonly runtime: ZLinkSessionContextRuntime,
     readonly stream: ZLinkSessionContextStream,
     private readonly closeSession: (signal?: AbortSignal) => Promise<void>,
-    providerResolver?: ZLinkProviderResolver
+    providerResolver?: ZLinkProviderResolver,
+    private readonly diagnosticLease?: ZLinkTelemetryLease,
+    connectTokenVerification?: ConnectTokenVerification
   ) {
+    this.tokenLifecycle = new SessionConnectTokens(
+      connectTokenVerification,
+      () => stream.shutdownTransportClosed === true || stream.isShutdownForced?.() === true
+    );
+    this.connectTokens = {
+      tryVerify: (token, clientId) => this.tokenLifecycle.tryVerify(token, clientId)
+    };
     this.client = new DefaultZLinkSessionClient(this);
     this.actors = new DefaultZLinkSessionActors(this, runtime);
     this.handlerRegistry = new DefaultZLinkSessionHandlerRegistry(this, providerResolver);
@@ -169,7 +192,26 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   async cleanupBindings(): Promise<void> {
-    await this.runtime.cleanup(this);
+    relocationDebug(
+      'cleanupBindings.enter',
+      { sessionId: this.stream.sessionId },
+      this.diagnosticLease
+    );
+    let failure: { error: unknown } | undefined;
+    try {
+      await this.runtime.cleanup(this);
+    } catch (error) {
+      failure = { error };
+      throw error;
+    } finally {
+      if (isRelocationDebugEnabled())
+        relocationDebugTerminal(
+          'cleanupBindings.exit',
+          { sessionId: this.stream.sessionId },
+          failure,
+          this.diagnosticLease
+        );
+    }
   }
 
   setActorBindingReplacementHandler(handler: ZLinkActorBindingReplacementHandler): void {
@@ -275,19 +317,35 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     compressed: boolean,
     payload: unknown
   ): Promise<ZLinkSubmitResult> {
-    return this.runtime.submitReply(this, requestHeader, kind, metadata, compressed, payload);
+    const reply = this.runtime.submitReply(
+      this,
+      requestHeader,
+      kind,
+      metadata,
+      compressed,
+      payload
+    );
+    const complete =
+      this.currentDispatchHeader === requestHeader ? this.completeDispatchAdmission : undefined;
+    if (complete === undefined) return reply;
+    return reply.then((result) => {
+      if (result.status === ZLinkSubmitStatus.Submitted) complete();
+      return result;
+    });
   }
 
-  enterDispatch(header: ZLinkStreamFrameHeader): void {
+  enterDispatch(header: ZLinkStreamFrameHeader, completeAdmission?: () => void): void {
     if (this.closingForActorReplacement) {
       throw new Error('Session is closing after its Actor binding was replaced.');
     }
     this.currentDispatchHeader = header;
+    this.completeDispatchAdmission = completeAdmission;
     this.currentReplyClaimed = false;
   }
 
   exitDispatch(): void {
     this.currentDispatchHeader = undefined;
+    this.completeDispatchAdmission = undefined;
     this.currentReplyClaimed = false;
   }
 
@@ -310,11 +368,19 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     this.currentReplyClaimed = true;
   }
 
-  payloadForHeader(header: ZLinkStreamFrameHeader, payload: Message): Message {
+  /**
+   * `maxMessageSize` is the STREAM node's MaxMessageSize (0 or below: unlimited). It is the only
+   * bound on a decompressed payload.
+   */
+  payloadForHeader(
+    header: ZLinkStreamFrameHeader,
+    payload: Message,
+    maxMessageSize = 0
+  ): Message {
     if ((header.flags & ZLinkStreamHeaderFlags.PayloadCompressed) === 0) {
       return payload;
     }
-    return this.runtime.decompressPayload(payload);
+    return this.runtime.decompressPayload(payload, maxMessageSize);
   }
 
   get boundActors(): readonly DefaultZLinkSessionActor[] {
@@ -467,13 +533,17 @@ class DefaultZLinkSessionActors implements ZLinkSessionActors {
   }
 
   async bind(actor: ZLinkActor | ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    throwIfAborted(signal);
-    return await this.runtime.bind(this.context, actor, signal);
+    return await this.context.tokenLifecycle.bind(() => {
+      throwIfAborted(signal);
+      return this.runtime.bind(this.context, actor, signal);
+    }, signal);
   }
 
   async bindOrGet(actor: ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    throwIfAborted(signal);
-    return await this.runtime.bindOrGet(this.context, actor, signal);
+    return await this.context.tokenLifecycle.bind(() => {
+      throwIfAborted(signal);
+      return this.runtime.bindOrGet(this.context, actor, signal);
+    }, signal);
   }
 
   find(actorId: string): ZLinkSessionActor | undefined {

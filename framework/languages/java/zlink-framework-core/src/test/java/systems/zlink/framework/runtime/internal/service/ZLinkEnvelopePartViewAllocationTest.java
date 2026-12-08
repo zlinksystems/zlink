@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.contracts.messaging.MessageTesting.assertConsumed;
+
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 
@@ -9,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.testsupport.ChildJvm;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -34,7 +37,7 @@ public final class ZLinkEnvelopePartViewAllocationTest {
 
     @Test
     void outboundHeadersDoNotRetainOrDuplicateHeapViews() throws Exception {
-        ZLinkServiceSendHeaderAllocationTest.runInAllocationJvm(getClass());
+        ChildJvm.runInAllocationJvm(getClass());
     }
 
     @Test
@@ -88,7 +91,7 @@ public final class ZLinkEnvelopePartViewAllocationTest {
         } finally {
             ZLinkFrameworkMultipartView.closeAll(parts);
         }
-        assertThrows(IllegalStateException.class, body::refCount);
+        assertConsumed(body);
     }
 
     @Test
@@ -194,7 +197,8 @@ public final class ZLinkEnvelopePartViewAllocationTest {
                 }
             }
             System.out.printf(
-                    "sends=%d headerArrays=%d retainedViews=%d writerViews=%d payloadCopies=%d controlArrays=%d controlViews=%d copyObjects=%s%n",
+                    "sends=%d headerArrays=%d retainedViews=%d writerViews=%d payloadCopies=%d"
+                            + " controlArrays=%d controlViews=%d copyObjects=%s%n",
                     SENDS,
                     arrays,
                     views,
@@ -205,7 +209,7 @@ public final class ZLinkEnvelopePartViewAllocationTest {
                     copyObjects);
             assertEquals(SENDS, controlArrays);
             assertEquals(SENDS, controlViews);
-            assertEquals(0, arrays, "warm sends reuse the cached header byte array");
+            assertEquals(0, arrays, "the protobuf header is written into the final frame");
             assertEquals(SENDS, copies, "one payload copy into the final native frame");
             assertEquals(0, views, "retained header bytes need no temporary heap buffer");
             assertEquals(0, writerViews, "header bytes need no temporary heap buffer for encoding");

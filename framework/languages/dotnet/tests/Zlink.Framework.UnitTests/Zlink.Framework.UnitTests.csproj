@@ -3,6 +3,9 @@
         <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
+        <!-- Allocation comparisons require a fixed JIT code version throughout all windows.
+             Tier promotion can remove allocations between the baseline and comparison. -->
+        <TieredCompilation>false</TieredCompilation>
         <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
         <NoWarn>$(NoWarn);ZLINK1100</NoWarn>
     </PropertyGroup>
@@ -15,6 +18,7 @@
         <Compile Include="../../samples/Bingo/Server/Play/Domain/Bingo/*.cs" Link="Bingo/Domain/%(Filename)%(Extension)"/>
         <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/Notifications/*.cs" Link="Bingo/Notifications/%(Filename)%(Extension)"/>
         <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/Handlers/BingoRoomDrawTimerHandler.cs" Link="Bingo/BingoRoomDrawTimerHandler.cs"/>
+        <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/Handlers/BingoRoomCloseTimerHandler.cs" Link="Bingo/BingoRoomCloseTimerHandler.cs"/>
         <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/BingoRoomSettingsPayloadMapper.cs" Link="Bingo/BingoRoomSettingsPayloadMapper.cs"/>
         <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/BingoRoom.cs" Link="Bingo/BingoRoom.cs"/>
         <Compile Include="../../samples/Bingo/Server/Play/Infrastructure/ZLink/Actors/PlayerActor.cs" Link="Bingo/PlayerActor.cs"/>
@@ -53,18 +57,37 @@
     <ItemGroup>
         <Compile Include="Runtime/CanonicalSessionBindCrossLanguageTests.cs" Condition="'$(ZLinkCrossLanguageBind)' == 'true'"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
+        <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
+        <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
+        <Compile Include="Runtime/OrderedBoundSessionSendTests.cs"/>
+        <Compile Include="Runtime/BoundSessionCloseOrderTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>
+        <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
+        <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
+        <Compile Include="Support/MessageFinalizerProbe.cs"/>
+        <Compile Include="Support/FailureTimeline.cs"/>
+        <Compile Include="Support/MessageTestAssertions.cs"/>
+        <Compile Include="Support/TestClock.cs"/>
+        <Compile Include="Runtime/MessageWrapperLifetimeTests.cs"/>
         <Compile Include="Support/PerCallAllocationTests.cs"/>
         <Compile Include="Runtime/PrestartCallTests.cs"/>
         <Compile Include="Runtime/InstanceReadyAdmissionTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotReadyFollowTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreatingFollowTests.cs"/>
         <Compile Include="Runtime/InstanceIntentAuthorityFollowTests.cs"/>
         <Compile Include="Runtime/SessionFailureClassificationTests.cs"/>
         <Compile Include="Runtime/SpotShutdownExecutionTests.cs"/>
+        <Compile Include="Runtime/SpotAdmissionRejectionTests.cs"/>
+        <Compile Include="Runtime/SuspendedHandlerWorkerTests.cs"/>
         <Compile Include="Runtime/MeshLivenessPhysicalCloseTests.cs"/>
         <Compile Include="Runtime/MeshLivenessDisconnectContractTests.cs"/>
         <Compile Include="Runtime/RequestAdmissionStageTests.cs"/>
+        <Compile Include="Runtime/RestoreAdmissionTests.cs"/>
         <Compile Include="Runtime/RequestCompletionCancellationTests.cs"/>
         <Compile Include="Runtime/NodeRequestReceiverTests.cs"/>
         <Compile Include="Runtime/RequestReplyBoundaryTests.cs"/>
@@ -72,11 +95,21 @@
         <Compile Include="Runtime/SpotRequestSourceDiscoveryTests.cs"/>
         <Compile Include="Runtime/SourceRequestOwnerContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationSealStageTests.cs"/>
+        <Compile Include="Runtime/SpotWideCompletionTests.cs"/>
         <Compile Include="Runtime/StartupStoreStallTests.cs"/>
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
+        <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>
+        <Compile Include="Runtime/SpotWideMemberReplayFailureTests.cs"/>
+        <Compile Include="Runtime/SpotWideTargetAdmissionTests.cs"/>
+        <Compile Include="Runtime/SpotWideTargetSpotAdmissionTests.cs"/>
+        <Compile Include="Runtime/SpotWideFindReadinessTests.cs"/>
+        <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
+        <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
+        <Compile Include="Runtime/UdpTokenUserDataTests.cs"/>
         <Compile Include="TestCompletionPollerDriver.cs"/>
         <Compile Include="../../cross-language/Zlink.Framework.TestHost/TestHostMessageFlowListener.cs" Link="Support/TestHostMessageFlowListener.cs"/>
+        <Compile Include="../../cross-language/Zlink.Framework.TestHost/TestHostEventSink.cs" Link="Support/TestHostEventSink.cs"/>
         <Compile Include="Configuration/Registration/Channels.cs"/>
         <Compile Include="Configuration/FanoutPublisherConfigurationTests.cs"/>
         <Compile Include="Configuration/StartupDependencyMetadataTests.cs"/>
@@ -107,18 +140,27 @@
         <Compile Include="Runtime/ActorRelocationProtocolTests.cs"/>
         <Compile Include="Runtime/CanonicalActorJoinAttemptTests.cs"/>
         <Compile Include="Runtime/CanonicalActorJoinIngressReplyTests.cs"/>
+        <Compile Include="Runtime/CanonicalActorLeftIngressTests.cs"/>
         <Compile Include="Runtime/CanonicalActorJoinWireAdmissionNegativeTests.cs"/>
         <Compile Include="Runtime/RemoteJoinerCanonicalReplyTests.cs"/>
+        <Compile Include="Runtime/RemoteActorJoinStopDeadlineTests.cs"/>
         <Compile Include="Runtime/SameNodeActorJoinTests.cs"/>
+        <Compile Include="Runtime/ActorSpotJoinRelocationPolicyTests.cs"/>
         <Compile Include="Runtime/SourceMembershipLeaveCompletionTests.cs"/>
+        <Compile Include="Runtime/SourceMembershipSupersessionTests.cs"/>
+        <Compile Include="Runtime/PerActorShellClosingTests.cs"/>
         <Compile Include="Runtime/ActorRemoteJoinRecoveryCodecBoundaryTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTests.cs"/>
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
+        <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>
         <Compile Include="Runtime/JoinCommitGenerationTests.cs"/>
+        <Compile Include="Runtime/RemoteActorSourceLeaveTests.cs"/>
         <Compile Include="Runtime/ActorJoinPrewarmRegistryTests.cs"/>
         <Compile Include="Runtime/ActorHandlerActivationTests.cs"/>
         <Compile Include="Runtime/ActorClientTests.cs"/>
+        <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
+        <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
         <Compile Include="Runtime/ProtobufNativePayloadTests.cs"/>
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
@@ -131,9 +173,9 @@
         <Compile Include="Runtime/MeshOutboundPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/MeshMonitorHotPathTests.cs"/>
         <Compile Include="Runtime/MeshChannelSelectionHotPathTests.cs"/>
-        <Compile Include="Runtime/EnvelopeHeaderCacheHotPathTests.cs"/>
         <Compile Include="Runtime/MeshApplicationWorkerTests.cs"/>
         <Compile Include="Runtime/MeshReceiveHandoffTests.cs"/>
+        <Compile Include="Runtime/InboundOperationAdmissionTests.cs"/>
         <Compile Include="Runtime/MeshWorkerWaitCostTests.cs"/>
         <Compile Include="Runtime/ReceiveSourceDeadlineTests.cs"/>
         <Compile Include="Runtime/ReceiveBatchRearmTests.cs"/>
@@ -151,35 +193,45 @@
         <Compile Include="Runtime/ChannelOutboundTerminalTests.cs"/>
         <Compile Include="Runtime/ChannelApplicationDispatchQueueShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerChannelRuntimeTests.cs"/>
+        <Compile Include="Runtime/ClientServerLateServerStartTests.cs"/>
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
         <Compile Include="Runtime/ClientServerLivenessLaneTests.cs"/>
         <Compile Include="Runtime/ClientServerClientAckTests.cs"/>
+        <Compile Include="Runtime/SelfClientServerAckFailureRecoveryTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/ControllableTimeProvider.cs"/>
+        <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/DrainCoordinatorTests.cs"/>
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/AuthorityRelocationStateGoldenConformanceTests.cs"/>
+        <Compile Include="Runtime/AggregateInventoryGoldenConformanceTests.cs"/>
+        <Compile Include="Runtime/AggregateStorageAuthorityReadGoldenTests.cs"/>
         <Compile Include="Runtime/DeferredActorJoinContractTests.cs"/>
         <Compile Include="Runtime/ActorRelocationCompletionOrderingTests.cs"/>
         <Compile Include="Runtime/DirectReplyCompletionRegistryTests.cs"/>
         <Compile Include="Runtime/DescriptorOwnerLeaseSelectionTests.cs"/>
         <Compile Include="Runtime/ActorCreationEntryCandidateTests.cs"/>
+        <Compile Include="Runtime/EntrySpotJoinPlacementTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.cs"/>
+        <Compile Include="Runtime/SpotCreationShutdownTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.RequestSubmissionFailure.cs"/>
         <Compile Include="Runtime/EntrySpotActorFifoActivationTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSealTerminal.cs"/>
         <Compile Include="Runtime/AcceptedHandlerSendSealTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.StartupIdentity.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SourceRetirement.cs"/>
+        <Compile Include="Runtime/ClosedMessageIngressTests.cs"/>
         <Compile Include="Runtime/EntrySpotIdentityStoreTests.cs"/>
         <Compile Include="Runtime/RuntimeIdentifierTests.cs"/>
         <Compile Include="Runtime/FanoutAutomaticDiscoveryTests.cs"/>
         <Compile Include="Runtime/FanoutSubscriptionTests.cs"/>
         <Compile Include="Runtime/EnvelopeCodecTests.cs"/>
+        <Compile Include="Runtime/ApplicationMetadataSizeTests.cs"/>
+        <Compile Include="Runtime/ChannelHeaderGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/EnvelopeCodecAllocationRegressionTests.cs"/>
         <Compile Include="Runtime/MessagingHotPathWireTests.cs"/>
         <Compile Include="Runtime/ErrorReplyWireConvergenceTests.cs"/>
@@ -195,24 +247,37 @@
         <Compile Include="Runtime/SessionOwnerIdentityContractTests.cs"/>
         <Compile Include="Runtime/GenerationTokenRangeTests.cs"/>
         <Compile Include="Runtime/FrameworkJsonProfileTests.cs"/>
+        <Compile Include="Runtime/TypedJsonPayloadStorageTests.cs"/>
+        <Compile Include="Runtime/TypedJsonPayloadContractTests.cs"/>
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
+        <Compile Include="Runtime/InMemoryLocationStoreCounterTests.cs"/>
+        <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>
+        <Compile Include="../Common/LocationCreationContentionContract.cs" Link="Common/LocationCreationContentionContract.cs"/>
+        <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
+        <Compile Include="Runtime/InMemoryLocationCreationContentionTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
+        <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
         <Compile Include="Runtime/InstanceSpotActivationJournalTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotRelocationReplayTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotRelocationCallerTests.cs"/>
         <Compile Include="Runtime/SameTargetInstanceActivationTests.cs"/>
         <Compile Include="Runtime/InstanceSpotSendDeadlineTests.cs"/>
         <Compile Include="Runtime/SpotStoreFailureKindTests.cs"/>
         <Compile Include="Runtime/LocalCallbackCauseTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.cs"/>
+        <Compile Include="Runtime/LocationRuntimeTests.RecoveryAdmission.cs"/>
+        <Compile Include="Runtime/LocationRuntimeTests.DiscardedAuthority.cs"/>
         <Compile Include="Runtime/LocationStoreOperationMetricsTests.cs"/>
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
         <Compile Include="Runtime/SharedAsyncDisposalTests.cs"/>
+        <Compile Include="Runtime/FrameworkRuntimeForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SubmitAdmissionRuntimeTests.cs"/>
         <Compile Include="Runtime/DirectRequestWaitCostTests.cs"/>
         <Compile Include="Runtime/RequestSubmissionTurnTests.cs"/>
@@ -226,9 +291,24 @@
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePreserve.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePublication.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregateCommitNormalization.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>
+        <!-- Generated with git archive framework-dotnet/v0.34.1 and verify.sh legacy-dump (DumpV0341FormatMigrationFixture). -->
+        <EmbeddedResource Include="Runtime/v0341-aggregate-rows.json" LogicalName="v0341-aggregate-rows.json"/>
+        <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-dotnet.hex" LogicalName="actor-saved-work-dotnet.hex"/>
+        <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-cpp.hex" LogicalName="actor-saved-work-cpp.hex"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
         <Compile Include="Runtime/ProviderRelocationRepositoryTests.cs"/>
         <Compile Include="Runtime/MessageFlowTracerTests.cs"/>
         <Compile Include="Runtime/MessageFlowDeliveryTests.cs"/>
+        <Compile Include="Runtime/FrameworkDiagnosticLogTests.cs"/>
+        <Compile Include="Runtime/MessageFlowFailureTests.cs"/>
+        <Compile Include="Runtime/MessageFlowFailureTests.NodeSend.cs"/>
         <Compile Include="Runtime/MessageFollowSuppressionRegistryTests.cs"/>
         <Compile Include="Runtime/MessagePayloadOwnershipConvergenceTests.cs"/>
         <Compile Include="Runtime/MeshCompletionTableConvergenceTests.cs"/>
@@ -263,14 +343,37 @@
         <Compile Include="Runtime/NativeSessionBindDurableTests.cs"/>
         <Compile Include="Runtime/StoreRecordGoldenTests.cs"/>
         <Compile Include="Runtime/SessionActorCoordinatorTests.cs"/>
+        <Compile Include="Runtime/SessionActorCoordinatorTests.CloseOrder.cs"/>
         <Compile Include="Runtime/StreamWireInteropTests.cs"/>
         <Compile Include="Runtime/StreamSessionLivenessTests.cs"/>
+        <Compile Include="Runtime/StreamPermitLivenessTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
+        <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueWireTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueFixtureTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueSpotTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueMeshTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueConnectorMeshTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueStreamCodecTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueNodeTests.cs"/>
+        <Compile Include="Runtime/AdmissionQueueConfigurationTests.cs"/>
+        <Compile Include="Runtime/StreamAuthenticationAdmissionTests.cs"/>
+        <Compile Include="Runtime/UdpConnectTokenTests.cs"/>
+        <Compile Include="Runtime/ConnectTokenVerificationTests.cs"/>
+        <Compile Include="Runtime/SessionActorCoordinatorTests.ConnectTokens.cs"/>
+        <Compile Include="Runtime/StreamSessionForcedCleanupTests.ConnectTokens.cs"/>
+        <Compile Include="Runtime/UdpConnectTokenIssuerTests.cs"/>
+        <Compile Include="Runtime/NativeIssuerTestLibrary.cs"/>
+        <Compile Include="Runtime/UdpConnectTokenIssuerTests.DirectUdp.cs"/>
         <Compile Include="Runtime/StreamDisconnectProgressTests.cs"/>
         <Compile Include="Runtime/StreamFlowEndToEndTests.cs"/>
         <Compile Include="Runtime/StreamRequestRoundTripLatencyTests.cs"/>
         <Compile Include="Runtime/StreamFrameWriteTests.cs"/>
         <Compile Include="Runtime/SessionJobQueueLoadTests.cs"/>
+        <Compile Include="Runtime/StreamControlProgressTests.cs"/>
+        <Compile Include="Runtime/StreamDiagnosticDeliveryTests.cs"/>
+        <Compile Include="../Common/StreamConnectionHarness.cs" Link="Common/StreamConnectionHarness.cs"/>
         <Compile Include="Runtime/TimerLifecycleTests.cs"/>
         <Compile Include="Runtime/ActivationReadyTests.cs"/>
         <Compile Include="Runtime/SpotHandlerInvokerTests.cs"/>
@@ -279,29 +382,52 @@
         <Compile Include="Runtime/SpotMessageFollowSubmitTests.cs"/>
         <Compile Include="Runtime/SpotOutboundTransportTests.cs"/>
         <Compile Include="Runtime/SpotRouteDispatcherTests.cs"/>
+        <Compile Include="Runtime/SpotMessageContextTests.cs"/>
         <Compile Include="Runtime/SpotPeerConnectorTests.cs"/>
         <Compile Include="Runtime/SpotAutoRegistrationScannerTests.cs"/>
         <Compile Include="Runtime/RequestFailureMappingTests.cs"/>
         <Compile Include="Runtime/RemoteRelayFrameAssemblerTests.cs"/>
         <Compile Include="Runtime/ReconciliationRunnerTests.cs"/>
         <Compile Include="Runtime/RelocationRuntimeTests.cs"/>
+        <Compile Include="Runtime/RelocationRuntimeTests.AggregatePublicationProbe.cs"/>
         <Compile Include="Runtime/AuditRuntimeFailureReporter.cs"/>
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorPreflight.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.SpotPreflight.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceCapture.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.JoinPublication.cs"/>
         <Compile Include="Runtime/RelocationSourceRestoreTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTestRestoration.cs"/>
         <Compile Include="Runtime/RouteChangeProxy.cs"/>
         <Compile Include="Runtime/RelocationTargetShutdownTests.cs"/>
+        <Compile Include="Runtime/ActorTargetForceStopIoTests.cs"/>
+        <Compile Include="Runtime/SpotTargetForceStopDrainTests.cs"/>
+        <Compile Include="Runtime/SpotRouteRecreateTests.cs"/>
+        <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Closing.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.JoinFailures.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.Shutdown.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.SuccessorAdmission.cs"/>
         <Compile Include="Runtime/SpotCloseAdmissionSealTests.cs"/>
         <Compile Include="Runtime/RelocationTreeParallelIoTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationRuntimeTests.cs"/>
         <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.cs"/>
+        <Compile Include="Runtime/StandaloneActorRelocationPrecommitTests.StopDeadline.cs"/>
+        <Compile Include="Runtime/RelocationCompletionStoreTests.cs"/>
+        <Compile Include="Runtime/AuthorityAggregateRelocationTests.cs"/>
         <Compile Include="Runtime/CanonicalActorAcceptedJournalTests.cs"/>
         <Compile Include="Runtime/CanonicalAuthorityAggregateGenerationTests.cs"/>
-        <Compile Include="Runtime/RelocationStartupRecoveryTests.cs"/>
+        <Compile Include="Runtime/RelocationRuntimeTests.Publication.cs"/>
+        <Compile Include="Runtime/RelocationRuntimeTests.AbortedTargetReconciliation.cs"/>
+        <Compile Include="Runtime/RelocationRuntimeTests.StagedAuthority.cs"/>
+        <Compile Include="Runtime/RelocationBehaviorConformanceTests.PreparedRestore.cs"/>
         <Compile Include="Runtime/RouteCodecTests.cs"/>
+        <Compile Include="Runtime/RouteMeshEndedRouteClaimTests.cs"/>
         <Compile Include="Runtime/RouteMeshReceiveFlowTests.cs"/>
         <Compile Include="Runtime/RouteMeshRuntimeServiceTests.cs"/>
         <Compile Include="Runtime/RuntimeConformanceFixtureTests.cs"/>

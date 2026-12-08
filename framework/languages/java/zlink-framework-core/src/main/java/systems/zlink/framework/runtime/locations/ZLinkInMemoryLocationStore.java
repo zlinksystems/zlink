@@ -58,6 +58,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseWaitTracker;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.time.Clock;
@@ -71,8 +72,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -90,7 +91,6 @@ public final class ZLinkInMemoryLocationStore
     private long ownerLeaseGeneration;
     private final RowTable<ZLinkMeshNodeDescriptor> meshNodes = new RowTable<>();
     private final Map<String, Long> meshNodeStamps = new HashMap<>();
-    private final Map<String, EntrySpotClaim> entrySpotClaims = new HashMap<>();
     private final RowTable<ZLinkFanoutPublisherDescriptor> fanoutPublishers = new RowTable<>();
     private final RowTable<ZLinkClientServerServerDescriptor> clientServers = new RowTable<>();
 
@@ -112,7 +112,6 @@ public final class ZLinkInMemoryLocationStore
                         clock,
                         this::isExactOwnerLeaseLive,
                         this::findMeshNodeDescriptor,
-                        this::isSpotIdentityClaimed,
                         ownerLeaseWait);
     }
 
@@ -243,8 +242,40 @@ public final class ZLinkInMemoryLocationStore
 
     @Override
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
-        return authority.commitAggregate(fence, cancellation);
+            ZLinkAggregateFence fence,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
+        return authority.commitAggregate(
+                fence,
+                acceptedReplies,
+                cancellation,
+                representativeKey,
+                targetAttemptGeneration,
+                representativeStoreVersion);
+    }
+
+    @Override
+    public CompletionStage<ZLinkRelocationReplyRow> updateRelocationReply(
+            ZLinkRelocationReplyRow update, ZLinkStoreCancellation cancellation) {
+        return authority.updateRelocationReply(update);
+    }
+
+    @Override
+    public CompletionStage<Optional<ZLinkRelocationReplyRow>> readRelocationReply(
+            UUID relocationId,
+            ZLinkRelocationReplyRow.Source source,
+            String operationId,
+            ZLinkStoreCancellation cancellation) {
+        return authority.readRelocationReply(relocationId, source, operationId);
+    }
+
+    @Override
+    public CompletionStage<List<ZLinkRelocationReplyRow.Stored>> readActiveRelocationReplies(
+            UUID relocationId, ZLinkStoreCancellation cancellation) {
+        return authority.readActiveRelocationReplies(relocationId);
     }
 
     @Override
@@ -293,7 +324,7 @@ public final class ZLinkInMemoryLocationStore
                         if (fixedRidClaim && ownerLeaseWait.shouldWait(waitKey, owner, true)) {
                             throw new ZLinkFrameworkException(
                                     ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "Previous MeshNode owner lease is within its release wait");
+                                    "MeshNode fixed RID claim is within its release wait");
                         }
                         if (!fixedRidClaim) ownerLeaseWait.clearIfUnchanged(waitKey, observedWait);
                     }
@@ -308,23 +339,6 @@ public final class ZLinkInMemoryLocationStore
                                 ZLinkLocationWriteResult.stored(
                                         current.lifecycleGeneration(), current.updatedAt()));
                     }
-                    String entryAuthorityKey =
-                            descriptor.entrySpotId().map(ZLinkAuthorityKeyCodec::spot).orElse(null);
-                    EntrySpotClaim entryClaim =
-                            entryAuthorityKey == null
-                                    ? null
-                                    : entrySpotClaims.get(entryAuthorityKey);
-                    if (entryClaim != null && !isExactOwnerLeaseLive(entryClaim.owner())) {
-                        entrySpotClaims.remove(entryAuthorityKey);
-                        entryClaim = null;
-                    }
-                    if ((newClaim || intent == ZLinkLocationWriteIntent.TAKEOVER)
-                            && ((entryClaim != null && !entryClaim.matches(key, descriptor))
-                                    || (entryAuthorityKey != null
-                                            && authority.containsAuthorityOnLane(
-                                                    entryAuthorityKey)))) {
-                        return completed(ZLinkLocationWriteResult.rejectedConflict());
-                    }
                     if (newClaim && current != null) {
                         var previousOwner =
                                 new ZLinkLocationOwnerToken(
@@ -338,7 +352,7 @@ public final class ZLinkInMemoryLocationStore
                                 && ownerLeaseWait.shouldWait(waitKey, previousOwner, true))
                             throw new ZLinkFrameworkException(
                                     ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "Previous MeshNode owner lease is within its release wait");
+                                    "Fixed RID claim is waiting for the previous owner lease release delay.");
                     }
                     if (intent == ZLinkLocationWriteIntent.TAKEOVER
                             && current != null
@@ -373,11 +387,6 @@ public final class ZLinkInMemoryLocationStore
                                     : new ZLinkLocationOwnerToken(
                                             current.ownerId(), current.leaseGeneration()));
                     bumpMeshNodeStamp(descriptor.meshName());
-                    if (entryAuthorityKey != null) {
-                        entrySpotClaims.put(
-                                entryAuthorityKey,
-                                new EntrySpotClaim(key, descriptor.lifecycleGeneration(), owner));
-                    }
                     return completed(
                             ZLinkLocationWriteResult.stored(descriptor.lifecycleGeneration(), now));
                 });
@@ -394,16 +403,6 @@ public final class ZLinkInMemoryLocationStore
                             || current.leaseGeneration() != owner.leaseGeneration()) {
                         return completed(ZLinkLocationWriteStatus.IGNORED_STALE);
                     }
-                    current.entrySpotId()
-                            .ifPresent(
-                                    spotId -> {
-                                        String authorityKey = ZLinkAuthorityKeyCodec.spot(spotId);
-                                        EntrySpotClaim claim = entrySpotClaims.get(authorityKey);
-                                        if (claim != null
-                                                && claim.matches(meshNodeKey(key), current)) {
-                                            entrySpotClaims.remove(authorityKey);
-                                        }
-                                    });
                     meshNodes.rows.remove(meshNodeKey(key));
                     ownerLeaseWait.clear(
                             ZLinkOwnerLeaseWaitTracker.descriptorRecordKey(meshNodeKey(key)),
@@ -984,18 +983,6 @@ public final class ZLinkInMemoryLocationStore
                 && current.leaseGeneration() == candidate.leaseGeneration();
     }
 
-    private boolean isSpotIdentityClaimed(String authorityKey) {
-        EntrySpotClaim claim = entrySpotClaims.get(authorityKey);
-        if (claim == null) {
-            return false;
-        }
-        if (!isExactOwnerLeaseLive(claim.owner())) {
-            entrySpotClaims.remove(authorityKey);
-            return false;
-        }
-        return true;
-    }
-
     private static <T> CompletionStage<T> completed(T value) {
         return CompletableFuture.completedFuture(value);
     }
@@ -1004,18 +991,7 @@ public final class ZLinkInMemoryLocationStore
         if (stateLane.isOnLane()) {
             return work.get();
         }
-        try {
-            return stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return stateLane.awaitResult(work);
     }
 
     private static final class RowTable<TRow> {
@@ -1024,14 +1000,4 @@ public final class ZLinkInMemoryLocationStore
     }
 
     private record LeaseRow(ZLinkLocationOwnerToken token, Instant expiresAt) {}
-
-    private record EntrySpotClaim(
-            String descriptorKey, long lifecycleGeneration, ZLinkLocationOwnerToken owner) {
-        private boolean matches(String expectedDescriptorKey, ZLinkMeshNodeDescriptor descriptor) {
-            return descriptorKey.equals(expectedDescriptorKey)
-                    && lifecycleGeneration == descriptor.lifecycleGeneration()
-                    && owner.ownerId().equals(descriptor.ownerId())
-                    && owner.leaseGeneration() == descriptor.leaseGeneration();
-        }
-    }
 }

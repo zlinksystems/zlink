@@ -47,20 +47,17 @@ func (t *TopicMessage) IsSinglePart() bool {
 
 func (t *TopicMessage) FirstPart() (*Message, error) {
 	if t == nil {
-		return nil, &RecvError{Result: RecvInvalidHandle, nativeErrno: int(C.EFAULT)}
+		return nil, newRecvError(RecvInvalidHandle, int(C.EFAULT))
 	}
-	if len(t.parts) == 0 {
-		return nil, &RecvError{Result: RecvNotSupported, nativeErrno: int(C.EINVAL)}
-	}
-	return t.parts[0], nil
+	return firstMessagePart(t.parts)
 }
 
 func (t *TopicMessage) SinglePartOrError() (*Message, error) {
 	if t == nil {
-		return nil, &RecvError{Result: RecvInvalidHandle, nativeErrno: int(C.EFAULT)}
+		return nil, newRecvError(RecvInvalidHandle, int(C.EFAULT))
 	}
 	if len(t.parts) != 1 {
-		return nil, &RecvError{Result: RecvNotSupported, nativeErrno: int(C.EINVAL)}
+		return nil, newRecvError(RecvNotSupported, int(C.EINVAL))
 	}
 	return t.parts[0], nil
 }

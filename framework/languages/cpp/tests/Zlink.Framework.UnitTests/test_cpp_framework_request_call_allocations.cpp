@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include <gtest/gtest.h>
 #include "allocation_counter.hpp"
 #include "creation_counter.hpp"
@@ -137,12 +137,14 @@ void expect_public_and_physical_reply_allocations (const allocation_sample_t &sa
       allocation_containing (sample, std::addressof (physical.result ()));
     ASSERT_TRUE (public_allocation.has_value ());
     ASSERT_TRUE (physical_allocation.has_value ());
-    EXPECT_NE (std::addressof (pending.result ()), std::addressof (physical.result ()));
     if (coallocated) {
+        if (pending.result ())
+            EXPECT_EQ (std::addressof (pending.result ()), std::addressof (physical.result ()));
         EXPECT_EQ (*public_allocation, *physical_allocation);
         const auto admission = fw::detail::request_task_access_t::admission_source (pending);
         EXPECT_EQ (allocation_containing (sample, admission.get ()), public_allocation);
     } else {
+        EXPECT_NE (std::addressof (pending.result ()), std::addressof (physical.result ()));
         EXPECT_NE (*public_allocation, *physical_allocation);
     }
 }
@@ -201,35 +203,46 @@ TEST (RequestCallAllocations, LocalActorRequestCompletionRegistrationDoesNotExce
     auto host = std::make_shared<host_t> (std::move (options));
     host->start ();
 
-    const auto prepared = host->transport ().prepare_local_operation_async ().result ();
-    ASSERT_TRUE (prepared);
-    ASSERT_TRUE (prepared.value ());
-    operation_t operation;
-    std::optional<fw::request_task_t<parts_reply_t>> pending;
-    const auto sample = sample_allocations ([&] {
-        pending.emplace (fw::detail::request_task_access_t::receive_public<parts_reply_t> (
-          [&operation] (auto receiver) {
-              operation.receiver = [receiver] (const auto &) mutable {
-                  receiver.complete (fw::result_t<parts_reply_t>::success (parts_reply_t::failure (
-                    fw::framework_error_kind_t::unavailable, "allocation probe terminal")));
-              };
-          }));
-        fw::runtime::host::public_host_runtime_test_access_t::register_local_actor_request (
-          *host, operation, *prepared.value ());
-    });
-    print_allocation_sizes ("local Actor request completion registration", sample);
-    // 5ecae5de8b used eight heap calls for this measured local Actor path.
-    EXPECT_LE (sample.total, 8u) << sample.diagnostics;
-    EXPECT_FALSE (operation.receiver);
+    // One registration on a fresh host also pays one-time container growth (MSVC deque
+    // map and block on the first enqueue of each lane, which libstdc++ allocates in the
+    // constructor). Settle one request first so the sample measures the per-request cost.
+    const auto register_and_fail = [&host] (bool measure) {
+        const auto prepared = host->transport ().prepare_local_operation_async ().result ();
+        ASSERT_TRUE (prepared);
+        ASSERT_TRUE (prepared.value ());
+        operation_t operation;
+        std::optional<fw::request_task_t<parts_reply_t>> pending;
+        const auto sample = sample_allocations ([&] {
+            pending.emplace (fw::detail::request_task_access_t::receive_public<parts_reply_t> (
+              [&operation] (auto receiver) {
+                  operation.receiver = [receiver] (const auto &) mutable {
+                      receiver.complete (
+                        fw::result_t<parts_reply_t>::success (parts_reply_t::failure (
+                          fw::framework_error_kind_t::unavailable, "allocation probe terminal")));
+                  };
+              }));
+            fw::runtime::host::public_host_runtime_test_access_t::register_local_actor_request (
+              *host, operation, *prepared.value ());
+        });
+        if (measure) {
+            print_allocation_sizes ("local Actor request completion registration", sample);
+            // 5ecae5de8b used eight heap calls for this measured local Actor path.
+            EXPECT_LE (sample.total, 8u) << sample.diagnostics;
+        }
+        EXPECT_FALSE (operation.receiver);
 
-    EXPECT_TRUE (host->transport ().fail_local_operation (
-      prepared.value ()->first, fw::runtime::foundation::operation_terminal_t::transport_failed));
-    const auto terminal_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
-    while (!pending->await_ready () && std::chrono::steady_clock::now () < terminal_deadline)
-        std::this_thread::yield ();
-    ASSERT_TRUE (pending->await_ready ());
-    ASSERT_TRUE (pending->result ());
-    EXPECT_FALSE (pending->result ().value ());
+        EXPECT_TRUE (host->transport ().fail_local_operation (
+          prepared.value ()->first,
+          fw::runtime::foundation::operation_terminal_t::transport_failed));
+        const auto terminal_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (!pending->await_ready () && std::chrono::steady_clock::now () < terminal_deadline)
+            std::this_thread::yield ();
+        ASSERT_TRUE (pending->await_ready ());
+        ASSERT_TRUE (pending->result ());
+        EXPECT_FALSE (pending->result ().value ());
+    };
+    register_and_fail (false);
+    register_and_fail (true);
     host->close ();
 }
 
@@ -646,6 +659,33 @@ TEST (RequestCallAllocations, NodeProjectionKeepsSubmitTargetWhenInlineReplyRele
     EXPECT_EQ (submissions, 1u);
 }
 
+TEST (RequestCallAllocations, PreparedReplyDoesNotCopyTypedPayloadForThePublicObserver)
+{
+    std::optional<fw::detail::request_receiver_t<int>> terminal;
+    auto pending = fw::detail::request_task_access_t::receive_public<std::string, int> (
+      [&] (auto receiver) { terminal.emplace (std::move (receiver)); },
+      [] (const auto &input) {
+          return fw::result_t<std::string>::success (
+            std::string (static_cast<std::size_t> (input.value ()), 'r'));
+      });
+    terminal->admitted->complete (fw::result_t<void>::success ());
+    auto physical = fw::detail::request_task_access_t::physical_reply (pending);
+    const std::string expected (1024, 'r');
+    unsigned observations = 0;
+    fw::detail::observe_task_terminal (pending, [&] (const auto &result) {
+        EXPECT_EQ (result.value (), expected);
+        EXPECT_TRUE (physical.await_ready ());
+        ++observations;
+    });
+    const auto allocations = fw::tests::count_allocations (
+      [&] { terminal->complete (fw::result_t<int>::success (1024)); });
+    std::printf ("typed reply delivery allocations=%zu\n", allocations);
+    EXPECT_EQ (allocations, 1u);
+    EXPECT_EQ (observations, 1u);
+    EXPECT_EQ (physical.result ().value (), expected);
+    EXPECT_EQ (pending.result ().value (), expected);
+}
+
 TEST (RequestCallAllocations, RouteNodeProjectionDecodesPhysicalReplyAfterEarlyPublicFailure)
 {
     fw::serializer_registry_t serializers;
@@ -682,6 +722,7 @@ TEST (RequestCallAllocations, RouteNodeProjectionDecodesPhysicalReplyAfterEarlyP
     EXPECT_EQ (physical.result ().value ().value, 51);
     EXPECT_EQ (decoded, 1u);
     EXPECT_EQ (pending.result ().error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_NE (std::addressof (pending.result ()), std::addressof (physical.result ()));
     route.stop ();
 }
 
@@ -704,8 +745,8 @@ TEST (RequestCallAllocations, NodeRequestUsesOnlyItsPreparedReceiverAboveTheTran
     });
     auto client = builder.route_client (serializers);
     fw::channel_request_call_t::metadata_map_t metadata{{"allocation-probe", "node-request"}};
-    const auto prepared_channel = std::make_shared<const fw::detail::prepared_header_fragment_t> (
-      fw::detail::prepare_request_channel ("m"));
+    const auto channel_fields = std::make_shared<const std::string> (
+      fw::runtime::messaging::encode_request_channel_header_fields ("m"));
     const auto encode_node = [&] {
         return sample_allocations ([&] {
             fw::runtime::messaging::client_call_codec_t codec;
@@ -716,8 +757,7 @@ TEST (RequestCallAllocations, NodeRequestUsesOnlyItsPreparedReceiverAboveTheTran
             const auto serializer = serializers.get<payload_t> ();
             (void) codec.encode_service_payload_parts (
               std::move (header), serializer.serialize (payload_t{}),
-              fw::detail::serializer_registry_access_t::request_plan (serializer),
-              prepared_channel);
+              fw::detail::serializer_registry_access_t::request_plan (serializer), channel_fields);
         });
     };
     const auto first_encode = encode_node ().total;
@@ -1445,7 +1485,7 @@ TEST (RequestCallAllocations, AppClassifiedNodeFailureAddsNoTransportReplyState)
     const auto peer_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     while (std::chrono::steady_clock::now () < peer_deadline) {
         const auto snapshot = source_host.capture->mesh->snapshot ("m");
-        if (std::any_of (snapshot.peers.begin (), snapshot.peers.end (), [&] (const auto &peer) {
+        if (std::any_of (snapshot->peers.begin (), snapshot->peers.end (), [&] (const auto &peer) {
                 return peer.node_rid == target && peer.state == fw::peer_state_t::ready;
             })) {
             known_client = true;
@@ -1478,6 +1518,8 @@ TEST (RequestCallAllocations, AppClassifiedNodeFailureAddsNoTransportReplyState)
         auto sample = sample_allocations ([&] { pending.emplace (call.async<payload_t> ()); });
         EXPECT_EQ (pending->result ().error_kind (), fw::framework_error_kind_t::not_found);
         expect_public_and_physical_reply_allocations (sample, *pending, true);
+        auto physical = fw::detail::request_task_access_t::physical_reply (*pending);
+        EXPECT_NE (std::addressof (pending->result ()), std::addressof (physical.result ()));
         const auto admission = fw::detail::request_task_access_t::admission_source (*pending);
         EXPECT_TRUE (allocation_containing (sample, admission.get ()).has_value ());
         auto admission_task = admission->task ();

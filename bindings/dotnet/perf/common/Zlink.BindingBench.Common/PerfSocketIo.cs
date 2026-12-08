@@ -363,12 +363,22 @@ public static class PerfSocketIo
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
-            var submit = socket.TryPublish(topic).Message(message);
-            if (tail != null)
-                submit = submit.Message(tail);
-            bool sent = flags == SendFlags.None
-                ? submit.Submit()
-                : submit.Flags(flags).Submit();
+            bool sent;
+            if (flags == SendFlags.None)
+            {
+                var submit = socket.Publish(topic).Message(message);
+                if (tail != null)
+                    submit = submit.Message(tail);
+                submit.Flags(SendFlags.None).Submit();
+                sent = true;
+            }
+            else
+            {
+                var submit = socket.TryPublish(topic).Message(message);
+                if (tail != null)
+                    submit = submit.Message(tail);
+                sent = submit.Flags(flags).Submit();
+            }
             return sent ? payload.Length : 0;
         }
         finally

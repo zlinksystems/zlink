@@ -77,6 +77,12 @@ are never reported as an ordinary exception — see the Sockets/Messaging catego
 
 ---
 
+## `ZlinkSubmitException.IsMessageTooLarge`
+
+This read-only `bool` is true when Core reports `InvalidArgument` with
+`EMSGSIZE`. Any send over its size limit reports this pair: an unreliable STREAM
+body (890 B) and a reliable send (64 KiB by default) alike (Core STREAM §4.1).
+
 ## `SubmitResult`
 
 A public enum with the same values as `ZlinkSubmitException.ErrorCode`, used internally to map a

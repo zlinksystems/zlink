@@ -1,3 +1,4 @@
+const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const { createMeshHost } = require('./fixtures/mesh-host');
 'use strict';
 
@@ -107,13 +108,14 @@ test('RMETRIC-001 global OpenTelemetry no-op provider remains callable', () => {
   metrics.duration('zlink.mesh_node.request.duration', 0.01);
 });
 
-test('RMETRIC-006 server runtime exposes the exact 59-instrument spec25 catalog', () => {
+test('RMETRIC-006 server runtime exposes the exact Node server metrics catalog', () => {
   const { provider, instruments } = collector();
   new framework.ZLinkRuntimeMetrics(provider);
   const expected = new Map([
     ['zlink.stream.connections.active', ['updown', '{connection}']],
     ['zlink.stream.connections.opened', ['counter', '{connection}']],
     ['zlink.stream.connections.closed', ['counter', '{connection}']],
+    ['zlink.stream.connect_token.validations', ['counter', '{validation}']],
     ['zlink.mesh_node.peers.configured', ['gauge', '{peer}']],
     ['zlink.mesh_node.peers.connected', ['gauge', '{peer}']],
     ['zlink.mesh_node.peers.ready', ['gauge', '{peer}']],
@@ -161,6 +163,8 @@ test('RMETRIC-006 server runtime exposes the exact 59-instrument spec25 catalog'
     ['zlink.host.core_hwm.accounted', ['gauge', 'By']],
     ['zlink.host.core_hwm.completion_accounted', ['gauge', 'By']],
     ['zlink.host.core_hwm.blocked_ratio', ['gauge', '{ppm}']],
+    ['zlink.host.authentication_admission.in_flight', ['gauge', '{request}']],
+    ['zlink.host.authentication_admission.rejections', ['observable_counter', '{request}']],
     ['zlink.host.application_job_queue.limit', ['gauge', '{job}']],
     ['zlink.host.application_job_queue.jobs', ['gauge', '{job}']],
     ['zlink.host.application_job_queue.capacity_waiters', ['gauge', '{waiter}']],
@@ -171,7 +175,7 @@ test('RMETRIC-006 server runtime exposes the exact 59-instrument spec25 catalog'
     ['zlink.host.application_job_queue.pause_duration', ['gauge', 's']],
     ['zlink.host.application_job_queue.flow_state_config_failures', ['observable_counter', '{failure}']]
   ]);
-  assert.equal(instruments.length, 59);
+  assert.equal(instruments.length, expected.size);
   assert.deepEqual(
     new Map(instruments.map(({ name, kind, unit }) => [name, [kind, unit]])),
     expected
@@ -572,7 +576,10 @@ test('Store operation metrics classify owner claims and exclude normal conflicts
   const provider = new ZLinkInMemoryProviderLocationStore();
   const repository = new ZLinkLocationStoreRepository({
     read: provider.read.bind(provider), scan: provider.scan.bind(provider),
-    async write() { throw new Error('backend unavailable'); }
+    async write(request, signal) {
+      if (ownerLeaseClaimMutation(request) !== undefined) throw new Error('backend unavailable');
+      return provider.write(request, signal);
+    }
   }, undefined, metrics);
   const runtime = new framework.ZLinkLocationRuntime({
     stores: { locationStore: repository, ownerLeaseStore: repository }, metrics,
@@ -673,7 +680,8 @@ test('owner claim confirmation is a read and is counted once', async () => {
   let reads = 0;
   const repository = new ZLinkLocationStoreRepository({
     read(key, signal) {
-      if (++reads === 3) throw new Error('confirmation backend unavailable');
+      if (key.value === 'owner-lease\0owner' && ++reads === 2)
+        throw new Error('confirmation backend unavailable');
       return provider.read(key, signal);
     }, write: provider.write.bind(provider), scan: provider.scan.bind(provider)
   }, undefined, metrics);

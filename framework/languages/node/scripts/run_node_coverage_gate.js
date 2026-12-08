@@ -92,6 +92,11 @@ function listTestFiles(root) {
 function prepareMilestoneContractTests() {
   const outputRoot = path.join(nodeRoot, 'build', 'coverage-contracts');
   fs.rmSync(outputRoot, { recursive: true, force: true });
+  fs.mkdirSync(path.join(outputRoot, 'scripts'), { recursive: true });
+  fs.copyFileSync(
+    path.join(nodeRoot, 'scripts', 'wire-paths.js'),
+    path.join(outputRoot, 'scripts', 'wire-paths.js')
+  );
 
   const contractFiles = [];
   for (const [milestone, buildName] of [
@@ -139,7 +144,7 @@ function rewriteMilestoneContractImports(source) {
       '../../../../packages/framework/dist/'
     )
     .replaceAll(
-      '../../../../runtime/protocol/generated/node/service_wire_constants',
-      '../../../../../../runtime/protocol/generated/node/service_wire_constants'
+      '../../../../runtime/wire/generated/node/service_wire_constants',
+      '../../../../../../runtime/wire/generated/node/service_wire_constants'
     );
 }

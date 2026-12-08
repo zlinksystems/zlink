@@ -1,7 +1,5 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
+#include "bench_zlink_multi.hpp"
 #include "perf_multi_metric_header.hpp"
-#include "perf_multi_client_helpers.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -25,18 +23,7 @@ static const int k_client_socket_type = ZLINK_SOCKET_DEALER;
 
 static std::atomic<bool> g_stop_requested (false);
 
-enum send_status_t
-{
-    send_status_ok = 0,
-    send_status_blocked = 1,
-    send_status_fatal = 2
-};
-
-using perf_multi_client::close_client_monitors;
-using perf_multi_client::close_client_sockets;
-using perf_multi_client::is_supported_transport;
-using perf_multi_client::parse_endpoint_arg;
-using perf_multi_client::resolve_case_msg_sizes;
+namespace client = perf_multi_client;
 
 inline void on_signal (int)
 {
@@ -51,150 +38,104 @@ inline void install_signal_handlers ()
 #endif
 }
 
-inline bool create_client_sockets (ctx_guard_t &ctx,
-                                   const std::string &transport,
-                                   const std::string &endpoint,
-                                   const multi_bench_settings_t &settings,
-                                   std::vector<void *> *sockets_out,
-                                   std::vector<ready_monitor_t> *monitors_out)
+bool submit_one_part (client::send_wait_tracker_t &tracker, client::send_wait_slot_t &slot)
 {
-    return perf_multi_client::create_client_sockets (
-      ctx, transport, endpoint, settings, k_client_socket_type, sockets_out, monitors_out);
-}
-
-inline send_status_t send_one_message (void *socket,
-                                       size_t payload_size,
-                                       uint32_t run_id,
-                                       perf_multi_metric::phase_t phase,
-                                       size_t msg_size,
-                                       uint64_t seq)
-{
-    if (!socket || payload_size == 0)
-        return send_status_fatal;
-
     zlink_msg_t part;
-    if (zlink_msg_init_size (&part, payload_size) != 0)
-        return send_status_fatal;
+    if (zlink_msg_init_size (&part, slot.retained_payload.size ()) != 0)
+        return false;
+    std::memcpy (zlink_msg_data (&part), slot.retained_payload.data (),
+                 slot.retained_payload.size ());
 
-    if (!perf_multi_metric::stamp_payload (static_cast<char *> (zlink_msg_data (&part)),
-                                           payload_size, run_id, phase, msg_size, seq,
-                                           perf_multi_metric::now_us ())) {
-        zlink_msg_close (&part);
-        return send_status_fatal;
+    const bool was_retained = slot.retained;
+    const zlink_submit_result_t rc =
+      zlink_send (slot.socket, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, slot.socket, &slot.wait_token);
+    const client::send_status_t status = client::classify_send_result (rc, zlink_errno (), slot.wait_token);
+    if (status == client::send_error)
+        return false;
+    if (status == client::send_ok) {
+        client::clear_retained_send (&slot);
+    } else {
+        slot.retained = true;
+        slot.retry_ready = false;
+        slot.pollout_suppressed = false;
     }
-
-    const zlink_submit_result_t rc = ::zlink_std_compat_send (socket, &part, 1, ZLINK_DONTWAIT);
-    if (rc != ZLINK_SUBMIT_OK)
-        zlink_msg_close (&part);
-    if (rc == ZLINK_SUBMIT_OK)
-        return send_status_ok;
-
-    const int err = zlink_errno ();
-    if (err == EAGAIN)
-        return send_status_blocked;
-
-    return send_status_fatal;
+    return (!was_retained && !slot.retained)
+           || client::update_tracker_slot_events (&tracker, &slot);
 }
 
-inline bool run_send_window (const std::vector<void *> &sockets,
-                             size_t payload_size,
-                             uint32_t run_id,
-                             perf_multi_metric::phase_t phase,
-                             size_t msg_size,
-                             double duration_seconds,
-                             bool send_active,
-                             uint64_t *seq)
+bool run_send_window (client::send_wait_tracker_t &tracker,
+                      size_t payload_size,
+                      uint32_t run_id,
+                      perf_multi_metric::phase_t phase,
+                      size_t msg_size,
+                      int duration_seconds,
+                      uint64_t *seq)
 {
-    if (duration_seconds <= 0.0)
-        return true;
-
-    const std::chrono::steady_clock::time_point deadline =
-      std::chrono::steady_clock::now ()
-      + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
-        std::chrono::duration<double> (duration_seconds));
-
-    if (!send_active) {
-        while (!g_stop_requested.load (std::memory_order_acquire)
-               && std::chrono::steady_clock::now () < deadline) {
-            const long remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                        deadline - std::chrono::steady_clock::now ())
-                                        .count ();
-            const long wait_ms = remaining_ms > 0 ? remaining_ms : 0;
-            if (perf_socket_poll (NULL, 0, wait_ms) < 0 && zlink_errno () != EINTR) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    if (sockets.empty () || !seq)
-        return false;
-
-    std::vector<uint8_t> send_pending (sockets.size (), 0);
-    std::vector<zlink_pollitem_t> poll_items (sockets.size ());
-    for (size_t i = 0; i < sockets.size (); ++i) {
-        send_pending[i] = 1;
-        poll_items[i].socket = sockets[i];
-        poll_items[i].fd = 0;
-        poll_items[i].events = ZLINK_POLLOUT;
-        poll_items[i].revents = 0;
-    }
-
+    const auto deadline = std::chrono::steady_clock::now ()
+                          + std::chrono::seconds (duration_seconds);
     while (!g_stop_requested.load (std::memory_order_acquire)
            && std::chrono::steady_clock::now () < deadline) {
-        for (size_t i = 0; i < poll_items.size (); ++i)
-            poll_items[i].revents = 0;
-
-        const long remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    deadline - std::chrono::steady_clock::now ())
-                                    .count ();
-        const int poll_rc = perf_socket_poll (&poll_items[0], static_cast<int> (poll_items.size ()),
-                                              remaining_ms > 0 ? remaining_ms : 0);
-        if (poll_rc < 0) {
-            if (zlink_errno () == EINTR)
+        bool has_unblocked_sender = false;
+        for (client::send_wait_slot_t &slot : tracker.slots) {
+            if (slot.retained && !slot.retry_ready)
                 continue;
-            return false;
-        }
-        if (poll_rc == 0)
-            continue;
-
-        for (size_t i = 0; i < sockets.size (); ++i) {
-            if ((poll_items[i].revents & ZLINK_POLLOUT) == 0 || send_pending[i] == 0) {
-                continue;
+            if (!slot.retained) {
+                slot.retained_payload.resize (payload_size);
+                if (!perf_multi_metric::stamp_payload (
+                      slot.retained_payload.data (), payload_size, run_id, phase, msg_size,
+                      (*seq)++, perf_multi_metric::now_ns ())) {
+                    return false;
+                }
             }
-
-            const send_status_t send_rc =
-              send_one_message (sockets[i], payload_size, run_id, phase, msg_size, (*seq)++);
-            if (send_rc == send_status_blocked)
-                continue;
-            if (send_rc == send_status_fatal)
+            if (!submit_one_part (tracker, slot))
                 return false;
+            has_unblocked_sender |= !slot.retained;
+        }
+
+        const int timeout_ms = has_unblocked_sender ? 0 : client::remaining_poll_timeout_ms (deadline);
+        const int event_count = zlink_poller_wait (tracker.poller, tracker.events.data (),
+                                                   static_cast<int> (tracker.events.size ()),
+                                                   timeout_ms, NULL);
+        if (event_count < 0 && zlink_errno () != EAGAIN && zlink_errno () != EINTR)
+            return false;
+        for (int i = 0; i < event_count; ++i) {
+            client::send_wait_slot_t *slot = client::tracker_event_slot (tracker.events[i]);
+            if (!slot || !client::drain_writable_completions (slot, true)
+                || !client::update_tracker_slot_events (&tracker, slot)) {
+                return false;
+            }
         }
     }
-
-    return true;
+    return !g_stop_requested.load (std::memory_order_acquire);
 }
 
 inline bool run_single_size_case (const std::vector<void *> &sockets,
                                   const multi_bench_settings_t &settings,
                                   size_t msg_size,
-                                  uint32_t run_id)
+                                  uint32_t run_id,
+                                  bench_multi_resource_metrics_t *metrics)
 {
     const size_t payload_size = std::max<size_t> (msg_size, perf_multi_metric::header_size ());
-    const double warmup_s = static_cast<double> (std::max (0, settings.warmup_seconds));
-    const double active_s = static_cast<double> (std::max (1, settings.duration_seconds));
+    const int warmup_s = resolve_comparison_warmup_seconds ();
+    const int active_s = settings.duration_seconds;
+
+    client::send_wait_tracker_t tracker;
+    if (!client::create_send_wait_tracker (sockets, 0, &tracker))
+        return false;
 
     uint64_t seq = 1;
-    if (!run_send_window (sockets, payload_size, run_id, perf_multi_metric::phase_warmup, msg_size,
-                          warmup_s, true, &seq)) {
+    if (!run_send_window (tracker, payload_size, run_id, perf_multi_metric::phase_warmup, msg_size,
+                          warmup_s, &seq)) {
         return false;
     }
 
-    if (!run_send_window (sockets, payload_size, run_id, perf_multi_metric::phase_active, msg_size,
-                          active_s, true, &seq)) {
+    const bench_multi_cpu_sample_t sample_start = bench_multi_capture_cpu_sample ();
+    if (!run_send_window (tracker, payload_size, run_id, perf_multi_metric::phase_active, msg_size,
+                          active_s, &seq)) {
         return false;
     }
 
+    *metrics = bench_multi_finish_resource_probe (sample_start);
     return true;
 }
 
@@ -205,7 +146,7 @@ inline int run_client_benchmark (const std::string &lib_name,
 {
     set_perf_multi_pattern_env (k_pattern);
 
-    if (!is_supported_transport (transport)) {
+    if (!perf_multi_client::is_supported_transport (transport)) {
         std::cout << "UNSUPPORTED," << lib_name << "," << k_pattern << "," << transport
                   << std::endl;
         return 0;
@@ -217,17 +158,19 @@ inline int run_client_benchmark (const std::string &lib_name,
     }
 
     const multi_bench_settings_t settings = resolve_multi_bench_settings ();
-    const std::vector<size_t> msg_sizes = resolve_case_msg_sizes (fallback_size);
+    const std::vector<size_t> msg_sizes = client::resolve_case_msg_sizes (fallback_size);
 
     ctx_guard_t ctx;
     if (!ctx.valid ())
         return 1;
 
     std::vector<void *> sockets;
-    if (!create_client_sockets (ctx, transport, endpoint, settings, &sockets, NULL)) {
+    if (!create_connected_comparison_clients (ctx, transport, endpoint, settings,
+                                               k_client_socket_type, fallback_size, &sockets,
+                                               true)) {
         if (bench_debug_enabled ())
             std::cerr << "[multi-dealer-dealer-client] create sockets failed" << std::endl;
-        close_client_sockets (&sockets);
+        client::close_client_sockets (&sockets);
         return 1;
     }
 
@@ -236,23 +179,25 @@ inline int run_client_benchmark (const std::string &lib_name,
 
     for (size_t si = 0; si < msg_sizes.size (); ++si) {
         if (g_stop_requested.load (std::memory_order_acquire)) {
-            close_client_sockets (&sockets);
+            client::close_client_sockets (&sockets);
             return 1;
         }
 
         const uint32_t run_id = static_cast<uint32_t> (si + 1);
         std::cout << "CLIENT_READY," << msg_sizes[si] << std::endl;
-        if (!run_single_size_case (sockets, settings, msg_sizes[si], run_id)) {
+        bench_multi_resource_metrics_t metrics;
+        if (!run_single_size_case (sockets, settings, msg_sizes[si], run_id, &metrics)) {
             if (bench_debug_enabled ())
                 std::cerr << "[multi-dealer-dealer-client] size case failed size=" << msg_sizes[si]
                           << std::endl;
-            close_client_sockets (&sockets);
+            client::close_client_sockets (&sockets);
             return 1;
         }
+        print_comparison_client_resources (lib_name, k_pattern, transport, msg_sizes[si], metrics);
         std::cout << "CLIENT_DONE," << msg_sizes[si] << std::endl;
     }
 
-    close_client_sockets (&sockets);
+    client::close_client_sockets (&sockets);
     return 0;
 }
 
@@ -270,7 +215,7 @@ int main (int argc, char **argv)
     const size_t fallback_size = static_cast<size_t> (std::strtoull (argv[3], NULL, 10));
 
     std::string endpoint;
-    if (!parse_endpoint_arg (argc, argv, &endpoint)) {
+    if (!client::parse_endpoint_arg (argc, argv, &endpoint)) {
         std::cerr << "missing --endpoint" << std::endl;
         return 1;
     }

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/configuration/detail/framework_options_state.hpp>
@@ -10,10 +10,15 @@
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
+#include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Eventing/events.hpp>
 
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/steady_timer.hpp>
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -21,12 +26,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
 namespace zlink::framework::detail
 {
+struct app_test_access_t;
 class monitoring_runtime_state_t;
 class mesh_node_runtime_t;
 class delay_owner_t;
@@ -36,6 +43,12 @@ namespace zlink::framework::runtime
 {
 
 struct stream_host_service_test_access_t;
+class stream_host_ingress_t;
+namespace admission_queue
+{
+class queue_node_t;
+}
+class host_capacity_runtime_t;
 namespace host
 {
 class public_host_runtime_t;
@@ -70,10 +83,13 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
       std::shared_ptr<detail::mesh_node_runtime_t> mesh_node = nullptr,
       std::map<std::string, std::optional<std::string>> advertise_hosts = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
-      std::shared_ptr<application_job_queue_t> application_jobs = {});
+      std::shared_ptr<application_job_queue_t> application_jobs = {},
+      std::shared_ptr<host_capacity_runtime_t> host_capacity = {},
+      std::shared_ptr<zlink::context_t> core_context = {});
     ~stream_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
+    void seal_application_dispatch () noexcept override;
     void request_stop () noexcept override;
     void stop () noexcept override;
     int shutdown_request_priority () const noexcept override { return 100; }
@@ -86,11 +102,17 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
         _drain_flag = std::move (flag);
     }
 
+    void bind_shutdown_cancellation (std::stop_token cancellation) noexcept
+    {
+        _shutdown_cancellation = std::move (cancellation);
+    }
+
     void bind_monitoring (
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring) noexcept
     {
         _monitoring = std::move (monitoring);
     }
+    void bind_admission_queue (std::shared_ptr<admission_queue::queue_node_t> queue);
     void bind_delay_owner (detail::delay_owner_t &owner) noexcept { _delay_owner = &owner; }
 
     /* graceful-drain-handoff §7: sends session-closing(reason) to every
@@ -112,11 +134,37 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     }
 
   private:
+    friend struct detail::app_test_access_t;
     friend struct stream_host_service_test_access_t;
     class listener_t;
-    void refresh_heartbeat_deadline ();
+    using listeners_t = std::vector<std::shared_ptr<listener_t>>;
+
+    static task_t<void> report_admission (std::weak_ptr<stream_host_ingress_t> ingress,
+                                          std::shared_ptr<std::atomic_bool> stop,
+                                          detail::delay_owner_t &delays,
+                                          std::stop_token cancellation,
+                                          std::vector<std::weak_ptr<listener_t>> listeners);
+
+    enum class admission_t
+    {
+        inactive,
+        accepting,
+        sealed
+    };
+
+    template <typename Operation> auto with_listeners (Operation operation)
+    {
+        const std::lock_guard lock (_listeners_mutex);
+        return operation (_listeners);
+    }
+
+    void set_admission_locked (admission_t next) noexcept;
+    listeners_t listener_snapshot ();
+    listeners_t request_listener_stop (admission_t next);
+    void stop_listeners (admission_t next) noexcept;
 
     std::shared_ptr<std::atomic_bool> _drain_flag;
+    std::stop_token _shutdown_cancellation;
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     detail::stream_runtime_t _runtime;
     std::vector<stream_snapshot_t> _streams;
@@ -125,24 +173,69 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     std::map<std::string, std::optional<std::string>> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
     std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    // The Core context of the STREAM socket: the mesh node's when present, else this one.
+    std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
+    std::shared_ptr<stream_host_ingress_t> _ingress;
     detail::delay_owner_t *_delay_owner = nullptr;
-    service_provider_t *_services = nullptr;
-    std::atomic_bool _stop{false};
-    std::vector<std::shared_ptr<listener_t>> _listeners;
-    std::vector<std::thread> _threads;
+    std::atomic<admission_t> _admission{admission_t::inactive};
+    // Existing sessions keep using the transport during graceful drain.
+    std::atomic_bool _transport_stop{false};
+    // Outlives the host for the detached admission report loop (#4546).
+    std::shared_ptr<std::atomic_bool> _admission_report_stop =
+      std::make_shared<std::atomic_bool> (false);
     boost::asio::io_context _liveness_io;
-    boost::asio::steady_timer _heartbeat_deadline{_liveness_io};
+    std::mutex _listeners_mutex;
+    listeners_t _listeners;
+    std::vector<std::thread> _threads;
     std::thread _liveness_thread;
 };
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+struct stream_host_test_connection_t
+{
+    template <typename Connection>
+    stream_host_test_connection_t (const std::shared_ptr<Connection> &connection,
+                                   boost::asio::any_io_executor executor = {},
+                                   std::chrono::steady_clock::time_point established_ = {}) :
+        owner (connection), liveness_executor (std::move (executor)), established (established_)
+    {
+        if constexpr (requires { connection->socket; }) {
+            socket =
+              std::shared_ptr<boost::asio::ip::tcp::socket> (connection, &connection->socket);
+        }
+    }
+
+    std::weak_ptr<void> owner;
+    std::weak_ptr<boost::asio::ip::tcp::socket> socket;
+    boost::asio::any_io_executor liveness_executor;
+    std::chrono::steady_clock::time_point established;
+};
+
+struct stream_host_shutdown_test_hooks_t
+{
+    std::function<void (std::weak_ptr<void>, stream_host_test_connection_t)> registered;
+    std::function<void (bool)> before_terminate;
+    std::function<void (std::size_t)> before_tcp_read_expiry_check = {};
+};
+#endif
+
 struct stream_host_service_test_access_t
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static std::size_t active_session_count (stream_host_service_t &service);
+    static std::function<bool ()> probe_core_session_gate (stream_host_service_t &service,
+                                                           const zlink::routing_id_t &rid);
+    static std::function<void ()> observe_shutdown (stream_host_service_t &service,
+                                                    stream_host_shutdown_test_hooks_t hooks);
+#endif
     static std::shared_ptr<void> retain_connection (service_provider_t &services,
                                                     stream_t stream,
                                                     host::public_host_runtime_t &node);
     static void create_core_sessions (stream_host_service_t &service,
                                       const std::vector<zlink::routing_id_t> &rids);
+    static void deliver_core_monitor_event (stream_host_service_t &service,
+                                            const zlink::monitor_event_t &event);
     static void expire_core_sessions (stream_host_service_t &service,
                                       const std::vector<zlink::routing_id_t> &rids);
 };

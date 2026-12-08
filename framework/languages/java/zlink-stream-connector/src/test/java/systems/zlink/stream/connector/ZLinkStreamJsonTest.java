@@ -112,7 +112,6 @@ final class ZLinkStreamJsonTest {
                         Duration.ofSeconds(1),
                         1,
                         Duration.ofSeconds(1),
-                        64 * 1024,
                         true,
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
@@ -152,7 +151,6 @@ final class ZLinkStreamJsonTest {
                                 Duration.ofSeconds(1),
                                 1,
                                 Duration.ofSeconds(1),
-                                64 * 1024,
                                 true,
                                 Duration.ofSeconds(1),
                                 Duration.ofSeconds(5),
@@ -306,7 +304,6 @@ final class ZLinkStreamJsonTest {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 true,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(5),
@@ -422,6 +419,21 @@ final class ZLinkStreamJsonTest {
         @Override
         public AutoCloseable onErrorReceived(ZLinkStreamErrorHandler handler) {
             return () -> {};
+        }
+
+        @Override
+        public AutoCloseable onAdmissionWaiting(ZLinkStreamAdmissionWaitingHandler handler) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public AutoCloseable onAdmissionQueued(ZLinkStreamAdmissionQueuedHandler handler) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public AutoCloseable onAdmissionPosition(ZLinkStreamAdmissionPositionHandler handler) {
+            throw new UnsupportedOperationException();
         }
 
         @Override

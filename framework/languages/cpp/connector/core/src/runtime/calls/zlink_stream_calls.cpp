@@ -4,6 +4,7 @@
 
 #include <zlink/framework/detail/binary_text_codec.hpp>
 
+#include "runtime/protocol/admission_queue_codec.hpp"
 #include "runtime/protocol/compression/lz4_compression_codec.hpp"
 #include "runtime/protocol/framing.hpp"
 #include "runtime/protocol/framing/frame_codec.hpp"
@@ -23,12 +24,15 @@
 #include <cstring>
 #include <future>
 #include <iostream>
+#include <charconv>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string_view>
 #include <unordered_set>
+#include <variant>
 
 namespace zlink::stream_connector::detail
 {
@@ -139,7 +143,13 @@ result_t<void> validate_packet_limits (const connector_state_t &state, const pac
     return result_t<void>::success ();
 }
 
-result_t<std::string> decode_remote_error_message (const packet_t &packet)
+struct remote_error_t
+{
+    std::string code;
+    std::string message;
+};
+
+result_t<remote_error_t> decode_remote_error (const packet_t &packet)
 {
     try {
         constexpr char code_field[] = "code";
@@ -148,16 +158,63 @@ result_t<std::string> decode_remote_error_message (const packet_t &packet)
         if (!payload.is_object () || !payload.contains (code_field)
             || !payload[code_field].is_string () || !payload.contains (message_field)
             || !payload[message_field].is_string ()) {
-            return result_t<std::string>::failure (
+            return result_t<remote_error_t>::failure (
               error_code_t::frame_decode_failed,
               "Remote error payload must contain string code and message fields.");
         }
-        return result_t<std::string>::success (payload[message_field].get<std::string> ());
+        return result_t<remote_error_t>::success (
+          {payload[code_field].get<std::string> (), payload[message_field].get<std::string> ()});
     }
     catch (const nlohmann::json::exception &) {
-        return result_t<std::string>::failure (error_code_t::frame_decode_failed,
-                                               "Remote error payload must be a JSON object.");
+        return result_t<remote_error_t>::failure (error_code_t::frame_decode_failed,
+                                                  "Remote error payload must be a JSON object.");
     }
+}
+
+constexpr char retry_after_key[] = "$zlink.admission.retryAfterMs";
+
+std::optional<std::chrono::milliseconds> parse_retry_after (std::string_view value)
+{
+    if (value.empty () || value.front () < '0' || value.front () > '9'
+        || (value.front () == '0' && value.size () > 1)) {
+        return std::nullopt;
+    }
+    std::int32_t delay = 0;
+    const auto end = value.data () + value.size ();
+    const auto parsed = std::from_chars (value.data (), end, delay);
+    if (parsed.ptr != end || parsed.ec != std::errc{}) {
+        return std::nullopt;
+    }
+    return std::chrono::milliseconds (delay);
+}
+
+using admission_rejection_t = std::variant<std::chrono::milliseconds, queued_admission_t>;
+
+std::variant<error_t, admission_rejection_t> classify_request_error (const packet_t &packet)
+{
+    auto remote = decode_remote_error (packet);
+    if (!remote) {
+        return *remote.error ();
+    }
+    if (remote.value ().code == "unavailable") {
+        const auto retry = packet.metadata.values.find (retry_after_key);
+        const auto queue = packet.metadata.values.find (admission_required_key);
+        if (queue != packet.metadata.values.end ()) {
+            if (queue->second == "1" && retry == packet.metadata.values.end ()) {
+                return admission_rejection_t{queued_admission_t{}};
+            }
+            return error_t{error_code_t::frame_decode_failed,
+                           "Invalid authentication admission queue metadata."};
+        }
+        if (retry != packet.metadata.values.end ()) {
+            if (const auto delay = parse_retry_after (retry->second)) {
+                return admission_rejection_t{*delay};
+            }
+            return error_t{error_code_t::frame_decode_failed,
+                           "Invalid authentication admission retry delay."};
+        }
+    }
+    return error_t{error_code_t::remote_error, std::move (remote.value ().message)};
 }
 
 bool has_flag (header_flags_t flags, header_flags_t flag) noexcept
@@ -192,25 +249,12 @@ decode_packet (connector_state_t &state,
             return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
                                                            "LZ4 compression is not enabled");
         }
-        /* stream-connector §4.7: a payload over the receive limit after
-     * decompression is FrameTooLarge, whether the codec refuses it
-     * (std::length_error) or returns it. */
         try {
-            payload =
-              state.compression_codec->decompress (payload, state.options.max_receive_payload_size);
-        }
-        catch (const std::length_error &ex) {
-            return result_t<dispatch_envelope_t>::failure (error_code_t::frame_too_large,
-                                                           ex.what ());
+            payload = state.compression_codec->decompress (payload);
         }
         catch (const std::exception &ex) {
             return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
                                                            ex.what ());
-        }
-        if (payload.size () > state.options.max_receive_payload_size) {
-            return result_t<dispatch_envelope_t>::failure (
-              error_code_t::frame_too_large,
-              "decompressed stream payload exceeds maximum stream payload size");
         }
     }
     // Only state application holds the transport lock. The codec above can
@@ -320,30 +364,12 @@ decode_packet (connector_state_t &state,
     return result_t<dispatch_envelope_t>::success (std::move (envelope));
 }
 
-result_t<void> validate_inbound_frame_limits (const connector_state_t &state,
-                                              std::size_t header_size,
-                                              std::size_t payload_size)
-{
-    if (!frame_codec_t::validate_receive_frame_size (header_size, payload_size, state.options)) {
-        return result_t<void>::failure (error_code_t::frame_too_large,
-                                        "Inbound stream frame exceeds configured limits.");
-    }
-    return result_t<void>::success ();
-}
-
-/* Builds one outbound frame. Callers must run this with transport_mutex
- * released: LZ4 compression of a large payload takes as long as the payload is
- * big, and the read pump needs that same lock to make progress. It is safe to
- * run unlocked because it reads only state that is fixed at construction
- * (options, compression_codec), and mutates
- * nothing in connector_state_t. The packet it is handed must be owned by the
- * caller, not borrowed from a container the lock protects. */
 result_t<std::vector<std::uint8_t>>
-encode_packet_frame (connector_state_t &state,
-                     message_kind_t kind,
-                     const packet_t &packet,
-                     std::optional<std::uint64_t> request_seq,
-                     const std::optional<actor_binding_ref_t> &actor_binding = std::nullopt)
+encode_packet_header (message_kind_t kind,
+                      const packet_t &packet,
+                      std::optional<std::uint64_t> request_seq,
+                      const std::optional<actor_binding_ref_t> &actor_binding,
+                      std::string_view correlation_id)
 {
     header_flags_t flags = header_flags_t::none;
     if (packet.compressed) {
@@ -361,23 +387,26 @@ encode_packet_frame (connector_state_t &state,
     }
     if (kind == message_kind_t::request) {
         /* correlation_id links a request to its terminal reply. */
-        header_data.correlation_id = next_correlation_id ();
+        header_data.correlation_id = correlation_id;
     }
-    auto header = header_codec.encode (header_data);
-    if (!header) {
-        return result_t<std::vector<std::uint8_t>>::failure (header.error ()->code,
-                                                             header.error ()->message);
-    }
-    const std::vector<std::uint8_t> *payload_message = &packet.payload;
+    return header_codec.encode (header_data);
+}
+
+result_t<std::vector<std::uint8_t>> encode_packet_payload (connector_state_t &state,
+                                                           const std::vector<std::uint8_t> &header,
+                                                           const std::vector<std::uint8_t> &payload,
+                                                           bool compressed)
+{
+    const std::vector<std::uint8_t> *payload_message = &payload;
     std::optional<std::vector<std::uint8_t>> compressed_payload;
-    if (packet.compressed) {
+    if (compressed) {
         if (!state.compression_codec) {
             return result_t<std::vector<std::uint8_t>>::failure (
               error_code_t::compression_failed,
               "stream connector compression codec is not configured");
         }
         try {
-            compressed_payload = state.compression_codec->compress (packet.payload);
+            compressed_payload = state.compression_codec->compress (payload);
             payload_message = &*compressed_payload;
         }
         catch (const std::exception &ex) {
@@ -385,12 +414,29 @@ encode_packet_frame (connector_state_t &state,
                                                                  ex.what ());
         }
     }
-    auto frame = frame_codec_t::encode (header.value (), *payload_message, state.options);
-    if (!frame) {
-        return result_t<std::vector<std::uint8_t>>::failure (frame.error ()->code,
-                                                             frame.error ()->message);
+    return frame_codec_t::encode (header, *payload_message);
+}
+
+/* Builds one outbound frame. Callers must run this with transport_mutex
+ * released: LZ4 compression of a large payload takes as long as the payload is
+ * big, and the read pump needs that same lock to make progress. It is safe to
+ * run unlocked because it reads only state that is fixed at construction
+ * (compression_codec), and mutates nothing in connector_state_t. The packet
+ * it is handed must be owned by the
+ * caller, not borrowed from a container the lock protects. */
+result_t<std::vector<std::uint8_t>>
+encode_packet_frame (connector_state_t &state,
+                     message_kind_t kind,
+                     const packet_t &packet,
+                     std::optional<std::uint64_t> request_seq,
+                     const std::optional<actor_binding_ref_t> &actor_binding = std::nullopt,
+                     std::string_view correlation_id = {})
+{
+    auto header = encode_packet_header (kind, packet, request_seq, actor_binding, correlation_id);
+    if (!header) {
+        return header;
     }
-    return result_t<std::vector<std::uint8_t>>::success (std::move (frame.value ()));
+    return encode_packet_payload (state, header.value (), packet.payload, packet.compressed);
 }
 
 /* Name matching only. The predicate half is deliberately absent: it is user
@@ -497,7 +543,12 @@ std::optional<pending_wait_t> take_matching_wait (connector_state_t &state,
         lock.unlock ();
         std::optional<std::uint64_t> matched;
         for (const auto &candidate : candidates) {
-            if (!candidate.predicate || candidate.predicate (packet)) {
+            if (!candidate.predicate) {
+                matched = candidate.wait_id;
+                break;
+            }
+            callback_scope_t scope (state);
+            if (candidate.predicate (packet)) {
                 matched = candidate.wait_id;
                 break;
             }
@@ -551,29 +602,35 @@ take_matching_queued_packet (connector_state_t &state,
     }
 
     const auto observed_generation = state.dispatch_queue_generation;
-    std::deque<dispatch_envelope_t> candidates;
-    candidates.swap (state.dispatch_queue);
-
-    /* The queue reads empty to anyone who looks while the predicate runs, the
-   * same way it does while dispatch() delivers a batch. */
     std::optional<packet_t> matched;
     std::deque<dispatch_envelope_t> untaken;
-    lock.unlock ();
-    for (auto &candidate : candidates) {
-        if (!matched && name_matches (candidate) && predicate (candidate.packet)) {
-            matched = std::move (candidate.packet);
-            continue;
+    /* The queue reads empty to anyone who looks while the predicate runs, the
+   * same way it does while dispatch() delivers a batch. A packet the read pump
+   * queues in that window is evaluated in the next round, so the caller
+   * registers its wait only when no queued packet is left unevaluated. */
+    do {
+        std::deque<dispatch_envelope_t> candidates;
+        candidates.swap (state.dispatch_queue);
+        lock.unlock ();
+        for (auto &candidate : candidates) {
+            if (!matched && name_matches (candidate)) {
+                callback_scope_t scope (state);
+                if (predicate (candidate.packet)) {
+                    matched = std::move (candidate.packet);
+                    continue;
+                }
+            }
+            untaken.push_back (std::move (candidate));
         }
-        untaken.push_back (std::move (candidate));
-    }
-    lock.lock ();
+        lock.lock ();
 
-    if (state.dispatch_queue_generation != observed_generation) {
-        /* A new connection or a close dropped the queue while the predicate
-     * ran. These packets belong to the connection that ended, so they are
-     * dropped too (stream-connector §10). */
-        return std::nullopt;
-    }
+        if (state.dispatch_queue_generation != observed_generation) {
+            /* A new connection or a close dropped the queue while the predicate
+         * ran. These packets belong to the connection that ended, so they are
+         * dropped too (stream-connector §10). */
+            return std::nullopt;
+        }
+    } while (!matched && !state.dispatch_queue.empty ());
     while (!untaken.empty ()) {
         state.dispatch_queue.push_front (std::move (untaken.back ()));
         untaken.pop_back ();
@@ -595,22 +652,19 @@ std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (connector_state
       | (static_cast<std::size_t> (state.inbound_buffer[consumed + 3]) << 16)
       | (static_cast<std::size_t> (state.inbound_buffer[consumed + 4]) << 8)
       | static_cast<std::size_t> (state.inbound_buffer[consumed + 5]);
-    if (auto limits = validate_inbound_frame_limits (state, header_size, payload_size); !limits) {
-        return result_t<inbound_frame_t>::failure (
-          limits.error ()->code,
-          limits.error () ? limits.error ()->message : "stream connector frame is too large");
-    }
-    const auto frame_size = frame_codec_t::prefix_size + header_size + payload_size;
-    if (state.inbound_buffer.size () - consumed < frame_size) {
+    const auto payload_offset = frame_codec_t::prefix_size + header_size;
+    const auto available = state.inbound_buffer.size () - consumed;
+    if (available < payload_offset || available - payload_offset < payload_size) {
         return std::nullopt;
     }
+    const auto frame_size = payload_offset + payload_size;
 
     const auto frame_begin = state.inbound_buffer.begin () + static_cast<std::ptrdiff_t> (consumed);
     std::vector<std::uint8_t> header_bytes (frame_begin + frame_codec_t::prefix_size,
                                             frame_begin + frame_codec_t::prefix_size
                                               + static_cast<std::ptrdiff_t> (header_size));
     std::vector<std::uint8_t> payload_bytes (
-      frame_begin + frame_codec_t::prefix_size + static_cast<std::ptrdiff_t> (header_size),
+      frame_begin + static_cast<std::ptrdiff_t> (payload_offset),
       frame_begin + static_cast<std::ptrdiff_t> (frame_size));
     consumed += frame_size;
 
@@ -627,31 +681,148 @@ std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (connector_state
 
 void kick_async_write (std::shared_ptr<connector_state_t> state, const char *reason);
 
+request_clock_t::time_point request_now (const connector_state_t &state)
+{
+    return state.request_timing ? state.request_timing->now () : request_clock_t::now ();
+}
+
+request_clock_t::time_point request_time_after (request_clock_t::time_point now,
+                                                std::chrono::milliseconds delay)
+{
+    if (delay <= std::chrono::milliseconds::zero ()) {
+        return now;
+    }
+    const auto maximum = request_clock_t::time_point::max ();
+    if (delay > std::chrono::duration_cast<std::chrono::milliseconds> (
+          request_clock_t::duration::max ())) {
+        return maximum;
+    }
+    const auto delta = std::chrono::duration_cast<request_clock_t::duration> (delay);
+    return now > maximum - delta ? maximum : now + delta;
+}
+
+result_t<request_reply_t> request_timeout ()
+{
+    return result_t<request_reply_t>::failure (error_code_t::request_timeout,
+                                               "stream connector request timed out");
+}
+
+void cancel_request_alarm (const request_alarm_t &alarm)
+{
+    if (const auto timer = std::get_if<std::shared_ptr<boost::asio::steady_timer>> (&alarm)) {
+        cancel_timer (*timer);
+    } else if (const auto cancel = std::get_if<std::function<void ()>> (&alarm);
+               cancel && *cancel) {
+        (*cancel) ();
+    }
+}
+
+template <typename Execute>
+request_alarm_t schedule_request_alarm_locked (const std::shared_ptr<connector_state_t> &state,
+                                               request_clock_t::time_point when,
+                                               Execute execute)
+{
+    auto operation = [weak = std::weak_ptr<connector_state_t> (state),
+                      execute = std::move (execute)] {
+        if (auto locked = weak.lock ()) {
+            execute (locked);
+        }
+    };
+    if (state->request_timing) {
+        return state->request_timing->schedule (when, std::move (operation));
+    }
+    return post_runtime_operation_at (state, when, std::move (operation));
+}
+
+bool waiting_in_admission_queue (const pending_request_t &request)
+{
+    return std::holds_alternative<queued_admission_t> (request.admission_wait);
+}
+
+bool is_connection_admission_waiter_locked (const connector_state_t &state,
+                                            const pending_request_t &request)
+{
+    return waiting_in_admission_queue (request) && request.connection.lock () == state.connection;
+}
+
+std::uint64_t first_admission_waiter_locked (const connector_state_t &state,
+                                             request_clock_t::time_point now)
+{
+    for (const auto &[id, request] : state.pending_requests) {
+        if (is_connection_admission_waiter_locked (state, request) && now < request.deadline) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+bool matches_admission_registration_locked (const connector_state_t &state, std::uint64_t seq)
+{
+    return seq != 0 && state.admission_queue && seq == state.admission_queue->registration_seq;
+}
+
+void clear_admission_queue_locked (connector_state_t &state)
+{
+    if (state.admission_queue) {
+        cancel_request_alarm (state.admission_queue->silence_alarm);
+        state.admission_queue.reset ();
+    }
+}
+
+void clear_empty_admission_queue_locked (connector_state_t &state)
+{
+    if (state.admission_queue && first_admission_waiter_locked (state, request_now (state)) == 0) {
+        clear_admission_queue_locked (state);
+    }
+}
+
+void unindex_retry_attempt_locked (connector_state_t &state,
+                                   std::uint64_t request_id,
+                                   std::uint64_t attempt)
+{
+    if (attempt != 0 && attempt != request_id) {
+        state.request_attempts.erase (attempt);
+    }
+}
+
+// Caller cancellation takes ownership of the same terminal without delivering a reply.
 void complete_pending_request (std::shared_ptr<connector_state_t> state,
-                               std::uint64_t request_seq,
-                               result_t<request_reply_t> result)
+                               std::uint64_t request_id,
+                               std::optional<result_t<request_reply_t>> result,
+                               std::optional<std::uint64_t> expected_attempt = {})
 {
     std::function<void (result_t<request_reply_t>)> callback;
     std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids;
     std::string packet_name;
     bool deliver_direct = false;
-    const bool succeeded = static_cast<bool> (result);
-    const auto error_code = result ? error_code_t{} : result.error ()->code;
+    bool succeeded = false;
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
-        auto found = state->pending_requests.find (request_seq);
-        if (found == state->pending_requests.end ()) {
-            trace_request ("pending-complete-missing", request_seq, {},
+        auto found = state->pending_requests.find (request_id);
+        if (found == state->pending_requests.end ()
+            || (expected_attempt && found->second.attempt_seq != *expected_attempt)) {
+            trace_request ("pending-complete-missing", request_id, {},
                            [] { return std::string (); });
             return;
         }
-        packet_name = found->second.packet.name;
-        callback = std::move (found->second.callback);
-        reply_hook_ids = found->second.reply_hook_ids;
-        deliver_direct = found->second.deliver_direct;
-        const auto write_id = found->second.write_id;
-        cancel_timer (found->second.timeout_timer);
+        auto &request = found->second;
+        if (expected_attempt && request.first_rejection
+            && request_now (*state) >= request.deadline) {
+            result = request_timeout ();
+        }
+        succeeded = result && static_cast<bool> (*result);
+        packet_name = std::move (request.packet.name);
+        callback = std::move (request.callback);
+        reply_hook_ids = std::move (request.reply_hook_ids);
+        deliver_direct = request.deliver_direct;
+        const auto write_id = request.write_id;
+        const bool was_queued = waiting_in_admission_queue (request);
+        cancel_request_alarm (request.timeout_alarm);
+        unindex_retry_attempt_locked (*state, request_id, request.attempt_seq);
         state->pending_requests.erase (found);
+        if (was_queued) {
+            clear_empty_admission_queue_locked (*state);
+        }
         if (!succeeded) {
             std::erase_if (state->write_queue, [write_id] (const pending_write_t &write) {
                 return write.write_id == write_id;
@@ -662,7 +833,11 @@ void complete_pending_request (std::shared_ptr<connector_state_t> state,
     if (!succeeded) {
         kick_async_write (state, "request-terminal");
     }
-    trace_request ("pending-complete", request_seq, packet_name, [&] {
+    if (!result) {
+        return;
+    }
+    const auto error_code = succeeded ? error_code_t{} : result->error ()->code;
+    trace_request ("pending-complete", request_id, packet_name, [&] {
         return std::string (succeeded ? "result=success"
                                       : "result=failure error="
                                           + std::to_string (static_cast<int> (error_code)));
@@ -672,16 +847,197 @@ void complete_pending_request (std::shared_ptr<connector_state_t> state,
     }
     if (deliver_direct) {
         if (callback) {
-            callback (std::move (result));
+            callback (std::move (*result));
         }
         return;
     }
     schedule_delivery (state,
-                       [callback = std::move (callback), result = std::move (result)] () mutable {
+                       [callback = std::move (callback), result = std::move (*result)] () mutable {
                            if (callback) {
                                callback (std::move (result));
                            }
                        });
+}
+
+void on_request_timer (const std::shared_ptr<connector_state_t> &state, std::uint64_t request_id);
+
+void arm_request_timer_locked (const std::shared_ptr<connector_state_t> &state,
+                               std::uint64_t request_id,
+                               pending_request_t &request)
+{
+    cancel_request_alarm (request.timeout_alarm);
+    const auto retry = std::get_if<request_clock_t::time_point> (&request.admission_wait);
+    const auto next = retry ? std::min (request.deadline, *retry) : request.deadline;
+    request.timeout_alarm = schedule_request_alarm_locked (
+      state, next, [request_id] (const auto &locked) { on_request_timer (locked, request_id); });
+}
+
+std::chrono::milliseconds admission_jitter (connector_state_t &state)
+{
+    if (state.request_timing) {
+        return state.request_timing->admission_jitter ();
+    }
+    thread_local std::mt19937 generator (std::random_device{}());
+    return std::chrono::milliseconds (std::uniform_int_distribution<int> (0, 50) (generator));
+}
+
+template <typename Handler, typename Invoke>
+void schedule_admission_event_locked (
+  const std::shared_ptr<connector_state_t> &state,
+  std::vector<handler_entry_t<Handler>> connector_state_t::*registry,
+  Invoke invoke)
+{
+    std::vector<std::uint64_t> ids;
+    {
+        std::lock_guard lock (state->lifecycle_mutex);
+        ids = registered_handler_ids_locked (state.get ()->*registry);
+    }
+    if (!ids.empty ()) {
+        schedule_handler_deliveries (state, registry, ids, std::move (invoke));
+    }
+}
+
+std::uint64_t accept_write_locked (connector_state_t &state, pending_write_t write);
+
+void arm_admission_silence_locked (const std::shared_ptr<connector_state_t> &state,
+                                   request_clock_t::time_point now);
+
+std::optional<error_t> enqueue_admission_locked (const std::shared_ptr<connector_state_t> &state,
+                                                 std::uint64_t initiator,
+                                                 request_clock_t::time_point now)
+{
+    if (state->next_request_seq == 0) {
+        return error_t{error_code_t::send_failed, "stream connector request sequence exhausted"};
+    }
+    stream_header_t header;
+    header.kind = message_kind_t::request;
+    header.codec = codec_t::json;
+    header.name = admission_enqueue_name;
+    header.request_seq = state->next_request_seq;
+    header.correlation_id = next_correlation_id ();
+    const auto encoded = header_codec_t{}.encode (header, true);
+    if (!encoded) {
+        return *encoded.error ();
+    }
+    auto frame = frame_codec_t::encode (encoded.value (), {'{', '}'});
+    if (!frame) {
+        return *frame.error ();
+    }
+
+    auto &queue =
+      state->admission_queue ? *state->admission_queue : state->admission_queue.emplace ();
+    queue.registration_seq = state->next_request_seq++;
+    queue.initiator = initiator;
+    pending_write_t write{std::move (frame.value ())};
+    write.admission_enqueue_seq = queue.registration_seq;
+    (void) accept_write_locked (*state, std::move (write));
+    arm_admission_silence_locked (state, now);
+    return std::nullopt;
+}
+
+void arm_admission_silence_locked (const std::shared_ptr<connector_state_t> &state,
+                                   request_clock_t::time_point now)
+{
+    auto &queue = *state->admission_queue;
+    cancel_request_alarm (queue.silence_alarm);
+    constexpr auto reregistration_silence = std::chrono::seconds (15);
+    const auto due = request_time_after (now, reregistration_silence);
+    queue.silence_at = due;
+    queue.silence_alarm = schedule_request_alarm_locked (
+      state, due, [due, connection = std::weak_ptr (state->connection)] (const auto &locked) {
+          std::unique_lock lock (locked->transport_mutex);
+          if (locked->connection != connection.lock () || locked->close_requested.load ()
+              || locked->read_state == read_state_t::ending || !locked->admission_queue
+              || locked->admission_queue->silence_at != due) {
+              return;
+          }
+          const auto now = request_now (*locked);
+          const auto initiator = first_admission_waiter_locked (*locked, now);
+          if (initiator == 0) {
+              clear_admission_queue_locked (*locked);
+              return;
+          }
+          const auto failure = enqueue_admission_locked (locked, initiator, now);
+          if (failure) {
+              locked->pending_requests.at (initiator).admission_wait = std::monostate{};
+              clear_empty_admission_queue_locked (*locked);
+          }
+          lock.unlock ();
+          if (failure) {
+              complete_pending_request (
+                locked, initiator,
+                result_t<request_reply_t>::failure (failure->code, failure->message), 0);
+          } else {
+              kick_async_write (locked, "admission-reregister");
+          }
+      });
+}
+
+std::optional<error_t> begin_admission_wait_locked (const std::shared_ptr<connector_state_t> &state,
+                                                    std::uint64_t request_id,
+                                                    pending_request_t &request,
+                                                    request_clock_t::time_point received_at,
+                                                    const admission_rejection_t &rejection,
+                                                    bool &write_accepted)
+{
+    unindex_retry_attempt_locked (*state, request_id, request.attempt_seq);
+    request.attempt_seq = 0;
+    if (!request.first_rejection) {
+        request.first_rejection = received_at;
+        request.deadline =
+          std::min (request.deadline, request_time_after (received_at, request.max_admission_wait));
+    }
+    if (const auto delay = std::get_if<std::chrono::milliseconds> (&rejection)) {
+        request.admission_wait =
+          request_time_after (received_at, *delay + admission_jitter (*state));
+        admission_waiting_context_t context{
+          request.packet.name,
+          request.actor_binding ? std::optional (request.actor_binding->actor_id) : std::nullopt,
+          *delay};
+        schedule_admission_event_locked (
+          state, &connector_state_t::admission_waiting_handlers,
+          [context = std::move (context)] (const auto &handler) { handler (context); });
+        return std::nullopt;
+    }
+    request.packet.metadata.values.erase (admission_ticket_name);
+    request.admission_wait = queued_admission_t{};
+    if (state->admission_queue) {
+        return std::nullopt;
+    }
+    auto failure = enqueue_admission_locked (state, request_id, received_at);
+    if (!failure) {
+        write_accepted = true;
+        schedule_admission_event_locked (state, &connector_state_t::admission_queued_handlers,
+                                         [] (const auto &handler) { handler (); });
+    }
+    return failure;
+}
+
+void apply_admission_update_locked (const std::shared_ptr<connector_state_t> &state,
+                                    const admission_update_t &update,
+                                    bool pushed,
+                                    request_clock_t::time_point received_at,
+                                    std::vector<std::uint64_t> &waiting_requests)
+{
+    if (const auto position = std::get_if<admission_position_t> (&update)) {
+        if (pushed) {
+            arm_admission_silence_locked (state, received_at);
+        }
+        schedule_admission_event_locked (state, &connector_state_t::admission_position_handlers,
+                                         [position = *position] (const auto &handler) {
+                                             handler (position.position, position.estimated_wait);
+                                         });
+        return;
+    }
+    clear_admission_queue_locked (*state);
+    const auto &ticket = std::get<std::string> (update);
+    for (auto &[id, request] : state->pending_requests) {
+        if (is_connection_admission_waiter_locked (*state, request)) {
+            request.packet.metadata.values.insert_or_assign (admission_ticket_name, ticket);
+            request.admission_wait = received_at;
+            waiting_requests.push_back (id);
+        }
+    }
 }
 
 void schedule_request_pump (std::shared_ptr<connector_state_t> state);
@@ -847,12 +1203,23 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                              std::vector<std::uint8_t> bytes,
                              const std::shared_ptr<stream_connection_t> &observed_connection)
 {
+    const auto received_at = request_now (*state);
     std::optional<error_t> transport_error;
-    std::vector<std::pair<std::uint64_t, result_t<request_reply_t>>> completed_requests;
+    struct matched_completion_t
+    {
+        std::uint64_t request_id;
+        std::uint64_t attempt;
+        result_t<request_reply_t> result;
+    };
+    std::vector<matched_completion_t> completed_requests;
+    std::vector<std::uint64_t> waiting_requests;
     std::vector<dispatch_envelope_t> pushed_packets;
     std::vector<error_t> stream_errors;
     std::unordered_set<std::uint64_t> claimed_replies;
+    deferred_delivery_scope_t admission_deliveries (*state);
     bool reschedule = false;
+    bool admission_write_accepted = false;
+    bool malformed_admission_push = false;
     {
         std::unique_lock<std::mutex> lock (state->transport_mutex);
         // A close can leave the previous connection's completion queued
@@ -867,12 +1234,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             return;
         }
         if (read_error) {
-            /* stream-connector §9: a message over the receive limit is FrameTooLarge
-       * on every transport; any other read failure is a lost connection. */
-            transport_error =
-              error_t{read_error == boost::asio::error::message_size ? error_code_t::frame_too_large
-                                                                     : error_code_t::disconnected,
-                      read_error.message ()};
+            transport_error = error_t{error_code_t::disconnected, read_error.message ()};
+            state->read_state = read_state_t::ending;
         }
 
         // A stream read can report both bytes and EOF. Decode the bytes that
@@ -887,19 +1250,40 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                 transport_error = error_t{frame->error ()->code,
                                           frame->error () ? frame->error ()->message
                                                           : "stream connector frame decode failed"};
+                state->read_state = read_state_t::ending;
                 break;
             }
-            auto value = std::move (frame->value ());
+            auto &value = frame->value ();
             const auto &header = value.header;
-            const bool reply_to_pending =
-              (header.kind == message_kind_t::response || header.kind == message_kind_t::error)
-              && header.request_seq && state->pending_requests.contains (*header.request_seq)
-              && !claimed_replies.contains (*header.request_seq);
-            if (header.kind == message_kind_t::response && !reply_to_pending) {
+            const auto attempt = header.request_seq.value_or (0);
+            const auto push = header.kind == message_kind_t::send
+                                ? admission_push_kind (header.name)
+                                : std::nullopt;
+            const bool reply =
+              header.kind == message_kind_t::response || header.kind == message_kind_t::error;
+            const bool enqueue_reply =
+              reply && matches_admission_registration_locked (*state, attempt);
+            if (push && !state->admission_queue) {
                 continue;
             }
-            if (reply_to_pending) {
-                claimed_replies.insert (*header.request_seq);
+            std::uint64_t request_id = 0;
+            if (reply && !enqueue_reply) {
+                if (const auto first = state->pending_requests.find (attempt);
+                    first != state->pending_requests.end ()) {
+                    if (first->second.attempt_seq == attempt) {
+                        request_id = attempt;
+                    }
+                } else if (const auto retry = state->request_attempts.find (attempt);
+                           retry != state->request_attempts.end ()) {
+                    request_id = retry->second;
+                }
+                if (request_id != 0 && !claimed_replies.insert (attempt).second) {
+                    request_id = 0;
+                }
+            }
+            const bool reply_to_pending = request_id != 0;
+            if (header.kind == message_kind_t::response && !reply_to_pending && !enqueue_reply) {
+                continue;
             }
             // Keep the existing read claim until this batch has been consumed.
             // Request submission cannot start another reader while the codec runs.
@@ -907,6 +1291,11 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             lock.unlock ();
             auto packet = decode_inbound_packet (*state, header, std::move (value.payload),
                                                  observed_connection);
+            std::optional<admission_update_t> admission_update;
+            if (packet && (push || (enqueue_reply && header.kind == message_kind_t::response))) {
+                admission_update = decode_admission_update (
+                  packet.value ().packet.payload, push.value_or (admission_update_kind_t::either));
+            }
             lock.lock ();
             if (state->connection != observed_connection || state->close_requested.load ()
                 || !is_transport_connected (*state)) {
@@ -916,6 +1305,7 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             // failures end the connection, including a decompressed size violation.
             if (!packet && packet.error ()->code != error_code_t::decompression_failed) {
                 transport_error = *packet.error ();
+                state->read_state = read_state_t::ending;
                 break;
             }
             trace_connector_write (*state, "read-dispatch", [&] {
@@ -925,6 +1315,49 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
                   + " name=" + header.name + " kind=" + message_kind_name (header.kind)
                   + " payloadBytes=" + std::to_string (payload_bytes));
             });
+            if (push || enqueue_reply) {
+                if (!state->admission_queue
+                    || (enqueue_reply && !matches_admission_registration_locked (*state, attempt))
+                    || first_admission_waiter_locked (*state, received_at) == 0) {
+                    continue;
+                }
+                std::uint64_t initiator = 0;
+                if (enqueue_reply) {
+                    initiator = state->admission_queue->initiator;
+                    state->admission_queue->registration_seq = 0;
+                }
+                if (admission_update) {
+                    apply_admission_update_locked (state, *admission_update, push.has_value (),
+                                                   received_at, waiting_requests);
+                } else {
+                    error_t failure{error_code_t::frame_decode_failed,
+                                    "Invalid authentication admission update."};
+                    if (push) {
+                        transport_error = std::move (failure);
+                        state->read_state = read_state_t::ending;
+                        malformed_admission_push = true;
+                        break;
+                    }
+                    if (packet && header.kind == message_kind_t::error) {
+                        auto remote = decode_remote_error (packet.value ().packet);
+                        if (remote) {
+                            failure = {error_code_t::remote_error,
+                                       std::move (remote.value ().message)};
+                        }
+                    }
+                    if (auto request = state->pending_requests.find (initiator);
+                        request != state->pending_requests.end ()
+                        && waiting_in_admission_queue (request->second)) {
+                        request->second.admission_wait = std::monostate{};
+                        clear_empty_admission_queue_locked (*state);
+                        completed_requests.emplace_back (
+                          initiator, 0,
+                          result_t<request_reply_t>::failure (failure.code,
+                                                              std::move (failure.message)));
+                    }
+                }
+                continue;
+            }
             /* §5.2: pending request 매칭은 request_seq가 정본이다. packet name은 대조
        * 조건이 아니므로 이름이 달라도 응답을 버리지 않는다. */
             if (!packet) {
@@ -933,33 +1366,55 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
          * (a Response that answers nothing is dropped, §5.2). */
                 if (reply_to_pending) {
                     completed_requests.emplace_back (
-                      *header.request_seq, result_t<request_reply_t>::failure (
-                                             packet.error ()->code, packet.error ()->message));
+                      request_id, attempt,
+                      result_t<request_reply_t>::failure (packet.error ()->code,
+                                                          packet.error ()->message));
                 } else if (header.kind != message_kind_t::response) {
                     stream_errors.push_back (*packet.error ());
                 }
             } else if (reply_to_pending) {
                 if (header.kind == message_kind_t::response) {
                     completed_requests.emplace_back (
-                      *header.request_seq, result_t<request_reply_t>::success (
-                                             request_reply_t{std::move (packet.value ().packet)}));
-                } else if (auto remote_error =
-                             decode_remote_error_message (packet.value ().packet)) {
-                    completed_requests.emplace_back (
-                      *header.request_seq,
-                      result_t<request_reply_t>::failure (error_code_t::remote_error,
-                                                          std::move (remote_error.value ())));
+                      request_id, attempt,
+                      result_t<request_reply_t>::success (
+                        request_reply_t{std::move (packet.value ().packet)}));
                 } else {
-                    completed_requests.emplace_back (
-                      *header.request_seq,
-                      result_t<request_reply_t>::failure (remote_error.error ()->code,
-                                                          remote_error.error ()->message));
+                    auto decision = classify_request_error (packet.value ().packet);
+                    if (auto *error = std::get_if<error_t> (&decision)) {
+                        completed_requests.emplace_back (
+                          request_id, attempt,
+                          result_t<request_reply_t>::failure (error->code,
+                                                              std::move (error->message)));
+                    } else {
+                        const auto found = state->pending_requests.find (request_id);
+                        if (found != state->pending_requests.end ()
+                            && found->second.attempt_seq == attempt) {
+                            if (received_at >= found->second.deadline) {
+                                completed_requests.emplace_back (request_id, attempt,
+                                                                 request_timeout ());
+                            } else {
+                                auto failure = begin_admission_wait_locked (
+                                  state, request_id, found->second, received_at,
+                                  std::get<admission_rejection_t> (decision),
+                                  admission_write_accepted);
+                                if (failure) {
+                                    completed_requests.emplace_back (
+                                      request_id, 0,
+                                      result_t<request_reply_t>::failure (
+                                        failure->code, std::move (failure->message)));
+                                } else {
+                                    waiting_requests.push_back (request_id);
+                                }
+                            }
+                        }
+                    }
                 }
             } else if (header.kind == message_kind_t::error) {
-                auto remote_error = decode_remote_error_message (packet.value ().packet);
-                stream_errors.push_back (remote_error ? error_t{error_code_t::remote_error,
-                                                                std::move (remote_error.value ())}
-                                                      : *remote_error.error ());
+                auto remote_error = decode_remote_error (packet.value ().packet);
+                stream_errors.push_back (
+                  remote_error
+                    ? error_t{error_code_t::remote_error, std::move (remote_error.value ().message)}
+                    : *remote_error.error ());
             } else if (header.kind != message_kind_t::response) {
                 pushed_packets.push_back (std::move (packet.value ()));
             }
@@ -985,6 +1440,21 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
    * heartbeat timeout보다 오래 걸리는 정상 요청에서도 서버가 세션을 heartbeat
    * timeout으로 끊는다. 수신 프레임을 처리한 직후 바로 답한다. */
     queue_due_pong (state);
+    admission_deliveries.deliver ();
+    if (reschedule && !waiting_requests.empty ()) {
+        std::lock_guard lock (state->transport_mutex);
+        if (state->connection == observed_connection && !state->close_requested.load ()) {
+            for (const auto request_id : waiting_requests) {
+                if (auto found = state->pending_requests.find (request_id);
+                    found != state->pending_requests.end ()) {
+                    arm_request_timer_locked (state, request_id, found->second);
+                }
+            }
+        }
+    }
+    if (reschedule && admission_write_accepted) {
+        kick_async_write (state, "admission-enqueue");
+    }
 
     for (auto &error : stream_errors) {
         publish_error (*state, std::move (error));
@@ -996,21 +1466,24 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
         }
         route_inbound_packet (state, std::move (packet));
     }
-    for (auto &[request_seq, result] : completed_requests) {
-        complete_pending_request (state, request_seq, std::move (result));
+    for (auto &[request_id, attempt, result] : completed_requests) {
+        complete_pending_request (state, request_id, std::move (result), attempt);
     }
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
         if (state->connection != observed_connection) {
             return;
         }
-        state->read_in_progress = false;
+        if (!transport_error) {
+            state->read_state = read_state_t::idle;
+        }
     }
     if (transport_error) {
         // The state transition must precede socket cancellation. The
         // cancellation completion can otherwise overwrite the original
         // protocol or transport error with Operation canceled.
-        if (connection_ended (state, *transport_error, observed_connection)) {
+        if (connection_ended (state, *transport_error, observed_connection,
+                              malformed_admission_push)) {
             schedule_reconnect (state);
         }
     } else if (reschedule) {
@@ -1023,17 +1496,18 @@ void schedule_request_pump (std::shared_ptr<connector_state_t> state)
     std::shared_ptr<stream_connection_t> connection;
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
-        if (state->read_in_progress || state->close_requested.load ()
+        if (state->read_state != read_state_t::idle || state->close_requested.load ()
             || !is_transport_connected (*state)) {
             trace_connector_write (*state, "read-start-skip", [&] {
                 return std::string (
-                  std::string ("in_progress=") + (state->read_in_progress ? "true" : "false")
+                  std::string ("in_progress=")
+                  + (state->read_state != read_state_t::idle ? "true" : "false")
                   + " close=" + (state->close_requested.load () ? "true" : "false")
                   + " connected=" + (is_transport_connected (*state) ? "true" : "false"));
             });
             return;
         }
-        state->read_in_progress = true;
+        state->read_state = read_state_t::receiving;
         connection = state->connection;
     }
     trace_connector_write (*state, "read-start", [] { return std::string (); });
@@ -1065,9 +1539,11 @@ std::uint64_t accept_write_locked (connector_state_t &state, pending_write_t wri
 }
 
 std::uint64_t reserve_write_locked (connector_state_t &state,
-                                    std::function<void (result_t<void>)> callback)
+                                    std::function<void (result_t<void>)> callback,
+                                    std::uint64_t retry_request_id = 0)
 {
-    return accept_write_locked (state, pending_write_t{{}, std::move (callback), 0, false});
+    return accept_write_locked (
+      state, pending_write_t{{}, std::move (callback), 0, false, retry_request_id});
 }
 
 void finish_reserved_write (std::shared_ptr<connector_state_t> state,
@@ -1189,6 +1665,7 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
         /* stream-connector §7: once close is requested no write starts; the close
      * work fails the writes still queued without writing them. */
         if (state->active_write || state->write_queue.empty () || !state->write_queue.front ().ready
+            || state->read_state == read_state_t::ending
             || state->close_requested.load (std::memory_order_acquire)) {
             trace_connector_write (*state, "write-start-skip", [&] {
                 return std::string (
@@ -1204,8 +1681,27 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
             immediate_failure = result_t<void>::failure (error_code_t::disconnected,
                                                          "stream connector is not connected");
         } else {
-            connection = state->connection;
-            frame = std::move (state->active_write->frame);
+            const auto retry_request_id = state->active_write->retry_request_id;
+            if (retry_request_id != 0) {
+                const auto request = state->pending_requests.find (retry_request_id);
+                if (request == state->pending_requests.end ()
+                    || request->second.write_id != write_id
+                    || request_now (*state) >= request->second.deadline) {
+                    immediate_failure = result_t<void>::failure (
+                      error_code_t::request_timeout, "stream connector request timed out");
+                }
+            }
+            const auto registration = state->active_write->admission_enqueue_seq;
+            if (registration != 0
+                && (!matches_admission_registration_locked (*state, registration)
+                    || first_admission_waiter_locked (*state, request_now (*state)) == 0)) {
+                immediate_failure = result_t<void>::failure (
+                  error_code_t::request_timeout, "stream connector admission registration ended");
+            }
+            if (!immediate_failure) {
+                connection = state->connection;
+                frame = std::move (state->active_write->frame);
+            }
         }
     }
 
@@ -1322,12 +1818,18 @@ std::vector<pending_wait_t> take_pending_waits_locked (connector_state_t &state)
  * does not rebind to the next one when it does. The dispatch queue and the
  * receive counts stay; the next established connection rebaselines them
  * (§10). */
-connection_operations_t take_connection_operations_locked (connector_state_t &state)
+connection_operations_t take_connection_operations_locked (connector_state_t &state,
+                                                           bool malformed_admission_push)
 {
     connection_operations_t operations;
     operations.waits = take_pending_waits_locked (state);
-    for (const auto &[request_seq, _] : state.pending_requests) {
-        operations.requests.push_back (request_seq);
+    clear_admission_queue_locked (state);
+    for (const auto &[request_seq, request] : state.pending_requests) {
+        operations.requests.emplace_back (
+          request_seq,
+          malformed_admission_push && is_connection_admission_waiter_locked (state, request)
+            ? error_code_t::frame_decode_failed
+            : error_code_t::disconnected);
     }
     if (state.active_write) {
         if (state.active_write->callback) {
@@ -1357,10 +1859,9 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
     for (auto &callback : operations.writes) {
         callback (result_t<void>::failure (error_code_t::disconnected, message));
     }
-    for (auto request_seq : operations.requests) {
-        complete_pending_request (
-          state, request_seq,
-          result_t<request_reply_t>::failure (error_code_t::disconnected, message));
+    for (const auto &[request_seq, code] : operations.requests) {
+        complete_pending_request (state, request_seq,
+                                  result_t<request_reply_t>::failure (code, message));
     }
     for (auto &wait : operations.waits) {
         deliver_wait_result (state, std::move (wait),
@@ -1370,23 +1871,30 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
 
 bool connection_ended (const std::shared_ptr<connector_state_t> &state,
                        const error_t &error,
-                       const std::shared_ptr<stream_connection_t> &observed_connection)
+                       const std::shared_ptr<stream_connection_t> &observed_connection,
+                       bool malformed_admission_push)
 {
     connection_operations_t operations;
     std::shared_ptr<boost::asio::steady_timer> heartbeat_timer;
+    /* The ending is recorded under transport_mutex. The handlers it schedules
+     * are user code that can call back into the connector surface, so Immediate
+     * runs them after the lock is released, on a connector that is already
+     * disconnected (stream-connector §7, §9). */
+    deferred_delivery_scope_t deliveries (*state);
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
         if (state->connection != observed_connection) {
             return false;
         }
+        operations = take_connection_operations_locked (*state, malformed_admission_push);
         state->connection.reset ();
         close_bound_actors (state);
         publish_error (*state, error);
         change_state (state, connection_state_t::disconnected, error);
         ++state->heartbeat_generation;
         heartbeat_timer = std::move (state->heartbeat_timer);
-        operations = take_connection_operations_locked (*state);
     }
+    deliveries.deliver ();
     cancel_timer (heartbeat_timer);
     fail_connection_operations (state, std::move (operations), error.message);
     observed_connection->shutdown_and_close_async ([state] (boost::system::error_code close_error) {
@@ -1552,6 +2060,121 @@ void submit_request_async (std::shared_ptr<void> state_handle,
                            std::optional<actor_binding_ref_t> actor_binding,
                            std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids)
 {
+    submit_request_async (std::move (state_handle), std::move (packet), timeout,
+                          std::move (callback), deliver_direct, std::move (actor_binding),
+                          std::move (reply_hook_ids), nullptr);
+}
+
+namespace
+{
+struct request_submission_t
+{
+    std::uint64_t seq;
+    std::uint64_t write_id;
+};
+
+request_submission_t
+reserve_request_attempt_locked (const std::shared_ptr<connector_state_t> &state,
+                                std::uint64_t request_id,
+                                pending_request_t &request)
+{
+    const auto seq = state->next_request_seq++;
+    request.attempt_seq = seq;
+    const bool retry = seq != request_id;
+    if (retry) {
+        state->request_attempts.emplace (seq, request_id);
+    }
+    request.write_id = reserve_write_locked (
+      *state,
+      [state, request_id, seq] (result_t<void> written) {
+          trace_request ("request-write-completion", seq, {}, [&] {
+              return std::string (
+                written ? "result=success"
+                        : "result=failure error="
+                            + std::to_string (static_cast<int> (written.error ()->code)));
+          });
+          if (!written) {
+              complete_pending_request (state, request_id,
+                                        result_t<request_reply_t>::failure (
+                                          written.error ()->code, written.error ()->message),
+                                        seq);
+              return;
+          }
+          schedule_request_pump (state);
+      },
+      retry ? request_id : 0);
+    return {seq, request.write_id};
+}
+
+void on_request_timer (const std::shared_ptr<connector_state_t> &state, std::uint64_t request_id)
+{
+    std::unique_lock lock (state->transport_mutex);
+    const auto found = state->pending_requests.find (request_id);
+    if (found == state->pending_requests.end () || state->close_requested.load ()
+        || state->read_state == read_state_t::ending || !is_transport_connected (*state)
+        || state->connection != found->second.connection.lock ()) {
+        return;
+    }
+
+    auto &request = found->second;
+    const auto now = request_now (*state);
+    if (now >= request.deadline) {
+        lock.unlock ();
+        complete_pending_request (state, request_id, request_timeout ());
+        return;
+    }
+    const auto retry = std::get_if<request_clock_t::time_point> (&request.admission_wait);
+    if (!retry || now < *retry) {
+        return;
+    }
+    if (state->next_request_seq == 0) {
+        lock.unlock ();
+        complete_pending_request (
+          state, request_id,
+          result_t<request_reply_t>::failure (error_code_t::send_failed,
+                                              "stream connector request sequence exhausted"));
+        return;
+    }
+
+    request.admission_wait = std::monostate{};
+    const auto submission = reserve_request_attempt_locked (state, request_id, request);
+    arm_request_timer_locked (state, request_id, request);
+    trace_request ("submit", submission.seq, request.packet.name,
+                   [] { return std::string ("mode=async"); });
+    auto header = encode_packet_header (message_kind_t::request, request.packet, submission.seq,
+                                        request.actor_binding, request.correlation_id);
+    const auto encode_retry = [&] () -> result_t<std::vector<std::uint8_t>> {
+        if (!header) {
+            return std::move (header);
+        }
+        if (!request.packet.compressed) {
+            return encode_packet_payload (*state, header.value (), request.packet.payload, false);
+        }
+        // Custom compression runs outside transport_mutex. The request may complete
+        // during compression, so keep only the codec input in this scope.
+        auto payload = request.packet.payload;
+        lock.unlock ();
+        schedule_request_pump (state);
+        return encode_packet_payload (*state, header.value (), payload, true);
+    };
+    auto frame = encode_retry ();
+    if (lock.owns_lock ()) {
+        lock.unlock ();
+        schedule_request_pump (state);
+    }
+    finish_reserved_write (state, submission.write_id, std::move (frame));
+}
+} // namespace
+
+void submit_request_async (std::shared_ptr<void> state_handle,
+                           packet_t packet,
+                           std::chrono::milliseconds timeout,
+                           std::function<void (result_t<request_reply_t>)> callback,
+                           bool deliver_direct,
+                           std::optional<actor_binding_ref_t> actor_binding,
+                           std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids,
+                           std::function<void ()> *cancel_operation)
+{
     if (!state_handle) {
         if (callback) {
             callback (result_t<request_reply_t>::failure (error_code_t::configuration_error,
@@ -1561,10 +2184,10 @@ void submit_request_async (std::shared_ptr<void> state_handle,
     }
 
     auto state = std::static_pointer_cast<connector_state_t> (std::move (state_handle));
-    std::uint64_t seq = 0;
-    std::uint64_t write_id = 0;
+    std::uint64_t request_id = 0;
+    std::optional<request_submission_t> submission;
     std::optional<result_t<request_reply_t>> immediate_result;
-    std::string request_packet_name;
+    std::string correlation_id;
     {
         std::unique_lock<std::mutex> lock (state->transport_mutex);
         if (state->close_requested.load ()) {
@@ -1580,40 +2203,23 @@ void submit_request_async (std::shared_ptr<void> state_handle,
             immediate_result = result_t<request_reply_t>::failure (
               error_code_t::send_failed, "stream connector request sequence exhausted");
         } else {
-            seq = state->next_request_seq++;
-            request_packet_name = packet.name;
-            trace_request ("submit", seq, request_packet_name,
-                           [&] { return std::string ("mode=async"); });
-            auto timeout_timer =
-              post_runtime_operation_after (state, timeout, [state, seq, request_packet_name] {
-                  trace_request ("request-timeout", seq, request_packet_name,
-                                 [] { return std::string (); });
-                  complete_pending_request (
-                    state, seq,
-                    result_t<request_reply_t>::failure (error_code_t::request_timeout,
-                                                        "stream connector request timed out"));
-              });
-            state->pending_requests.emplace (
-              seq, pending_request_t{state->next_write_id, packet, std::move (callback),
-                                     timeout_timer, deliver_direct, reply_hook_ids});
-            write_id = reserve_write_locked (*state, [state, seq, request_packet_name] (
-                                                       result_t<void> written) mutable {
-                trace_request ("request-write-completion", seq, request_packet_name, [&] {
-                    return std::string (
-                      written ? "result=success"
-                              : "result=failure error="
-                                  + std::to_string (static_cast<int> (written.error ()->code)));
-                });
-                if (!written) {
-                    complete_pending_request (
-                      state, seq,
-                      result_t<request_reply_t>::failure (
-                        written.error ()->code, written.error () ? written.error ()->message
-                                                                 : "stream request write failed"));
-                    return;
-                }
-                schedule_request_pump (state);
-            });
+            request_id = state->next_request_seq;
+            auto &request = state->pending_requests.try_emplace (request_id).first->second;
+            request.packet = packet;
+            request.callback = std::move (callback);
+            request.deliver_direct = deliver_direct;
+            request.reply_hook_ids = reply_hook_ids;
+            if (actor_binding) {
+                request.actor_binding.emplace (actor_binding_ref_t{
+                  actor_binding->slot, actor_binding->bound, std::move (actor_binding->actor_id)});
+            }
+            request.connection = state->connection;
+            correlation_id = next_correlation_id ();
+            request.correlation_id = correlation_id;
+            request.deadline = request_time_after (request_now (*state), timeout);
+            request.max_admission_wait = state->options.max_admission_wait.value_or (timeout);
+            submission = reserve_request_attempt_locked (state, request_id, request);
+            arm_request_timer_locked (state, request_id, request);
         }
     }
 
@@ -1636,10 +2242,19 @@ void submit_request_async (std::shared_ptr<void> state_handle,
         return;
     }
 
+    trace_request ("submit", submission->seq, packet.name,
+                   [] { return std::string ("mode=async"); });
     schedule_request_pump (state);
-    auto encoded =
-      encode_packet_frame (*state, message_kind_t::request, packet, seq, actor_binding);
-    finish_reserved_write (std::move (state), write_id, std::move (encoded));
+    auto encoded = encode_packet_frame (*state, message_kind_t::request, packet, submission->seq,
+                                        actor_binding, correlation_id);
+    finish_reserved_write (state, submission->write_id, std::move (encoded));
+    if (cancel_operation) {
+        *cancel_operation = [weak = std::weak_ptr<connector_state_t> (state), request_id] {
+            if (auto locked = weak.lock ()) {
+                complete_pending_request (std::move (locked), request_id, std::nullopt);
+            }
+        };
+    }
 }
 
 result_t<void> dispatch_pending (std::shared_ptr<connector_state_t> state)

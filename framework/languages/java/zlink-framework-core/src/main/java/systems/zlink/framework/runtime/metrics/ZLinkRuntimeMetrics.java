@@ -29,12 +29,14 @@ public final class ZLinkRuntimeMetrics {
         MEMBER("{member}"),
         REQUEST("{request}"),
         MESSAGE("{message}"),
+        PACKET("{packet}"),
         SPOT("{spot}"),
         ACTOR("{actor}"),
         OBJECT("{object}"),
         ACTIVATION("{activation}"),
         RELOCATION("{relocation}"),
         CONNECTION("{connection}"),
+        VALIDATION("{validation}"),
         CLAIM("{claim}"),
         TAKEOVER("{takeover}"),
         RUNTIME("{runtime}"),
@@ -90,6 +92,10 @@ public final class ZLinkRuntimeMetrics {
                 Kind.OBSERVABLE,
                 Unit.SECONDS,
                 Tag.STATE),
+        HOST_AUTHENTICATION_ADMISSION_IN_FLIGHT(
+                "zlink.host.authentication_admission.in_flight", Kind.OBSERVABLE, Unit.REQUEST),
+        HOST_AUTHENTICATION_ADMISSION_REJECTIONS(
+                "zlink.host.authentication_admission.rejections", Kind.COUNTER, Unit.REQUEST),
         HOST_APPLICATION_JOB_QUEUE_FLOW_STATE_CONFIG_FAILURES(
                 "zlink.host.application_job_queue.flow_state_config_failures",
                 Kind.COUNTER,
@@ -227,6 +233,11 @@ public final class ZLinkRuntimeMetrics {
                 Tag.MESH_NAME,
                 Tag.OBJECT_KIND,
                 Tag.POLICY),
+        STREAM_CONNECT_TOKEN_VALIDATIONS(
+                "zlink.stream.connect_token.validations",
+                Kind.COUNTER,
+                Unit.VALIDATION,
+                Tag.RESULT),
         STREAM_CONNECTIONS_ACTIVE(
                 "zlink.stream.connections.active", Kind.UPDOWN, Unit.CONNECTION, Tag.TRANSPORT),
         STREAM_CONNECTIONS_OPENED(
@@ -237,6 +248,8 @@ public final class ZLinkRuntimeMetrics {
                 Unit.CONNECTION,
                 Tag.TRANSPORT,
                 Tag.CLOSE_REASON),
+        STREAM_UNRELIABLE_DROPPED(
+                "zlink.stream.unreliable.dropped", Kind.COUNTER, Unit.PACKET, Tag.REASON),
         INSTANCE_SPOT_ACTIVATIONS(
                 "zlink.instance_spot.activations",
                 Kind.COUNTER,
@@ -416,6 +429,7 @@ public final class ZLinkRuntimeMetrics {
         STATE("state"),
         REASON("reason"),
         OUTCOME("outcome"),
+        RESULT("result"),
         SOURCE("source"),
         CHANNEL_NAME("channel_name"),
         MESSAGE_KIND("message_kind"),
@@ -505,6 +519,8 @@ public final class ZLinkRuntimeMetrics {
 
     private static final Map<String, String> MESSAGE_FLOW_OVERFLOW_TAGS =
             Map.of(Tag.SOURCE.wire(), "message_flow");
+    private static final Map<String, String> DIAGNOSTIC_OVERFLOW_TAGS =
+            Map.of(Tag.SOURCE.wire(), "diagnostic");
 
     private static final Sink NOOP = new Sink() {};
     private static volatile Sink sink = NOOP;
@@ -703,6 +719,10 @@ public final class ZLinkRuntimeMetrics {
         return sink != NOOP;
     }
 
+    public static void recordUnreliableStreamDrop(String reason) {
+        increment("zlink.stream.unreliable.dropped", Map.of(Tag.REASON.wire(), reason));
+    }
+
     public static void increment(String name, Map<String, String> tags) {
         try {
             sink.increment(name, tags);
@@ -720,11 +740,11 @@ public final class ZLinkRuntimeMetrics {
     }
 
     /** The process telemetry owner supplies the failure policy for this existing instrument. */
-    public static void emitMessageFlowOverflow(long delta) {
+    public static void emitTelemetryOverflow(long delta, boolean messageFlow) {
         sink.add(
                 Metric.OBSERVABILITY_EVENTS_OVERFLOW.metricName(),
                 delta,
-                MESSAGE_FLOW_OVERFLOW_TAGS);
+                messageFlow ? MESSAGE_FLOW_OVERFLOW_TAGS : DIAGNOSTIC_OVERFLOW_TAGS);
     }
 
     public static void record(String name, Duration duration, Map<String, String> tags) {

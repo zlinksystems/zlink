@@ -3,10 +3,15 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
+import systems.zlink.framework.monitoring.ZLinkPeerState;
+import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeMonitor;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
@@ -16,19 +21,25 @@ import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationR
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void cancelPendingOperations() {}
@@ -36,6 +47,10 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     /** Installs the host-owned dispatch-error sink used by transport completion observers. */
     default void setDispatchErrorReporter(ZLinkDispatchErrorReporter reporter) {
         // Alternate backends may report transport failures through their own diagnostics path.
+    }
+
+    default int[] actorCreateFailure(String actorId, RoutingId sourceRid, Throwable failure) {
+        return ZLinkRequestFailureMapping.actorCreation(failure);
     }
 
     default void setApplicationJobQueue(ZLinkApplicationJobQueue value) {
@@ -200,6 +215,94 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     MeshNodeStatus status();
 
     List<MeshPeerEntry> peers();
+
+    /** Reads monitoring facts from the node's published state and reuses an unchanged peer list. */
+    RouteMeshTopology readRouteMeshTopology(
+            List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames);
+
+    record RouteMeshTopology(
+            MeshNodeState state,
+            List<ZLinkMeshPeerSnapshot> peers,
+            int readyPeerCount,
+            boolean requiredPeerUnavailable,
+            List<Integer> readyTargets) {
+        public RouteMeshTopology {
+            peers = List.copyOf(peers);
+            readyTargets = List.copyOf(readyTargets);
+        }
+
+        /** Collects one node read. The peer list is materialized at its first difference. */
+        public static final class Builder {
+            private final List<ZLinkMeshPeerSnapshot> previous;
+            private final int[] readyTargets;
+            private List<ZLinkMeshPeerSnapshot> changed;
+            private int peerCount;
+            private int readyPeerCount;
+            private boolean requiredPeerUnavailable;
+
+            public Builder(List<ZLinkMeshPeerSnapshot> previous, int channelCount) {
+                this.previous = previous;
+                readyTargets = new int[channelCount];
+            }
+
+            public void addPeer(RoutingId rid, MeshPeerState state) {
+                ZLinkPeerState publicState =
+                        switch (state) {
+                            case CONNECTING -> ZLinkPeerState.CONNECTING;
+                            case ADMITTED -> ZLinkPeerState.READY;
+                            case DRAINING -> ZLinkPeerState.DRAINING;
+                            case NOT_REQUIRED -> ZLinkPeerState.NOT_REQUIRED;
+                            default -> ZLinkPeerState.NOT_CONNECTED;
+                        };
+                if (publicState == ZLinkPeerState.READY) readyPeerCount++;
+                if (publicState == ZLinkPeerState.CONNECTING
+                        || publicState == ZLinkPeerState.NOT_CONNECTED) {
+                    requiredPeerUnavailable = true;
+                }
+                ZLinkMeshPeerSnapshot old =
+                        peerCount < previous.size() ? previous.get(peerCount) : null;
+                boolean same =
+                        old != null && old.nodeRid().equals(rid) && old.state() == publicState;
+                if (!same && changed == null) {
+                    changed = new ArrayList<>(previous.subList(0, peerCount));
+                }
+                if (changed != null) {
+                    changed.add(
+                            same
+                                    ? old
+                                    : new ZLinkMeshPeerSnapshot(
+                                            rid, publicState, reason(publicState)));
+                }
+                peerCount++;
+            }
+
+            public void addReadyTarget(int channelIndex) {
+                readyTargets[channelIndex]++;
+            }
+
+            public RouteMeshTopology finish(MeshNodeState state) {
+                var counts = new ArrayList<Integer>(readyTargets.length);
+                for (int targets : readyTargets) counts.add(targets);
+                var peers = changed;
+                if (peers == null) {
+                    peers =
+                            peerCount == previous.size()
+                                    ? previous
+                                    : previous.subList(0, peerCount);
+                }
+                return new RouteMeshTopology(
+                        state, peers, readyPeerCount, requiredPeerUnavailable, counts);
+            }
+
+            private static Optional<ZLinkTopologyReason> reason(ZLinkPeerState state) {
+                return switch (state) {
+                    case READY, NOT_REQUIRED -> Optional.empty();
+                    case DRAINING -> Optional.of(ZLinkTopologyReason.DRAINING);
+                    default -> Optional.of(ZLinkTopologyReason.NO_READY_PEER);
+                };
+            }
+        }
+    }
 
     /**
      * Returns the current descriptor-backed peer identities for metric collection. This is internal
@@ -461,22 +564,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * relocation controls remain one-way.
      */
     default CompletionStage<byte[]> requestCanonicalRelocationPrepare(
-            RoutingId targetNodeRid, byte[] command, Duration timeout) {
-        return CompletableFuture.failedFuture(
-                new UnsupportedOperationException(
-                        "Canonical relocation prepare request is unavailable"));
-    }
-
-    default CompletionStage<byte[]> requestCanonicalRelocationPrepare(
             RoutingId targetNodeRid,
             byte[] command,
             Duration timeout,
-            java.util.concurrent.CompletableFuture<Void> admission) {
-        return requestCanonicalRelocationPrepare(targetNodeRid, command, timeout)
-                .whenComplete(
-                        (reply, failure) -> {
-                            if (failure == null) admission.complete(null);
-                        });
+            java.util.concurrent.CompletableFuture<Void> admission,
+            long targetNodeGeneration) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException(
+                        "Canonical relocation prepare request is unavailable"));
     }
 
     default void setActorLeftHandler(ActorLeftHandler handler) {
@@ -508,18 +603,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Message Follow notification is unavailable"));
     }
 
-    default void setRelocationReplyRelayHandler(RelocationReplyRelayHandler handler) {
-        // Alternate backends may not support command 33/46 dispatch.
-    }
-
-    /**
-     * Sends one canonical command 33 record plus its application payload and returns the exact
-     * command 46 closed acknowledgement. The landing node is the relocation source that owns the
-     * reply capability; it may differ from the request-source fence carried in {@code
-     * expectedSource}.
-     */
+    /** Sends command 33 to the original requester and awaits its authenticated command 46. */
     default CompletionStage<byte[]> requestRelocationReplyRelay(
-            RoutingId landingNodeRid,
+            RoutingId requesterNodeRid,
             ZLinkServiceRelocationWireCodec.RequestSourceFence expectedSource,
             byte[] command33,
             List<byte[]> payload,
@@ -573,8 +659,10 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
      * enter the application mailbox.
      */
     default void setBoundSessionCloseHandler(
-            java.util.function.Function<
-                            ZLinkServiceM6BWireCodec.BoundSessionClose, CompletionStage<Void>>
+            BiFunction<
+                            ZLinkServiceM6BWireCodec.BoundSessionClose,
+                            BooleanSupplier,
+                            CompletionStage<Void>>
                     handler) {}
 
     default CompletionStage<Void> requestBoundSessionClose(
@@ -610,6 +698,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot create is unavailable"));
     }
+
+    default CompletionStage<Void> sendActorDestroy(ZLinkServiceM6BWireCodec.ActorRouteFence actor) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("Actor destroy routing"));
+    }
+
+    default void setActorDestroyHandler(
+            Function<ZLinkServiceM6BWireCodec.ActorRouteFence, CompletionStage<Void>> handler) {}
 
     default CompletionStage<UserSpotCloseResponse> requestUserSpotClose(
             RoutingId targetNodeRid, UserSpotCloseIntent intent, Duration timeout) {
@@ -716,7 +812,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         default CompletionStage<Void> admitExisting(
                 ZLinkServiceM6BWireCodec.InstanceRouteFence currentRoute,
                 ZLinkServiceM6BWireCodec.InstanceSpotMessage message,
-                ZLinkBackendReceived received) {
+                ZLinkBackendReceived received,
+                java.util.function.Predicate<ZLinkServiceM6BWireCodec.InstanceRouteFence>
+                        stageIngress) {
             return null;
         }
     }
@@ -842,6 +940,22 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface CanonicalRelocationControlHandler {
         CompletionStage<byte[]> handle(
                 RoutingId sourceNodeRid, Long requestSequence, byte[] command);
+
+        default <T> T receiveCanonicalRecord(Supplier<T> receive) {
+            return receive.get();
+        }
+
+        default Instant prepareArrivalTime() {
+            return null;
+        }
+
+        default CompletionStage<byte[]> claimPrepare(
+                RoutingId sourceNodeRid,
+                Long requestSequence,
+                byte[] command,
+                Instant arrivedAt) {
+            return handle(sourceNodeRid, requestSequence, command);
+        }
     }
 
     @FunctionalInterface
@@ -853,12 +967,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     @FunctionalInterface
     interface MessageFollowHandler {
         void handle(RoutingId sourceNodeRid, ZLinkServiceMessageFollowWireCodec.Notice notice);
-    }
-
-    @FunctionalInterface
-    interface RelocationReplyRelayHandler {
-        CompletionStage<byte[]> handle(
-                RoutingId targetNodeRid, byte[] command33, List<byte[]> payload);
     }
 
     @FunctionalInterface
@@ -1000,12 +1108,18 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         }
     }
 
+    /**
+     * The reply decoder owns the relocation reply parts. A relay completes the producer without a
+     * payload.
+     */
     CompletionStage<List<Message>> requestInstanceSpot(
             ZLinkServiceM6BWireCodec.InstanceRoute route,
             String stableType,
             String sourceSpotId,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
+            Function<List<Message>, ?> replyDecoder,
             CompletableFuture<Void> requestAdmission);
 }

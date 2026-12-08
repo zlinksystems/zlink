@@ -25,7 +25,6 @@ sourceSets {
 
 dependencies {
     implementation(project(":"))
-    implementation(libs.netty.buffer)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

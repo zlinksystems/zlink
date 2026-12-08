@@ -1,11 +1,10 @@
-/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/configuration/endpoint_connections.hpp>
 
 #include <functional>
 #include <string>
-#include <vector>
 
 namespace zlink::framework::detail
 {
@@ -21,7 +20,7 @@ class endpoint_connections_runtime_t
                         std::function<void (const std::string &)> disconnect);
     static void freeze (endpoint_connections_t &connections);
     static void thaw (endpoint_connections_t &connections);
-    static std::vector<std::string> snapshot (const endpoint_connections_t &connections);
+    static bool has_connections (const endpoint_connections_t &connections);
 };
 
 } // namespace zlink::framework::detail

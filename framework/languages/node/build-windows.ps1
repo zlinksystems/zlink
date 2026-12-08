@@ -56,6 +56,9 @@ if (-not (Test-Path -LiteralPath $bindingPackage -PathType Leaf)) {
 }
 New-Item -ItemType Directory -Force -Path $npmRoot | Out-Null
 
+# Fetch the zlink-wire module (framework/runtime/wire) that the build and tests read.
+Invoke-Checked "bash" @((Join-Path $RepositoryRoot "scripts/wire/fetch-wire.sh")) $RepositoryRoot
+
 # Bootstrap the workspace with the exact local binding and the HTTP client source.
 # The published HTTP client tarball does not exist until this first compilation finishes,
 # so explicit package arguments avoid rewriting package.json or package-lock.json.

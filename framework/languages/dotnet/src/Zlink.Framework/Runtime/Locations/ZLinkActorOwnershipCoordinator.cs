@@ -362,7 +362,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         CurrentSpotGeneration = spotGeneration,
                     },
                 expectedActorRef: expectedActorRef,
-                cancellationToken: cancellationToken
+                cancellationToken: cancellationToken,
+                settleMembership: true
             )
             .ConfigureAwait(false);
     }
@@ -1126,18 +1127,129 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         };
     }
 
+    internal async ValueTask<bool> PublishClosingAsync(
+        ZLinkActorRuntimeState actor,
+        ZLinkBackendActorRef actorRef
+    )
+    {
+        var actorId = actor.RuntimeActorId;
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
+        var tracked = await _lane
+            .RunAsync(() => _actors.GetValueOrDefault(actorId))
+            .ConfigureAwait(false);
+        if (tracked is null)
+        {
+            if (
+                await runtime.Store.ReadAuthorityAsync(key).ConfigureAwait(false)
+                is ZLinkAuthorityReadResult.Missing
+            )
+                return false;
+            throw DestroyAuthorityChanged(actorId);
+        }
+
+        await tracked.WriteGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var snapshot = await _lane
+                .RunAsync(() =>
+                    _actors.GetValueOrDefault(actorId) == tracked ? tracked.Snapshot : null
+                )
+                .ConfigureAwait(false);
+            if (
+                snapshot is null
+                || snapshot.ObjectGeneration != actorRef.Generation
+                || tracked.Payload.NodeRid != actorRef.NodeRid
+                || snapshot.Relocation is not null
+            )
+                throw DestroyAuthorityChanged(actorId);
+            if (ZLinkActorAuthorityPayloadCodec.IsClosing(snapshot))
+                return true;
+            if (!ZLinkActorAuthorityPayloadCodec.IsSteadyReady(snapshot.Payload.Span))
+                throw DestroyAuthorityChanged(actorId);
+
+            var payload = tracked.Payload with { State = ZLinkActorAuthorityState.Closing };
+            var encoded = ZLinkActorAuthorityPayloadCodec.Encode(payload);
+            ZLinkAuthorityCompareExchangeResult exchanged;
+            try
+            {
+                exchanged = await runtime
+                    .Store.CompareExchangeAuthorityAsync(
+                        key,
+                        snapshot.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            encoded,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        ),
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (ZLinkFrameworkException failure)
+                when (failure.Kind == ZLinkFrameworkErrorKind.Unavailable)
+            {
+                var read = await runtime.Store.ReadAuthorityAsync(key).ConfigureAwait(false);
+                if (
+                    read is not ZLinkAuthorityReadResult.Found found
+                    || !IsPublishedClosing(found.Snapshot)
+                )
+                    throw;
+                exchanged = new ZLinkAuthorityCompareExchangeResult.Stored(found.Snapshot);
+            }
+            var closing = exchanged switch
+            {
+                ZLinkAuthorityCompareExchangeResult.Stored stored => stored.Snapshot,
+                ZLinkAuthorityCompareExchangeResult.Conflict
+                {
+                    Current: ZLinkAuthorityReadResult.Found found
+                } when IsPublishedClosing(found.Snapshot) => found.Snapshot,
+                _ => throw DestroyAuthorityChanged(actorId),
+            };
+
+            await _lane
+                .RunAsync(() =>
+                {
+                    tracked.Payload = payload;
+                    tracked.Snapshot = closing;
+                })
+                .ConfigureAwait(false);
+            return true;
+
+            bool IsPublishedClosing(ZLinkAuthoritySnapshot observed) =>
+                observed.StoreVersion != snapshot.StoreVersion
+                && observed.ObjectGeneration == snapshot.ObjectGeneration
+                && observed.AuthorityOwnerGeneration == snapshot.AuthorityOwnerGeneration
+                && observed.OwnerId == snapshot.OwnerId
+                && observed.OwnerLeaseGeneration == snapshot.OwnerLeaseGeneration
+                && observed.Allocation == snapshot.Allocation
+                && observed.Relocation is null
+                && observed.Payload.Span.SequenceEqual(encoded);
+        }
+        finally
+        {
+            tracked.WriteGate.Release();
+        }
+    }
+
+    private static ZLinkFrameworkException DestroyAuthorityChanged(ZLinkActorId actorId) =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{actorId}' authority changed before destroy."
+        );
+
     public async ValueTask ReleaseActorAsync(
         ZLinkActorId actorId,
         CancellationToken cancellationToken = default
     )
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var canonical = actorId;
         var release = await _lane
             .RunAsync(() =>
             {
                 if (!_actors.TryGetValue(canonical, out var tracked))
                     return null;
+                cancellationToken.ThrowIfCancellationRequested();
                 TaskCompletionSource? releaseCompletion = null;
                 if (tracked.ReleaseTask is null)
                 {
@@ -1466,7 +1578,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkActorId actorId,
         Func<ZLinkActorAuthorityPayload, ZLinkActorAuthorityPayload> mutate,
         ActorRef? expectedActorRef,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool settleMembership = false
     )
     {
         var canonical = actorId;
@@ -1590,19 +1703,33 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 if (ReferenceEquals(attempt.Proposed, payload))
                     return;
 
-                var result = await runtime
-                    .Store.CompareExchangeAuthorityAsync(
-                        authorityKey,
-                        attempt.Snapshot.StoreVersion,
-                        new ZLinkAuthorityMutation.Put(
-                            EncodeAuthorityPayload(attempt.Snapshot.Payload, attempt.Proposed),
-                            ZLinkAuthorityGenerationTransition.Preserve,
-                            TargetOwner: null,
-                            TargetAllocation: null
-                        ),
-                        cancellationToken
+                ZLinkAuthorityCompareExchangeResult result;
+                try
+                {
+                    result = await runtime
+                        .Store.CompareExchangeAuthorityAsync(
+                            authorityKey,
+                            attempt.Snapshot.StoreVersion,
+                            new ZLinkAuthorityMutation.Put(
+                                EncodeAuthorityPayload(attempt.Snapshot.Payload, attempt.Proposed),
+                                ZLinkAuthorityGenerationTransition.Preserve,
+                                TargetOwner: null,
+                                TargetAllocation: null
+                            ),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception error)
+                    when (settleMembership
+                        && ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None)
                     )
-                    .ConfigureAwait(false);
+                {
+                    var confirmed = await ConfirmMembershipAsync(attempt).ConfigureAwait(false);
+                    if (confirmed is null)
+                        throw;
+                    result = new ZLinkAuthorityCompareExchangeResult.Stored(confirmed);
+                }
                 if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
                 {
                     await _lane
@@ -1652,6 +1779,72 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             tracked.WriteGate.Release();
         }
+
+        async ValueTask<ZLinkAuthoritySnapshot?> ConfirmMembershipAsync(RenewAttempt attempt)
+        {
+            for (; ; )
+            {
+                var renewed = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                void OnRenewed(ZLinkOwnerLeaseRenewal _) => renewed.TrySetResult();
+                runtime.OwnerLeaseRenewed += OnRenewed;
+                try
+                {
+                    try
+                    {
+                        var read = await runtime
+                            .Store.ReadAuthorityAsync(
+                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value),
+                                _reconciliationStop.Token
+                            )
+                            .ConfigureAwait(false);
+                        if (read is ZLinkAuthorityReadResult.Found found)
+                        {
+                            var snapshot = found.Snapshot;
+                            if (snapshot.StoreVersion == attempt.Snapshot.StoreVersion)
+                                return null;
+                            if (
+                                snapshot.ObjectGeneration == attempt.Snapshot.ObjectGeneration
+                                && snapshot.AuthorityOwnerGeneration
+                                    == attempt.Snapshot.AuthorityOwnerGeneration
+                                && snapshot.OwnerId == attempt.Snapshot.OwnerId
+                                && snapshot.OwnerLeaseGeneration
+                                    == attempt.Snapshot.OwnerLeaseGeneration
+                                && snapshot.Allocation == attempt.Snapshot.Allocation
+                                && snapshot.Payload.Span.SequenceEqual(
+                                    EncodeAuthorityPayload(
+                                        attempt.Snapshot.Payload,
+                                        attempt.Proposed
+                                    ).Span
+                                )
+                            )
+                                return snapshot;
+                        }
+                        runtime.NotifyAuthorityOwnershipLost(
+                            ZLinkLocationKind.Actor,
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value)
+                        );
+                        return null;
+                    }
+                    catch (Exception error)
+                        when (ZLinkLocationStoreFailure.IsIndeterminate(
+                                error,
+                                _reconciliationStop.Token
+                            )
+                        )
+                    {
+                        await renewed
+                            .Task.WaitAsync(_reconciliationStop.Token)
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    runtime.OwnerLeaseRenewed -= OnRenewed;
+                }
+            }
+        }
     }
 
     private async Task ReleaseTrackedActorAsync(ZLinkActorId canonical, TrackedActor tracked)
@@ -1683,7 +1876,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 )
                 .ConfigureAwait(false);
             var transferred =
-                result
+                tracked.Payload.State != ZLinkActorAuthorityState.Closing
+                && result
                     is ZLinkAuthorityCompareExchangeResult.Conflict
                     {
                         Current: ZLinkAuthorityReadResult.Found transferredRead
@@ -1856,13 +2050,30 @@ internal sealed class ZLinkActorOwnershipCoordinator(
 
     internal ValueTask<ZLinkAuthoritySnapshot?> ReadPreservedAuthorityAsync(
         ZLinkActorRuntimeState actor
-    ) =>
-        _lane.RunAsync(() =>
+    )
+    {
+        var generation = actor.NativeActorRef?.Generation;
+        return _lane.RunAsync(() =>
             _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
-            && actor.NativeActorRef?.Generation == tracked.PreservedSnapshot?.ObjectGeneration
-                ? tracked.PreservedSnapshot
+            && generation == tracked.Snapshot.ObjectGeneration
+                ? tracked.PreservedSnapshot ?? tracked.Snapshot
                 : null
         );
+    }
+
+    internal ValueTask ForgetTrackedAsync(
+        ZLinkActorRuntimeState actor,
+        ZLinkAuthoritySnapshot discarded
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            if (
+                _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
+                && tracked.Snapshot.ObjectGeneration == discarded.ObjectGeneration
+                && tracked.Snapshot.AuthorityOwnerGeneration == discarded.AuthorityOwnerGeneration
+            )
+                _actors.Remove(actor.RuntimeActorId);
+        });
 
     internal ValueTask UpdateTrackedSnapshotAsync(
         ZLinkActorId actorId,

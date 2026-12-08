@@ -32,6 +32,10 @@ bindings/framework의 cpp 언어에서만 의미가 있다(다른 언어는 pack
 Go module tag를 사용하므로
 이 자동화의 대상이 아니다). --write와 함께 쓴 --dry-run은 값을 계산해 보여주기만
 하고 파일을 바꾸지 않는다.
+
+Node 소비자 lock의 게시 뒤 동기화 여부는 새 릴리스 bump를 시작할 때 main에서
+`python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
+이 검사는 게시 뒤 lock 재생성을 확인하므로 릴리스 준비 PR의 기본 사전 검사에는 포함하지 않는다.
 EOF
 }
 
@@ -112,6 +116,21 @@ check_version_sync() {
         record_check 버전 "${RELEASE_TARGET}${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" PASS "$version_file=$RELEASE_VERSION"
     else
         record_check 버전 "${RELEASE_TARGET}${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" FAIL "$version_file=${declared:-<없음>} (요청 $RELEASE_VERSION)"
+    fi
+}
+
+check_unity_webgl_package() {
+    local root=$1 node_root="$root/framework/languages/node"
+    local bundle="$node_root/packages/stream-connector/dist/browser/index.global.js"
+    local prepare='cd framework/languages/node && npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js'
+    if ! command -v node >/dev/null 2>&1; then
+        record_check 버전 framework/node FAIL 'Unity WebGL jspre 검사 불가: node 없음'
+    elif [[ ! -f "$bundle" ]]; then
+        record_check 버전 framework/node FAIL "Unity WebGL jspre 검사 불가: browser IIFE 번들 없음; 준비: $prepare"
+    elif (cd "$node_root" && node scripts/sync-unity-webgl-package.mjs --check >/dev/null 2>&1); then
+        record_check 버전 framework/node PASS 'Unity WebGL jspre --check'
+    else
+        record_check 버전 framework/node FAIL 'Unity WebGL jspre --check: 생성 결과와 불일치'
     fi
 }
 
@@ -223,6 +242,7 @@ def validate_npm():
             "framework",
             "framework-codec-protobuf",
             "framework-codec-msgpack",
+            "framework-locations-etcd",
             "framework-locations-redis",
             "http-client",
             "nestjs",
@@ -231,6 +251,13 @@ def validate_npm():
                 f"framework/languages/node/packages/{package}/package.json",
                 f"framework/languages/node/packages/{package}",
             )
+            license = json_file(f"framework/languages/node/packages/{package}/package.json").get("license")
+            expected_license = "Elastic-2.0" if package in {
+                "framework", "framework-codec-protobuf", "framework-codec-msgpack",
+                "framework-locations-etcd", "framework-locations-redis", "nestjs",
+            } else "Apache-2.0"
+            if license != expected_license:
+                error(f"framework/languages/node/packages/{package}/package.json: license={license!r}, 기대={expected_license!r}")
 
 
 def validate_nuget():
@@ -270,6 +297,7 @@ def validate_nuget():
         "Zlink.Framework.Codecs.Protobuf",
         "Zlink.Framework.Contracts",
         "Zlink.Framework.Locations.Redis",
+        "Zlink.Framework.Locations.Etcd",
         "Zlink.Framework.Provider.Abstractions",
         "Zlink.Framework",
         "Zlink.HttpClient",
@@ -286,6 +314,8 @@ def validate_nuget():
         missing = sorted(expected_names - actual_names)
         extra = sorted(actual_names - expected_names)
         error(f"framework NuGet 배포 목록 불일치: 누락={missing}, 추가={extra}")
+    network_sync = root / "plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj"
+    projects.append((network_sync, text(network_sync.relative_to(root).as_posix())))
     for path, source in projects:
         if "<Description>" not in source:
             error(f"{path.relative_to(root)}: Description 누락")
@@ -293,6 +323,18 @@ def validate_nuget():
         effective_id = package_id.group(1) if package_id else path.stem
         if not (effective_id == "Zlink" or effective_id.startswith("Zlink.")):
             error(f"{path.relative_to(root)}: 공개 PackageId가 Zlink.*가 아님: {effective_id}")
+        if path.parent.name == "Systems.Zlink.Stream.Connector" or effective_id == "Zlink.HttpClient":
+            if "<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>" not in source:
+                error(f"{path.relative_to(root)}: PackageLicenseExpression이 Apache-2.0이 아님")
+        elif "<PackageLicenseExpression>" in source:
+            error(f"{path.relative_to(root)}: 서버 package는 framework/LICENSE 파일을 사용해야 함")
+    contains(
+        "framework/languages/dotnet/Directory.Build.targets",
+        "$(MSBuildThisFileDirectory)../../LICENSE",
+    )
+    contains("framework/languages/dotnet/Directory.Build.props", "<PackageLicenseFile>LICENSE</PackageLicenseFile>")
+    if "Elastic License 2.0" not in text("framework/LICENSE"):
+        error("framework/LICENSE: Elastic License 2.0 정본이 아님")
 
 
 def validate_go():
@@ -356,7 +398,31 @@ def validate_maven():
             "withSourcesJar()",
             "withJavadocJar()",
             'name = "centralStaging"',
+            'name.set("Elastic License 2.0")',
+            'url.set("https://www.elastic.co/licensing/elastic-license")',
+            'name.set("Apache-2.0")',
+            'url.set("https://www.apache.org/licenses/LICENSE-2.0")',
         )
+        source = text(build)
+        license_branch = re.search(
+            r"if \(project\.name in setOf\((?P<names>.*?)\)\) \{(?P<apache>.*?)\}\s*else\s*\{(?P<server>.*?)\n\s*\}",
+            source,
+            re.DOTALL,
+        )
+        if license_branch is None:
+            error(f"{build}: Apache·Elastic 라이선스 분기 누락")
+        else:
+            apache_names = set(re.findall(r'"([^"]+)"', license_branch.group("names")))
+            expected_apache_names = {
+                "zlink-http-client", "zlink-http-client-kotlin",
+                "zlink-stream-connector", "zlink-framework-json-internal",
+            }
+            if apache_names != expected_apache_names:
+                error(f"{build}: Apache POM 대상 불일치: {sorted(apache_names)}")
+            if 'name.set("Apache-2.0")' not in license_branch.group("apache") or \
+                    'name.set("Elastic License 2.0")' not in license_branch.group("server") or \
+                    'url.set("https://www.elastic.co/licensing/elastic-license")' not in license_branch.group("server"):
+                error(f"{build}: POM 라이선스 name·url 값이 package 경계와 다름")
         script = "framework/languages/java/scripts/upload-central-bundle.sh"
         contains(script, "ZLINK_FRAMEWORK_VERSION", '"$java_root/VERSION"', "zlink-framework-java-$version-central-bundle.zip")
         expected_names = {
@@ -490,6 +556,15 @@ def validate_cpp():
         vcpkg_port(t["vcpkg_manifest"], t["portfile"], t["tag"])
         conan_source(t["conandata"], t["tag"], t["asset"])
         return
+    if target == "framework":
+        contains(t["conanfile"], 'license = "Elastic-2.0"')
+        manifest = json_file(t["vcpkg_manifest"])
+        if manifest.get("license") != "Elastic-2.0 AND Apache-2.0":
+            error(f"{t['vcpkg_manifest']}: license={manifest.get('license')!r}")
+        contains(
+            t["portfile"],
+            'vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE" "${SOURCE_PATH}/http-client/LICENSE")',
+        )
     vcpkg_port(t["vcpkg_manifest"], t["portfile"], t["tag"], t["asset"])
     contains(t["conanfile"], f'version = "{version}"')
     conan_source(t["conandata"], t["tag"], t["asset"])
@@ -899,9 +974,9 @@ check_package_metadata() {
             ;;
         framework)
             case "$RELEASE_LANGUAGE" in
-                node) check_metadata_item "$root" npm npm '@zlink-systems/* 8개 repository·homepage' ;;
-                dotnet) check_metadata_item "$root" nuget NuGet 'Zlink.* 9개 nupkg 메타데이터' ;;
-                java) check_metadata_item "$root" maven Maven 'systems.zlink 13개·Central bundle' ;;
+                node) check_metadata_item "$root" npm npm '@zlink-systems/* repository·homepage·license' ;;
+                dotnet) check_metadata_item "$root" nuget NuGet 'Zlink.* nupkg 메타데이터' ;;
+                java) check_metadata_item "$root" maven Maven 'systems.zlink·Central bundle' ;;
                 cpp) check_metadata_item "$root" cpp 'Conan·vcpkg' 'zlink-framework recipe·port 버전과 SHA' ;;
             esac
             ;;
@@ -923,7 +998,11 @@ cmd_write() {
     printf '릴리스 레시피 쓰기: %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
     ((DRY_RUN)) && printf 'dry-run: 값을 계산해 보여주기만 하고 파일을 바꾸지 않습니다.\n'
     if validate_metadata "$root" cpp write "$DRY_RUN"; then
-        printf '\n쓰기 완료: %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
+        if ((DRY_RUN)); then
+            printf '\n검사 완료(쓰지 않음): %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
+        else
+            printf '\n쓰기 완료: %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
+        fi
     else
         die 1 '릴리스 레시피 쓰기가 실패했습니다.'
     fi
@@ -965,9 +1044,9 @@ print_deployment_targets() {
         framework)
             case "$RELEASE_LANGUAGE" in
                 cpp) printf '| 1 | framework-cpp/v%s | GitHub Release + ConanCenter·vcpkg PR |\n' "$RELEASE_VERSION" ;;
-                node) printf '| 1 | framework-node/v%s | npm (8개) |\n' "$RELEASE_VERSION" ;;
-                java) printf '| 1 | framework-java/v%s | Maven Central (13개) |\n' "$RELEASE_VERSION" ;;
-                dotnet) printf '| 1 | framework-dotnet/v%s | nuget.org (9개) |\n' "$RELEASE_VERSION" ;;
+                node) printf '| 1 | framework-node/v%s | npm |\n' "$RELEASE_VERSION" ;;
+                java) printf '| 1 | framework-java/v%s | Maven Central |\n' "$RELEASE_VERSION" ;;
+                dotnet) printf '| 1 | framework-dotnet/v%s | nuget.org |\n' "$RELEASE_VERSION" ;;
             esac
             ;;
     esac
@@ -1028,6 +1107,9 @@ main() {
     printf '릴리스 사전 검사: %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
 
     check_version_sync "$root"
+    if [[ "$RELEASE_TARGET/$RELEASE_LANGUAGE" == framework/node ]]; then
+        check_unity_webgl_package "$root"
+    fi
     check_release_notes "$root"
     check_package_metadata "$root"
     print_check_table

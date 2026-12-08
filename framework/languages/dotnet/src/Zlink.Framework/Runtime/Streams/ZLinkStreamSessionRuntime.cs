@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
@@ -15,9 +14,13 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     );
 
     private readonly ZLinkSessionContext _context;
+    private readonly ZLinkAdmissionQueueNode? _admissionQueue;
+    private readonly string? _streamName;
+    private bool _enqueuedForAdmission;
     private readonly ZLinkMessageFlowTracer _flow;
-    private readonly ILogger _logger;
     private readonly ZLinkStreamSessionLiveness _liveness;
+    private readonly Action<LivenessTimer>? _markLivenessDue;
+    private LivenessTimer? _livenessTimer;
     private readonly ZLinkScopedHandlerInstanceOwner _handlerInstances;
     private IZLinkSession _handler = null!;
     private readonly Action<string> _removeSession;
@@ -67,7 +70,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         TimeProvider timeProvider,
         bool actorDispatchEnabled = true,
         bool requireConnectionReady = false,
-        ZLinkStreamNodeRegistration? livenessOptions = null
+        ZLinkStreamNodeRegistration? livenessOptions = null,
+        ZLinkStreamSessionLiveness.Reader? readerLiveness = null,
+        Action<LivenessTimer>? markLivenessDue = null,
+        ZLinkAdmissionQueueNode? admissionQueue = null,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
     )
     {
         AsyncServiceScope scope = default;
@@ -86,7 +93,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 timeProvider,
                 actorDispatchEnabled,
                 requireConnectionReady,
-                livenessOptions
+                livenessOptions,
+                readerLiveness,
+                markLivenessDue,
+                admissionQueue,
+                connectTokenVerification
             );
             session.Initialize(headerSessionType);
             return session;
@@ -116,25 +127,31 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         TimeProvider timeProvider,
         bool actorDispatchEnabled,
         bool requireConnectionReady,
-        ZLinkStreamNodeRegistration? livenessOptions
+        ZLinkStreamNodeRegistration? livenessOptions,
+        ZLinkStreamSessionLiveness.Reader? readerLiveness,
+        Action<LivenessTimer>? markLivenessDue,
+        ZLinkAdmissionQueueNode? admissionQueue,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification
     )
     {
         _scope = scope;
+        _admissionQueue = admissionQueue;
+        _streamName = livenessOptions?.StreamNodeName;
         _socket = socket;
         _transport = transport;
         _timeProvider = timeProvider;
         _removeSession = removeSession;
         _runtime = scope.ServiceProvider.GetRequiredService<ZLinkFrameworkRuntime>();
         _requireConnectionReady = requireConnectionReady;
+        _markLivenessDue = markLivenessDue;
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
         Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs, transport);
-        _logger = ZLinkMessageFlowTracer.GetLogger(scope.ServiceProvider);
         _flow = new ZLinkMessageFlowTracer(
             _runtime.Registration.DispatchOptions,
-            _logger,
+            ZLinkMessageFlowTracer.GetLogger(scope.ServiceProvider),
             _runtime
         );
-        _liveness = new ZLinkStreamSessionLiveness(timeProvider, livenessOptions);
+        _liveness = new ZLinkStreamSessionLiveness(timeProvider, livenessOptions, readerLiveness);
         var handlers = new ZLinkSessionHandlerRegistry(_handlerInstances);
         _context = new ZLinkSessionContext(
             _runtime,
@@ -142,7 +159,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             handlers,
             CloseAsync,
             CloseByProxyAsync,
-            actorDispatchEnabled
+            actorDispatchEnabled,
+            connectTokenVerification,
+            _streamName
         );
         _context.SessionRuntime = this;
         Handlers = handlers;
@@ -172,6 +191,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async ValueTask DisposeInitializationAsync()
     {
+        _context.TokenLifecycle.Close();
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(_serial.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
@@ -182,6 +202,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     internal async ValueTask DisposeUncommittedAsync()
     {
+        _context.TokenLifecycle.Close();
         var failures = new ZLinkFailureCollector();
         await failures.CaptureAsync(_serial.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
@@ -211,6 +232,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private async Task DisposeCoreAsync()
     {
+        _context.TokenLifecycle.Close();
         var disposeOwnsDisconnect = ClaimCloseForDisposal();
         var cleanup = CleanupAfterTransportClosedAsync();
         var failures = new List<Exception>();
@@ -227,6 +249,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         await CaptureAsync(DisposeTerminalCallbackStopAsync).ConfigureAwait(false);
         await CaptureAsync(() => new ValueTask(cleanup)).ConfigureAwait(false);
         Capture(() => _removeSession(Stream.SessionId));
+        if (_enqueuedForAdmission)
+            await CaptureAsync(() =>
+                    _admissionQueue!.EndedAsync(_streamName!, Stream.RoutingId!.Value)
+                )
+                .ConfigureAwait(false);
         await CaptureAsync(_handlerInstances.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_scope.DisposeAsync).ConfigureAwait(false);
         if (failures.Count > 0)
@@ -269,41 +296,73 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
     }
 
-    public ZLinkSerialPostAdmission EnqueueConnected(string localAddr, string remoteAddr)
+    public ZLinkSerialPostAdmission EnqueueConnected(
+        string localAddr,
+        string remoteAddr,
+        long? connectedAt = null
+    )
     {
-        _connectionReady.TrySetResult((localAddr, remoteAddr, _timeProvider.GetTimestamp()));
+        if (
+            _connectionReady.TrySetResult(
+                (localAddr, remoteAddr, connectedAt ?? _timeProvider.GetTimestamp())
+            ) && _markLivenessDue is not null
+        )
+        {
+            AwaitStateLane(
+                _lane.RunAsync(() =>
+                {
+                    if (IsClosing || _livenessTimer is not null)
+                        return;
+                    _livenessTimer = new LivenessTimer(this);
+                    _livenessTimer.MarkDue();
+                })
+            );
+        }
         return _serial.ExecuteControl(cancellationToken =>
             MarkConnectedAsync(localAddr, remoteAddr, cancellationToken)
         );
     }
 
+    internal void RecordRejectedApplicationInbound()
+    {
+        _liveness.RecordInbound();
+        _liveness.RecordApplicationInbound();
+    }
+
     public void EnqueuePacket(
         Message header,
         Message payload,
-        ZLinkApplicationJobQueueLease? applicationJobAdmission = null
+        ZlinkStreamHeader decoded,
+        ZLinkApplicationJobQueueLease? applicationJobAdmission = null,
+        ZLinkAuthenticationAdmission.Lease? authentication = null
     )
     {
         if (
-            TryEnqueuePacket(header, payload, applicationJobAdmission)
-            == ZLinkSerialPostAdmission.Accepted
+            TryEnqueuePacket(
+                header,
+                payload,
+                decoded,
+                applicationJobAdmission,
+                authentication: authentication
+            ) == ZLinkSerialPostAdmission.Accepted
         )
             return;
+        authentication?.Release();
         DisposeRejectedPacket(header, payload, applicationJobAdmission);
     }
 
     public ZLinkSerialPostAdmission TryEnqueuePacket(
         Message header,
         Message payload,
+        ZlinkStreamHeader decoded,
         ZLinkApplicationJobQueueLease? applicationJobAdmission = null,
-        IDisposable? payloadOwner = null
+        IDisposable? payloadOwner = null,
+        ZLinkAuthenticationAdmission.Lease? authentication = null
     )
     {
         if (Volatile.Read(ref _applicationDispatchClosed) != 0)
             return ZLinkSerialPostAdmission.Closed;
         _liveness.RecordInbound();
-        var applicationInbound = ZlinkStreamHeaderCodec.IsApplicationHeader(
-            header.AsReadOnlySpan()
-        );
         var admission = _serial.ExecuteApplication(
             async cancellationToken =>
             {
@@ -311,13 +370,21 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 using var admissionScope = applicationJobAdmission is { } admission
                     ? ZLinkApplicationJobQueueInvocation.Enter(admission)
                     : null;
-                await DispatchPacketAsync(header, payload, cancellationToken).ConfigureAwait(false);
+                await DispatchPacketAsync(
+                        header,
+                        payload,
+                        decoded,
+                        cancellationToken,
+                        authentication
+                    )
+                    .ConfigureAwait(false);
             },
             Math.Max(payload.Size, 0),
             Math.Max(header.Size, 0),
-            applicationJobAdmission is not null
+            applicationJobAdmission is not null,
+            authentication
         );
-        if (admission == ZLinkSerialPostAdmission.Accepted && applicationInbound)
+        if (admission == ZLinkSerialPostAdmission.Accepted)
             _liveness.RecordApplicationInbound();
         return admission;
     }
@@ -363,54 +430,73 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         return false;
     }
 
-    public ZLinkSerialPostAdmission TryEnqueueControlPacket(
-        Message header,
-        Message payload,
-        ZLinkApplicationJobQueueLease? applicationJobAdmission = null,
-        IDisposable? payloadOwner = null
+    public async ValueTask<bool> DispatchControlPacketAsync(
+        ZlinkStreamHeader decoded,
+        ReadOnlyMemory<byte> payload
     )
     {
-        _liveness.RecordInbound();
-        var applicationInbound = ZlinkStreamHeaderCodec.IsApplicationHeader(
-            header.AsReadOnlySpan()
-        );
-        var admission = _serial.ExecuteControl(
-            async cancellationToken =>
-            {
-                using var payloadOwnerScope = payloadOwner;
-                using var admissionScope = applicationJobAdmission is { } admission
-                    ? ZLinkApplicationJobQueueInvocation.Enter(admission)
-                    : null;
-                await DispatchPacketAsync(header, payload, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            },
-            Math.Max(payload.Size, 0),
-            Math.Max(header.Size, 0),
-            applicationJobAdmission is not null
-        );
-        if (admission == ZLinkSerialPostAdmission.Accepted && applicationInbound)
-            _liveness.RecordApplicationInbound();
-        return admission;
+        try
+        {
+            return await _lane
+                .RunAsync(() =>
+                {
+                    _liveness.RecordInbound();
+                    ZLinkStreamControlFrames.Dispatch(Stream, decoded, payload, _flow);
+                    return true;
+                })
+                .ConfigureAwait(false);
+        }
+        catch (Exception protocolError)
+        {
+            await CloseForProtocolErrorAsync(protocolError).ConfigureAwait(false);
+            return false;
+        }
     }
 
-    public void CheckLiveness()
+    internal async ValueTask AdvanceLivenessAsync(
+        long timestamp,
+        bool confirmExpiry,
+        LivenessTimer? dueTimer = null
+    )
     {
-        if (IsClosing)
-            return;
-        if (_requireConnectionReady && !_connectionReady.Task.IsCompletedSuccessfully)
-            return;
-        var connectedAt = _connectionReady.Task.IsCompletedSuccessfully
-            ? _connectionReady.Task.Result.ConnectedAt
-            : (long?)null;
-        switch (_liveness.Evaluate(connectedAt))
+        var decision = await _lane
+            .RunAsync(() =>
+            {
+                if (
+                    IsClosing
+                    || !_connectionReady.Task.IsCompletedSuccessfully
+                    || _connectionReady.Task.Result.ConnectedAt > timestamp
+                    || (dueTimer is not null && !ReferenceEquals(dueTimer, _livenessTimer))
+                )
+                    return ZLinkStreamLivenessDecision.None;
+
+                var (next, delay) = _liveness.Evaluate(
+                    _connectionReady.Task.Result.ConnectedAt,
+                    timestamp,
+                    confirmExpiry
+                );
+                if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
+                {
+                    if (dueTimer is null)
+                    {
+                        // A permit grant can replace an armed deadline with an earlier one.
+                        // A callback already queued for the replaced timer must be ignored.
+                        _livenessTimer?.Dispose();
+                        _livenessTimer = new LivenessTimer(this);
+                    }
+                    _livenessTimer!.Arm(timestamp, delay);
+                }
+                return next;
+            })
+            .ConfigureAwait(false);
+        switch (decision)
         {
             case ZLinkStreamLivenessDecision.None:
-                return;
+                break;
             case ZLinkStreamLivenessDecision.SendHeartbeat:
                 try
                 {
                     ZLinkStreamControlFrames.SendHeartbeatPing(Stream);
-                    _liveness.RecordHeartbeatPing();
                 }
                 catch (Exception error)
                 {
@@ -419,7 +505,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         () => CloseForTransportErrorAsync(error)
                     );
                 }
-                return;
+                break;
             case ZLinkStreamLivenessDecision.IdleTimeout:
                 TryScheduleTerminal(
                     ZlinkStreamCloseReason.IdleTimeout,
@@ -428,7 +514,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                             ZlinkStreamSessionClosingCodec.EncodeIdleTimeout()
                         )
                 );
-                return;
+                break;
             case ZLinkStreamLivenessDecision.HeartbeatTimeout:
                 TryScheduleTerminal(
                     ZlinkStreamCloseReason.HeartbeatTimeout,
@@ -437,10 +523,49 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                             ZlinkStreamSessionClosingCodec.EncodeHeartbeatTimeout()
                         )
                 );
-                return;
+                break;
             default:
                 throw new InvalidOperationException("Unknown STREAM liveness decision.");
         }
+    }
+
+    internal sealed class LivenessTimer : IDisposable
+    {
+        private readonly ITimer _timer;
+
+        internal LivenessTimer(ZLinkStreamSessionRuntime session)
+        {
+            Session = session;
+            if (ExecutionContext.IsFlowSuppressed())
+                _timer = CreateTimer();
+            else
+            {
+                using (ExecutionContext.SuppressFlow())
+                    _timer = CreateTimer();
+            }
+
+            ITimer CreateTimer() =>
+                session._timeProvider.CreateTimer(
+                    static state => ((LivenessTimer)state!).MarkDue(),
+                    this,
+                    Timeout.InfiniteTimeSpan,
+                    Timeout.InfiniteTimeSpan
+                );
+        }
+
+        internal ZLinkStreamSessionRuntime Session { get; }
+
+        internal void MarkDue() => Session._markLivenessDue!(this);
+
+        internal void Arm(long timestamp, TimeSpan delay)
+        {
+            // System.Threading.Timer accepts millisecond deadlines up to uint.MaxValue - 1.
+            var remaining = delay - Session._timeProvider.GetElapsedTime(timestamp);
+            var due = Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 0, uint.MaxValue - 1);
+            _timer.Change(TimeSpan.FromMilliseconds(due), Timeout.InfiniteTimeSpan);
+        }
+
+        public void Dispose() => _timer.Dispose();
     }
 
     public void EnqueueDisconnected(ZLinkStreamError error)
@@ -578,7 +703,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private async ValueTask DispatchPacketAsync(
         Message header,
         Message payload,
-        CancellationToken cancellationToken
+        ZlinkStreamHeader decoded,
+        CancellationToken cancellationToken,
+        ZLinkAuthenticationAdmission.Lease? authentication
     )
     {
         using (header)
@@ -586,30 +713,6 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         {
             if (!await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false))
                 return;
-            ZlinkStreamHeader decoded;
-            try
-            {
-                decoded = ZLinkStreamProtocolDefaults.DecodeHeader(
-                    header.AsReadOnlyMemory(),
-                    _flow.CaptureEnabled
-                );
-                if (decoded.Kind == ZlinkStreamMessageKind.Control)
-                {
-                    ZLinkStreamControlFrames.Dispatch(
-                        Stream,
-                        decoded,
-                        payload.AsReadOnlyMemory(),
-                        _logger
-                    );
-                    return;
-                }
-            }
-            catch (Exception protocolError)
-            {
-                await CloseForProtocolErrorAsync(protocolError).ConfigureAwait(false);
-                return;
-            }
-
             using var currentFlow = ZLinkFlowContext.Enter(
                 decoded.FlowId,
                 decoded.FlowOrigin is { } streamOrigin
@@ -635,7 +738,18 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     }
                 );
 
-            var dispatch = _context.EnterDispatch(decoded);
+            if (
+                _admissionQueue is { } queue
+                && decoded.Kind == ZlinkStreamMessageKind.Request
+                && decoded.Name == ZLinkAdmissionQueueNode.EnqueueName
+            )
+            {
+                await DispatchAdmissionEnqueueAsync(queue, decoded, payload, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var dispatch = _context.EnterDispatch(decoded, authentication);
             if (dispatch is null)
             {
                 if (decoded.RequestSeq.HasValue)
@@ -678,6 +792,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     );
                 return;
             }
+            ulong permit = 0;
+            var handlerSucceeded = false;
             try
             {
                 var decodedPayload = ZLinkStreamPacketPayloadCodec.DecodeMessage(
@@ -692,6 +808,40 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 await ZLinkApplicationJobQueueInvocation
                     .ReleaseForHandlerStartAsync()
                     .ConfigureAwait(false);
+                if (
+                    _admissionQueue is { } admissionQueue
+                    && authentication is { QueueEpoch: > 0 } lease
+                )
+                {
+                    var decision = await admissionQueue
+                        .AdmitAsync(
+                            _streamName!,
+                            Stream.RoutingId!.Value,
+                            lease.QueueEpoch,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (!decision.Granted)
+                    {
+                        await ReplyAdmissionErrorAsync(
+                                decoded,
+                                new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.Unavailable,
+                                    "Authentication permit unavailable."
+                                ),
+                                decision.QueueRequired
+                                    ? ZLinkAdmissionQueueNode.QueueRequired
+                                    : ZlinkStreamMetadata.Empty,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        return;
+                    }
+                    permit = decision.Id;
+                    await admissionQueue
+                        .UsedAsync(_streamName!, Stream.RoutingId!.Value)
+                        .ConfigureAwait(false);
+                }
                 if (_flow.Enabled(ZLinkMessageFlowOutcome.Dispatched))
                     _flow.Trace(
                         new ZLinkMessageFlowEvent(
@@ -708,6 +858,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         }
                     );
                 await _handler.OnDispatchAsync(dispatch, decodedPayload, cancellationToken);
+                handlerSucceeded = true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception ex)
@@ -725,44 +876,132 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             }
             finally
             {
+                if (authentication is not null)
+                    _context.TokenLifecycle.FinishAuthentication(handlerSucceeded);
                 _context.ExitDispatch();
+                if (_admissionQueue is { } admissionQueue)
+                    await admissionQueue.ReleaseAsync(permit).ConfigureAwait(false);
             }
         }
     }
 
-    private async ValueTask CloseForProtocolErrorAsync(Exception error)
-    {
-        TryScheduleTerminal(
-            ZlinkStreamCloseReason.ProtocolError,
-            () => CloseForProtocolErrorCoreAsync(error)
-        );
-        await ValueTask.CompletedTask;
-    }
-
-    private async ValueTask CloseForProtocolErrorCoreAsync(Exception error)
+    private async ValueTask DispatchAdmissionEnqueueAsync(
+        ZLinkAdmissionQueueNode queue,
+        ZlinkStreamHeader header,
+        Message payload,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
-            ZLinkStreamFrameWriter.Write(
-                Stream,
-                ZlinkStreamSessionClosingCodec.CreateHeader(),
-                ZlinkStreamSessionClosingCodec.EncodeProtocolError().AsMemory(),
-                "Could not submit the protocol-error session-closing control packet."
-            );
+            if (
+                header.Codec != ZlinkStreamCodec.Json
+                || ZLinkStreamPacketPayloadCodec.Decode(
+                    header,
+                    payload,
+                    typeof(AdmissionEnqueuePayload),
+                    _runtime.Registration.Codecs,
+                    _runtime.Registration.StreamCompressionCodec
+                )
+                    is null
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    "Invalid admission enqueue payload."
+                );
+
+            await ZLinkApplicationJobQueueInvocation
+                .EnsureQueuedPermitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await ZLinkApplicationJobQueueInvocation
+                .ReleaseForHandlerStartAsync()
+                .ConfigureAwait(false);
+            _enqueuedForAdmission = true;
+            var delivery = await queue
+                .EnqueueAsync(_streamName!, Stream.RoutingId!.Value, cancellationToken)
+                .ConfigureAwait(false);
+            await ZLinkAdmissionStreamPackets
+                .DeliverAsync(Stream, delivery, header, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkStreamPayloadDecodeException error)
+        {
+            await ReplyAdmissionErrorAsync(
+                    header,
+                    error,
+                    ZlinkStreamMetadata.Empty,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (ZLinkAdmissionQueueNode.IsSpotRequestFailure(error, cancellationToken))
+        {
+            _runtime.ErrorSink.ReportRuntimeTaskException("admission-queue-enqueue", error);
+            await ReplyAdmissionErrorAsync(
+                    header,
+                    error,
+                    ZlinkStreamMetadata.Empty,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask ReplyAdmissionErrorAsync(
+        ZlinkStreamHeader header,
+        Exception error,
+        ZlinkStreamMetadata metadata,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            if (_flow.DispatchErrorsEnabled)
+                _flow.TraceDispatchError(
+                    new ZLinkDispatchFailure(
+                        ZLinkDispatchErrorSurface.StreamSession,
+                        ZLinkDispatchMessageKind.Request,
+                        ZLinkDispatchErrorReason.Backpressure,
+                        ZLinkDispatchErrorAction.ReplyError,
+                        header.Name,
+                        SourceRid: Stream.SessionId,
+                        CorrelationId: header.CorrelationId,
+                        Exception: error
+                    )
+                );
+            var (_, frame) = ZLinkSessionStreamTransport.EncodeError(header, error, metadata);
+            await ZLinkSessionStreamTransport
+                .SubmitAsync(Stream, frame, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure) when (IsClosedReplyFailure(failure)) { }
+    }
+
+    private sealed record AdmissionEnqueuePayload;
+
+    internal async ValueTask CloseForProtocolErrorAsync(Exception error)
+    {
+        TryScheduleTerminal(
+            ZlinkStreamCloseReason.ProtocolError,
+            () =>
+                CompleteSessionAsync(
+                    new ZLinkStreamError(ZLinkStreamSessionError.Internal, error.Message),
+                    notifyDisconnected: true
+                )
+        );
+        try
+        {
+            ZLinkStreamControlFrames.SendProtocolError(Stream);
         }
         catch (Exception failure)
         {
             _runtime.ErrorSink.ReportRuntimeTaskException(
-                nameof(CloseForProtocolErrorCoreAsync),
+                nameof(CloseForProtocolErrorAsync),
                 failure
             );
         }
         _ = await TryCloseTransportAsync().ConfigureAwait(false);
-        await CompleteSessionAsync(
-                new ZLinkStreamError(ZLinkStreamSessionError.Internal, error.Message),
-                notifyDisconnected: true
-            )
-            .ConfigureAwait(false);
     }
 
     private async ValueTask CloseForLivenessTimeoutAsync(byte[] payload)
@@ -980,7 +1219,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 if (_terminalClose is not null)
                     return (Scheduled: false, Rejected: false);
 
-                _terminalClose = new TerminalClose(reason, DisposeOwnsClose: false);
+                SetTerminalClose(reason, disposeOwnsClose: false);
                 if (EnqueueTerminalOutsideStateLane(finalWork))
                     return (Scheduled: true, Rejected: false);
 
@@ -999,6 +1238,13 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             );
         }
         return scheduled;
+    }
+
+    private void SetTerminalClose(ZlinkStreamCloseReason reason, bool disposeOwnsClose)
+    {
+        _terminalClose = new TerminalClose(reason, disposeOwnsClose);
+        _livenessTimer?.Dispose();
+        _livenessTimer = null;
     }
 
     private bool EnqueueTerminalOutsideStateLane(Func<ValueTask> finalWork)
@@ -1020,10 +1266,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             {
                 if (_terminalClose is { } terminalClose)
                     return terminalClose.DisposeOwnsClose;
-                _terminalClose = new TerminalClose(
-                    ZlinkStreamCloseReason.TransportError,
-                    DisposeOwnsClose: true
-                );
+                SetTerminalClose(ZlinkStreamCloseReason.TransportError, disposeOwnsClose: true);
                 return true;
             })
         );

@@ -340,7 +340,18 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                     {
                         using var header = Message.From([1]);
                         using var payload = Message.From([2]);
-                        return fixture.Session.TryEnqueuePacket(header, payload);
+                        return fixture.Session.TryEnqueuePacket(
+                            header,
+                            payload,
+                            decoded: new ZlinkStreamHeader(
+                                ZlinkStreamMessageKind.Send,
+                                ZlinkStreamCodec.Json,
+                                ZlinkStreamHeaderFlags.None,
+                                null,
+                                "closed",
+                                ZlinkStreamMetadata.Empty
+                            )
+                        );
                     })
                 )
         );
@@ -1397,7 +1408,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 ZLinkSerialPostAdmission.Accepted,
                 Session.TryEnqueuePacket(
                     Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
-                    Message.From("{}")
+                    Message.From("{}"),
+                    decoded: header
                 )
             );
         }
@@ -1756,7 +1768,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class ReplacementTimeProvider : TimeProvider
+    internal sealed class ReplacementTimeProvider : TimeProvider
     {
         private readonly object _gate = new();
         private readonly HashSet<ReplacementTimer> _timers = [];

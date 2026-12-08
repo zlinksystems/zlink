@@ -78,6 +78,10 @@ final class ZLinkJavaDurableInitialPeerTest {
 
     static java.util.concurrent.CompletionStage<Void> runOwner(
             ZLinkJavaRawMeshNode source, Runnable action) {
-        return source.runDescriptorTurn(action);
+        return source.runDescriptorTurn(
+                () -> {
+                    action.run();
+                    return java.util.concurrent.CompletableFuture.completedStage(null);
+                });
     }
 }

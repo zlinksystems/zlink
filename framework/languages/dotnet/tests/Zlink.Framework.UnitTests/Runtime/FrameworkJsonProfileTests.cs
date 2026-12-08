@@ -232,11 +232,7 @@ public sealed class FrameworkJsonProfileTests
     [Fact]
     public void Application_Dto_Required_Presence_Matches_Shared_Vectors()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath(
-            "../../runtime/protocol/golden/framework-json-required-presence.txt",
-            frameworkRoot
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-json-required-presence.txt");
 
         foreach (var line in File.ReadLines(path))
         {
@@ -281,11 +277,7 @@ public sealed class FrameworkJsonProfileTests
 
     private static JsonDocument ReadFixture()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath(
-            "../../runtime/protocol/golden/framework-json-v1.json",
-            frameworkRoot
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-json-v1.json");
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 
@@ -327,6 +319,156 @@ public sealed class FrameworkJsonProfileTests
         [JsonRequired]
         public Dictionary<string, int> Labels { get; init; } = [];
     }
+
+    [Fact]
+    public void Encoder_rejects_null_for_a_non_nullable_reference_and_writes_declared_null()
+    {
+        var text = Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Serialize(new NullOnEncode { Label = null! })
+        );
+        Assert.Contains("Property 'label' does not allow null.", text.Message);
+        var child = Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Serialize(new NullOnEncode { Child = null! })
+        );
+        Assert.Contains("Property 'child' does not allow null.", child.Message);
+        Assert.Equal(
+            "{\"label\":\"x\",\"child\":{\"label\":\"y\"},\"note\":null}",
+            Encoding.UTF8.GetString(ZLinkFrameworkJsonPayloadCodec.Serialize(new NullOnEncode()))
+        );
+    }
+
+    private sealed class NullOnEncode
+    {
+        public string Label { get; set; } = "x";
+        public EncodeChild Child { get; set; } = new();
+        public string? Note { get; set; }
+    }
+
+    private sealed class EncodeChild
+    {
+        public string Label { get; set; } = "y";
+    }
+
+    [Fact]
+    public void Decoder_rejects_null_for_a_readonly_constructor_argument()
+    {
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<ReadOnlyBytes>(
+                Encoding.UTF8.GetBytes("{\"body\":null}")
+            )
+        );
+    }
+
+    [Fact]
+    public void Constructor_nullability_is_independent_of_default_presence()
+    {
+        Assert.Equal(
+            new DefaultedNullability(),
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<DefaultedNullability>(
+                Encoding.UTF8.GetBytes("{\"body\":null}")
+            )
+        );
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<DefaultedNullability>(
+                Encoding.UTF8.GetBytes("{\"label\":null}")
+            )
+        );
+    }
+
+    [Fact]
+    public void Decoder_preserves_declared_input_nullability_metadata()
+    {
+        var payload = Encoding.UTF8.GetBytes("{\"body\":null}");
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<SetterDisallowsNull>(payload)
+        );
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<ConstructorInput>(payload)
+        );
+        Assert.Null(ZLinkFrameworkJsonPayloadCodec.Deserialize<SetterAllowsNull>(payload)!.Body);
+    }
+
+    [Fact]
+    public void Decoder_preserves_the_deserialization_callback_after_null_validation()
+    {
+        Assert.Equal(
+            "ok!",
+            ZLinkFrameworkJsonPayloadCodec
+                .Deserialize<DeserializedCallback>(Encoding.UTF8.GetBytes("{\"label\":\"ok\"}"))!
+                .Label
+        );
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<DeserializedCallback>(
+                Encoding.UTF8.GetBytes("{\"label\":null}")
+            )
+        );
+    }
+
+    private sealed class DeserializedCallback : IJsonOnDeserialized
+    {
+        public string Label { get; set; } = "";
+
+        void IJsonOnDeserialized.OnDeserialized() => Label += "!";
+    }
+
+    [Fact]
+    public void Decoder_rejects_null_before_constructor_normalization()
+    {
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<NormalizingConstructor>(
+                Encoding.UTF8.GetBytes("{\"body\":null}")
+            )
+        );
+    }
+
+    [Fact]
+    public void Decoder_rejects_null_before_setter_normalization()
+    {
+        Assert.ThrowsAny<JsonException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.Deserialize<NormalizingSetter>(
+                Encoding.UTF8.GetBytes("{\"body\":null}")
+            )
+        );
+    }
+
+    private sealed class NormalizingConstructor(byte[] body)
+    {
+        public byte[] Body { get; } = body ?? [];
+    }
+
+    private sealed class NormalizingSetter
+    {
+        private byte[] _body = [];
+        public byte[] Body
+        {
+            get => _body;
+            set => _body = value ?? [];
+        }
+    }
+
+    private sealed class SetterDisallowsNull
+    {
+        [System.Diagnostics.CodeAnalysis.DisallowNull]
+        public byte[]? Body { get; init; } = [];
+    }
+
+    private sealed class SetterAllowsNull
+    {
+        [System.Diagnostics.CodeAnalysis.AllowNull]
+        public byte[] Body { get; init; } = [];
+    }
+
+    private sealed class ConstructorInput(byte[] body)
+    {
+        public byte[]? Body { get; } = body;
+    }
+
+    private sealed class ReadOnlyBytes(byte[] body)
+    {
+        public byte[] Body { get; } = body;
+    }
+
+    private sealed record DefaultedNullability(string Label = "default", byte[]? Body = null);
 
     private sealed class UnsupportedMessage
     {

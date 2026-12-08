@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../../samples/DeliveryDispatch/Server/Configuration/sample_readiness.hpp"
 
@@ -18,7 +18,10 @@ using namespace zlink::samples::deliverydispatch;
 class observed_mesh_t final : public route_mesh_runtime_t
 {
   public:
-    mesh_node_snapshot_t snapshot (std::string) const override { return {}; }
+    std::shared_ptr<const mesh_node_snapshot_t> snapshot (std::string) const override
+    {
+        return std::make_shared<const mesh_node_snapshot_t> ();
+    }
     bool is_ready (std::string) const override { return false; }
     std::unique_ptr<mesh_runtime_observation_t> observe (
       std::string,

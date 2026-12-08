@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests;
@@ -10,6 +11,48 @@ public sealed class LocationResolverTests
     private const string OwnerB = "owner-b";
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
     private static readonly ZLinkActorLocationKey ActorKey = new("actor-1");
+
+    [Fact]
+    public async Task Ready_route_uses_one_owner_lease_read_on_a_cache_miss()
+    {
+        var time = new ManualTimeProvider();
+        var store = new ZLinkInMemoryLocationStore(time);
+        await store.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
+        await AuthorityLocationTestFixture.PublishActorAsync(
+            store,
+            InMemoryLocationStoreTests.Actor(OwnerA)
+        );
+        var counted = new CountingLeaseStore(store);
+        var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
+        var resolvers = new ZLinkStoreLocationResolvers(
+            counted,
+            new ZLinkOwnerLeaseTracker(counted, options, time),
+            options: options
+        );
+
+        Assert.Equal(OwnerA, (await resolvers.ResolveActorRowAsync(ActorKey))!.OwnerId);
+        Assert.Equal(1, counted.LeaseReads);
+    }
+
+    private sealed class CountingLeaseStore(ZLinkInMemoryLocationStore store)
+        : ZLinkLocationStoreTestDouble
+    {
+        internal int LeaseReads { get; private set; }
+
+        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default
+        )
+        {
+            LeaseReads++;
+            return store.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+        }
+
+        public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+            ZLinkAuthorityKey key,
+            CancellationToken cancellationToken = default
+        ) => store.ReadAuthorityAsync(key, cancellationToken);
+    }
 
     [Fact]
     public async Task Positive_Ready_Route_Is_Cached_Until_Its_Captured_Max_Age()
@@ -577,7 +620,11 @@ public sealed class LocationResolverTests
             new ZLinkSpotHandleSnapshot("play", RoutingId.From("node-1"), "spot-unavailable", 1),
             1,
             _ => ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(null),
-            () => invalidated = true
+            () =>
+            {
+                invalidated = true;
+                return ValueTask.CompletedTask;
+            }
         );
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
@@ -597,6 +644,42 @@ public sealed class LocationResolverTests
 
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
         Assert.True(invalidated);
+    }
+
+    [Fact]
+    public async Task Spot_Handle_Stale_Terminal_Waits_For_Route_Invalidation()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminal = new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, "stale route");
+        var handle = new ZLinkResolvedSpotHandle(
+            new ZLinkSpotHandleSnapshot("play", RoutingId.From("node-1"), "spot-stale", 1),
+            1,
+            _ => throw new InvalidOperationException("A stale call must not refresh or retry."),
+            async () =>
+            {
+                entered.SetResult();
+                await release.Task;
+            }
+        );
+        var call = ZLinkSpotHandleRequestExecution
+            .ExecuteAsync<bool>(
+                handle,
+                _ => ValueTask.FromException<bool>(terminal),
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(call.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        var observed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => call);
+        Assert.Same(terminal, observed);
     }
 
     [Theory]
@@ -620,7 +703,11 @@ public sealed class LocationResolverTests
                     null
                 );
             },
-            () => invalidations++
+            () =>
+            {
+                invalidations++;
+                return ValueTask.CompletedTask;
+            }
         );
 
         var observed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -802,6 +889,7 @@ public sealed class LocationResolverTests
             ),
             CancellationToken.None
         );
+        Assert.False(fixture.Resolvers.HasCachedActorRoute(ActorKey));
         Assert.Equal(OwnerB, (await fixture.Resolvers.ResolveActorRowAsync(ActorKey))!.OwnerId);
     }
 

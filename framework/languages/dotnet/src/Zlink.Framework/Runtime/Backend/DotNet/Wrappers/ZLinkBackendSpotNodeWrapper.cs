@@ -86,6 +86,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
 
     internal ZLinkManagedMeshNode NativeNode => _node;
+    public ZLinkManagedMeshNode RequestOperations => _node;
 
     public void SetFlowTracer(ZLinkMessageFlowTracer flow) => _node.SetFlowTracer(flow);
 
@@ -127,7 +128,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     ) => _pump.AcceptRequestSourceAsync(sourceNodeRid, sourceNodeGeneration, cancellationToken);
 
     public void SetActorMessageFollowIngressHandler(
-        Func<IReadOnlyList<ZLinkBackendActorPart>, bool> handler
+        Func<ActorMessageFollowIngress, IReadOnlyList<ZLinkBackendActorPart>, bool> handler
     ) => _messageFollowIngress.SetHandler(handler);
 
     public void SetActorMessageFollowIngressAdmission(
@@ -363,6 +364,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             cancellationToken
         );
     }
+
+    public ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    ) => _node.SendCanonicalActorLeftAsync(targetNodeRid, command, cancellationToken);
 
     public ValueTask SendCanonicalRelocationDataAsync(
         RoutingId targetNodeRid,
@@ -675,65 +682,31 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             return await terminal.Task.ConfigureAwait(false);
     }
 
-    public async ValueTask<bool> DestroyActorRemoteAsync(
+    public async ValueTask SendActorDestroyAsync(
         ZLinkBackendActorRef actor,
         ulong targetNodeGeneration,
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
-        TimeSpan timeout,
         CancellationToken cancellationToken
     )
     {
         EnsureStarted();
-        var terminal = new TaskCompletionSource<bool>();
-        var correlationId = _node.AllocateOperationId();
-        var submit = _completions.RegisterBeforeSubmit(
-            correlationId,
-            (record, parts) =>
-            {
-                ZLinkMessageParts.DisposeAll(parts);
-                if (
-                    record.TerminalResult == (int)RequestResult.Ok
-                    && record.ActorDestroyCompletion is { } completion
-                )
-                {
-                    terminal.TrySetResult(completion.Destroyed);
-                    return;
-                }
-                var destroyKind = MapLifecycleFailure(record.TerminalResult, record.FailureErrno);
-                terminal.TrySetException(
-                    new ZLinkFrameworkException(
-                        destroyKind,
-                        $"Remote Actor destroy failed for '{actor.ActorId}'.",
-                        RetryAdviceFor(destroyKind)
-                    )
-                    {
-                        FrameworkFailureCode = record.FailureErrno,
-                    }
-                );
-            },
-            id =>
-                _node.DestroyActorRemote(
+        try
+        {
+            await _node
+                .SendActorDestroyAsync(
                     ToNativeActor(actor),
                     targetNodeGeneration,
                     authorityOwnerGeneration,
                     ownerLeaseGeneration,
-                    id,
-                    timeout
+                    cancellationToken
                 )
-        );
-        if (submit != SubmitResult.Ok)
-            throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submit);
-        await using (
-            _completions
-                .RegisterCancellation(
-                    correlationId,
-                    cancellationToken,
-                    () => terminal.TrySetCanceled(cancellationToken)
-                )
-                .ConfigureAwait(false)
-        )
-            return await terminal.Task.ConfigureAwait(false);
+                .ConfigureAwait(false);
+        }
+        catch (ZlinkSubmitException failure)
+        {
+            throw ZLinkSubmitFailureMapper.CreateException(failure, "Remote Actor destroy");
+        }
     }
 
     public async ValueTask<UserSpotCloseCompletion> CloseUserSpotAsync(
@@ -799,6 +772,19 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     {
         _node.ConnectPeer(endpoint, peerRid, expectedSecurityIdentity);
     }
+
+    public bool TryConnectPeerAuto(
+        RoutingId? peerRid,
+        string endpoint,
+        string expectedSecurityIdentity,
+        ulong? expectedLifecycleGeneration
+    ) =>
+        _node.TryConnectPeerAuto(
+            peerRid,
+            endpoint,
+            expectedSecurityIdentity,
+            expectedLifecycleGeneration
+        );
 
     public void SetPeerExpectation(
         RoutingId peerRid,
@@ -971,6 +957,15 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             })
             .ToArray();
     }
+
+    public ulong LifecycleGeneration => _node.LifecycleGeneration;
+
+    public (
+        MeshNodeState State,
+        RoutingId RoutingId,
+        IReadOnlyList<MeshNodePeer> Peers,
+        IReadOnlyList<MeshPeerChannel>[] PeerChannels
+    ) MeshTopology() => _node.MeshTopology();
 
     public MeshNodeStatus MeshStatus()
     {
@@ -1303,10 +1298,11 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        ReadOnlyMemory<byte> metadata,
+        Action<Exception>? failureObserver = null
     )
     {
-        return _node.SendToNode(targetNodeRid, parts, flags, metadata);
+        return _node.SendToNode(targetNodeRid, parts, flags, metadata, failureObserver);
     }
 
     public ValueTask SendToNodeAsync(
@@ -1386,7 +1382,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         Func<IReadOnlyList<Message>, TReply> decodeReply,
         Func<Exception, Exception> mapFailure,
         ZLinkRequestAdmission? requestAdmission = null,
-        Action<Exception>? physicalFailure = null
+        Action<Exception>? physicalFailure = null,
+        ZLinkManagedMeshNode.PendingOperation<TReply>? operation = null,
+        ZLinkManagedMeshNode? operationOwner = null
     ) =>
         new(
             _node.RequestToActorAsync<TReply>(
@@ -1397,7 +1395,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 decodeReply,
                 mapFailure,
                 requestAdmission,
-                physicalFailure
+                physicalFailure,
+                operation,
+                operationOwner
             )
         );
 
@@ -1506,6 +1506,10 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         _pump.SetNodeRouteHandler(handler, taskRunner);
     }
 
+    public void OnOrderedNodeRelay(
+        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
+    ) => _node.SetOrderedNodeRelayDispatch(handler);
+
     public ValueTask DisposeAsync() =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
@@ -1545,7 +1549,11 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         : IActorMessageFollowIngressTarget
     {
         private Func<ActorMessageFollowIngress, bool>? _admission;
-        private Func<IReadOnlyList<ZLinkBackendActorPart>, bool>? _handler;
+        private Func<
+            ActorMessageFollowIngress,
+            IReadOnlyList<ZLinkBackendActorPart>,
+            bool
+        >? _handler;
 
         internal void SetAdmission(Func<ActorMessageFollowIngress, bool> admission)
         {
@@ -1559,7 +1567,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 );
         }
 
-        internal void SetHandler(Func<IReadOnlyList<ZLinkBackendActorPart>, bool> handler)
+        internal void SetHandler(
+            Func<ActorMessageFollowIngress, IReadOnlyList<ZLinkBackendActorPart>, bool> handler
+        )
         {
             ArgumentNullException.ThrowIfNull(handler);
             if (
@@ -1577,12 +1587,17 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             if (handler is null)
                 return false;
             IReadOnlyList<Message> parts = ingress.Parts;
-            var decoded = false;
-            if (parts.Count == 0 && !ingress.EncodedPayload.IsEmpty)
+            var decode = parts.Count == 0 && !ingress.EncodedPayload.IsEmpty;
+            if (decode || ingress.EarlyAdmission is not null)
             {
                 var admission = Volatile.Read(ref _admission);
                 if (admission is not null && !admission(ingress))
                     return false;
+            }
+
+            var ownsParts = false;
+            if (decode)
+            {
                 if (
                     !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
                         ingress.EncodedPayload,
@@ -1591,7 +1606,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 )
                     return false;
                 parts = decodedParts;
-                decoded = true;
+                ownsParts = true;
+            }
+            else if (ingress.EarlyAdmission is not null)
+            {
+                parts = ZLinkMessageParts.CopyAll(parts);
+                ownsParts = true;
             }
             if (parts.Count == 0)
                 return false;
@@ -1632,14 +1652,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 );
             try
             {
-                var accepted = handler(backendParts);
-                if (!accepted && decoded)
+                var accepted = handler(ingress, backendParts);
+                if (!accepted && ownsParts)
                     ZLinkMessageParts.DisposeAll(parts);
                 return accepted;
             }
             catch
             {
-                if (decoded)
+                if (ownsParts)
                     ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
@@ -1675,7 +1695,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     }
 
     //  Single source of truth for the fine failure-code table lives in
-    //  ZLinkRequestFailureMapper so the join/create/destroy/close classification
+    //  ZLinkRequestFailureMapper so the join/create/close classification
     //  here and the remote request-reply classification there cannot drift
     //  (spec 32-framework-error-model).
     private static ZLinkFrameworkErrorKind? MapFineFailureCode(int failureErrno) =>

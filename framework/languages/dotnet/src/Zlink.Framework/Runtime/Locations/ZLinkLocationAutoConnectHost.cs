@@ -550,18 +550,18 @@ internal sealed class ZLinkLocationAutoConnectHost
                 && deferred.StartupFailure is { } startupFailure
             )
             {
+                // Startup cleanup can dispose the generation before it returns.
+                // Keep failure notification bound to the generation that failed.
+                var reportFailure = deferred.State.ErrorSink.CaptureRuntimeTaskReporter();
                 var failureHandling = startupFailure(exception);
-                deferred.State.ErrorSink.ReportRuntimeTaskException(
-                    "location-descriptor-publication",
-                    exception
-                );
+                reportFailure("location-descriptor-publication", exception);
                 try
                 {
                     await failureHandling.ConfigureAwait(false);
                 }
                 catch (Exception failureHandlingException)
                 {
-                    deferred.State.ErrorSink.ReportRuntimeTaskException(
+                    reportFailure(
                         "location-descriptor-publication-failure-handling",
                         failureHandlingException
                     );
@@ -642,6 +642,18 @@ internal sealed class ZLinkLocationAutoConnectHost
         );
         _loops.Add(loop);
         _localLoops[(type, meshName, role)] = loop;
+    }
+
+    internal ZLinkFrameworkRuntimeState? LocalSpotDescriptorState(string meshName)
+    {
+        var key = (
+            ZLinkLocationAutoConnectType.SpotMesh,
+            ZLinkMeshName.FromBoundary(meshName, nameof(meshName)),
+            ZLinkLocationRole.Spot
+        );
+        return _localReconcilers.TryGetValue(key, out var reconciler)
+            ? reconciler.LocalDescriptorState
+            : null;
     }
 
     internal ValueTask ReconcilePeerAsync(
@@ -769,9 +781,19 @@ internal sealed class ZLinkLocationAutoConnectHost
             return node.ConnectPeerAuto(
                 target.NodeRid,
                 target.Endpoint,
-                ZLinkTransportSecurityIdentity.ToAdmissionIdentity(target.SecurityIdentity)
+                ZLinkTransportSecurityIdentity.ToAdmissionIdentity(target.SecurityIdentity),
+                target.LifecycleGeneration
             );
         }
+
+        public void RefreshTarget(ZLinkAutoConnectTarget target)
+        {
+            node.ObserveRequestSourceFence(target);
+            node.ObservePeerExpectation(target);
+        }
+
+        public void ForgetTarget(ZLinkAutoConnectTarget target) =>
+            node.ForgetPeerExpectation(target);
 
         public bool Disconnect(ZLinkAutoConnectTarget target)
         {

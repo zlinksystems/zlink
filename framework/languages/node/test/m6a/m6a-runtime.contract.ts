@@ -1,15 +1,14 @@
-import { ConnectError, ConnectResult } from '@zlink-systems/zlink';
+import { ConnectError, ConnectResult, ConnectionAttemptState } from '@zlink-systems/zlink';
 import { disconnectSocketPeer } from '../../packages/framework/src/runtime/backend/node/node-socket-backend-adapter';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import { test } from 'node:test';
 import {
   SERVICE_WIRE_MAGIC,
   SERVICE_WIRE_MAJOR,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from '../../../../runtime/protocol/generated/node/service_wire_constants';
+} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { meshRequestFailure } from '../../packages/framework/src/runtime/channels/channel-transports';
 import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import {
@@ -58,8 +57,8 @@ import {
   encodeReplyHeader,
   encodeRouteMeshAdmission
 } from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
-import { encodeActorJoin28 } from '../../../../runtime/protocol/generated/node/service_wire_pilot_codec.generated';
-import { enumWireRejectReason } from '../../../../runtime/protocol/generated/node/service_wire_codec.generated';
+import { encodeActorJoin28 } from '../../../../runtime/wire/generated/node/service_wire_pilot_codec.generated';
+import { enumWireRejectReason } from '../../../../runtime/wire/generated/node/service_wire_codec.generated';
 
 function descriptor(
   nodeRoutingId: string,
@@ -75,7 +74,8 @@ function descriptor(
       { name: 'alpha', weight: 100 },
       { name: 'beta', weight: 50 }
     ],
-    state: 'preparing',
+    // Direct raw-runtime fixtures own readiness through their input descriptor.
+    state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
     protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
@@ -90,24 +90,6 @@ function descriptor(
 
 function nativeTestEndpoint(name: string): string {
   return process.platform === 'win32' ? 'tcp://127.0.0.1:0' : `ipc:///tmp/${name}.sock`;
-}
-
-async function nativePrebindTestEndpoint(name: string): Promise<string> {
-  if (process.platform !== 'win32') return nativeTestEndpoint(name);
-  const server = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const address = server.address();
-  if (address === null || typeof address === 'string') {
-    server.close();
-    throw new Error('Failed to reserve a Windows loopback test endpoint.');
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error === undefined ? resolve() : reject(error)));
-  });
-  return `tcp://127.0.0.1:${address.port}`;
 }
 
 function rawServiceRuntime(
@@ -192,7 +174,7 @@ test('RouteMesh admission requires the generated capability but accepts sorted u
         ...descriptor('old'),
         protocolCapabilities: ['framework-service-v12']
       }),
-    /framework-service-v13/
+    /framework-service-v14/
   );
 });
 
@@ -895,7 +877,7 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
 
   assert.equal(topology.admit(remoteClient, 'client-pair'), 'notRequired');
   assert.equal(topology.peers().length, 0);
-  assert.equal(topology.notRequiredPeers()[0]?.nodeRoutingId, 'remote-client');
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client')?.nodeRoutingId, 'remote-client');
 
   const weightZeroServerMembership = {
     ...remoteClient,
@@ -911,9 +893,9 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
     ),
     'staleDescriptor'
   );
-  assert.equal(topology.notRequiredPeers()[0]?.descriptorRevision, remoteClient.descriptorRevision);
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision, remoteClient.descriptorRevision);
   assert.equal(topology.admit(weightZeroServerMembership, 'weight-zero-server'), 'admitted');
-  assert.equal(topology.notRequiredPeers().length, 0);
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client'), undefined);
   assert.equal(topology.peer('remote-client')?.connectionId, 'weight-zero-server');
 
   const remoteServer = {
@@ -1168,15 +1150,15 @@ test('mailbox has no hidden admission cap and owner claims progress independentl
   const application = mailbox.tryClaim('application', 1, 8)!;
   const parallelOwner = mailbox.tryClaim('application', 1, 8)!;
   assert.equal(parallelOwner.owner, 'spot-b');
-  mailbox.releaseClaimedPayload(application.records[0]!);
-  assert.equal(application.records[0]!.parts.length, 0);
+  mailbox.releaseClaimedPayload(application.records![0]!);
+  assert.equal(application.records![0]!.parts.length, 0);
   const infrastructure = mailbox.tryClaim('infrastructure', 1, 8)!;
-  assert.equal(infrastructure.records.length, 1);
+  assert.equal(infrastructure.records!.length, 1);
   assert.equal(mailbox.release(infrastructure), true);
   assert.equal(mailbox.release(infrastructure), false);
   assert.equal(mailbox.release(parallelOwner), true);
   assert.equal(mailbox.release(application), true);
-  assert.equal(mailbox.tryClaim('application', 1, 8)?.records.length, 1);
+  assert.equal(mailbox.tryClaim('application', 1, 8)?.records!.length, 1);
 });
 
 test('remote request is not rejected by legacy mailbox limits after shared admission', async () => {
@@ -1193,7 +1175,8 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       },
       'peer-connection',
       undefined,
-      () => runtime.liveness.admit('peer', 1n, 0)
+      () => runtime.liveness.admit('peer', 1n, 0),
+      M6aServiceWireCommand.admit
     ),
     'admitted'
   );
@@ -1539,7 +1522,7 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       ),
       'infrastructure'
     );
-    assert.equal(runtime.topology.notRequiredPeers().length, 0);
+    assert.equal(runtime.topology.notRequiredPeerDescriptor('peer'), undefined);
   } finally {
     runtime.close();
   }
@@ -1571,8 +1554,8 @@ test('raw admission keeps Object Client-only pairs out of liveness and records N
       await right.pumpOne();
       await left.pumpOne();
       return (
-        left.topology.notRequiredPeers().length === 1 &&
-        right.topology.notRequiredPeers().length === 1
+        left.topology.notRequiredPeerDescriptor('client-right') !== undefined &&
+        right.topology.notRequiredPeerDescriptor('client-left') !== undefined
       );
     });
 
@@ -1706,7 +1689,7 @@ test('raw runtime admits peers and completes node/channel requests once', async 
     );
     await pollUntil(async () => (await right.pumpOne()) === 'application');
     const request = right.mailbox.tryClaim('application', 1, 4096)!;
-    right.reply(request.records[0]!, {
+    right.reply(request.record!, {
       packetName: 'Answer',
       contentType: 'application/json',
       payload: Buffer.from('reply')
@@ -1827,7 +1810,7 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     );
     await pollUntil(async () => (await right.pumpOne()) === 'application');
     const request = right.mailbox.tryClaim('application', 1, 4096)!;
-    right.reply(request.records[0]!, {
+    right.reply(request.record!, {
       packetName: 'Answer',
       contentType: 'application/json',
       payload: Buffer.from('reply')
@@ -1868,8 +1851,8 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     );
     const drained = left.mailbox.tryClaim('application', 1, Number.MAX_SAFE_INTEGER)!;
     assert.equal(drained.owner, 'node:m6a-r6-left');
-    assert.equal(drained.records.length, 1);
-    const record = drained.records[0]!;
+    assert.ok(drained.record, 'Node owner claim carries one original');
+    const record = drained.record;
     assert.equal(record.sourceRoutingId, 'm6a-r6-right');
     assert.deepEqual(decodeApplicationPayload(record.parts[1]!), {
       packetName: 'OrdinaryNotice',
@@ -2024,7 +2007,7 @@ test('one-sided endpoint-only client upgrades the provisional route before Ready
       return provider.mailbox.pendingMessages('application') > 0;
     });
     const request = provider.mailbox.tryClaim('application', 1, 4_096)!;
-    provider.reply(request.records[0]!, {
+    provider.reply(request.record!, {
       packetName: 'ManualEndpointAnswer',
       contentType: 'application/json',
       payload: Buffer.from('reply')
@@ -2044,6 +2027,10 @@ test('one-sided endpoint-only client upgrades the provisional route before Ready
 
 test('bilateral endpoint-only manual connections learn peer RIDs and converge', async () => {
   await verifyBilateralEndpointRequests();
+});
+
+test('bilateral TCP port-zero endpoints connect using their bound addresses', async () => {
+  await verifyBilateralEndpointRequests(undefined, () => 'tcp://127.0.0.1:0');
 });
 
 test('bilateral endpoint requests keep liveness progressing after re-admission', async () => {
@@ -2072,21 +2059,23 @@ test('bilateral endpoint requests keep liveness progressing after re-admission',
 });
 
 async function verifyBilateralEndpointRequests(
-  afterFirstReply?: (left: RawServiceMeshRuntime, right: RawServiceMeshRuntime) => void
+  afterFirstReply?: (left: RawServiceMeshRuntime, right: RawServiceMeshRuntime) => void,
+  endpoint: (name: string) => string = nativeTestEndpoint
 ): Promise<void> {
   const endpointNonce = `${process.pid}-${Date.now()}`;
   const leftDescriptor = descriptor(
     'm6a-endpoint-left',
-    await nativePrebindTestEndpoint(`zlink-m6a-endpoint-left-${endpointNonce}`)
+    endpoint(`zlink-m6a-endpoint-left-${endpointNonce}`)
   );
   const rightDescriptor = descriptor(
     'm6a-endpoint-right',
-    await nativePrebindTestEndpoint(`zlink-m6a-endpoint-right-${endpointNonce}`)
+    endpoint(`zlink-m6a-endpoint-right-${endpointNonce}`)
   );
   const left = rawServiceRuntime({ descriptor: leftDescriptor });
   const right = rawServiceRuntime({ descriptor: rightDescriptor });
   const progress = async (): Promise<void> => {
     for (const runtime of [right, left]) {
+      await runtime.pumpBatch(false, false, true);
       await runtime.observeSelectedRoutes();
       await runtime.announceExpectedPeers();
     }
@@ -2096,10 +2085,11 @@ async function verifyBilateralEndpointRequests(
   };
   right.start();
   try {
-    right.connectPeerEndpoint(leftDescriptor.advertisedEndpoint);
-    await new Promise((resolve) => setTimeout(resolve, 20));
     left.start();
-    left.connectPeerEndpoint(rightDescriptor.advertisedEndpoint);
+    const leftEndpoint = left.topology.localDescriptor().advertisedEndpoint;
+    const rightEndpoint = right.topology.localDescriptor().advertisedEndpoint;
+    right.connectPeerEndpoint(leftEndpoint);
+    left.connectPeerEndpoint(rightEndpoint);
     for (const [source, target, targetRid] of [
       [left, right, rightDescriptor.nodeRoutingId],
       [right, left, leftDescriptor.nodeRoutingId]
@@ -2107,6 +2097,22 @@ async function verifyBilateralEndpointRequests(
       await pollUntil(async () => {
         await progress();
         return (
+          // Core's connect snapshot includes standby connections. Both outbound
+          // intents must finish before Ready describes the converged selection.
+          left
+            .observePeerRoute(rightDescriptor.nodeRoutingId)
+            .connectionAttempts?.some(
+              (attempt) =>
+                attempt.endpoint === rightEndpoint &&
+                attempt.state === ConnectionAttemptState.Connected
+            ) === true &&
+          right
+            .observePeerRoute(leftDescriptor.nodeRoutingId)
+            .connectionAttempts?.some(
+              (attempt) =>
+                attempt.endpoint === leftEndpoint &&
+                attempt.state === ConnectionAttemptState.Connected
+            ) === true &&
           left.isPeerRouteReady(rightDescriptor.nodeRoutingId) &&
           right.isPeerRouteReady(leftDescriptor.nodeRoutingId)
         );
@@ -2143,7 +2149,7 @@ async function verifyBilateralEndpointRequests(
         return target.mailbox.pendingMessages('application') > 0;
       });
       const request = target.mailbox.tryClaim('application', 1, 4_096)!;
-      target.reply(request.records[0]!, {
+      target.reply(request.record!, {
         packetName: 'BilateralAnswer',
         contentType: 'application/json',
         payload: Buffer.from('reply')
@@ -2158,7 +2164,7 @@ async function verifyBilateralEndpointRequests(
       if (source === left) afterFirstReply?.(left, right);
     }
 
-    left.disconnectPeerEndpoint(rightDescriptor.advertisedEndpoint);
+    left.disconnectPeerEndpoint(rightEndpoint);
     assert.equal(left.topology.peer(rightDescriptor.nodeRoutingId), undefined);
   } finally {
     left.close();
@@ -2214,12 +2220,12 @@ test('remote channel requests preserve successful and failed terminal results', 
       successClaim = claimed;
       return true;
     });
-    peer.reply(successClaim.records[0]!, {
+    peer.reply(successClaim.record!, {
       packetName: 'Answer',
       contentType: 'application/json',
       payload: Buffer.from('reply')
     });
-    successClaim.records[0]!.applicationJob?.close();
+    successClaim.record!.applicationJob?.close();
     assert.equal(peer.mailbox.release(successClaim), true);
     const successResult = await success.promise;
     assert.equal(successResult.terminalResult, 0);
@@ -2243,7 +2249,7 @@ test('remote channel requests preserve successful and failed terminal results', 
       return true;
     });
     peer.reply(
-      failureClaim.records[0]!,
+      failureClaim.record!,
       {
         packetName: 'Ignored',
         contentType: 'application/json',
@@ -2252,7 +2258,7 @@ test('remote channel requests preserve successful and failed terminal results', 
       RequestResult.NotFound,
       14
     );
-    failureClaim.records[0]!.applicationJob?.close();
+    failureClaim.record!.applicationJob?.close();
     assert.equal(peer.mailbox.release(failureClaim), true);
     const failureResult = await failure.promise;
     assert.equal(failureResult.terminalResult, RequestResult.NotFound);

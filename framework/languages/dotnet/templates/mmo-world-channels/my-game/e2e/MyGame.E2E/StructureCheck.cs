@@ -140,7 +140,11 @@ internal static class StructureCheck
             var loaded = NodeSettings.Load(["--config", config]);
             Require(loaded.Id == id, "Configuration ID differs from node ID.");
             Require(
-                role != "session" || loaded.StreamEndpoint is not null,
+                role != "session"
+                    || (
+                        Uri.TryCreate(loaded.StreamEndpoint, UriKind.Absolute, out var stream)
+                        && stream.Scheme == "ws"
+                    ),
                 "Session is missing STREAM binding."
             );
             Require(
@@ -254,7 +258,7 @@ internal static class StructureCheck
         {
             Require(
                 roles[id] != "channel" || entries.GetValueOrDefault(id) == 1,
-                "Channel node requires one Entry Spot."
+                "play node (channel) requires one Entry Spot."
             );
             var configured = config.ZoneIds ?? [];
             Require(

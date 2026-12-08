@@ -74,6 +74,7 @@ import {
   isValidPositiveCapacity,
   registerActorFactory,
   registerEntrySpot,
+  registerLocationStore,
   registerRelocationStore,
   registerSpotFactory,
   requirePublicWeight,
@@ -92,6 +93,7 @@ import {
   typeMapToRecord
 } from './RegistrationNormalizers';
 import type {
+  ZLinkConnectTokenVerificationOptions,
   ZLinkActorFactoryConfiguration,
   ZLinkApplicationJobQueueOptions,
   ZLinkChannelPublishHandlerRegistration,
@@ -149,7 +151,7 @@ class ZLinkFrameworkOptionsBuilder implements ZLinkFrameworkOptions {
 
   addLocationStore(store: ZLinkLocationStore): this {
     this.options.locations ??= { options: {} };
-    this.options.locations.storeInstance = store;
+    registerLocationStore(this.options.locations, store);
     return this;
   }
 
@@ -702,6 +704,42 @@ class DefaultClientServerChannelServerBuilder implements ZLinkClientServerChanne
 }
 
 class DefaultStreamNodeBuilder implements ZLinkStreamNodeBuilder {
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
+    this.streamNode.connectTokenVerification = options;
+    return this;
+  }
+
+  setAuthenticationAdmission(
+    packetName: string,
+    maxConcurrentAuthentications?: number,
+    authenticationRetryDelayMs?: number
+  ): this {
+    this.streamNode.authenticationPacketName = packetName;
+    this.streamNode.maxConcurrentAuthentications = maxConcurrentAuthentications;
+    this.streamNode.authenticationRetryDelayMs = authenticationRetryDelayMs;
+    return this;
+  }
+  setAdmissionQueueEnabled(enabled: boolean): this {
+    this.streamNode.admissionQueueEnabled = enabled;
+    return this;
+  }
+  setAdmissionQueueKey(key: string): this {
+    this.streamNode.admissionQueueKey = key;
+    return this;
+  }
+  setAdmissionQueuePreviousKey(key: string): this {
+    this.streamNode.admissionQueuePreviousKey = key;
+    return this;
+  }
+
+  setAdmissionQueueMeshName(meshName: string): this {
+    this.streamNode.admissionQueueMeshName = meshName;
+    return this;
+  }
+  setAdmissionGlobalLimit(limit: number): this {
+    this.streamNode.admissionGlobalLimit = limit;
+    return this;
+  }
   setHeartbeat(intervalMs: number, timeoutMs: number): this {
     this.streamNode.heartbeatIntervalMs = intervalMs;
     this.streamNode.heartbeatTimeoutMs = timeoutMs;
@@ -1623,6 +1661,15 @@ interface MutablePublisherCapabilityOptions {
 }
 
 interface MutableStreamNodeOptions {
+  connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
+  authenticationPacketName?: string;
+  maxConcurrentAuthentications?: number;
+  authenticationRetryDelayMs?: number;
+  admissionQueueEnabled?: boolean;
+  admissionQueueKey?: string;
+  admissionQueuePreviousKey?: string;
+  admissionQueueMeshName?: string;
+  admissionGlobalLimit?: number;
   heartbeatIntervalMs?: number;
   heartbeatTimeoutMs?: number;
   idleTimeoutMs?: number;

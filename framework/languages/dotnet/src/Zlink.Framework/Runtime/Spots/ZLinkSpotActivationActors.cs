@@ -1,6 +1,10 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
+using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -312,7 +316,26 @@ internal abstract partial class ZLinkSpotActivation
         }
         try
         {
-            await NotifyJoinedActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await NotifyJoinedActorCoreAsync(actor, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (_runtime.Flow.DispatchErrorsEnabled)
+                    _runtime.Flow.TraceDispatchError(
+                        new ZLinkDispatchFailure(
+                            ZLinkDispatchErrorSurface.ActorRelocation,
+                            ZLinkDispatchMessageKind.Control,
+                            ZLinkDispatchErrorReason.HandlerException,
+                            ZLinkDispatchErrorAction.Drop,
+                            "OnJoinedActor",
+                            ActorId: actorState.ActorId,
+                            Exception: failure
+                        )
+                    );
+                _runtime.ErrorSink.ReportUnhandledCallbackException(failure);
+            }
             actorState.Handoff.CompleteJoinedNotification(handoffId, reply);
         }
         catch
@@ -471,22 +494,6 @@ internal abstract partial class ZLinkSpotActivation
         return NotifyActorLeftAfterJoinCommitCoreAsync(actor, cancellationToken);
     }
 
-    internal ValueTask NotifyActorLeftAfterManagedJoinSpotAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        ArgumentNullException.ThrowIfNull(actor);
-        return ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this)
-            ? NotifyActorLeftAfterJoinCommitCoreAsync(actor, cancellationToken)
-            : ExecuteSerializedAsync(
-                static (activation, state, ct) =>
-                    activation.NotifyActorLeftAfterJoinCommitCoreAsync(state, ct),
-                actor,
-                cancellationToken
-            );
-    }
-
     internal ValueTask NotifyActorLeftAfterCommittedMembershipAsync(
         IZLinkActor actor,
         CancellationToken cancellationToken
@@ -514,31 +521,39 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
-    internal ValueTask TryNotifyActorLeftAfterCommittedMembershipAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
+    internal async ValueTask SubmitMigratedActorLeftAsync(IZLinkActor actor)
     {
-        ArgumentNullException.ThrowIfNull(actor);
+        var outcome = PerActorRelocationClosingOutcome;
         if (
-            ExecutionMode == ZLinkUserSpotExecutionMode.PerActor
-            && PerActorShellRelocationPlan is not null
+            outcome is null
+            && _serial.QueueLifecycle(
+                (activation, ct) =>
+                    activation.CompleteActorLeftAfterCommittedMembershipCoreAsync(
+                        actor,
+                        ct,
+                        useSpotScope: true
+                    )
+            )
         )
-            return _serial.ExecuteActorAsync(
-                actor.Context.ActorId,
-                static (activation, state, ct) =>
-                    activation.TryNotifyActorLeftAfterCommittedMembershipCoreAsync(state, ct),
-                actor,
-                cancellationToken
+            return;
+
+        // A relocation plan may be published while the gate rejects this submission.
+        outcome ??= PerActorRelocationClosingOutcome;
+        if (outcome is not null && await outcome.ConfigureAwait(false))
+        {
+            _runtime.LogActorHandoff(
+                $"source_leave_relocation_closed actor={actor.Context.ActorId} spot={SpotId}"
             );
-        return ReferenceEquals(ZLinkSpotAmbientContext.CurrentOrDefault, this)
-            ? TryNotifyActorLeftAfterCommittedMembershipCoreAsync(actor, cancellationToken)
-            : ExecuteSerializedAsync(
-                static (activation, state, ct) =>
-                    activation.TryNotifyActorLeftAfterCommittedMembershipCoreAsync(state, ct),
-                actor,
-                cancellationToken
-            );
+            return;
+        }
+
+        ErrorSink.ReportRuntimeTaskException(
+            nameof(SubmitMigratedActorLeftAsync),
+            new ZLinkFrameworkException(
+                ZLinkAcceptedWorkAdmission.Closed.ErrorKind(),
+                "The User Spot source leave notification queue closed before admission."
+            )
+        );
     }
 
     private async ValueTask CommitActorJoinCoreAsync(
@@ -556,30 +571,62 @@ internal abstract partial class ZLinkSpotActivation
                 .ConfigureAwait(false);
         else
             await _membershipPublicationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        ZLinkSpotActivation? previousActivation;
+        Task<(
+            ZLinkSpotActivation? PreviousActivation,
+            ExceptionDispatchInfo? CallerFailure
+        )> publication;
         try
         {
-            if (PerActorShellRelocationPlan is not null)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"SPOT '{SpotId}' no longer accepts Actor membership after relocation publication.",
-                    ZLinkRetryAdvice.RetryAfterStateChange
-                );
-            previousActivation = await _runtime
-                .CommitActorToSpotAsync(
-                    this,
-                    actor,
-                    async ct =>
-                    {
-                        if (ZLinkSerialTurn.Current is { } authorityTurn)
-                            await authorityTurn
-                                .YieldFrameworkCallAsync(WriteAuthorityAsync, ct)
-                                .ConfigureAwait(false);
-                        else
-                            await WriteAuthorityAsync(ct).ConfigureAwait(false);
+            publication = await _lane
+                .RunAsync(() =>
+                {
+                    EnsureContextOperationAllowed();
+                    if (PerActorShellRelocationPlan is not null)
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            $"SPOT '{SpotId}' no longer accepts Actor membership after relocation publication.",
+                            ZLinkRetryAdvice.RetryAfterStateChange
+                        );
+                    var operation = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                        Task.Run(CommitMembershipAsync)
+                    );
+                    _membershipPublication = operation;
+                    return operation;
+                })
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            _membershipPublicationGate.Release();
+            throw;
+        }
+        var outcome = ZLinkSerialTurn.Current is { } turn
+            ? await turn.YieldFrameworkCallAsync(
+                    _ => new ValueTask<(
+                        ZLinkSpotActivation? PreviousActivation,
+                        ExceptionDispatchInfo? CallerFailure
+                    )>(publication),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : await publication.ConfigureAwait(false);
 
-                        async ValueTask WriteAuthorityAsync(CancellationToken writeToken)
+        async Task<(
+            ZLinkSpotActivation? PreviousActivation,
+            ExceptionDispatchInfo? CallerFailure
+        )> CommitMembershipAsync()
+        {
+            try
+            {
+                StopToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                var previous = await _runtime
+                    .CommitActorToSpotAsync(
+                        this,
+                        actor,
+                        async ct =>
                         {
+                            StopToken.ThrowIfCancellationRequested();
                             if (_runtime.LocationLifecycle is not { } locations)
                                 return;
                             await locations
@@ -587,7 +634,7 @@ internal abstract partial class ZLinkSpotActivation
                                     actor.Context.ActorId,
                                     SpotId,
                                     ObjectGeneration,
-                                    writeToken,
+                                    ct,
                                     new ActorRef(
                                         actor.Context.ActorId,
                                         actor.Context.ObjectGeneration,
@@ -599,22 +646,33 @@ internal abstract partial class ZLinkSpotActivation
                             _runtime.LogActorHandoff(
                                 $"location_committed actor={actor.Context.ActorId} spot={SpotId}"
                             );
-                        }
-                    },
-                    () =>
-                    {
-                        _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor));
-                        _actors.Add(actor);
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _membershipPublicationGate.Release();
+                        },
+                        () =>
+                            AwaitStateLane(
+                                _lane.RunAsync(() =>
+                                {
+                                    _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor));
+                                    _actors.Add(actor);
+                                })
+                            ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return (previous, null);
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(error, CancellationToken.None))
+            {
+                return (null, ExceptionDispatchInfo.Capture(error));
+            }
+            finally
+            {
+                _membershipPublicationGate.Release();
+            }
         }
 
+        outcome.CallerFailure?.Throw();
+        var previousActivation = outcome.PreviousActivation;
         if (ReferenceEquals(previousActivation, this))
             return;
 
@@ -632,7 +690,7 @@ internal abstract partial class ZLinkSpotActivation
                 .ConfigureAwait(false);
     }
 
-    private static async ValueTask RetryCommittedMembershipCallbackAsync(
+    private async ValueTask RetryCommittedMembershipCallbackAsync(
         Func<CancellationToken, ValueTask> callback,
         CancellationToken cancellationToken,
         DateTimeOffset? absoluteDeadline
@@ -641,15 +699,18 @@ internal abstract partial class ZLinkSpotActivation
         var localDeadline = absoluteDeadline is { } value
             ? Stopwatch.GetElapsedTime(0) + (value - DateTimeOffset.UtcNow)
             : (TimeSpan?)null;
+        cancellationToken.ThrowIfCancellationRequested();
+        StopToken.ThrowIfCancellationRequested();
+        if (localDeadline is { } deadline && deadline <= Stopwatch.GetElapsedTime(0))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Actor membership post-commit lifecycle did not finish before the deadline.",
+                ZLinkRetryAdvice.DoNotRetry
+            );
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (localDeadline is { } deadline && deadline <= Stopwatch.GetElapsedTime(0))
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
-                    "Actor membership post-commit lifecycle did not finish before the deadline.",
-                    ZLinkRetryAdvice.DoNotRetry
-                );
+            StopToken.ThrowIfCancellationRequested();
             try
             {
                 await callback(cancellationToken).ConfigureAwait(false);
@@ -659,22 +720,33 @@ internal abstract partial class ZLinkSpotActivation
             {
                 throw;
             }
-            catch
+            catch (Exception error) when (!StopToken.IsCancellationRequested)
             {
                 var delay = ActorHandoffPollInterval;
                 if (localDeadline is { } deadlineValue)
                 {
                     var remaining = deadlineValue - Stopwatch.GetElapsedTime(0);
-                    if (remaining <= TimeSpan.Zero)
-                        throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.DeadlineExceeded,
-                            "Actor membership post-commit lifecycle did not finish before the deadline.",
-                            ZLinkRetryAdvice.DoNotRetry
-                        );
                     if (remaining < delay)
-                        delay = remaining;
+                        delay = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
                 }
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                if (ZLinkSerialTurn.Current is { } turn)
+                    await turn.YieldFrameworkCallAsync(
+                            ct => new ValueTask(Task.Delay(delay, ct)),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                else
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                if (
+                    localDeadline is { } retryDeadline
+                    && retryDeadline <= Stopwatch.GetElapsedTime(0)
+                )
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        "Actor membership post-commit lifecycle did not finish before the deadline.",
+                        ZLinkRetryAdvice.DoNotRetry,
+                        error
+                    );
             }
         }
     }
@@ -684,7 +756,9 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor));
+        AwaitStateLane(
+            _lane.RunAsync(() => _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor)))
+        );
         _actors.Add(actor);
         return await _runtime
             .JoinActorToSpotAsync(this, actor, cancellationToken)
@@ -718,7 +792,7 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        _actorsLeavingForEntrySpot.Add(RuntimeActorId(actor));
+        AwaitStateLane(_lane.RunAsync(() => _actorsLeavingForEntrySpot.Add(RuntimeActorId(actor))));
         try
         {
             ValueTask<ZLinkActorJoinResult> JoinEntryAsync(CancellationToken ct)
@@ -737,7 +811,9 @@ internal abstract partial class ZLinkSpotActivation
         }
         catch
         {
-            _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor));
+            AwaitStateLane(
+                _lane.RunAsync(() => _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor)))
+            );
             throw;
         }
     }
@@ -798,31 +874,10 @@ internal abstract partial class ZLinkSpotActivation
         return ValueTask.CompletedTask;
     }
 
-    private async ValueTask TryNotifyActorLeftAfterCommittedMembershipCoreAsync(
-        IZLinkActor actor,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!_actors.RemoveIfCurrent(actor))
-            return;
-        // Cross-node source leave races source retirement. Keep the source
-        // activation/context attached through the callback so a duplicate
-        // one-way delivery still resolves to this User Spot; the committed
-        // source cleanup clears both atomically when it retires the actor.
-        SignalPerActorMembersDrainedIfNeeded();
-        if (
-            _actorHandlers is not null
-            && _actorHandlers.TryResolveLeft(actor.GetType(), out var descriptor)
-            && descriptor is not null
-        )
-            await HandlerInvoker
-                .InvokeActorLifecycleAsync(descriptor, actor, cancellationToken)
-                .ConfigureAwait(false);
-    }
-
     private async ValueTask CompleteActorLeftAfterCommittedMembershipCoreAsync(
         IZLinkActor actor,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool useSpotScope = false
     )
     {
         if (
@@ -831,7 +886,13 @@ internal abstract partial class ZLinkSpotActivation
             && descriptor is not null
         )
             await HandlerInvoker
-                .InvokeActorLifecycleAsync(descriptor, actor, cancellationToken)
+                .InvokeActorLifecycleAsync(
+                    descriptor,
+                    actor,
+                    request: null,
+                    cancellationToken,
+                    useSpotScope
+                )
                 .ConfigureAwait(false);
     }
 
@@ -840,7 +901,11 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (_actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor)))
+        if (
+            AwaitStateLane(
+                _lane.RunAsync(() => _actorsLeavingForEntrySpot.Remove(RuntimeActorId(actor)))
+            )
+        )
             return;
 
         if (

@@ -14,6 +14,7 @@ const {
   resolveMultiStreamClientCount
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
+const { PUBSUB_DRAIN_LIMIT_SECONDS } = require('./perf_multi_pubsub_measurement');
 const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 
 type ManagedProcess = ChildProcessWithoutNullStreams;
@@ -139,14 +140,34 @@ function isControlLine(line) {
   return line.startsWith('READY,')
     || line.startsWith('CLIENT_READY,')
     || line.startsWith('SERVER_START_READY,')
-    || line.startsWith('CLIENT_DONE,');
+    || line.startsWith('CLIENT_DONE,')
+    || line.startsWith('PHASE_');
 }
 
-function attachProcessCapture(child, resultLines, resultPrefix = 'RESULT,') {
+function forwardMultiPhase(line, source, args, server, client) {
+  if (args.pattern !== 'PUBSUB') return false;
+  const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE|PHASE_CATCHUP),([0-9]+)(?:,([0-9]+))?$/.exec(line);
+  if (!match || Number(match[2]) !== args.msgSize) return false;
+  const [, token, , count] = match;
+  if ((token === 'PHASE_DRAINED' || token === 'PHASE_COMPLETE') && count === undefined) return false;
+  if (token === 'PHASE_DRAINED' && Number(count) === 0) return false;
+  if (token === 'PHASE_CATCHUP' && count !== undefined) return false;
+  if (token === 'PHASE_DONE' && count !== '1' && count !== '3') return false;
+  if (token === 'PHASE_DONE' && source !== 'server') return false;
+  if (token !== 'PHASE_DONE' && source !== 'client') return false;
+  const target = source === 'server' ? client : server;
+  if (!target?.stdin || target.stdin.destroyed) return false;
+  const forwarded = token === 'PHASE_DRAINED' ? 'PHASE_PACED' : token;
+  target.stdin.write(`${forwarded},${args.msgSize}${count ? `,${count}` : ''}\n`);
+  return true;
+}
+
+function attachProcessCapture(child, resultLines, resultPrefix = 'RESULT,', onLine = null) {
   processCaptureStates.set(child, { seenLines: [], stderrLines: [], waiters: [] });
   collectLines(child.stdout, (line) => {
     const state = processCaptureState(child);
     state.seenLines.push(line);
+    onLine?.(line);
     for (const waiter of state.waiters) {
       if (waiter(line)) {
         return;
@@ -523,11 +544,7 @@ function childEnv(args, component) {
   }
   env.PERF_MULTI_CONNECT_READY_TIMEOUT_MS =
     String(resolveMultiConnectReadyTimeoutMs(args.connectReadyTimeoutMs));
-  env.PERF_MULTI_MONITOR_HWM = String(
-    Number.isSafeInteger(args.monitorHwm) && args.monitorHwm >= 0
-      ? args.monitorHwm
-      : resolveMultiMonitorHwm(env)
-  );
+  env.PERF_MULTI_MONITOR_HWM_BYTES = String(resolveMultiMonitorHwm(env, args.monitorHwm));
   if (Number.isFinite(args.connectConcurrency)) {
     env.PERF_MULTI_CONNECT_CONCURRENCY = String(args.connectConcurrency);
   }
@@ -619,8 +636,10 @@ function resolveMultiTimeoutSeconds(args) {
   }
   const duration = Math.max(Number(args.duration) || 0, 1);
   const msgSize = Math.max(Number(args.msgSize) || 0, 64);
-  if (args.pattern === 'STREAM') {
-    return Math.max(45, Math.floor(duration * 3) + 20);
+  if (args.pattern === 'STREAM' || args.pattern === 'PUBSUB') {
+    const latencyDuration = Number(args.latencyDuration ?? duration);
+    const drainBudget = args.pattern === 'PUBSUB' ? 2 * PUBSUB_DRAIN_LIMIT_SECONDS : 0;
+    return Math.max(45, Math.floor(duration * 3) + 2 * latencyDuration + 20) + drainBudget;
   }
   if ((args.transport === 'tls' || args.transport === 'wss') && msgSize >= 131072) {
     return Math.max(90, Math.floor(duration * 6) + 30);
@@ -672,13 +691,16 @@ async function spawnMultiPair(serverScript, clientScript, args) {
   const clientArgs = [...serverArgs];
 
   const serverSpawn = buildPinnedSpawn(process.execPath, [serverPath, ...serverArgs], args);
+  let client: ManagedProcess | null = null;
   const server = spawn(serverSpawn.command, serverSpawn.args, {
     cwd: process.cwd(),
     env: childEnv(args, 'server'),
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true
   });
-  attachProcessCapture(server, resultLines);
+  attachProcessCapture(server, resultLines, 'RESULT,', (line) => {
+    if (client) forwardMultiPhase(line, 'server', args, server, client);
+  });
   try {
     await waitForLine(
       server,
@@ -700,7 +722,6 @@ async function spawnMultiPair(serverScript, clientScript, args) {
     }
     throw error;
   }
-  let client!: ManagedProcess;
   try {
     const clientSpawn = buildClientSpawn(clientPath, clientArgs, args);
     client = spawn(clientSpawn.command, clientSpawn.args, {
@@ -709,7 +730,9 @@ async function spawnMultiPair(serverScript, clientScript, args) {
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true
     });
-    attachProcessCapture(client, resultLines);
+    attachProcessCapture(client, resultLines, 'RESULT,', (line) => {
+      forwardMultiPhase(line, 'client', args, server, client);
+    });
     if (needsClientReady(args.pattern)) {
       const clientLabel = clientScript || 'perf_stream_client';
       if (args.pattern === 'STREAM') {
@@ -813,11 +836,14 @@ async function spawnMultiPair(serverScript, clientScript, args) {
   }
 
   let clientExitCode;
+  let clientTimer: ReturnType<typeof setTimeout>;
   try {
     clientExitCode = await Promise.race([
       waitForExit(client),
       new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`client timeout after ${clientTimeoutMs}ms`)), clientTimeoutMs);
+        clientTimer = setTimeout(
+          () => reject(new Error(`client timeout after ${clientTimeoutMs}ms`)), clientTimeoutMs
+        );
       }),
       rssGuard.promise
     ]);
@@ -829,6 +855,7 @@ async function spawnMultiPair(serverScript, clientScript, args) {
     }
     throw error;
   } finally {
+    clearTimeout(clientTimer);
     rssGuard.stop();
   }
   if (clientExitCode !== 0) {
@@ -885,6 +912,7 @@ module.exports = {
   buildClientSpawn,
   clientReadyLine,
   coordinateRunnerStart,
+  forwardMultiPhase,
   serverStartReadyLine,
   spawnMultiPair,
   stopServer,

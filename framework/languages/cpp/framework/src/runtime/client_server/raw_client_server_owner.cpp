@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
@@ -347,12 +347,6 @@ raw_client_server_server_t::descriptor_task () const
 protocol::client_server_server_admission_t raw_client_server_server_t::descriptor_owned () const
 {
     return _options.descriptor;
-}
-
-void raw_client_server_server_t::update_descriptor (
-  protocol::client_server_server_admission_t descriptor)
-{
-    update_descriptor_task (std::move (descriptor)).result ().value ();
 }
 
 task_t<void> raw_client_server_server_t::update_descriptor_task (
@@ -1072,7 +1066,20 @@ raw_client_server_client_t::pump_status_task () const
         const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
         if (request_visit && (!next || *request_visit < *next))
             next = request_visit;
-        return pump_status_t{_ready, next, !_closed && static_cast<bool> (_dealer)};
+        return pump_status_t{_ready, next};
+    });
+}
+
+task_t<raw_client_server_client_t::snapshot_status_t>
+raw_client_server_client_t::snapshot_status_task () const
+{
+    return _lane.run_task ([this] {
+        snapshot_status_t status{_ready, !_closed && static_cast<bool> (_dealer), std::nullopt};
+        // A manual connection learns its Server RID on the first accepted admission.
+        const auto &rid = _options.expected_server.server_routing_id;
+        if (!rid.empty ())
+            status.server_rid = zlink::routing_id_t::from (rid);
+        return status;
     });
 }
 

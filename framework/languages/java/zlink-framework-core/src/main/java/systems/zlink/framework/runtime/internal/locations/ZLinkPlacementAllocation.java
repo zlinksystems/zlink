@@ -24,4 +24,15 @@ public record ZLinkPlacementAllocation(
         }
         Objects.requireNonNull(capacityBundle, "capacityBundle");
     }
+
+    public ZLinkPlacementAllocation moveTo(
+            ZLinkMeshNodeDescriptorKey target, long targetLifecycleGeneration) {
+        return new ZLinkPlacementAllocation(
+                ZLinkPlacementAllocationState.ACTIVE,
+                objectKind,
+                stableType,
+                target,
+                targetLifecycleGeneration,
+                capacityBundle);
+    }
 }

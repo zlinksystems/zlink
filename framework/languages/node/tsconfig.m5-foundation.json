@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    "allowJs": true,
     "composite": false,
     "declaration": false,
     "declarationMap": false,
@@ -9,9 +10,12 @@
     "types": ["node"]
   },
   "include": [
-    "../../runtime/protocol/generated/node/service_wire_constants.ts",
+    "../../runtime/wire/generated/node/service_wire_constants.ts",
+    "packages/framework/src/runtime/diagnostics/message-flow-bootstrap.ts",
+    "packages/framework/src/runtime/diagnostics/message-flow-worker.ts",
     "packages/framework/src/runtime/backend/node/node-raw-binding-port.ts",
     "packages/framework/src/runtime/foundation/**/*.ts",
+    "scripts/wire-paths.js",
     "test/m5/**/*.ts"
   ]
 }

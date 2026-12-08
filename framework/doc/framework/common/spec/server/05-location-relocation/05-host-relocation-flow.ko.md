@@ -617,7 +617,8 @@ Spot을 첫 message로 새로 만드는 [cold activation](../00-foundation/02-gl
 
 Entry Spot과 `PerActor` User Spot의 Actor relocation은 application이 요청한 join이나 leave가
 아니다. 따라서 `OnActorJoin`, `OnJoinedActor`와 `OnLeaveActor`를 호출하지 않는다. Framework가
-Actor state, 실행 전 queue와 timer를 옮기고 현재 처리 node만 바꾼다.
+Actor state, 실행 전 queue와 timer를 옮기고 현재 처리 node를 바꾼다. Entry Spot Actor는 target node의
+Entry Spot에 속하게 된다.
 
 `SpotWide` User Spot도 각 Actor가 어느 Spot에 속하는지 바꾸지 않고 처리 node만 바꾸므로
 member Actor의 join·joined·leave callback을 호출하지 않는다. `ApplicationSignaled`를
@@ -772,7 +773,7 @@ queue를 파괴하기 전에 소유한 transport 실행 문맥에서 cancellatio
 
 | 먼저 확정된 operation | 처리 |
 |---|---|
-| `Shutdown`의 admission seal | Target에 확보한 수용 공간을 반환하고 기다리던 Relocate 호출을 `Blocked/ShutdownRequested`로 끝낸다. |
+| `Shutdown`의 admission seal | Target에 확보한 수용 공간(`SpotWide` User Spot 전체 이동)이 있으면 반환하고 기다리던 Relocate 호출을 `Blocked/ShutdownRequested`로 끝낸다. |
 | `Relocating` publication | 현재 unit만 terminal 상태까지 확정하고 나머지는 시작하지 않는다. Published authority를 보존하며 waiter는 `Blocked/ShutdownRequested`다. |
 
 `Relocated`의 `Shutdown`은 accepted work와 infrastructure만 정리한다. `Serving`에서 바로
@@ -812,7 +813,13 @@ Fanout publisher의 endpoint, identity와 실행 세대를 Store에 게시한 �
 표준 cooperative cancellation을 지원하는 언어는 Spot closing callback에 남은 deadline을
 나타내는 정리용 cancellation signal을 전달한다. 이미 수락한 handler의 token은 재사용하지
 않는다. Callback exception은 `ForceStopped/TeardownFailed`, deadline 만료는
-`ForceStopped/DeadlineExceeded`다. Hardware failure와 `SIGKILL`에서는 callback을 보장하지
+`ForceStopped/DeadlineExceeded`다. Stop deadline에 authority가 아직 정해지지 않은 relocation unit은 owner
+lease 만료로 다루지 않는다. 그 unit은 relocation 실패로 기록하고, expired-owner 정리(대기 backlog 즉시 실패 등)를 하지
+않으며 Store authority도 바꾸지 않는다. 그 unit의 다음 owner 조회가 Store authority로 결과를 판정한다. 그 unit을 기다리던 Join caller는
+`Unavailable`을 받는다(정지하는 node라 caller가 다시 시도할 일이다). Stop deadline 뒤에는 그 unit을 위해 Store를 다시
+호출하거나 재시도하지 않는다. Join caller에 `Unavailable`을 줄 때 runtime은 그 unit과 사유(stop deadline에 authority 미정)를 담은 진단 레코드를 하나 만든다. **Host는 stop deadline에서 정한 terminal 결과의 진단 레코드를 진단 전달 worker에 모두 넘긴 뒤에 telemetry lease를 놓는다** — 순서는 terminal 결과 확정 → 그 진단 레코드 넘김 → telemetry lease 해제이며, 강제 종료가 settlement 취소보다 먼저 lease를 놓지 않는다([Observability §1](../06-observability/README.ko.md#1-무엇을-관찰할-수-있는가)의 종료 host 레코드 폐기는 lease를 놓은 뒤 만든 레코드에만 적용된다).
+`Draining` 중인 source는 수락한 relocation의 `Preserve`를 늦어도 stop deadline에서 management 요청 한 번의 시간을
+뺀 시점에 시작한다(Restore deadline이 더 이르면 그때). 그보다 일찍 시작해도 된다(예: 종료 요청을 받은 즉시). Hardware failure와 `SIGKILL`에서는 callback을 보장하지
 않는다. 종료 중이던 relocation이나 cleanup을 다른 runtime이 자동으로 이어받는 동작을
 보장하지 않는다.
 

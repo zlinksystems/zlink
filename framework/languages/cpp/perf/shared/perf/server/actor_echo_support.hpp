@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 // Actor echo objects shared by the CS (§10.1, §10.2) and Actor (§10.9, §10.10) Object Servers, and the STREAM session
@@ -130,7 +130,7 @@ class actor_placement_watcher_t final : public fw::hosted_service_t
         _thread = std::thread ([this, mesh] {
             while (!_stop.load () && _role.measurement.phase () == "setup") {
                 {
-                    const auto placement = mesh->snapshot (*_role.config.mesh_name).placement;
+                    const auto placement = mesh->snapshot (*_role.config.mesh_name)->placement;
                     const auto expected = _role.config.actor_ids.size ();
                     _role.objects->set (
                       placement.is_available && placement.active_actor_count == expected,

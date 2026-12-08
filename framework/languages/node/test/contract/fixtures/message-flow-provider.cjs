@@ -9,7 +9,11 @@ if (!isMainThread && process.env.ZLINK_TEST_MESSAGE_FLOW_CHANNEL) {
   let failProvider = false;
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [{
     onEmit(record) {
-      if (failProvider) throw new Error('logger provider failed');
+      if (failProvider) throw new Error('logger provider failed\r\nsecond\nthird');
+      if (process.env.ZLINK_TEST_MESSAGE_FLOW_STDERR === '1'
+          && record.eventName === 'zlink.dispatch_error') {
+        process.stderr.write(`zlink.dispatch_error ${JSON.stringify(record.attributes)}\n`);
+      }
       if (process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR) {
         const fs = require('node:fs'), path = require('node:path');
         fs.mkdirSync(process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR, { recursive: true });
@@ -39,4 +43,5 @@ if (!isMainThread && process.env.ZLINK_TEST_MESSAGE_FLOW_CHANNEL) {
     if (data.kind === 'fail') failProvider = data.value;
     channel.postMessage({ kind: 'ack', id: data.id });
   };
+  setImmediate(() => channel.postMessage({ kind: 'ready' }));
 }

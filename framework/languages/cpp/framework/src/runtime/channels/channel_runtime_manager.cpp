@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/channels/channel_runtime_manager.hpp"
 
@@ -183,12 +183,10 @@ void channel_runtime_manager_t::initialize_route_channels (
             }
         }
         _state->route_channels.emplace (route_id, std::move (runtime));
-        _state->publish_node_transports ([&] (auto &index) {
-            index.nodes.insert_or_assign (
-              route_id,
-              channel_runtime_state_t::node_transport_index_t::entry_t{
-                _state->route_channels.at (route_id), prepare_request_channel (route_id)});
-        });
+        const channel_runtime_state_t::node_transport_index_t::entry_t entry{
+          route_id, _state->route_channels.at (route_id)};
+        _state->publish_node_transports (
+          [&] (auto &index) { index.nodes.insert_or_assign (route_id, entry); });
     }
 }
 
@@ -203,12 +201,10 @@ void channel_runtime_manager_t::initialize_route_channels (
         auto initialized = initializer.initialize (registration->registration);
         _state->route_handlers[route_id] = std::move (initialized.handlers);
         _state->route_channels.emplace (route_id, std::move (initialized.runtime));
-        _state->publish_node_transports ([&] (auto &index) {
-            index.nodes.insert_or_assign (
-              route_id,
-              channel_runtime_state_t::node_transport_index_t::entry_t{
-                _state->route_channels.at (route_id), prepare_request_channel (route_id)});
-        });
+        const channel_runtime_state_t::node_transport_index_t::entry_t entry{
+          route_id, _state->route_channels.at (route_id)};
+        _state->publish_node_transports (
+          [&] (auto &index) { index.nodes.insert_or_assign (route_id, entry); });
     }
 }
 

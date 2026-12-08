@@ -1,15 +1,15 @@
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CString, c_void};
 use std::time::Duration;
 
-use crate::core_context::{AutoHwmProfile, AutoHwmRecalcReason, Context, CoreHwmBudgetSnapshot};
-use crate::error::{CloseError, ConfigError};
-use crate::ffi;
-use crate::internal::ContextStorage;
-use crate::native_errors::{check_close_rc, check_config_rc, config_validation_error, last_errno};
-use crate::socket_contracts::{
-    DealerSocket, PairSocket, PubSocket, RouterSocket, StreamSocket, SubSocket, XPubSocket,
-    XSubSocket,
+use crate::contracts::core::context::{
+    AutoHwmProfile, AutoHwmRecalcReason, Context, CoreHwmBudgetSnapshot,
 };
+use crate::contracts::errors::errors::{CloseError, ConfigError};
+use crate::internal::ContextStorage;
+use crate::runtime::errors::native_errors::{
+    check_close_rc, check_config_rc, config_validation_error, last_errno,
+};
+use crate::runtime::native::ffi;
 
 impl AutoHwmProfile {
     pub(crate) fn to_raw(self) -> i32 {
@@ -61,55 +61,23 @@ impl AutoHwmRecalcReason {
     }
 }
 
-pub(crate) fn context_new() -> Result<Context, ConfigError> {
-    let handle = unsafe { ffi::zlink_ctx_new() };
-    if handle.is_null() {
-        return Err(ConfigError::new(
-            crate::error::ConfigResult::InvalidHandle,
-            last_errno(),
-        ));
-    }
-    Ok(Context {
-        inner: Box::new(ContextStorage {
-            handle,
-            thread_name_prefix: std::sync::Mutex::new(String::new()),
-        }),
-    })
-}
-
-pub(crate) fn context_pair_socket(context: &Context) -> Result<PairSocket, ConfigError> {
-    PairSocket::new(context)
-}
-
-pub(crate) fn context_pub_socket(context: &Context) -> Result<PubSocket, ConfigError> {
-    PubSocket::new(context)
-}
-
-pub(crate) fn context_sub_socket(context: &Context) -> Result<SubSocket, ConfigError> {
-    SubSocket::new(context)
-}
-
-pub(crate) fn context_dealer_socket(context: &Context) -> Result<DealerSocket, ConfigError> {
-    DealerSocket::new(context)
-}
-
-pub(crate) fn context_router_socket(context: &Context) -> Result<RouterSocket, ConfigError> {
-    RouterSocket::new(context)
-}
-
-pub(crate) fn context_xpub_socket(context: &Context) -> Result<XPubSocket, ConfigError> {
-    XPubSocket::new(context)
-}
-
-pub(crate) fn context_xsub_socket(context: &Context) -> Result<XSubSocket, ConfigError> {
-    XSubSocket::new(context)
-}
-
-pub(crate) fn context_stream_socket(context: &Context) -> Result<StreamSocket, ConfigError> {
-    StreamSocket::new(context)
-}
-
 impl ContextStorage {
+    pub(crate) fn new_context() -> Result<Context, ConfigError> {
+        let handle = unsafe { ffi::zlink_ctx_new() };
+        if handle.is_null() {
+            return Err(ConfigError::new(
+                crate::contracts::errors::errors::ConfigResult::InvalidHandle,
+                last_errno(),
+            ));
+        }
+        Ok(Context {
+            inner: Box::new(ContextStorage {
+                handle,
+                thread_name_prefix: std::sync::Mutex::new(String::new()),
+            }),
+        })
+    }
+
     fn set_int_option(&self, option: i32, value: i32) -> Result<(), ConfigError> {
         check_config_rc(unsafe { ffi::zlink_ctx_set(self.handle, raw_option(option), value) })
     }
@@ -323,12 +291,12 @@ impl ContextStorage {
         let ms = self.get_int_option(
             ffi::zlink_ctx_option_t::ZLINK_CTX_OPT_AUTO_HWM_RECALC_DEBOUNCE_MS as i32,
         )?;
-        Ok(Duration::from_millis(ms.max(0) as u64))
+        duration_from_millis(ms)
     }
 
     /// Set the auto HWM recalculation debounce interval.
     pub(crate) fn set_auto_hwm_recalc_debounce(&self, value: Duration) -> Result<(), ConfigError> {
-        let ms = crate::ctx::duration_to_millis(value)?;
+        let ms = crate::runtime::handles::ctx::duration_to_millis(value)?;
         self.set_int_option(
             ffi::zlink_ctx_option_t::ZLINK_CTX_OPT_AUTO_HWM_RECALC_DEBOUNCE_MS as i32,
             ms,
@@ -403,44 +371,23 @@ impl Drop for ContextStorage {
 }
 
 // ---------------------------------------------------------------------------
-// Version helper
-// ---------------------------------------------------------------------------
-
-/// Return the runtime library version as `(major, minor, patch)`.
-pub fn version() -> (i32, i32, i32) {
-    let (mut major, mut minor, mut patch) = (0i32, 0i32, 0i32);
-    unsafe {
-        ffi::zlink_version(&mut major, &mut minor, &mut patch);
-    }
-    (major, minor, patch)
-}
-
-/// Check whether the library supports a given capability (e.g. `"ipc"`, `"tls"`).
-pub fn has(capability: &str) -> bool {
-    let c = std::ffi::CString::new(capability).unwrap_or_default();
-    unsafe { ffi::zlink_has(c.as_ptr()) }
-}
-
-/// Returns the native error text for an errno value.
-pub fn strerror(errnum: i32) -> &'static str {
-    let ptr = unsafe { ffi::zlink_strerror(errnum) };
-    if ptr.is_null() {
-        ""
-    } else {
-        unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Duration → millis helper (with overflow check per Boundary Cost Policy)
 // ---------------------------------------------------------------------------
 
 pub(crate) fn duration_to_millis(d: Duration) -> Result<i32, ConfigError> {
-    let ms = d.as_millis();
-    if ms > i32::MAX as u128 {
-        return Err(config_validation_error());
-    }
-    Ok(ms as i32)
+    exact_millis(d)
+        .and_then(|ms| i32::try_from(ms).ok())
+        .ok_or_else(config_validation_error)
+}
+
+pub(crate) fn exact_millis(duration: Duration) -> Option<u128> {
+    (duration.subsec_nanos() % 1_000_000 == 0).then_some(duration.as_millis())
+}
+
+pub(crate) fn duration_from_millis(ms: i32) -> Result<Duration, ConfigError> {
+    u64::try_from(ms)
+        .map(Duration::from_millis)
+        .map_err(|_| config_validation_error())
 }
 
 pub(crate) fn context_handle(ctx: &Context) -> *mut c_void {

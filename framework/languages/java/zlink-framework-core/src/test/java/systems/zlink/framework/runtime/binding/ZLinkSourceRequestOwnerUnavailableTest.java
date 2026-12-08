@@ -72,7 +72,8 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
             try (var payload = Message.from("request")) {
                 if (actorRequest) {
                     var actor = new ZLinkBackendActorRef(targetRid, "source-owner-actor", 1);
-                    source.spotNode().rememberActorAuthority(actor, 1, 1);
+                    source.spotNode()
+                            .rememberActorAuthority(actor, 1, 1, target.lifecycleGeneration());
                     CompletableFuture<?> request =
                             source.requestActor(
                                             new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -93,15 +94,21 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                     ((ZLinkJavaRawSpotNode) source.spotNode())
                             .rememberSpotAuthority(targetRid, "source-owner-spot", 1, 1, 1);
                     CompletableFuture<?> request =
-                            source.requestSpot(
-                                            "source-spot",
-                                            targetRid,
-                                            "source-owner-spot",
-                                            1,
-                                            new byte[0],
-                                            List.of(payload),
+                            ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                            source.operationRegistry(),
                                             Duration.ofSeconds(5),
-                                            null)
+                                            operation ->
+                                                    source.requestSpot(
+                                                            "source-spot",
+                                                            targetRid,
+                                                            "source-owner-spot",
+                                                            1,
+                                                            target.lifecycleGeneration(),
+                                                            new byte[0],
+                                                            List.of(payload),
+                                                            source.operationRegistry(),
+                                                            operation,
+                                                            null))
                                     .toCompletableFuture();
                     try (var reply = (ZLinkBackendReceived) request.get(5, TimeUnit.SECONDS)) {
                         assertEquals(

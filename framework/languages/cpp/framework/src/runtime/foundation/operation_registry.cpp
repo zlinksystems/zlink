@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"
@@ -16,6 +16,21 @@
 #include <new>
 #include <stdexcept>
 #include <utility>
+
+namespace zlink::framework::detail
+{
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__ ((visibility ("default")))
+#endif
+deadline_scheduler_t &
+deadline_scheduler_t::instance ()
+{
+    static deadline_scheduler_t scheduler;
+    return scheduler;
+}
+
+} // namespace zlink::framework::detail
 
 namespace zlink::framework::runtime::foundation
 {
@@ -52,6 +67,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
     using clock_t = std::chrono::steady_clock;
     using callback_t = operation_registry_t::callback_t;
     using before_dispatch_t = std::function<void ()>;
+    using relocated_reply_packer_t = operation_registry_t::relocated_reply_packer_t;
     // The management budget reads this clock; tests inject a deterministic one.
     using now_t = clock_t::time_point (*) ();
 
@@ -70,11 +86,17 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
                              std::vector<std::uint8_t> target_routing_id = {},
                              mesh_request_metric_t request_metric = {},
                              std::optional<request_identity_t> request = {},
-                             std::stop_token cancellation = {});
+                             std::stop_token cancellation = {},
+                             relocated_reply_packer_t relocated_reply_packer = {});
+    bool continue_operation (call_id_t id,
+                             callback_t &&callback,
+                             std::vector<std::uint8_t> target_routing_id);
+    std::optional<clock_t::time_point> deadline (const call_id_t &id) const;
     bool contains (const call_id_t &id) const;
     std::size_t fail_target (const std::vector<std::uint8_t> &target_routing_id,
                              operation_terminal_t terminal);
     bool complete (const call_id_t &id, result_t<zlink::message_t> payload);
+    bool complete_relocated (const call_id_t &id, zlink::message_t payload);
     // Packed infrastructure replies retain their delivery terminal and payload
     // for the caller to decode; request_terminal observes their semantic result.
     bool complete (const call_id_t &id,
@@ -116,6 +138,7 @@ class operation_registry_state_t : public std::enable_shared_from_this<operation
         pending_t *deadline_previous = nullptr;
         pending_t *deadline_next = nullptr;
         std::optional<request_identity_t> request;
+        relocated_reply_packer_t relocated_reply_packer;
     };
 
     template <typename Map> static auto find_pending (Map &pending, const call_id_t &id)
@@ -379,13 +402,15 @@ void notify (completion_item_ptr_t completion,
 }
 }
 
-bool operation_registry_state_t::register_operation (call_id_t id,
-                                                     clock_t::time_point deadline,
-                                                     callback_t &&callback,
-                                                     std::vector<std::uint8_t> target_routing_id,
-                                                     mesh_request_metric_t request_metric,
-                                                     std::optional<request_identity_t> request,
-                                                     std::stop_token cancellation)
+bool operation_registry_state_t::register_operation (
+  call_id_t id,
+  clock_t::time_point deadline,
+  callback_t &&callback,
+  std::vector<std::uint8_t> target_routing_id,
+  mesh_request_metric_t request_metric,
+  std::optional<request_identity_t> request,
+  std::stop_token cancellation,
+  relocated_reply_packer_t relocated_reply_packer)
 {
     if (!callback) {
         throw std::invalid_argument ("operation callback is required");
@@ -396,6 +421,7 @@ bool operation_registry_state_t::register_operation (call_id_t id,
     pending_t prepared;
     prepared.target_routing_id = std::move (target_routing_id);
     prepared.request = std::move (request);
+    prepared.relocated_reply_packer = std::move (relocated_reply_packer);
     prepared.id = id;
     prepared.deadline = deadline;
     auto storage = callback.completion_storage ();
@@ -554,6 +580,21 @@ bool operation_registry_state_t::complete (const call_id_t &id, result_t<zlink::
     return complete (id, std::move (payload), {});
 }
 
+bool operation_registry_state_t::complete_relocated (const call_id_t &id, zlink::message_t payload)
+{
+    relocated_reply_packer_t packer;
+    {
+        std::lock_guard lock (_mutex);
+        const auto found = find_pending (_entries, id);
+        if (found == _entries.end ())
+            return false;
+        packer = found->second.relocated_reply_packer;
+    }
+    if (packer)
+        payload = packer (0, 0, std::move (payload));
+    return complete (id, result_t<zlink::message_t>::success (std::move (payload)));
+}
+
 bool operation_registry_state_t::complete (const call_id_t &id,
                                            result_t<zlink::message_t> payload,
                                            before_dispatch_t before_dispatch,
@@ -652,6 +693,39 @@ bool operation_registry_state_t::unregister (const call_id_t &id)
         return false;
     completion.reset ();
     return true;
+}
+
+bool operation_registry_state_t::continue_operation (call_id_t id,
+                                                     callback_t &&callback,
+                                                     std::vector<std::uint8_t> target_routing_id)
+{
+    callback_t previous;
+    completion_item_ptr_t expired;
+    {
+        std::lock_guard lock (_mutex);
+        auto entry = find_pending (_entries, id);
+        if (entry == _entries.end ())
+            return false;
+        if (entry->second.deadline > _now ()) {
+            previous = std::exchange (entry->second.completion->callback, std::move (callback));
+            entry->second.target_routing_id = std::move (target_routing_id);
+        } else
+            expired = take_completion (entry->second);
+    }
+    if (!expired)
+        return true;
+    expired->cancellation.reset ();
+    notify (std::move (expired), operation_terminal_t::timed_out,
+            result_t<zlink::message_t>::success ({}));
+    return false;
+}
+
+std::optional<operation_registry_state_t::clock_t::time_point>
+operation_registry_state_t::deadline (const call_id_t &id) const
+{
+    std::lock_guard lock (_mutex);
+    const auto entry = find_pending (_entries, id);
+    return entry == _entries.end () ? std::nullopt : std::optional{entry->second.deadline};
 }
 
 bool operation_registry_state_t::contains (const call_id_t &id) const
@@ -872,11 +946,26 @@ bool operation_registry_t::register_operation (call_id_t id,
                                                std::vector<std::uint8_t> target_routing_id,
                                                mesh_request_metric_t request_metric,
                                                std::optional<request_identity_t> request,
-                                               std::stop_token cancellation)
+                                               std::stop_token cancellation,
+                                               relocated_reply_packer_t relocated_reply_packer)
 {
     return _state->register_operation (std::move (id), std::move (deadline), std::move (callback),
                                        std::move (target_routing_id), std::move (request_metric),
-                                       std::move (request), std::move (cancellation));
+                                       std::move (request), std::move (cancellation),
+                                       std::move (relocated_reply_packer));
+}
+
+bool operation_registry_t::continue_operation (call_id_t id,
+                                               callback_t &&callback,
+                                               std::vector<std::uint8_t> target_routing_id)
+{
+    return _state->continue_operation (id, std::move (callback), std::move (target_routing_id));
+}
+
+std::optional<operation_registry_t::clock_t::time_point>
+operation_registry_t::deadline (const call_id_t &id) const
+{
+    return _state->deadline (id);
 }
 
 bool operation_registry_t::contains (const call_id_t &id) const
@@ -893,6 +982,11 @@ std::size_t operation_registry_t::fail_target (const std::vector<std::uint8_t> &
 bool operation_registry_t::complete (const call_id_t &id, result_t<zlink::message_t> payload)
 {
     return _state->complete (std::move (id), std::move (payload));
+}
+
+bool operation_registry_t::complete_relocated (const call_id_t &id, zlink::message_t payload)
+{
+    return _state->complete_relocated (std::move (id), std::move (payload));
 }
 
 bool operation_registry_t::complete (const call_id_t &id,

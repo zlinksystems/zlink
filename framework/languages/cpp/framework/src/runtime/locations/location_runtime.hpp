@@ -1,6 +1,7 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include <zlink/framework/detail/deadline_scheduler.hpp>
@@ -62,6 +63,14 @@ class location_runtime_t
     friend struct location_runtime_test_access_t;
     struct heartbeat_attempt_t;
 
+    enum class lifecycle_t
+    {
+        idle,
+        needs_drain,
+        started,
+        stopped
+    };
+
     struct heartbeat_owner_t
     {
         std::atomic_bool stop = false;
@@ -70,6 +79,12 @@ class location_runtime_t
         bool pending_peer_reconcile = false;
         std::shared_ptr<heartbeat_attempt_t> current;
         task_completion_source_t<void> discovery_changed;
+
+        bool request_stop ()
+        {
+            std::lock_guard lock (gate);
+            return !stop.exchange (true, std::memory_order_acq_rel);
+        }
 
         void notify (bool reconcile = false)
         {
@@ -123,7 +138,10 @@ class location_runtime_t
                           // object cleanup after stop transfers cleanup to the Host.
                           return episode->owner->stop.load (std::memory_order_acquire)
                                    ? serial_execution_queue_t::execution_status_t::allowed
-                                   : execution_admission (episode, queue.execution_ready_at (), {});
+                                   : retained_execution_admission (episode,
+                                                                   queue.execution_ready_at (), {})
+                                       .value_or (
+                                         serial_execution_queue_t::execution_status_t::allowed);
                       });
                 terminal.complete (
                   result_t<serial_execution_queue_t::execution_operation_t>::success (
@@ -183,7 +201,7 @@ class location_runtime_t
   private:
     struct execution_observer_t
     {
-        std::function<void (serial_execution_queue_t::execution_admission_t)> discard;
+        std::function<task_t<void> (serial_execution_queue_t::execution_admission_t)> discard;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
           recover;
@@ -225,8 +243,75 @@ class location_runtime_t
     {
         virtual ~repository_operation_t () = default;
         virtual void stop_observation () {}
+        virtual void progress (location_owner_token_t) {}
+        virtual std::optional<std::string> failure () const { return std::nullopt; }
         task_completion_source_t<void> submitted;
         task_completion_source_t<void> drained;
+    };
+
+    struct discarded_authority_t : repository_operation_t,
+                                   std::enable_shared_from_this<discarded_authority_t>
+    {
+        discarded_authority_t (location_repository_t &store,
+                               authority_key_t key,
+                               authority_snapshot_t fence,
+                               task_t<void> settled) :
+            store (store),
+            key (std::move (key)),
+            fence (std::move (fence)),
+            settled (std::move (settled))
+        {
+        }
+
+        location_repository_t &store;
+        authority_key_t key;
+        authority_snapshot_t fence;
+        task_t<void> settled;
+        std::optional<task_t<bool>> pending;
+
+        std::optional<std::string> failure () const override
+        {
+            if (settled.await_ready ()) {
+                const auto result = detail::task_result_access_t::read (settled);
+                if (!result)
+                    return result.error () ? result.error ()->what () : "Local discard failed";
+            }
+            if (pending && pending->await_ready ()) {
+                const auto result = detail::task_result_access_t::read (*pending);
+                if (!result)
+                    return result.error () ? result.error ()->what ()
+                                           : "Discard authority cleanup failed";
+            }
+            return std::nullopt;
+        }
+
+        void progress (location_owner_token_t owner) override
+        {
+            if (drained.task ().await_ready () || !settled.await_ready ()
+                || (pending && !pending->await_ready ()))
+                return;
+            if (!detail::task_result_access_t::read (settled))
+                return;
+            pending.emplace (store.cleanup_discarded (key, fence, std::move (owner)));
+            detail::observe_task_terminal (
+              *pending, [self = shared_from_this ()] (const result_t<bool> &result) {
+                  if (result && result.value ())
+                      self->drained.complete (result_t<void>::success ());
+              });
+        }
+
+        void stop_observation () override
+        {
+            // Logical cleanup may still need another heartbeat. Stop drains only
+            // the physical operation that has already borrowed the repository.
+            if (pending && !pending->await_ready ())
+                detail::observe_task_terminal (
+                  *pending, [self = shared_from_this ()] (const auto &) {
+                      self->drained.complete (result_t<void>::success ());
+                  });
+            else
+                drained.complete (result_t<void>::success ());
+        }
     };
 
     struct descriptor_publication_t : repository_operation_t
@@ -308,17 +393,22 @@ class location_runtime_t
         });
     }
 
-    explicit location_runtime_t (location_repository_t &store,
-                                 location_options_t options = {},
-                                 std::string owner_id = make_owner_id ()) :
+    explicit location_runtime_t (
+      location_repository_t &store,
+      location_options_t options = {},
+      std::string owner_id = make_owner_id (),
+      std::function<void (authority_key_t, std::optional<std::string>)> observe_route = {}) :
         _store (&store), _options (options), _owner_id (std::move (owner_id))
     {
         _store->configure_reclaim_margin (_options.owner_lease_fencing_margin);
         auto access = std::make_shared<location_repository_t::access_t> ();
+        access->observe_route = std::move (observe_route);
         access->admit = [lease = _owner_lease, clock = _lease_now] {
             const auto snapshot =
               std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
-            return !snapshot->outage || owner_lease_usable (*snapshot, (*clock) ());
+            const bool awaiting_publication = snapshot->token && !snapshot->admission_deadline;
+            return (!snapshot->outage && !awaiting_publication)
+                   || owner_lease_usable (*snapshot, (*clock) ());
         };
         access->observe = [lane = _lane, observers = _execution_discard_requests] (
                             authority_key_t key, authority_snapshot_t snapshot) {
@@ -331,12 +421,34 @@ class location_runtime_t
         _store->configure_access (std::move (access));
     }
 
+    location_runtime_t (
+      location_repository_t &store,
+      location_options_t options,
+      std::function<void (authority_key_t, std::optional<std::string>)> observe_route) :
+        location_runtime_t (store, std::move (options), make_owner_id (), std::move (observe_route))
+    {
+    }
+
     ~location_runtime_t ()
     {
-        stop ();
+        // Standalone callers finish or cancel their Store work before closing the completion owner.
+        const bool cleanup_only =
+          _lifecycle.load (std::memory_order_acquire) == lifecycle_t::needs_drain
+          && !detail::try_borrow_completion_dispatcher ();
+        if (cleanup_only)
+            std::atomic_load_explicit (&_heartbeat_state, std::memory_order_acquire)
+              ->request_stop ();
+        else
+            stop ();
         _store->configure_access ({});
         // Borrowed lane handles can outlive the Runtime; callbacks using its fields cannot.
         _lane->close ();
+        if (cleanup_only) {
+            const auto lease =
+              std::atomic_load_explicit (_owner_lease.get (), std::memory_order_acquire);
+            lease->deadlines->cancel ();
+            _repository_operations->clear ();
+        }
     }
 
     location_runtime_t (const location_runtime_t &) = delete;
@@ -363,16 +475,18 @@ class location_runtime_t
                 if (const auto episode = retired.lock ();
                     retention_eligible (episode, queue.confirmed_execution_ready_at ()))
                     return serial_execution_queue_t::execution_status_t::ownership_lost;
-            if (!snapshot->outage)
-                return owner_lease_usable (*snapshot, (*now) ())
-                         ? serial_execution_queue_t::execution_status_t::allowed
-                         : serial_execution_queue_t::execution_status_t::stopped;
-            return execution_admission (snapshot->outage, queue.execution_ready_at (), *now);
+            if (const auto retained = retained_execution_admission (
+                  snapshot->outage, queue.execution_ready_at (), *now))
+                return *retained;
+            return owner_lease_usable (*snapshot, (*now) ())
+                     ? serial_execution_queue_t::execution_status_t::allowed
+                     : serial_execution_queue_t::execution_status_t::stopped;
         };
     }
 
+    template <typename Request>
     task_t<void> on_execution_discard (
-      std::function<void (serial_execution_queue_t::execution_admission_t)> request,
+      Request request,
       std::function<void (authority_key_t, authority_snapshot_t)> observe = {},
       std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
         recover = {},
@@ -382,8 +496,57 @@ class location_runtime_t
                                  recover = std::move (recover),
                                  resume = std::move (resume)] () mutable {
             _execution_discard_requests->push_back (
-              {std::move (request), std::move (observe), std::move (recover), std::move (resume)});
+              {[request = std::move (request)] (auto policy) mutable -> task_t<void> {
+                   if constexpr (std::is_void_v<
+                                   std::invoke_result_t<Request &, decltype (policy)>>) {
+                       request (std::move (policy));
+                       return task_t<void> (result_t<void>::success ());
+                   } else
+                       return request (std::move (policy));
+               },
+               std::move (observe), std::move (recover), std::move (resume)});
         });
+    }
+
+    auto discarded_authority_cleanup () const
+    {
+        require_stop ();
+        // The cleanup continuation may outlive this Runtime. Its existing owner
+        // stop and lane serialize registration before the repository drain.
+        return [lane = _lane, operations = _repository_operations, lease = _owner_lease,
+                now = _lease_now, owner = std::atomic_load (&_heartbeat_state), store = _store] (
+                 authority_key_t key, authority_snapshot_t fence, task_t<void> settled) {
+            return lane->run_task (
+              [lane, operations, lease, now, owner, store, key = std::move (key),
+               fence = std::move (fence),
+               settled = std::make_shared<task_t<void>> (std::move (settled))] () mutable {
+                  if (owner->stop.load (std::memory_order_acquire))
+                      return;
+                  auto operation = std::make_shared<discarded_authority_t> (
+                    *store, std::move (key), std::move (fence), std::move (*settled));
+                  register_repository_operation (operations, operation);
+                  // Registration is submitted; Store cleanup still waits for local
+                  // discard and accepted membership additions to settle.
+                  operation->submitted.complete (result_t<void>::success ());
+                  detail::observe_task_terminal (
+                    operation->settled, [lane, lease, now, owner, operation] (const auto &) {
+                        auto progress = [lease, now, owner, operation] {
+                            if (owner->stop.load (std::memory_order_acquire))
+                                return;
+                            const auto current =
+                              std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
+                            // During an outage, heartbeat_accept owns Store recovery
+                            // confirmation and progresses the registered cleanup.
+                            if (!current->outage && owner_lease_usable (*current, (*now) ()))
+                                operation->progress (*current->token);
+                        };
+                        if (lane->is_on_lane ())
+                            progress ();
+                        else
+                            lane->try_post (std::move (progress));
+                    });
+              });
+        };
     }
 
     using descriptor_publisher_t = std::function<task_t<bool> (
@@ -403,6 +566,13 @@ class location_runtime_t
                   return publish (intent, cancellation, deadline);
               };
           });
+    }
+
+    task_t<void> set_descriptor_renewal (std::function<void ()> renew)
+    {
+        return _lane->run_task ([this, renew = std::move (renew)] () mutable {
+            _descriptor_renewal = std::move (renew);
+        });
     }
 
     task_t<bool>
@@ -470,7 +640,7 @@ class location_runtime_t
           *_lease_now, cancellation, deadline);
         auto submissions = co_await _lane->run_task ([this] {
             auto tasks = std::make_shared<std::vector<task_t<void>>> ();
-            for (const auto &pending : _descriptor_publications)
+            for (const auto &pending : *_repository_operations)
                 tasks->push_back (pending->submitted.task ());
             return tasks;
         });
@@ -498,6 +668,18 @@ class location_runtime_t
         if (!owner_lease_usable (*lease, (*_lease_now) ()))
             return {};
         return {lease, &*lease->token};
+    }
+
+    std::optional<location_owner_token_t> descriptor_publication_owner () const
+    {
+        const auto lease =
+          std::atomic_load_explicit (_owner_lease.get (), std::memory_order_acquire);
+        if (!lease->token || !lease->last_successful_lease
+            || lease->last_successful_lease->token.lease_generation
+                 != lease->token->lease_generation
+            || (*_lease_now) () >= lease->last_successful_lease->admission_deadline)
+            return std::nullopt;
+        return lease->token;
     }
 
     auto bound_execution_owner () const
@@ -591,28 +773,38 @@ class location_runtime_t
 
     void start (zlink::routing_id_t node_rid, std::stop_token cancellation = {})
     {
-        bool expected = false;
-        if (!_started.compare_exchange_strong (expected, true)) {
+        if (_lifecycle.exchange (lifecycle_t::started) == lifecycle_t::started)
             return;
-        }
         static_cast<void> (node_rid);
         auto heartbeat = std::make_shared<heartbeat_owner_t> ();
         std::atomic_store_explicit (&_heartbeat_state, heartbeat, std::memory_order_release);
-        const auto operation_started_at = std::chrono::steady_clock::now ();
+        std::chrono::steady_clock::time_point operation_started_at;
         try {
             if (cancellation.stop_requested ())
                 std::rethrow_exception (
                   detail::make_cancellation_exception ("location runtime startup was cancelled"));
+            const auto format =
+              infrastructure_result ([&] { return _store->ensure_store_format (cancellation); });
+            operation_started_at = std::chrono::steady_clock::now ();
             const auto deadline_at = operation_started_at + _options.owner_lease_renew_timeout;
-            renew_owner_lease_once_at (operation_started_at, deadline_at, cancellation);
+            if (format) {
+                renew_owner_lease_once_at (operation_started_at, deadline_at, cancellation);
+            } else {
+                if (format.error_kind () != framework_error_kind_t::unavailable)
+                    format.value ();
+                record_failure (format.error ()->what ());
+            }
             if (cancellation.stop_requested ()) {
-                release_cancelled_claim (deadline_at);
+                if (format)
+                    release_cancelled_claim (deadline_at);
                 std::rethrow_exception (
                   detail::make_cancellation_exception ("location runtime startup was cancelled"));
             }
         }
         catch (...) {
-            _started.store (false, std::memory_order_release);
+            // The host only stops services that completed startup.
+            _lifecycle.store (lifecycle_t::needs_drain, std::memory_order_release);
+            stop ();
             throw;
         }
         _heartbeat = std::thread ([this, heartbeat = std::move (heartbeat), operation_started_at] {
@@ -625,11 +817,15 @@ class location_runtime_t
 
     void stop () noexcept
     {
-        const bool started = _started.exchange (false);
-        stop_heartbeat (started);
-        infrastructure_result ([this] { return drain_descriptor_publications (); }).value ();
-        if (started)
-            static_cast<void> (cleanup_owner ());
+        const auto previous = _lifecycle.exchange (lifecycle_t::stopped);
+        if (previous == lifecycle_t::idle || previous == lifecycle_t::stopped)
+            return;
+
+        stop_heartbeat ();
+        infrastructure_result ([this] { return drain_repository_operations (); }).value ();
+        if (previous == lifecycle_t::started)
+            static_cast<void> (cleanup_owner_records (std::chrono::steady_clock::now ()
+                                                      + _options.owner_lease_renew_timeout));
     }
 
     /* Drain owner cleanup (graceful-drain-handoff §4-5): stops the lease
@@ -641,35 +837,10 @@ class location_runtime_t
     {
         const auto deadline_at = requested_deadline_at.value_or (
           std::chrono::steady_clock::now () + _options.owner_lease_renew_timeout);
-        const bool started = _started.exchange (false);
-        stop_heartbeat (started);
-        try {
-            const auto token = current_owner_token_unchecked ();
-            if (token) {
-                auto await_cleanup = [&] (auto request) {
-                    if (remaining_until (deadline_at) <= std::chrono::milliseconds::zero ())
-                        throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
-                                                               "owner lease cleanup timed out");
-                    auto pending = request ();
-                    const auto completed = detail::observe_task_result_for (
-                      pending, remaining_until (deadline_at), std::stop_token{});
-                    if (!completed) {
-                        detail::task_result_access_t::read (pending).value ();
-                        throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
-                                                               "owner lease cleanup timed out");
-                    }
-                    completed->value ();
-                };
-                await_cleanup ([&] { return _store->remove_all_by_owner (*token, deadline_at); });
-                await_cleanup ([&] { return _store->release_owner_lease (*token, deadline_at); });
-                _lane->run_checked ([this] { clear_owner_lease_on_lane (); }).get ();
-            }
-            return true;
-        }
-        catch (const std::exception &error) {
-            record_failure (error.what ());
-            return false;
-        }
+        auto started = lifecycle_t::started;
+        _lifecycle.compare_exchange_strong (started, lifecycle_t::needs_drain);
+        stop_heartbeat ();
+        return cleanup_owner_records (deadline_at);
     }
 
     owner_lease_renew_result_t renew_owner_lease_once (
@@ -698,6 +869,7 @@ class location_runtime_t
       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
       std::stop_token owner_cancellation = {}) const
     {
+        require_stop ();
         auto lane = _lane;
         auto operation = std::make_shared<descriptor_publication_t> (
           _options.owner_lease_renew_timeout, std::move (now), deadline);
@@ -710,8 +882,9 @@ class location_runtime_t
         std::stop_callback stopped (cancellation, cancel);
         std::stop_callback owner_stopped (owner_cancellation, cancel);
         try {
-            co_await lane->run_task (
-              [this, operation] { register_repository_operation (operation); });
+            co_await lane->run_task ([this, operation] {
+                register_repository_operation (_repository_operations, operation);
+            });
         }
         catch (...) {
             operation->finish (detail::current_exception_result<location_write_result_t> ());
@@ -824,6 +997,44 @@ class location_runtime_t
 
 
   private:
+    void require_stop () const noexcept
+    {
+        // Store work and lease deadlines can exist before start().
+        auto idle = lifecycle_t::idle;
+        _lifecycle.compare_exchange_strong (idle, lifecycle_t::needs_drain);
+    }
+
+    bool cleanup_owner_records (std::chrono::steady_clock::time_point deadline_at) noexcept
+    {
+        try {
+            const auto token = current_owner_token_unchecked ();
+            if (token) {
+                auto await_cleanup = [&] (auto request) {
+                    if (remaining_until (deadline_at) <= std::chrono::milliseconds::zero ())
+                        throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
+                                                               "owner lease cleanup timed out");
+                    auto pending = request ();
+                    const auto completed = detail::observe_task_result_for (
+                      pending, remaining_until (deadline_at), std::stop_token{});
+                    if (!completed) {
+                        detail::task_result_access_t::read (pending).value ();
+                        throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
+                                                               "owner lease cleanup timed out");
+                    }
+                    completed->value ();
+                };
+                await_cleanup ([&] { return _store->remove_all_by_owner (*token, deadline_at); });
+                await_cleanup ([&] { return _store->release_owner_lease (*token, deadline_at); });
+                _lane->run_checked ([this] { clear_owner_lease_on_lane (); }).get ();
+            }
+            return true;
+        }
+        catch (const std::exception &error) {
+            record_failure (error.what ());
+            return false;
+        }
+    }
+
     void record_lease_metric_on_lane (bool failure, double seconds = 0) const
     {
         runtime_metrics_t metrics (_monitoring);
@@ -848,13 +1059,14 @@ class location_runtime_t
         return episode && ready_at && *ready_at < episode->observed_at;
     }
 
-    static serial_execution_queue_t::execution_status_t execution_admission (
+    static std::optional<serial_execution_queue_t::execution_status_t>
+    retained_execution_admission (
       const std::shared_ptr<store_outage_t> &episode,
       std::optional<std::chrono::steady_clock::time_point> ready_at,
       const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept
     {
         if (!retention_eligible (episode, ready_at))
-            return serial_execution_queue_t::execution_status_t::allowed;
+            return std::nullopt;
         using status_t = serial_execution_queue_t::execution_status_t;
         if (episode->discarded.load (std::memory_order_acquire))
             return status_t::ownership_lost;
@@ -1002,7 +1214,30 @@ class location_runtime_t
             auto episode = std::make_shared<store_outage_t> (
               observed_at, cutoff, lease.last_successful_lease->token, owner);
             for (const auto &request : *_execution_discard_requests)
-                episode->discard_requests.push_back (request.discard);
+                episode->discard_requests.push_back ([lane = _lane,
+                                                      operations = _repository_operations, owner,
+                                                      discard = request.discard] (auto policy) {
+                    auto submit = [operations, owner, discard,
+                                   policy = std::move (policy)] () mutable {
+                        // Stop's lane fence precedes its operation snapshot;
+                        // callbacks posted after that fence cannot borrow the Runtime.
+                        if (owner->stop.load (std::memory_order_acquire))
+                            return;
+                        auto operation = std::make_shared<repository_operation_t> ();
+                        register_repository_operation (operations, operation);
+                        operation->submitted.complete (result_t<void>::success ());
+                        auto retained =
+                          std::make_shared<task_t<void>> (discard (std::move (policy)));
+                        detail::observe_task_terminal (
+                          *retained, [operation, retained] (const auto &) {
+                              operation->drained.complete (result_t<void>::success ());
+                          });
+                    };
+                    if (lane->is_on_lane ())
+                        submit ();
+                    else if (!owner->stop.load (std::memory_order_acquire))
+                        lane->run_sync (std::move (submit));
+                });
             lease.outage = episode;
             episode->latch (episode->observed_at);
         });
@@ -1138,12 +1373,14 @@ class location_runtime_t
         co_return result;
     }
 
-    void register_repository_operation (std::shared_ptr<repository_operation_t> operation) const
+    static void register_repository_operation (
+      const std::shared_ptr<std::vector<std::shared_ptr<repository_operation_t>>> &operations,
+      std::shared_ptr<repository_operation_t> operation)
     {
-        std::erase_if (_descriptor_publications, [] (const auto &pending) {
+        std::erase_if (*operations, [] (const auto &pending) {
             return pending->drained.task ().await_ready ();
         });
-        _descriptor_publications.push_back (std::move (operation));
+        operations->push_back (std::move (operation));
     }
 
     template <typename T, typename Start>
@@ -1164,7 +1401,7 @@ class location_runtime_t
               }
               auto operation = std::make_shared<repository_operation_t> ();
               auto retained = std::make_shared<task_t<T>> (start ());
-              runtime->register_repository_operation (operation);
+              register_repository_operation (runtime->_repository_operations, operation);
               detail::observe_task_terminal (
                 *retained, [operation, retained, completion] (const result_t<T> &result) {
                     completion->complete (result);
@@ -1397,7 +1634,7 @@ class location_runtime_t
                                           bool renewal = false)
     {
         auto *runtime = attempt->runtime;
-        const auto recovering =
+        const auto [recovering, publishing] =
           co_await lease_lane (attempt, [runtime, token, expires_at, store_now, started_at, renewal,
                                          requested_outage = attempt->requested_outage] {
               const auto admission_lifetime =
@@ -1408,40 +1645,74 @@ class location_runtime_t
                 started_at
                 + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                   admission_lifetime);
+              runtime->require_stop ();
               bool recovering = false;
+              bool publishing = false;
               runtime->update_owner_lease_on_lane ([&] (auto &lease) {
+                  publishing = runtime->_descriptor_publisher && lease.last_successful_lease
+                               && (lease.last_successful_lease->token.lease_generation
+                                     != token.lease_generation
+                                   || (lease.token && !lease.admission_deadline));
                   recovering = runtime->observe_successful_lease_on_lane (
                     lease, token, started_at, admission_deadline, renewal, requested_outage);
                   lease.token = token;
                   lease.healthy = true;
                   lease.renewed_at = store_now;
-                  lease.admission_deadline = admission_deadline;
+                  if (publishing)
+                      lease.admission_deadline.reset ();
+                  else
+                      lease.admission_deadline = admission_deadline;
               });
               runtime->_last_error.reset ();
-              return recovering;
+              return std::pair{recovering, publishing};
           });
-        if (recovering) {
-            const auto episode = attempt->requested_outage;
-            std::shared_ptr<task_t<bool>> publication;
-            if (episode->token.lease_generation != token.lease_generation) {
+        const auto episode = recovering ? attempt->requested_outage : nullptr;
+        std::shared_ptr<task_t<bool>> publication;
+        if (publishing || (episode && episode->token.lease_generation != token.lease_generation)) {
+            if (episode)
                 publication =
                   co_await lease_lane (attempt, [episode] { return episode->publication; });
-                if (!publication || (publication->await_ready () && [&] {
-                        const auto result = detail::task_result_access_t::read (*publication);
-                        return !result || !result.value ();
-                    }())) {
-                    auto submitted = std::make_shared<task_completion_source_t<void>> ();
-                    publication = std::make_shared<task_t<bool>> (runtime->republish_descriptors (
-                      location_write_intent_t::renew, attempt->cancellation, attempt->deadline_at,
-                      submitted));
-                    detail::observe_task_terminal (*publication, [submitted] (const auto &) {
-                        submitted->complete (result_t<void>::success ());
-                    });
-                    co_await submitted->task ();
+            if (!publication || (publication->await_ready () && [&] {
+                    const auto result = detail::task_result_access_t::read (*publication);
+                    return !result || !result.value ();
+                }())) {
+                auto submitted = std::make_shared<task_completion_source_t<void>> ();
+                auto write = runtime->republish_descriptors (location_write_intent_t::renew,
+                                                             attempt->cancellation,
+                                                             attempt->deadline_at, submitted);
+                detail::observe_task_terminal (write, [submitted] (const auto &) {
+                    submitted->complete (result_t<void>::success ());
+                });
+                publication = std::make_shared<task_t<bool>> (detail::project_task_terminal<bool> (
+                  write, [lane = runtime->_lane, owner_lease = runtime->_owner_lease,
+                          gate = runtime->_execution_gate, clock = runtime->_lease_now,
+                          observers = runtime->_execution_discard_requests,
+                          token] (const result_t<bool> &result) {
+                      if (result && result.value ())
+                          lane->run_sync ([&] {
+                              update_owner_lease_on_lane (
+                                owner_lease, gate, clock,
+                                [&] (auto &lease) {
+                                    if (lease.token && lease.last_successful_lease
+                                        && lease.token->lease_generation == token.lease_generation
+                                        && lease.token->owner_id == token.owner_id)
+                                        lease.admission_deadline =
+                                          lease.last_successful_lease->admission_deadline;
+                                },
+                                observers);
+                          });
+                      return result;
+                  }));
+                co_await submitted->task ();
+                if (episode)
                     co_await lease_lane (
                       attempt, [episode, publication] { episode->publication = publication; });
-                }
             }
+            if (!episode)
+                co_await detail::project_task_terminal<bool> (
+                  *publication, [] (const result_t<bool> &result) { return result; });
+        }
+        if (episode) {
             auto recovery = co_await lease_lane (attempt, [runtime, episode, token, publication] {
                 auto recoveries = std::make_shared<std::vector<task_t<void>>> ();
                 for (const auto &observer : *runtime->_execution_discard_requests)
@@ -1473,6 +1744,16 @@ class location_runtime_t
                 co_await finishing;
         }
         runtime->wake_owner_lease_observers ();
+        co_await lease_lane (attempt, [runtime, token, renewal, recovering, publishing] {
+            for (const auto &operation : *runtime->_repository_operations) {
+                if (const auto failure = operation->failure ())
+                    runtime->_last_error = *failure;
+                operation->progress (token);
+            }
+            if (renewal && !recovering && !publishing && !runtime->_draining
+                && runtime->_descriptor_renewal)
+                runtime->_descriptor_renewal ();
+        });
     }
 
     static task_t<void> heartbeat_failure (std::shared_ptr<heartbeat_attempt_t> attempt,
@@ -1633,11 +1914,11 @@ class location_runtime_t
                             if (!exact || lease->outage != attempt->requested_outage
                                 || !lease->token || lease->token->owner_id != owner_token->owner_id
                                 || lease->token->lease_generation != owner_token->lease_generation
-                                || !lease->admission_deadline)
+                                || !lease->last_successful_lease)
                                 return false;
                             // Admission is lifetime minus margin. A new claim needs
                             // lifetime plus margin, rechecked after the exact read.
-                            auto reclaim_after = *lease->admission_deadline;
+                            auto reclaim_after = lease->last_successful_lease->admission_deadline;
                             for (int margin = 0; margin != 2; ++margin) {
                                 const auto available =
                                   std::chrono::duration_cast<std::chrono::milliseconds> (
@@ -1653,6 +1934,18 @@ class location_runtime_t
                         });
                         if (!expired)
                             co_return outcome;
+                    } else {
+                        const auto observers = co_await lease_lane (
+                          attempt, [runtime] { return *runtime->_execution_discard_requests; });
+                        // Discard registers authority cleanup on the lease lane.
+                        // Invoke it after leaving that lane, including inline completions.
+                        std::vector<task_t<void>> discards;
+                        for (const auto &observer : observers)
+                            discards.push_back (observer.discard ([] (const auto &) {
+                                return serial_execution_queue_t::execution_status_t::ownership_lost;
+                            }));
+                        for (auto &discard : discards)
+                            co_await discard;
                     }
                 } else {
                     co_await heartbeat_communication_failure (attempt);
@@ -1677,6 +1970,18 @@ class location_runtime_t
                     co_await heartbeat_failure (attempt, std::move (failure));
                     co_return outcome;
                 }
+            }
+
+            const auto format = co_await await_heartbeat_store (
+              runtime->_store->ensure_store_format (attempt->cancellation), attempt);
+            if (!format || !*format) {
+                co_await heartbeat_communication_failure (attempt);
+                const auto *error = format ? format->error () : nullptr;
+                co_await heartbeat_failure (
+                  attempt, error ? error->what ()
+                                 : (format ? "Location Store conversion failed"
+                                           : "Location Store conversion timed out"));
+                co_return outcome;
             }
 
             std::string failure = "owner lease claim timed out";
@@ -1821,15 +2126,11 @@ class location_runtime_t
                + std::to_string (counter.fetch_add (1));
     }
 
-    void stop_heartbeat (bool started) noexcept
+    void stop_heartbeat () noexcept
     {
         auto heartbeat = std::atomic_load_explicit (&_heartbeat_state, std::memory_order_acquire);
-        if (!heartbeat)
+        if (!heartbeat || !heartbeat->request_stop ())
             return;
-        {
-            std::lock_guard lock (heartbeat->gate);
-            heartbeat->stop.store (true, std::memory_order_release);
-        }
         infrastructure_result ([this] {
             return _lane->run_task ([this] {
                 const auto lease =
@@ -1844,8 +2145,6 @@ class location_runtime_t
         }).value ();
         detail::deadline_scheduler_t::instance ().wake ();
         heartbeat->notify ();
-        if (!started)
-            return;
         if (_heartbeat.joinable ())
             runtime::infrastructure_wait_guard::join (_heartbeat, "location/heartbeat");
         std::shared_ptr<heartbeat_attempt_t> attempt;
@@ -1943,16 +2242,20 @@ class location_runtime_t
         }
     }
 
-    task_t<void> drain_descriptor_publications () const
+    task_t<void> drain_repository_operations () const
     {
-        auto operations = co_await _lane->run_task (
-          [this] { return std::exchange (_descriptor_publications, {}); });
-        for (const auto &operation : operations)
-            operation->stop_observation ();
-        // The caller's deadline cannot end opaque I/O. Preserve every repository
-        // coroutine and its input until its actual terminal, before provider teardown.
-        for (const auto &operation : operations)
-            co_await operation->drained.task ();
+        for (;;) {
+            auto operations = co_await _lane->run_task (
+              [this] { return std::exchange (*_repository_operations, {}); });
+            if (operations.empty ())
+                co_return;
+            for (const auto &operation : operations)
+                operation->stop_observation ();
+            // Accepted discard continuations may register cleanup while being
+            // drained. Collect those registrations before provider teardown too.
+            for (const auto &operation : operations)
+                co_await operation->drained.task ();
+        }
     }
 
     void record_failure (std::string message) const
@@ -1978,7 +2281,7 @@ class location_runtime_t
     std::atomic_bool _draining = false;
     std::vector<std::pair<std::string, std::string>> _metric_scopes;
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
-    std::atomic_bool _started = false;
+    mutable std::atomic<lifecycle_t> _lifecycle{lifecycle_t::idle};
     std::thread _heartbeat;
     std::shared_ptr<heartbeat_owner_t> _heartbeat_state = std::make_shared<heartbeat_owner_t> ();
     // Lane teardown finishes accepted turns before their state is destroyed.
@@ -1986,10 +2289,12 @@ class location_runtime_t
       std::make_shared<std::shared_ptr<const owner_lease_snapshot_t>> (
         std::make_shared<const owner_lease_snapshot_t> ())};
     mutable std::optional<std::string> _last_error;
-    mutable std::vector<std::shared_ptr<repository_operation_t>> _descriptor_publications;
+    std::shared_ptr<std::vector<std::shared_ptr<repository_operation_t>>> _repository_operations =
+      std::make_shared<std::vector<std::shared_ptr<repository_operation_t>>> ();
 
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;
+    std::function<void ()> _descriptor_renewal;
     std::shared_ptr<std::vector<execution_observer_t>> _execution_discard_requests =
       std::make_shared<std::vector<execution_observer_t>> ();
     mutable std::shared_ptr<state_lane_t> _lane = std::make_shared<state_lane_t> ();

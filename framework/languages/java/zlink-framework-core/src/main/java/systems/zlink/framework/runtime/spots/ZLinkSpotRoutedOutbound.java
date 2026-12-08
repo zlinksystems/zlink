@@ -5,6 +5,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -13,9 +14,9 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +27,7 @@ import java.util.logging.Logger;
 
 final class ZLinkSpotRoutedOutbound {
 
+    private static final Logger LOGGER = Logger.getLogger(ZLinkSpotRoutedOutbound.class.getName());
     private final ZLinkChannelRuntime channels;
     private final ZLinkSpotRouteMessages messages;
     private final ZLinkSpotDirectOutbound directOutbound;
@@ -63,6 +65,7 @@ final class ZLinkSpotRoutedOutbound {
             RoutingId targetNodeRid,
             String spotId,
             long spotGeneration,
+            long targetNodeGeneration,
             ZLinkFrameworkMultipartView payload,
             Optional<String> packetName,
             String contentType,
@@ -80,6 +83,7 @@ final class ZLinkSpotRoutedOutbound {
                     targetNodeRid,
                     spotId,
                     spotGeneration,
+                    targetNodeGeneration,
                     payload,
                     packetName,
                     contentType,
@@ -100,17 +104,22 @@ final class ZLinkSpotRoutedOutbound {
         try {
             return ZLinkOneWayCalls.adaptOneWay(
                     channels.sendToSpotViaRouterChannel(
-                                    routerChannelId, targetNodeRid, spotId, spotGeneration, parts)
+                                    routerChannelId,
+                                    targetNodeRid,
+                                    spotId,
+                                    spotGeneration,
+                                    targetNodeGeneration,
+                                    parts)
                             .whenComplete(
                                     (ignored, error) -> {
                                         ZLinkFrameworkMultipartView.closeAll(parts);
                                         if (error != null) {
-                                            Logger.getLogger(
-                                                            ZLinkSpotRoutedOutbound.class.getName())
-                                                    .log(
-                                                            Level.SEVERE,
-                                                            "one-way routed SPOT submission failed",
-                                                            error);
+                                            ZLinkTelemetryOwner.log(
+                                                    flow.telemetryHost(),
+                                                    LOGGER,
+                                                    Level.SEVERE,
+                                                    () -> "one-way routed SPOT submission failed",
+                                                    error);
                                         }
                                     }));
         } catch (RuntimeException error) {
@@ -124,11 +133,13 @@ final class ZLinkSpotRoutedOutbound {
             RoutingId targetNodeRid,
             String spotId,
             long spotGeneration,
+            long targetNodeGeneration,
             Message payload,
             Optional<String> packetName,
             String contentType,
             ZLinkApplicationMetadata metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operations,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             Class<TReply> replyType,
             CompletableFuture<Void> requestAdmission) {
         trace(
@@ -144,11 +155,13 @@ final class ZLinkSpotRoutedOutbound {
                     targetNodeRid,
                     spotId,
                     spotGeneration,
+                    targetNodeGeneration,
                     payload,
                     packetName,
                     contentType,
                     metadata,
-                    timeout,
+                    operations,
+                    operation,
                     replyType,
                     requestAdmission);
         }
@@ -170,9 +183,14 @@ final class ZLinkSpotRoutedOutbound {
                             targetNodeRid,
                             spotId,
                             spotGeneration,
+                            targetNodeGeneration,
+                            0L,
+                            0L,
                             parts,
-                            timeout,
+                            operations,
+                            operation,
                             requestAdmission)
+                    .whenComplete((reply, failure) -> Message.closeAll(parts))
                     .thenApply(
                             replyParts -> {
                                 trace(
@@ -182,13 +200,14 @@ final class ZLinkSpotRoutedOutbound {
                                         routerChannelId,
                                         spotId);
                                 try {
-                                    return messages.decodeReply(replyParts, replyType);
+                                    return messages.decodeReply(replyParts, replyType, packetName);
                                 } finally {
                                     replyParts.forEach(Message::close);
                                 }
                             });
-        } finally {
-            parts.forEach(Message::close);
+        } catch (RuntimeException | Error failure) {
+            Message.closeAll(parts);
+            throw failure;
         }
     }
 

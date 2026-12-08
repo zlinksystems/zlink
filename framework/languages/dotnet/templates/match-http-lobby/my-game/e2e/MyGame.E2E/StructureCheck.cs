@@ -145,6 +145,14 @@ internal static class StructureCheck
             if (role == "location-store")
                 continue;
             var loaded = NodeSettings.Load(new[] { "--config", config });
+            Require(
+                role != "session"
+                    || (
+                        Uri.TryCreate(loaded.StreamEndpoint, UriKind.Absolute, out var stream)
+                        && stream.Scheme == "ws"
+                    ),
+                "Session requires a ws:// StreamEndpoint."
+            );
             Require(loaded.Id == id, "Configuration ID differs from structure ID.");
             settings.Add(id, loaded);
         }
@@ -158,7 +166,7 @@ internal static class StructureCheck
             var owner = Text(spot, "owner");
             Require(
                 settings.ContainsKey(owner) && roles[owner] == "match",
-                "Spot owner must reference a match node."
+                "Spot owner must reference a play node (match)."
             );
             var kind = Text(spot, "kind");
             if (kind == "entry")
@@ -201,7 +209,7 @@ internal static class StructureCheck
                 Require(
                     spots.Count(spot => Text(spot, "owner") == id && Text(spot, "kind") == "entry")
                         == 1,
-                    "Room node lacks Entry Spot."
+                    "play node (match) lacks Entry Spot."
                 );
         var edges = Array(document, "edges");
         foreach (var required in RequiredEdges)

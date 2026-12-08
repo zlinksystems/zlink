@@ -572,7 +572,7 @@ function Invoke-MultiBindingBuild {
 
 Prepare-CoreRuntime -CoreRoot $CoreBuildDir
 Invoke-MultiBindingBuild -BuildRoot $BuildDir -CoreRoot $CoreBuildDir -Patterns $PatternList
-$DefaultMsgSizes = "64,256,1024,4096,65536,131072"
+$DefaultMsgSizes = "64,256,1024,4096,16384,65536"
 $DefaultStreamMsgSizes = "64,256,1024,65536"
 $EffectiveResultsDir = if ($ResultsDir) {
     $ResultsDir

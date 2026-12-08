@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 
 namespace Zlink.Framework.Runtime.Execution;
@@ -77,13 +78,13 @@ internal sealed class ZLinkSerialWorkItem
     internal ZLinkSerialExecutionQueue? Mailbox { get; }
     internal ZLinkSerialExecutionQueue? TerminalExecutionOwner { get; set; }
     internal Action? PreparePublication { get; set; }
-    internal Action? RejectPublication { get; set; }
+    internal Func<ValueTask<ZLinkSerialWorkItemResult>>? Resume { get; init; }
     internal IZLinkSerialTerminalRelease? TerminalRelease { get; set; }
     internal ZLinkSerialWorkItem? LifecycleOwner { get; set; }
     internal ZLinkSerialWorkItem? ReadyContinuation { get; set; }
     internal object? AcceptedState { get; set; }
 
-    public ulong AcceptedSequence { get; }
+    public ulong AcceptedSequence { get; internal set; }
     public ReadOnlyMemory<byte> AcceptedPayload
     {
         get
@@ -98,9 +99,10 @@ internal sealed class ZLinkSerialWorkItem
     }
     public bool IsAccepted => AcceptedSequence != 0;
     public bool PreviousOwnerMessageFollow { get; }
-    public ZLinkSerialWorkLane Lane { get; }
+    public ZLinkSerialWorkLane Lane { get; internal set; }
 
     internal bool ReservationHeld { get; }
+    internal bool IsTerminalReleased => Volatile.Read(ref _terminalReleased) != 0;
     internal Func<bool>? Ready { get; }
     internal Func<ZLinkObjectExecutionStatus>? ExecutionAllowed { get; set; }
     internal bool IsExecutionAllowed => ExecutionStatus == ZLinkObjectExecutionStatus.Allowed;
@@ -109,7 +111,14 @@ internal sealed class ZLinkSerialWorkItem
             ? record.ExecutionStatus
             : ExecutionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
     internal ZLinkSerialWorkPreparation? Preparation { get; set; }
+    internal ZLinkApplicationJobQueueInvocation.Scope? QueuedAdmission;
+
+    // The caller terminal returned the admission this accepted record was queued with.
+    internal bool QueuedAdmissionReturned =>
+        QueuedAdmission is { } scope && Volatile.Read(ref scope.Lease) is not { IsReleased: false };
+
     internal Action<Exception>? ErrorReporter { get; set; }
+    internal CancellationToken? ExecutionToken { get; set; }
     internal bool IsReady => Ready?.Invoke() != false && Preparation?.IsReady != false;
 
     internal void BindTerminalRelease(ZLinkSerialExecutionQueue release)
@@ -122,7 +131,12 @@ internal sealed class ZLinkSerialWorkItem
         release.RegisterPendingItemUnderLock();
     }
 
-    internal void AddTerminalRelease(Action release)
+    internal void AddTerminalRelease(Action release) => AddTerminalRelease((Delegate)release);
+
+    internal void AddTerminalRelease(Action<Exception?> release) =>
+        AddTerminalRelease((Delegate)release);
+
+    private void AddTerminalRelease(Delegate release)
     {
         ArgumentNullException.ThrowIfNull(release);
         var current =
@@ -132,16 +146,19 @@ internal sealed class ZLinkSerialWorkItem
             Volatile.Read(ref _terminalReleased) != 0
             || Interlocked.CompareExchange(
                 ref _terminalRelease,
-                (Action<ZLinkSerialWorkItem>)(
-                    item =>
+                (Action<ZLinkSerialWorkItem, Exception?>)(
+                    (item, failure) =>
                     {
                         try
                         {
-                            release();
+                            if (release is Action<Exception?> releaseWithFailure)
+                                releaseWithFailure(failure);
+                            else
+                                ((Action)release)();
                         }
                         finally
                         {
-                            InvokeTerminalRelease(current, item);
+                            InvokeTerminalRelease(current, item, failure);
                         }
                     }
                 ),
@@ -171,7 +188,7 @@ internal sealed class ZLinkSerialWorkItem
         catch (Exception exception)
         {
             onUnhandledException(exception);
-            ReleaseTerminal();
+            ReleaseTerminal(exception);
             _completion!.TrySetException(exception);
             _ = _completion!.Task.Exception;
         }
@@ -183,7 +200,7 @@ internal sealed class ZLinkSerialWorkItem
         ZLinkSerialTurn turn
     )
     {
-        var executionStatus = ExecutionStatus;
+        var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
         if (
             executionStatus == ZLinkObjectExecutionStatus.Paused
             && !cancellationToken.IsCancellationRequested
@@ -192,22 +209,27 @@ internal sealed class ZLinkSerialWorkItem
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
             _relocationRelease?.Invoke();
+            Exception? failure = null;
+            // Ownership loss ends with NotFound whether or not stop cleanup has cancelled the queue yet
+            // (Location runtime spec §5.1).
             if (
-                executionStatus == ZLinkObjectExecutionStatus.Stopped
-                || cancellationToken.IsCancellationRequested
+                executionStatus != ZLinkObjectExecutionStatus.OwnershipLost
+                && (
+                    executionStatus == ZLinkObjectExecutionStatus.Stopped
+                    || cancellationToken.IsCancellationRequested
+                )
             )
                 _completion!.TrySetCanceled(cancellationToken);
             else
             {
-                _completion!.TrySetException(
-                    new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.NotFound,
-                        "The object no longer owns execution."
-                    )
+                failure = new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.NotFound,
+                    "The object no longer owns execution."
                 );
+                _completion!.TrySetException(failure);
                 _ = _completion.Task.Exception;
             }
-            ReleaseTerminal();
+            ReleaseTerminal(failure);
             return ZLinkSerialWorkItemResult.Completed;
         }
         onUnhandledException = ErrorReporter ?? onUnhandledException;
@@ -215,6 +237,16 @@ internal sealed class ZLinkSerialWorkItem
         try
         {
             using var ambient = new AmbientScope(turn, _operation);
+            if (Resume is { } resume)
+            {
+                var result = await resume().ConfigureAwait(false);
+                if (result == ZLinkSerialWorkItemResult.Completed)
+                {
+                    ReleaseTerminal();
+                    _completion!.TrySetResult();
+                }
+                return result;
+            }
             Preparation?.Complete();
             var operation = _callback(cancellationToken);
             if (operation.IsCompletedSuccessfully)
@@ -266,7 +298,7 @@ internal sealed class ZLinkSerialWorkItem
             // The failure report precedes the terminal on every path, so the caller that
             // observes the terminal also observes the report.
             onUnhandledException(ex);
-            ReleaseTerminal();
+            ReleaseTerminal(ex);
             _completion!.TrySetException(ex);
             _ = _completion!.Task.Exception;
             return ZLinkSerialWorkItemResult.Completed;
@@ -356,13 +388,15 @@ internal sealed class ZLinkSerialWorkItem
         {
             if (ex is not OperationCanceledException)
                 onUnhandledException(ex);
-            await ReleaseSuspendedTerminalAsync().ConfigureAwait(false);
+            await ReleaseSuspendedTerminalAsync(ex).ConfigureAwait(false);
             _completion!.TrySetException(ex);
             _ = _completion!.Task.Exception;
         }
     }
 
-    private void ReleaseTerminal()
+    private void ReleaseTerminal() => ReleaseTerminal(null);
+
+    private void ReleaseTerminal(Exception? failure)
     {
         if (Interlocked.Exchange(ref _terminalReleased, 1) != 0)
             return;
@@ -378,23 +412,37 @@ internal sealed class ZLinkSerialWorkItem
                     ?? throw new InvalidOperationException(
                         "ZLink serial work has no terminal release callback."
                     ),
-                this
+                this,
+                failure
             );
         }
     }
 
-    private static void InvokeTerminalRelease(object release, ZLinkSerialWorkItem item)
+    private static void InvokeTerminalRelease(
+        object release,
+        ZLinkSerialWorkItem item,
+        Exception? failure
+    )
     {
         if (release is ZLinkSerialExecutionQueue owner)
             owner.CompletePendingItem(item);
         else
-            ((Action<ZLinkSerialWorkItem>)release)(item);
+            ((Action<ZLinkSerialWorkItem, Exception?>)release)(item, failure);
     }
 
     private ValueTask ReleaseSuspendedTerminalAsync() =>
         TerminalExecutionOwner is { } owner
             ? owner.DispatchTerminalAsync(ReleaseTerminal)
             : ReleaseTerminalInline();
+
+    private ValueTask ReleaseSuspendedTerminalAsync(Exception failure)
+    {
+        if (TerminalExecutionOwner is { } owner)
+            return owner.DispatchTerminalAsync(() => ReleaseTerminal(failure));
+
+        ReleaseTerminal(failure);
+        return ValueTask.CompletedTask;
+    }
 
     private ValueTask ReleaseTerminalInline()
     {

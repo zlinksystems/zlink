@@ -264,7 +264,16 @@ public interface IZLinkStreamNodeBuilder
  IZLinkStreamNodeBuilder MaxMessageSize(long bytes);
  IZLinkStreamNodeBuilder SetHeartbeat(TimeSpan interval, TimeSpan timeout);
  IZLinkStreamNodeBuilder SetIdleTimeout(TimeSpan timeout);
+ string? AuthenticationPacketName { get; set; }
+ int MaxConcurrentAuthentications { get; set; }
+ bool AdmissionQueueEnabled { get; set; }
+ string? AdmissionQueueKey { get; set; }
+ string? AdmissionQueuePreviousKey { get; set; }
+ int? AdmissionGlobalLimit { get; set; }
+ string? AdmissionQueueMeshName { get; set; }
+ TimeSpan AuthenticationRetryDelay { get; set; }
  IZLinkStreamSocketConfig ConfigureSocket();
+ ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
  IZLinkStreamNodeBuilder EnableActorDispatch();
  IZLinkStreamNodeBuilder SetTlsServer(
  string certificatePath,
@@ -272,6 +281,16 @@ public interface IZLinkStreamNodeBuilder
  bool requireClientCertificate = false);
  IZLinkStreamNodeBuilder AddSession<TSession>()
  where TSession : class, IZLinkSession;
+}
+
+public sealed record ZLinkConnectTokenVerificationOptions(
+ bool Enabled = false,
+ byte[]? Key = null,
+ byte[]? PreviousKey = null,
+ ulong? ProtocolId = null,
+ string? SpotAddress = null)
+{
+ public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
 }
 
 public interface IZLinkStreamCompressionBuilder
@@ -289,6 +308,10 @@ public interface IZLinkMetadataPolicyBuilder
 }
 
 ```
+
+`ConnectTokenVerification` is disabled by default. Enabling it requires a 32-byte key. `PreviousKey` is optional and must be 32 bytes
+when specified. A protocol ID, a normalized Spot address, and the authentication packet name are also required. An invalid value is a
+configuration error at startup.
 
 The defaults, validation, and idle closing rule of the heartbeat interval, heartbeat timeout, and idle timeout are owned by [STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary).
 
@@ -648,7 +671,7 @@ public interface IZLinkMetadataCall<TSelf>
 ```
 
 Setting the same key multiple times sends the last value. The whole
-metadata's UTF-8 encoded size can't exceed 1024 bytes. A reply doesn't
+metadata size can't exceed 1024 bytes, measured by the single calculation in [Wire protocol §4](../../../02-channel-transport/06-wire-protocol.en.md#decode-validation-and-size-limits) (the sum of each entry's `ChannelHeader` field 13 encoding). A reply doesn't
 automatically copy request metadata, and a regular reply doesn't have a
 metadata setter. The allowlist applied to STREAM session and Actor relay
 is owned by the root's `ConfigureMetadata()`.
@@ -663,3 +686,5 @@ implementation can only be registered in a single-process contract test.
 The store capability and the Redis constructor/options are owned
 by
 [.NET Location And Maintenance](08-location-maintenance.en.md).
+
+Defaults and validation for authentication admission are defined by [authentication admission](../../../04-session/03-authentication-admission.en.md).

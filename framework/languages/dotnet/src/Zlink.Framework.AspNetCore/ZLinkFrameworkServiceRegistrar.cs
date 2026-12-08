@@ -124,10 +124,6 @@ internal static class ZLinkFrameworkServiceRegistrar
             );
         });
 
-        // Framework-internal consumer for cross-node bound-session pushes
-        // (spec 31 §6); the node route dispatcher resolves it from DI when a
-        // relayed push arrives on a router-capable node.
-        services.TryAddScoped<ZLinkRemoteSessionPushRelayHandler>();
         services.TryAddScoped<ZLinkRemoteActorFrameRelayHandler>();
         services.TryAddScoped<ZLinkRemoteActorReplyRelayHandler>();
         registration.DispatchOptions.Diagnostics.LiveLevel ??= new ZLinkDiagnosticsLevelCell(
@@ -184,7 +180,8 @@ internal static class ZLinkFrameworkServiceRegistrar
                     .SnapshotUnfinishedOperationsAsync,
                 traceUnfinished: provider
                     .GetRequiredService<ZLinkFrameworkRuntime>()
-                    .TraceUnfinishedDrain
+                    .TraceUnfinishedDrain,
+                telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
             )
         );
         services.TryAddSingleton<ZLinkFrameworkMaintenanceRuntime>(
@@ -212,7 +209,8 @@ internal static class ZLinkFrameworkServiceRegistrar
                     provider.GetRequiredService<ZLinkFrameworkRuntime>().SafeToShutdownChanged +=
                         handler,
                 flowCaptureEnabled: () =>
-                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled
+                    provider.GetRequiredService<ZLinkFrameworkRuntime>().Flow.CaptureEnabled,
+                telemetrySubmission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
             )
         );
         services.TryAddSingleton<IZLinkFrameworkRuntime>(static provider =>
@@ -457,19 +455,26 @@ internal static class ZLinkFrameworkServiceRegistrar
             return services;
         }
 
-        services.AddSingleton<ZLinkLocationStoreHealth>();
-        services.AddSingleton(static provider => new ZLinkOwnerLeaseTracker(
+        services.AddSingleton(new ZLinkLocationStoreHealth(registration.TimeProvider));
+        services.AddSingleton(provider => new ZLinkOwnerLeaseTracker(
             provider.GetRequiredService<IZLinkLocationRepository>(),
             provider.GetRequiredService<ZLinkLocationOptions>(),
-            health: provider.GetRequiredService<ZLinkLocationStoreHealth>()
+            registration.TimeProvider,
+            provider.GetRequiredService<ZLinkLocationStoreHealth>()
         ));
-        services.AddSingleton(static provider => new ZLinkStoreLocationResolvers(
-            provider.GetRequiredService<IZLinkLocationRepository>(),
-            provider.GetRequiredService<ZLinkOwnerLeaseTracker>(),
-            health: provider.GetRequiredService<ZLinkLocationStoreHealth>(),
-            options: provider.GetRequiredService<ZLinkLocationOptions>(),
-            runtime: provider.GetRequiredService<ZLinkLocationRuntime>()
-        ));
+        services.AddSingleton(static provider =>
+        {
+            var repository = provider.GetRequiredService<IZLinkLocationRepository>();
+            var resolvers = new ZLinkStoreLocationResolvers(
+                repository,
+                provider.GetRequiredService<ZLinkOwnerLeaseTracker>(),
+                health: provider.GetRequiredService<ZLinkLocationStoreHealth>(),
+                options: provider.GetRequiredService<ZLinkLocationOptions>(),
+                runtime: provider.GetRequiredService<ZLinkLocationRuntime>()
+            );
+            repository.AuthorityObservedAsync = resolvers.ObserveAuthorityAsync;
+            return resolvers;
+        });
         services.AddSingleton<IZLinkMeshNodeLocationResolver>(static provider =>
             provider.GetRequiredService<ZLinkStoreLocationResolvers>()
         );

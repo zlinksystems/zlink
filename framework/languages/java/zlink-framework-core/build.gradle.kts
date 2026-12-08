@@ -2,8 +2,22 @@ import java.io.File
 
 plugins {
     `java-library`
+    `java-test-fixtures`
     `maven-publish`
+    id("com.google.protobuf") version "0.9.4"
+    id("com.gradleup.shadow") version "9.6.1"
 }
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:4.30.2"
+    }
+}
+
+// Test fixtures are shared by this repository's test source sets only, not published.
+val javaComponent = components["java"] as AdhocComponentWithVariants
+javaComponent.withVariantsFromConfiguration(configurations["testFixturesApiElements"]) { skip() }
+javaComponent.withVariantsFromConfiguration(configurations["testFixturesRuntimeElements"]) { skip() }
 
 description = "ZLink Framework Java core contracts, runtime, handler scanner, and backend adapter"
 
@@ -17,69 +31,63 @@ tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Xlint:-module")
 }
 
+tasks.named<JavaCompile>("compileJava") {
+    options.compilerArgs.add("--add-reads=systems.zlink.framework=com.google.protobuf")
+}
+
+// The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
+// verification works without ZLINK_UDP_NATIVE_DIR. Release builds pass the built libraries with
+// -Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir and -Pzlink.requireUdpIssuer=true;
+// local and test builds without the properties simply skip the resources.
+val udpIssuerLinuxX64Dir = providers.gradleProperty("zlink.udpIssuerLinuxX64Dir")
+val udpIssuerWinX64Dir = providers.gradleProperty("zlink.udpIssuerWinX64Dir")
+val requireUdpIssuer = providers.gradleProperty("zlink.requireUdpIssuer").map { it == "true" }.orElse(false)
+val prepareUdpIssuerResources by tasks.registering(Sync::class) {
+    description = "Stages the Core UDP issuer libraries as JAR resources."
+    into(layout.buildDirectory.dir("generated/udp-issuer-resources"))
+    val platforms = listOf(
+        Triple("linux-x64", "libzlink_udp_issuer.so", udpIssuerLinuxX64Dir),
+        Triple("win-x64", "zlink_udp_issuer.dll", udpIssuerWinX64Dir),
+    )
+    val required = requireUdpIssuer
+    inputs.property("requireUdpIssuer", required)
+    doFirst {
+        if (required.get()) {
+            platforms.forEach { (platform, file, dir) ->
+                val source = dir.orNull?.let { File(it, file) }
+                check(source != null && source.isFile) {
+                    "zlink.requireUdpIssuer=true needs $file for $platform; set " +
+                        "-Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir to the build output"
+                }
+            }
+        }
+    }
+    platforms.forEach { (platform, file, dir) ->
+        from(dir.map { File(it) }.orElse(layout.buildDirectory.dir("udp-issuer-unset").map { it.asFile })) {
+            include(file)
+            into("native/$platform")
+        }
+    }
+}
+
+val zlinkWireDir = rootProject.extra["zlinkWireDir"] as File
+
 sourceSets {
     val main by getting {
-        java.srcDir("../../../runtime/protocol/generated/jvm")
+        java.srcDir(File(zlinkWireDir, "generated/jvm"))
+        resources.srcDir(prepareUdpIssuerResources)
+        proto {
+            srcDir(File(zlinkWireDir, "schema"))
+            include("channel-header-v1.proto")
+        }
     }
     test {
-        resources.srcDir("../../../runtime/protocol/golden")
+        resources.srcDir(File(zlinkWireDir, "golden"))
     }
 
     named("integrationTest") {
         compileClasspath += sourceSets.test.get().output
     }
-
-    val m5Foundation by creating {
-        java.setSrcDirs(listOf(
-            "src/main/java",
-            "../../../runtime/protocol/generated/jvm"
-        ))
-        java.include(
-            "systems/zlink/framework/runtime/binding/ZLinkJavaRawServicePort.java",
-            "systems/zlink/framework/runtime/internal/service/**",
-            "ServiceWireConstants.java"
-        )
-        // This source set intentionally compiles only the isolated service
-        // foundation, so the main module descriptor would export packages
-        // that are outside this partial compilation.
-        java.exclude("module-info.java")
-        compileClasspath += main.output + configurations.compileClasspath.get()
-        runtimeClasspath += output + compileClasspath + configurations.runtimeClasspath.get()
-    }
-
-    val m5FoundationTest by creating {
-        java.setSrcDirs(listOf("src/test/java"))
-        java.include(
-            "systems/zlink/framework/runtime/binding/ZLinkJavaRawServicePortContractTest.java",
-            "systems/zlink/framework/runtime/internal/service/**"
-        )
-        compileClasspath += m5Foundation.output + main.output +
-            configurations.testCompileClasspath.get()
-        runtimeClasspath += output + compileClasspath +
-            configurations.testRuntimeClasspath.get()
-    }
-
-    configurations.named(m5FoundationTest.implementationConfigurationName) {
-        extendsFrom(configurations.testImplementation.get())
-    }
-    configurations.named(m5FoundationTest.runtimeOnlyConfigurationName) {
-        extendsFrom(configurations.testRuntimeOnly.get())
-    }
-
-tasks.register<Test>("m5FoundationTest") {
-        description = "Runs the isolated RouteMesh v11 JVM M5 foundation contract."
-        group = LifecycleBasePlugin.VERIFICATION_GROUP
-        testClassesDirs = m5FoundationTest.output.classesDirs
-        classpath = m5FoundationTest.runtimeClasspath
-        useJUnitPlatform()
-    }
-}
-
-tasks.named<JavaCompile>("compileM5FoundationJava") {
-    // Gradle otherwise auto-adds the main descriptor even when the partial
-    // source set excludes it.
-    modularity.inferModulePath.set(false)
-    exclude("module-info.java")
 }
 
 val verifyPublicContractModuleBoundary by tasks.registering {
@@ -240,19 +248,62 @@ tasks.named("test") {
 }
 
 dependencies {
+    testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
+    testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))
+    add("integrationTestImplementation", project(":zlink-stream-connector"))
     api(project(":zlink-framework-json-internal"))
     implementation(project(":zlink-framework-binding-internal"))
     api(project(":zlink-framework-provider-abstractions"))
     api(zlinkLibs.zlink.bindings)
-    compileOnlyApi("org.jspecify:jspecify:1.0.0")
     api("io.netty:netty-buffer:4.1.100.Final")
     api("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.lz4:lz4-java:1.8.0")
     implementation("org.slf4j:slf4j-api:2.0.16")
+    compileOnly("com.google.protobuf:protobuf-java:4.30.2")
+    testImplementation("com.google.protobuf:protobuf-java:4.30.2")
+}
+
+val protobufShaded by configurations.creating
+dependencies {
+    protobufShaded("com.google.protobuf:protobuf-java:4.30.2")
+}
+
+shadow {
+    addShadowVariantIntoJavaComponent = false
+}
+
+tasks.shadowJar {
+    configurations = listOf(protobufShaded)
+    excludes.remove("module-info.class")
+    archiveClassifier.set("")
+    relocate("com.google.protobuf", "systems.zlink.framework.internal.shaded.protobuf")
+}
+
+listOf("apiElements", "runtimeElements").forEach { variantName ->
+    configurations.named(variantName) {
+        outgoing.artifacts.clear()
+        outgoing.artifact(tasks.shadowJar)
+    }
+}
+
+tasks.jar {
+    archiveClassifier.set("plain")
 }
 
 // Shared observability contract; the fixture remains outside language source trees.
 tasks.named<ProcessResources>("processTestResources") {
     from(rootProject.file("../../runtime/protocol/fixtures/runtime-metrics-v1.json"))
+}
+
+tasks.named<Test>("integrationTest") {
+    inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
+    val matrixMode = providers.environmentVariable("ZLINK_INVENTORY_MATRIX_MODE")
+    inputs.property("inventoryMatrixMode", matrixMode.orElse(""))
+    if (matrixMode.isPresent) {
+        include("**/ZLinkRedisAggregateInventoryMatrixTest.class")
+    }
+    // Redis is external state and can differ even for the same matrix namespace.
+    outputs.upToDateWhen { !matrixMode.isPresent }
+    outputs.doNotCacheIf("Inventory matrix reads and writes external Redis") { matrixMode.isPresent }
 }

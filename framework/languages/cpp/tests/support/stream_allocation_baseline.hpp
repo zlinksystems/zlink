@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -13,7 +13,6 @@ using detail::stream_header_flags_t;
 using detail::stream_header_t;
 using detail::stream_message_kind_t;
 using detail::stream_relay_dispatch_scope_t;
-using detail::submit_once_t;
 // Raw baseline from main 3841c24541. The fixture preserves its three owning
 // dispatch objects and native relay result while sharing current transport APIs.
 class stream_allocation_test_access_t
@@ -615,7 +614,7 @@ class stream_allocation_test_access_t
             auto current_flow = runtime::flow_context_t::current ();
             auto dispatch_stream = stream;
             dispatch_stream._reply_header = header;
-            dispatch_stream._reply_submission = std::make_shared<submit_once_t> ();
+            dispatch_stream._reply_submission = std::make_shared<stream_reply_submission_t> ();
             auto dispatch_header = std::make_shared<stream_header_t> (header);
             auto dispatch_context = std::make_shared<session_message_context_t> ();
             dispatch_context->packet_name = std::string (header.packet_name ());
@@ -624,7 +623,7 @@ class stream_allocation_test_access_t
             auto dispatch_payload =
               std::make_shared<zlink::message_t> (std::move (handler_payload));
             return dispatch_application_async (
-              stream, "packet:" + std::string (header.packet_name ()),
+              stream,
               [session = &session, dispatch_stream = std::move (dispatch_stream),
                dispatch_header = std::move (dispatch_header),
                dispatch_context = std::move (dispatch_context),

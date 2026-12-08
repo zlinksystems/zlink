@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -81,8 +81,20 @@ class service_mailbox_application_t
         _original (std::move (original))
     {
     }
-    service_mailbox_application_t (service_mailbox_application_t &&) = default;
-    service_mailbox_application_t &operator= (service_mailbox_application_t &&) = default;
+    service_mailbox_application_t (service_mailbox_application_t &&other) noexcept (
+      std::is_nothrow_move_constructible_v<decltype (_original)>) :
+        _original (std::move (other._original))
+    {
+        other.reset ();
+    }
+    service_mailbox_application_t &operator= (service_mailbox_application_t &&other) noexcept (
+      std::is_nothrow_move_assignable_v<decltype (_original)>)
+    {
+        // The empty source is the mailbox's taken mark for an application original.
+        _original = std::move (other._original);
+        other.reset ();
+        return *this;
+    }
     service_mailbox_application_t (const service_mailbox_application_t &) = delete;
     service_mailbox_application_t &operator= (const service_mailbox_application_t &) = delete;
 
@@ -183,7 +195,17 @@ struct service_mailbox_record_t
     service_mailbox_settlement_t transferred;
     // Read once by the publication owner before the mailbox accepts the record.
     std::optional<request_source_t> source_original = std::nullopt;
-    std::optional<std::chrono::system_clock::time_point> received_at;
+    // Application receive metadata is UTC. Infrastructure admission compares monotonic times.
+    std::variant<std::monostate, std::chrono::system_clock::time_point,
+                 std::chrono::steady_clock::time_point> received_at;
+
+    // UTC receive time for application handlers; now() when the record has none.
+    [[nodiscard]] std::chrono::system_clock::time_point application_received_at () const
+    {
+        if (const auto *at = std::get_if<std::chrono::system_clock::time_point> (&received_at))
+            return *at;
+        return std::chrono::system_clock::now ();
+    }
 
     static service_mailbox_record_t
     from_parts (std::string owner,
@@ -391,7 +413,7 @@ class service_mailbox_t
             return std::move (*kept);
         if (!next_locked (handle))
             return std::monostate{};
-        return transfer_locked (*slot);
+        return std::move (*slot);
     }
     std::optional<service_mailbox_record_t> take (const claim_handle_t &handle);
     // Relocation flow §4.2: observe runs in the producer step that transfers the original,
@@ -404,7 +426,7 @@ class service_mailbox_t
         if (!slot || !next_locked (handle))
             return std::nullopt;
         observe ();
-        return transfer_locked (*slot);
+        return std::move (*slot);
     }
     // Relocation flow §4.2 producer cut: in one producer step, takes every original of the
     // owners not taken yet, claimed or not, in FIFO order, then runs cut. A claimed original
@@ -420,13 +442,15 @@ class service_mailbox_t
     bool release (service_mailbox_claim_t &claim);
     void close ();
 
+    // Includes originals in claimed slots that the infrastructure consumer has retained.
+    bool any_pending_infrastructure (
+      const std::function<bool (const service_mailbox_record_t &)> &matches) const;
     std::size_t pending_messages (service_mailbox_domain_t domain) const;
     std::size_t pending_bytes (service_mailbox_domain_t domain) const;
 
   private:
     friend class service_mailbox_settlement_t;
     friend struct service_mailbox_claim_t;
-    friend struct host::application_claim_batch_t;
 
     enum class owner_phase_t
     {
@@ -487,7 +511,6 @@ class service_mailbox_t
     static std::size_t retained_bytes (const service_mailbox_record_t &record);
     static service_mailbox_record_t *slot_locked (const claim_handle_t &handle);
     static bool next_locked (const claim_handle_t &handle);
-    static service_mailbox_record_t transfer_locked (service_mailbox_record_t &slot);
 
     void notify_application_ready ();
 
@@ -516,10 +539,42 @@ class service_mailbox_t
 // claim settles; read them only before their take. Each slot credit settles once.
 struct service_mailbox_claim_t
 {
+    class slot_t
+    {
+      public:
+        slot_t (std::list<service_mailbox_record_t>::iterator position, std::size_t bytes) noexcept
+            :
+            byte_cost (bytes), _position (position)
+        {
+        }
+        // The vector is populated before publication; moving its storage
+        // preserves each slot's original, byte cost and settlement state.
+        slot_t (slot_t &&other) noexcept :
+            byte_cost (other.byte_cost),
+            _position (other._position),
+            _settled (other._settled.load (std::memory_order_relaxed))
+        {
+        }
+        slot_t (const slot_t &) = delete;
+        slot_t &operator= (const slot_t &) = delete;
+
+        service_mailbox_record_t &operator* () const noexcept { return *_position; }
+        service_mailbox_record_t *operator->() const noexcept
+        {
+            return std::addressof (*_position);
+        }
+
+        const std::size_t byte_cost;
+
+      private:
+        friend class service_mailbox_t;
+        std::list<service_mailbox_record_t>::iterator _position;
+        std::atomic_bool _settled{false};
+    };
+
     std::string owner;
     service_mailbox_domain_t domain = service_mailbox_domain_t::application;
-    std::vector<std::list<service_mailbox_record_t>::iterator> records;
-    std::vector<std::size_t> record_bytes;
+    std::vector<slot_t> records;
     std::size_t claimed_messages = 0;
     std::size_t claimed_bytes = 0;
 
@@ -532,7 +587,6 @@ struct service_mailbox_claim_t
   private:
     friend class service_mailbox_t;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
-    std::unique_ptr<std::atomic_bool[]> _settled;
     std::atomic_size_t _remaining{0};
 };
 

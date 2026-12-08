@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "runtime/diagnostics/metric_provider.hpp"
 
@@ -128,6 +128,8 @@ bool route_mesh_connection_not_required (const service_node_descriptor_t &local,
 
 class service_topology_registry_t
 {
+    struct topology_state_t;
+
   public:
     // The caller owns the lane; an injected liveness registry shares that owner.
     explicit service_topology_registry_t (runtime::state_lane_t &lane,
@@ -145,10 +147,19 @@ class service_topology_registry_t
     std::vector<admitted_peer_t> publish_local_snapshot (service_node_descriptor_t descriptor);
     std::pair<service_node_descriptor_t, std::vector<admitted_peer_t>> publish_draining_snapshot ();
     service_node_descriptor_t local_descriptor () const;
-    task_t<std::tuple<service_node_descriptor_t,
-                      std::vector<admitted_peer_t>,
-                      std::vector<service_node_descriptor_t>>>
-    monitoring_snapshot_async () const;
+    using peers_t =
+      std::map<std::vector<std::uint8_t>, admitted_peer_t, raw_mesh_byte_vector_less_t>;
+    using not_required_peers_t =
+      std::map<std::vector<std::uint8_t>, service_node_descriptor_t, raw_mesh_byte_vector_less_t>;
+
+    struct monitoring_view_t
+    {
+        std::shared_ptr<const service_node_descriptor_t> local;
+        std::shared_ptr<const peers_t> peers;
+        std::shared_ptr<const not_required_peers_t> not_required;
+    };
+    monitoring_view_t monitoring_snapshot () const;
+    task_t<monitoring_view_t> monitoring_snapshot_async () const;
     void set_change_handler (std::function<void ()> handler);
 
     struct peer_observation_t
@@ -183,6 +194,11 @@ class service_topology_registry_t
     // pointer keeps that snapshot alive and is null when the peer is absent.
     std::shared_ptr<const admitted_peer_t>
     peer (std::span<const std::uint8_t> node_routing_id) const;
+    // Application ingress also accepts the last ready admission of an ended route.
+    std::shared_ptr<const admitted_peer_t>
+    claim_ingress_peer (std::span<const std::uint8_t> node_routing_id,
+                        std::uint64_t route_generation,
+                        bool application) const;
     result_t<std::vector<std::uint8_t>>
     select (const std::string &channel_name,
             service_liveness_registry_t::connection_t *admission = nullptr);
@@ -205,9 +221,15 @@ class service_topology_registry_t
                    const service_node_descriptor_t *expected_descriptor,
                    service_liveness_registry_t::clock_t::time_point now,
                    protocol::command command);
+    enum class peer_disconnect_t
+    {
+        removal,
+        route_end
+    };
     std::pair<bool, std::function<void ()>>
     disconnect_on_lane (const std::vector<std::uint8_t> &node_routing_id,
-                        const std::vector<std::uint8_t> &connection_id);
+                        const std::vector<std::uint8_t> &connection_id,
+                        peer_disconnect_t reason = peer_disconnect_t::removal);
     std::function<void ()> publish_local_on_lane (service_node_descriptor_t descriptor);
     std::vector<admitted_peer_t> peers_on_lane () const;
     std::vector<service_node_descriptor_t> not_required_peers_on_lane () const;
@@ -220,28 +242,30 @@ class service_topology_registry_t
                                         protocol::command command);
     std::function<void ()>
     publish_connection_attempts_on_lane (std::vector<zlink::connection_attempt_t> attempts);
-    struct topology_state_t;
     std::function<void ()> publish_topology (std::shared_ptr<topology_state_t> next,
                                              std::function<void ()> handler);
 
     runtime::state_lane_t &_lane;
+
+  private:
     struct topology_state_t
     {
         service_node_descriptor_t local;
         std::vector<zlink::connection_attempt_t> attempts;
         std::shared_ptr<task_completion_source_t<void>> changed =
           std::make_shared<task_completion_source_t<void>> ();
-        std::map<std::vector<std::uint8_t>, admitted_peer_t, raw_mesh_byte_vector_less_t> peers;
+        peers_t peers;
+        peers_t ended_admissions;
         expected_peers_t expected_peers;
+        not_required_peers_t not_required;
     };
 
+    monitoring_view_t monitoring_snapshot_on_lane () const;
     // The registry publishes its sole descriptor/peer state at mutation turns.
-    // Readers retain the immutable publication without entering the state lane.
+    // Monitoring samples on the lane, then retains the immutable publication.
     metric_provider_t _metric_provider;
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
     service_liveness_registry_t *const _liveness_owner;
-    std::map<std::vector<std::uint8_t>, service_node_descriptor_t, raw_mesh_byte_vector_less_t>
-      _not_required_peers;
     struct selection_state_t
     {
         const char *unavailable_reason = "not_ready";

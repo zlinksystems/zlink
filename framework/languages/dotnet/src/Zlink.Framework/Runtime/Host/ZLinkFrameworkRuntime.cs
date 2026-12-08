@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Actors;
@@ -77,9 +78,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ZLinkRuntimeExecutionScope? _executionScope;
 
-    // Operation admission, drain counters, worker-pool construction and remote-frame
-    // chain ownership are one C2 state unit.  The lane preserves the former gate's
-    // return-before-complete admission semantics without retaining a lock snapshot.
+    // Drain waiters, worker-pool construction and remote-frame chain ownership are C2
+    // state owned by this lane. Admission counters are C3 atomics; their zero signals
+    // join this lane so waiter registration and completion cannot lose a wakeup.
     private readonly ZLinkStateLane _stateLane = new();
     private readonly ZLinkLocationLifecycle? _locationLifecycle;
     private readonly ZLinkLocationRuntime? _locationRuntime;
@@ -91,9 +92,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkListenerRecords _listenerRecords = new();
     private readonly ZLinkStreamRuntimeManager _streams;
     private ZLinkMessageFlowTracer? _flow;
-    private ILogger? _actorHandoffLogger;
-    private ILogger? _spotCloseLogger;
-    private ILogger? _timerLogger;
+    private readonly ILogger? _actorHandoffLogger;
+    private readonly ILogger? _timerLogger;
     private ZLinkRuntimeErrorSink? _generationErrorSink = new();
     private int _lifecyclePhase;
     private ZLinkFrameworkComponentState? _state;
@@ -101,6 +101,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkWorkerPool? _logicalMulticastWorkerPool;
     private TaskCompletionSource? _operationsDrained;
     private TaskCompletionSource? _operationsAtZero;
+    private int _inboundReservations;
     private int _activeOperations;
     private long _operationEpoch;
     private int _activeRequests;
@@ -122,7 +123,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             services.GetService<ZLinkTelemetrySubmission>() ?? new ZLinkTelemetrySubmission();
         handlerRegistry.PrepareInstances(services, registration);
         ZLinkScopedHandlerInstanceOwner.Validate(services, registration.Filters);
-        _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(diagnostic: LogActorHandoff);
+        var loggerFactory = services.GetService<ILoggerFactory>();
+        _actorHandoffLogger = loggerFactory?.CreateLogger("Zlink.Framework.ActorHandoff");
+        _timerLogger = loggerFactory?.CreateLogger("Zlink.Framework.SpotTimer");
+        _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(
+            registration.TimeProvider,
+            LogActorHandoff,
+            registration.DefaultRequestTimeout
+        );
         _backendAdapterFactory = backendAdapterFactory;
         _autoConnect = services.GetService<ZLinkLocationAutoConnectHost>();
         Registration = registration;
@@ -132,7 +140,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _locationRuntime = services.GetService<ZLinkLocationRuntime>();
         _topologyQuery = services.GetService<IZLinkAutoConnectTopologyQuery>();
         _relocationInterruption = new ZLinkRelocationInterruptionObserver(
-            services.GetService<ILoggerFactory>()
+            loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         );
         var components = ZLinkFrameworkRuntimeComponentFactory.Create(
             this,
@@ -155,6 +164,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         {
             _locationRuntime.CaptureExecutions = SnapshotLocationExecutions;
             _locationRuntime.ExecutionsDiscarded += DiscardLocationExecutions;
+            _locationRuntime.DiscardExecutionsAsync = DiscardLocationExecutionsAsync;
+            _locationRuntime.DiscardExecutionFailed = error =>
+                ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
         }
         _actors = components.Actors;
@@ -164,7 +176,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             meshName => GetMeshNodeRuntime(meshName).Node,
             registration,
             () => ShutdownToken,
-            loggerFactory: services.GetService<ILoggerFactory>()
+            loggerFactory: loggerFactory,
+            telemetrySubmission: TelemetrySubmission
         )
         {
             RemotePushRelay = RelayRemoteSessionPush,
@@ -238,32 +251,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void LogActorHandoff(string marker)
     {
-        _actorHandoffLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.ActorHandoff");
-        _actorHandoffLogger?.LogInformation("{ActorHandoffMarker}", marker);
-    }
-
-    // Spot context Close returns nothing, so its false, failed, merged and
-    // not-executed outcomes are recorded here (spec 06-spot-address-messaging §7).
-    internal void LogSpotContextClose(
-        string spotId,
-        ulong objectGeneration,
-        string outcome,
-        Exception? failure
-    )
-    {
-        _spotCloseLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.SpotClose");
-        _spotCloseLogger?.Log(
-            failure is null ? LogLevel.Information : LogLevel.Warning,
-            failure,
-            "spot_context_close spot={SpotId} generation={ObjectGeneration} outcome={Outcome}",
-            spotId,
-            objectGeneration,
-            outcome
-        );
+        if (_actorHandoffLogger is not null)
+            TelemetrySubmission.LogDiagnostic(
+                _actorHandoffLogger,
+                LogLevel.Information,
+                null,
+                "{ActorHandoffMarker}",
+                marker
+            );
     }
 
     internal ZLinkRuntimeErrorSink ErrorSink =>
@@ -297,10 +292,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     )
     {
         TryReportUnhandledCallbackException(exception);
-        _timerLogger ??= Services
-            .GetService<ILoggerFactory>()
-            ?.CreateLogger("Zlink.Framework.SpotTimer");
-        _timerLogger?.LogError(
+        if (_timerLogger is null)
+            return;
+
+        TelemetrySubmission.LogDiagnostic(
+            _timerLogger,
+            LogLevel.Error,
             exception,
             "Spot timer handler failed. source={SourceName} spot={SpotId} entry={IsEntrySpot} timer={TimerName} handler={HandlerType} delivery={DeliveryIndex} scheduled={ScheduledIndex} stopped={Stopped}",
             sourceName,
@@ -333,19 +330,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             drained &= await streamNode.DrainSessionsAsync(cancellationToken).ConfigureAwait(false);
         return drained;
     }
-
-    internal async ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
-        bool relocate,
-        bool hostShutdown,
-        CancellationToken cancellationToken
-    ) =>
-        await TryDrainSpotsAsync(
-                relocate,
-                hostShutdown,
-                DateTimeOffset.UtcNow + Registration.DefaultRequestTimeout,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
 
     internal async ValueTask<ZLinkSpotDrainResult> TryDrainSpotsAsync(
         bool relocate,
@@ -579,7 +563,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         var operationsDrained = AwaitStateLane(
             _stateLane.RunAsync(() =>
-                _activeOperations == 0
+                OperationsAreQuiescent
                     ? Task.CompletedTask
                     : (
                         _operationsAtZero ??= new TaskCompletionSource(
@@ -590,18 +574,22 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
         await operationsDrained.ConfigureAwait(false);
         if (_drainAdmission.IsSealedForShutdown)
+        {
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
+            if (_state is { } state)
+                await state.WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
+        }
     }
 
     internal async ValueTask DrainAcceptedTargetAttemptsAsync(CancellationToken cancellationToken)
     {
         var actorDrain = _standaloneActorRelocationRuntime
-            .SealAndDrainTargetAttemptsAsync(cancellationToken)
+            .SealAndDrainTargetAttemptsAsync(CancellationToken.None)
             .AsTask();
         var spotDrain =
             Services
                 .GetService<ZLinkSpotRetireTargetRuntime>()
-                ?.DrainTargetAttemptsAsync(cancellationToken)
+                ?.DrainTargetAttemptsAsync(ForceStopToken)
                 .AsTask()
             ?? Task.CompletedTask;
         await Task.WhenAll(actorDrain, spotDrain).ConfigureAwait(false);
@@ -611,7 +599,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         return AwaitStateLane(
             _stateLane.RunAsync(() =>
-                new ZLinkRuntimeOperationAdmissionSnapshot(_operationEpoch, _activeOperations)
+                new ZLinkRuntimeOperationAdmissionSnapshot(
+                    Volatile.Read(ref _operationEpoch),
+                    Volatile.Read(ref _activeOperations)
+                )
             )
         );
     }
@@ -694,8 +685,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 _stateLane.RunAsync(() =>
                 {
                     var currentOperation = new ZLinkRuntimeOperationAdmissionSnapshot(
-                        _operationEpoch,
-                        _activeOperations
+                        Volatile.Read(ref _operationEpoch),
+                        Volatile.Read(ref _activeOperations)
                     );
                     var currentHandoff = AwaitStateLane(
                         _actorHandoffAdmissions.SnapshotDrainAsync()
@@ -728,6 +719,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             $"relocation_admission_fence_committed active_operations={operationBaseline.ActiveCount} active_actor_admissions={actorBaseline.ActiveCount}"
         );
         return ValueTask.FromResult(fence);
+    }
+
+    internal async Task WaitForShutdownActorHandoffsAsync(CancellationToken cancellationToken)
+    {
+        await _drainAdmission
+            .WaitForAcceptedActorAdmissionsAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var discardedHandoffs = await _actorHandoffAdmissions
+            .DiscardUnclaimedForShutdownAsync()
+            .ConfigureAwait(false);
+        foreach (var handoffId in discardedHandoffs)
+            ReleaseActorJoinPrewarm(handoffId);
+        await _actorHandoffAdmissions
+            .WaitUntilDrainSafeAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     internal async Task WaitForAcceptedActorHandoffsAsync(CancellationToken cancellationToken)
@@ -791,18 +797,32 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 actor.FenceRuntimeGeneration();
             else if (execution is ZLinkSpotActivation spot)
                 spot.FenceLocationExecution();
-        _ = _locationLifecycle?.TryRunBackgroundAsync(_ =>
-            DiscardLocationExecutionsAsync(executions)
-        );
     }
 
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
-        execution is ZLinkActorRuntimeState actor
+        _locationRuntime is { } locations
+            ? locations.DiscardExecutionsAndWaitAsync(new HashSet<object> { execution })
+        : execution is ZLinkActorRuntimeState actor
             ? _actorSessionManager.DiscardLocationExecutionAsync(actor)
-            : DiscardLocationExecutionsAsync(new HashSet<object> { execution });
+        : DiscardLocationExecutionsAsync(new HashSet<object> { execution });
 
     private async ValueTask DiscardLocationExecutionsAsync(IReadOnlySet<object> executions)
     {
+        var generationShutdown = _state?.TaskRunner.ShutdownToken ?? CancellationToken.None;
+        foreach (var spot in executions.OfType<ZLinkSpotActivation>())
+        {
+            await _actorHandoffAdmissions
+                .DiscardLocationSpotAsync(spot.SpotId)
+                .ConfigureAwait(false);
+            await _standaloneActorRelocationRuntime
+                .DiscardLocationSpotAsync(spot)
+                .ConfigureAwait(false);
+            // Target abort rollback clears Committing; the first pass skips entries
+            // while that flag is set, so discard again after relocation cleanup.
+            await _actorHandoffAdmissions
+                .DiscardLocationSpotAsync(spot.SpotId)
+                .ConfigureAwait(false);
+        }
         var discarded = new HashSet<object>(executions);
         foreach (
             var member in await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
@@ -816,28 +836,47 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var completions = new List<Task>();
         foreach (var spot in discarded.OfType<ZLinkSpotActivation>())
         {
-            var members = actors.Where(actor => ReferenceEquals(actor.Activation, spot)).ToArray();
-            ValueTask DiscardMembers() =>
-                new(
-                    Task.WhenAll(
+            async ValueTask DiscardMembers()
+            {
+                var members = (
+                    await _actorSessionManager.SnapshotStatesAsync().ConfigureAwait(false)
+                )
+                    .Where(actor => ReferenceEquals(actor.Activation, spot))
+                    .ToArray();
+                if (_locationRuntime is { } locations)
+                    await locations
+                        .CaptureDiscardedMembersAsync(spot, members.Cast<object>().ToHashSet())
+                        .ConfigureAwait(false);
+                await Task.WhenAll(
                         members.Select(member =>
-                            _actorSessionManager.DiscardLocationExecutionAsync(member).AsTask()
+                            _actorSessionManager
+                                .DiscardLocationExecutionAsync(member, generationShutdown)
+                                .AsTask()
                         )
                     )
-                );
+                    .ConfigureAwait(false);
+            }
             var node = _state?.SpotNodes.GetValueOrDefault(
                 ZLinkSpotNodeName.FromBoundary(spot.SpotNodeName, nameof(spot.SpotNodeName))
             );
             completions.Add(
                 (
                     node is null
-                        ? spot.DiscardLocationExecutionAsync(DiscardMembers)
-                        : node.DiscardLocationExecutionAsync(spot, DiscardMembers)
+                        ? spot.DiscardLocationExecutionAsync(DiscardMembers, generationShutdown)
+                        : node.DiscardLocationExecutionAsync(
+                            spot,
+                            DiscardMembers,
+                            generationShutdown
+                        )
                 ).AsTask()
             );
         }
         foreach (var actor in independent)
-            completions.Add(_actorSessionManager.DiscardLocationExecutionAsync(actor).AsTask());
+            completions.Add(
+                _actorSessionManager
+                    .DiscardLocationExecutionAsync(actor, generationShutdown)
+                    .AsTask()
+            );
         await Task.WhenAll(completions).ConfigureAwait(false);
     }
 
@@ -870,7 +909,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     )
                 )
             );
-        var requests = AwaitStateLane(_stateLane.RunAsync(() => _activeRequests));
+        var requests = AwaitStateLane(
+            _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests))
+        );
         return new ZLinkDrainRemainderCounts(actors, spots, requests, sessions);
     }
 
@@ -899,7 +940,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         AddAvailableSnapshot(
             unfinished,
-            _stateLane.RunAsync(() => _activeRequests),
+            _stateLane.RunAsync(() => Volatile.Read(ref _activeRequests)),
             "framework-runtime",
             static (count, result) =>
             {
@@ -1008,10 +1049,15 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         )
         {
             EnsureAmbientOperationCurrent(current);
+            var executionStatus = boundExecution
+                ? _locationRuntime?.GetExecutionStatus(null) ?? ZLinkObjectExecutionStatus.Allowed
+                : ZLinkObjectExecutionStatus.Allowed;
+            if (executionStatus == ZLinkObjectExecutionStatus.Paused)
+                return ValueTask.FromResult(ZLinkRuntimeOperationAdmission.Refused);
             if (
                 !(
                     boundExecution
-                        ? (_locationRuntime?.IsBoundExecutionOpen ?? true)
+                        ? executionStatus == ZLinkObjectExecutionStatus.Allowed
                         : IsOwnerAdmissionOpen
                 )
             )
@@ -1024,10 +1070,12 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return AdmitUnnestedOperationAsync(countAsRequest, boundExecution);
     }
 
-    private async ValueTask<ZLinkRuntimeOperationAdmission> AdmitNestedRequestAsync()
+    private ValueTask<ZLinkRuntimeOperationAdmission> AdmitNestedRequestAsync()
     {
-        await _stateLane.RunAsync(() => _activeRequests++).ConfigureAwait(false);
-        return new ZLinkRuntimeOperationAdmission(this, null, countsRequest: true);
+        Interlocked.Increment(ref _activeRequests);
+        return ValueTask.FromResult(
+            new ZLinkRuntimeOperationAdmission(this, null, countsRequest: true)
+        );
     }
 
     private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission() =>
@@ -1045,7 +1093,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 //  shutdown) refuses it.
                 if (RefuseClosedApplicationAdmission() is not null)
                     return null;
-                return AdmitOperationOnLane(countAsRequest, boundExecution);
+                var executionStatus = boundExecution
+                    ? _locationRuntime?.GetExecutionStatus(null)
+                        ?? ZLinkObjectExecutionStatus.Allowed
+                    : ZLinkObjectExecutionStatus.Allowed;
+                if (executionStatus == ZLinkObjectExecutionStatus.Paused)
+                    return null;
+                return AdmitOperationOnLane(
+                    countAsRequest,
+                    boundExecution
+                        ? executionStatus == ZLinkObjectExecutionStatus.Allowed
+                        : IsOwnerAdmissionOpen
+                );
             })
             .ConfigureAwait(false);
         return admitted is null
@@ -1125,18 +1184,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
         EnsureAmbientOperationCurrent(current);
 
-        return AwaitStateLane(
-            _stateLane.RunAsync(() =>
-            {
-                _activeOperations++;
-                _operationEpoch++;
-                return new ZLinkRuntimeOperationLease(
-                    this,
-                    countsOperation: true,
-                    countsRequest: false
-                );
-            })
-        );
+        CountOperation(countAsRequest: false);
+        return new ZLinkRuntimeOperationLease(this, countsOperation: true, countsRequest: false);
     }
 
     /// <summary>
@@ -1161,7 +1210,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             .EnterInbound();
 
     /// <summary>
-    /// Decides inbound admission on the runtime state lane. The caller enters the result in its
+    /// Decides inbound admission in the caller's turn. The caller enters the result in its
     /// own frame (<see cref="ZLinkRuntimeOperationAdmission.EnterInbound"/>).
     /// </summary>
     internal ValueTask<ZLinkRuntimeOperationAdmission> TryAdmitInboundOperationAsync(
@@ -1181,57 +1230,51 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 : ValueTask.FromResult(default(ZLinkRuntimeOperationAdmission));
         }
 
-        return AdmitUnnestedInboundOperationAsync(countAsRequest, ownsObjectWork);
+        return ValueTask.FromResult(AdmitUnnestedInboundOperation(countAsRequest, ownsObjectWork));
     }
 
-    private async ValueTask<ZLinkRuntimeOperationAdmission> AdmitUnnestedInboundOperationAsync(
+    private ZLinkRuntimeOperationAdmission AdmitUnnestedInboundOperation(
         bool countAsRequest,
         bool ownsObjectWork
     )
     {
-        var admission = await _stateLane
-            .RunAsync(
-                static state =>
-                    state.Runtime.AdmitUnnestedInboundOperationOnLane(
-                        state.CountAsRequest,
-                        state.OwnsObjectWork
-                    ),
-                (Runtime: this, CountAsRequest: countAsRequest, OwnsObjectWork: ownsObjectWork)
-            )
-            .ConfigureAwait(false);
-
-        if (!admission.Accepted)
+        var ownerAdmissionOpen =
+            !ownsObjectWork || (_locationRuntime?.IsBoundExecutionOpen ?? true);
+        // A closed owner cannot admit work, so it need not reserve shutdown lifetime.
+        // Only a successful admission changes the relocation baseline's operation epoch.
+        if (!ownerAdmissionOpen)
             return ZLinkRuntimeOperationAdmission.Refused;
-        if (admission.Neutral)
-            return default;
-        return new ZLinkRuntimeOperationAdmission(this, admission.Admitted, countAsRequest);
-    }
 
-    private (
-        ZLinkFrameworkComponentState? Admitted,
-        bool Accepted,
-        bool Neutral
-    ) AdmitUnnestedInboundOperationOnLane(bool countAsRequest, bool ownsObjectWork)
-    {
-        if (
-            _drainAdmission.IsSealedForShutdown
-            || (ownsObjectWork && !(_locationRuntime?.IsBoundExecutionOpen ?? true))
-        )
+        // Dekker ordering: reserve with a full fence before reading the seal; shutdown
+        // publishes its seal with a full fence before reading reservations and active.
+        Interlocked.Increment(ref _inboundReservations);
+        try
         {
-            return (Admitted: (ZLinkFrameworkComponentState?)null, Accepted: false, Neutral: true);
+            ZLinkStateLane.ObserveWork("inbound-reserved");
+            var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
+            if (_drainAdmission.IsSealedForShutdown || phase == ZLinkRuntimeLifecyclePhase.Stopping)
+                return ZLinkRuntimeOperationAdmission.Refused;
+            // Before native startup no transport can deliver a record. A neutral lease
+            // keeps dispatcher construction independent from startup without an operation.
+            if (phase != ZLinkRuntimeLifecyclePhase.Running)
+                return default;
+
+            var state = Volatile.Read(ref _state);
+            Debug.Assert(state is not null, "A running runtime must publish its component state.");
+            CountOperation(countAsRequest);
+            ZLinkStateLane.ObserveWork("inbound-operation-counted");
+            return new ZLinkRuntimeOperationAdmission(this, state, countAsRequest);
         }
-        // Before native startup no transport can deliver a record. A
-        // neutral lease keeps dispatcher construction independent from
-        // runtime startup while the drain seal remains authoritative.
-        if (Volatile.Read(ref _lifecyclePhase) != (int)ZLinkRuntimeLifecyclePhase.Running)
+        finally
         {
-            return (Admitted: (ZLinkFrameworkComponentState?)null, Accepted: true, Neutral: true);
+            // Publish the accepted count before dropping its reservation. Rejected and
+            // neutral arrivals release only the reservation, leaving the epoch unchanged.
+            if (Interlocked.Decrement(ref _inboundReservations) == 0 && OperationsAreQuiescent)
+                _stateLane.TryPost(
+                    static runtime => runtime.SignalOperationQuiescenceOnLane(),
+                    this
+                );
         }
-        return (
-            Admitted: (ZLinkFrameworkComponentState?)AdmitOperationOnLane(countAsRequest),
-            Accepted: true,
-            Neutral: false
-        );
     }
 
     internal async ValueTask ExecuteOperationAsync(
@@ -1368,7 +1411,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _ = TryRunDetached(name, callback);
     }
 
-    internal bool TryRunDetached(string name, Func<CancellationToken, ValueTask> callback)
+    internal bool TryRunDetached(
+        string name,
+        Func<CancellationToken, ValueTask> callback,
+        object? tag = null
+    )
     {
         var state =
             AmbientOperation.Value is { IsActive: true } operation
@@ -1379,7 +1426,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ? _state
             : IsStarted ? _state
             : null;
-        return state is not null && state.TaskRunner.TryRunDetached(name, callback);
+        return state is not null && state.TaskRunner.TryRunDetached(name, callback, tag);
     }
 
     internal ValueTask<ZLinkFrameworkComponentState> GetStartedStateForRoutingAsync(
@@ -1406,7 +1453,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             : ZLinkSpotNodeInitializer.PrepareNodeRoutingId(registration);
     }
 
-    public async ValueTask StartAsync(CancellationToken cancellationToken)
+    public async ValueTask StartAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -1435,12 +1485,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             catch (Exception startFailure)
             {
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
-                TelemetrySubmission.Dispose();
+                using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
                         _state,
-                        DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+                        Registration.TimeProvider.GetUtcNow()
+                            + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
                     )
                     .ConfigureAwait(false);
                 _state = null;
@@ -1455,15 +1506,24 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
     }
 
-    public ValueTask StopAsync(CancellationToken cancellationToken) =>
+    public ValueTask StopAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    ) =>
         StopAsync(
-            DateTimeOffset.UtcNow + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
-            cancellationToken
+            Registration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            cancellationToken,
+            deferTelemetryRetirement
         );
 
     // The deadline bounds the replies the ClientServer listeners still send after they
     // close (client-server channel section 6, step 4).
-    internal async ValueTask StopAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
+    internal async ValueTask StopAsync(
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         ThrowIfStopRequestedFromOwnedWork();
         if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
@@ -1472,7 +1532,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         try
         {
             ThrowIfStopRequestedFromOwnedWork();
-            TelemetrySubmission.Dispose();
+            using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
             if (
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
@@ -1511,7 +1571,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// disposing their owners: stream-session and worker disposal cancel the
     /// corresponding execution tokens and bound their cleanup.
     /// </summary>
-    internal async ValueTask ForceStopAsync(CancellationToken cancellationToken)
+    internal async ValueTask ForceStopAsync(
+        CancellationToken cancellationToken,
+        bool deferTelemetryRetirement = false
+    )
     {
         ThrowIfStopRequestedFromOwnedWork();
         if (Services.GetService<ZLinkClientServerRuntimeService>() is { } clientServerRuntime)
@@ -1520,7 +1583,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         try
         {
             ThrowIfStopRequestedFromOwnedWork();
-            TelemetrySubmission.Dispose();
+            using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
             if (
                 (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase)
                 == ZLinkRuntimeLifecyclePhase.Stopped
@@ -1549,7 +1612,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 // The drain deadline has already expired: listeners close without linger.
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
-                        DateTimeOffset.UtcNow,
+                        Registration.TimeProvider.GetUtcNow(),
                         forceStop.Token
                     )
                     .ConfigureAwait(false);
@@ -1594,7 +1657,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private async ValueTask<List<Exception>> CleanupRuntimeGenerationAsync(
         ZLinkFrameworkComponentState? state,
-        DateTimeOffset listenerCloseDeadline,
+        DateTimeOffset deadline,
         CancellationToken forceStopToken = default
     )
     {
@@ -1631,19 +1694,26 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (Services.GetService<ZLinkAutoConnectLifecycleCoordinator>() is { } autoConnectLifecycle)
             await CaptureAsync(() => autoConnectLifecycle.StopAsync(forceStopToken))
                 .ConfigureAwait(false);
+        if (_locationRuntime is { } locations)
+            await CaptureAsync(() => locations.DrainDiscardedLocalExecutionsAsync(forceStopToken))
+                .ConfigureAwait(false);
         var generationCleanupReporter = (
             state?.ErrorSink ?? Volatile.Read(ref _generationErrorSink)
         )?.CaptureGenerationReporter();
         if (!forceStopToken.CanBeCanceled)
             await CaptureAsync(() =>
-                    ResetActorRuntimeGenerationAsync(forceStopToken, generationCleanupReporter)
+                    ResetActorRuntimeGenerationAsync(
+                        forceStopToken,
+                        generationCleanupReporter,
+                        state is null ? null : JoinActorsUntilShutdownAsync
+                    )
                 )
                 .ConfigureAwait(false);
         if (state is not null)
             await CaptureAsync(
                     forceStopToken.CanBeCanceled
-                        ? () => state.ForceStopAsync(forceStopToken, listenerCloseDeadline)
-                        : () => state.DisposeAsync(listenerCloseDeadline)
+                        ? () => state.ForceStopAsync(forceStopToken, deadline)
+                        : () => state.DisposeAsync(deadline)
                 )
                 .ConfigureAwait(false);
         if (forceStopToken.CanBeCanceled)
@@ -1665,6 +1735,28 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             await CaptureAsync(logicalMulticastWorkerPool.DisposeAsync).ConfigureAwait(false);
         await ListenerRecords.ClearAsync().ConfigureAwait(false);
         return failures;
+
+        async ValueTask JoinActorsUntilShutdownAsync(Task terminal)
+        {
+            var remaining = deadline - Registration.TimeProvider.GetUtcNow();
+            try
+            {
+                await terminal
+                    .WaitAsync(
+                        remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+                        Registration.TimeProvider
+                    )
+                    .ConfigureAwait(false);
+                return;
+            }
+            catch (TimeoutException) when (!terminal.IsFaulted)
+            {
+                // Expiry ends the drain wait. Signal shutdown before joining
+                // the Actor turn that still owns its terminal cleanup.
+                Capture(state!.StopTokenSource.Cancel);
+            }
+            await terminal.ConfigureAwait(false);
+        }
 
         async ValueTask CaptureAsync(Func<ValueTask> cleanup)
         {
@@ -1746,7 +1838,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return await _stateLane
             .RunAsync(() =>
             {
-                if (_activeOperations == 0)
+                if (OperationsAreQuiescent)
                     return Task.CompletedTask;
                 return (
                     _operationsDrained ??= new TaskCompletionSource(
@@ -1763,7 +1855,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     private ZLinkFrameworkComponentState AdmitOperationOnLane(
         bool countAsRequest,
-        bool? boundExecution = null
+        bool? ownerAdmissionOpen = null
     )
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
@@ -1780,16 +1872,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             {
                 Origin = ZLinkErrorOrigin.Framework,
             };
-        if (
-            boundExecution is { } bound
-            && !(bound ? (_locationRuntime?.IsBoundExecutionOpen ?? true) : IsOwnerAdmissionOpen)
-        )
+        if (ownerAdmissionOpen == false)
             throw NotAcceptingOperations("owner admission is closed");
-        _activeOperations++;
-        _operationEpoch++;
-        if (countAsRequest)
-            _activeRequests++;
+        CountOperation(countAsRequest);
         return state;
+    }
+
+    private void CountOperation(bool countAsRequest)
+    {
+        Interlocked.Increment(ref _activeOperations);
+        Interlocked.Increment(ref _operationEpoch);
+        if (countAsRequest)
+            Interlocked.Increment(ref _activeRequests);
     }
 
     private static InvalidOperationException NotAcceptingOperations(string refusal) =>
@@ -1797,7 +1891,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     // Runs outside the state lane: the ownership/lease allocation and the AsyncLocal
     // write (an execution-context copy) touch only caller-local state, and the
-    // admission counters incremented under the gate already keep drain from
+    // admission counters already keep drain from
     // completing before the lease is attached.
     private ZLinkRuntimeOperationLease AttachOperation(
         ZLinkFrameworkComponentState state,
@@ -1825,7 +1919,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     // Leaving an operation releases a count; no caller depends on its completion.
     // The release joins the lane FIFO before Dispose returns, so every later
-    // admission, snapshot and drain turn observes it.
+    // snapshot and drain turn observes the release.
     private void ExitOperation(bool countsOperation, bool countsRequest) =>
         _stateLane.TryPost(
             static state =>
@@ -1835,7 +1929,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     private void ExitOperationOnLane(bool countsOperation, bool countsRequest)
     {
-        if (countsRequest && --_activeRequests < 0)
+        if (countsRequest && Interlocked.Decrement(ref _activeRequests) < 0)
         {
             ErrorSink.ReportRuntimeTaskException(
                 "runtime-operation-lease",
@@ -1843,7 +1937,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
             return;
         }
-        if (countsOperation && --_activeOperations < 0)
+        if (countsOperation && Interlocked.Decrement(ref _activeOperations) < 0)
         {
             ErrorSink.ReportRuntimeTaskException(
                 "runtime-operation-lease",
@@ -1852,8 +1946,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             return;
         }
         if (countsOperation)
-            _operationEpoch++;
-        if (_activeOperations != 0)
+            Interlocked.Increment(ref _operationEpoch);
+        SignalOperationQuiescenceOnLane();
+    }
+
+    // Read reservations first: an admission transfers to active before releasing its
+    // reservation. Reading active first could miss both sides of that transfer.
+    private bool OperationsAreQuiescent =>
+        Volatile.Read(ref _inboundReservations) == 0 && Volatile.Read(ref _activeOperations) == 0;
+
+    private void SignalOperationQuiescenceOnLane()
+    {
+        if (!OperationsAreQuiescent)
             return;
         // Both signals run their continuations asynchronously (spec 06 §5).
         var drained = _operationsDrained;

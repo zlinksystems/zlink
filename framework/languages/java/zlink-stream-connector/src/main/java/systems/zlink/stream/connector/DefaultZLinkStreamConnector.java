@@ -14,14 +14,15 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -33,8 +34,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     private static final String RESERVED_PACKET_NAME_PREFIX = "$zlink.";
     private static final boolean STREAM_TRACE =
             "1".equals(System.getenv("ZLINK_JAVA_STREAM_TRACE"));
-    final ScheduledExecutorService timeouts =
-            Executors.newSingleThreadScheduledExecutor(new DaemonThreadFactory());
+    final ScheduledExecutorService timeouts;
 
     private final ZLinkStreamConnectorConfiguration configuration;
     private final Map<String, List<ZLinkStreamMessageHandler<ZLinkStreamEncodedPayload>>> handlers =
@@ -46,6 +46,12 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
             new CopyOnWriteArrayList<>();
     private final List<ZLinkStreamReplyReceivedHandler> replyReceivedHandlers =
             new CopyOnWriteArrayList<>();
+    private final List<ZLinkStreamAdmissionWaitingHandler> admissionWaitingHandlers =
+            new CopyOnWriteArrayList<>();
+    private final List<ZLinkStreamAdmissionQueuedHandler> admissionQueuedHandlers =
+            new CopyOnWriteArrayList<>();
+    private final List<ZLinkStreamAdmissionPositionHandler> admissionPositionHandlers =
+            new CopyOnWriteArrayList<>();
     private final ZLinkStreamDispatchQueue dispatchQueue;
     final ZLinkStreamActorRegistry actorRegistry;
     private final ZLinkStreamConnectorPayloadCodec payloadCodec;
@@ -54,7 +60,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     //  request packets only. Spec 27 §2: a one-way message that has no reply
     //  never creates a correlation_id.
     private final AtomicLong correlationCounter = new AtomicLong();
-    private final ZLinkStreamPendingRequests pendingRequests = new ZLinkStreamPendingRequests();
+    private final ZLinkStreamPendingRequests pendingRequests;
     private final ZLinkStreamReceiveDispatcher receiveDispatcher;
     final ZLinkStreamConnectionLifecycle lifecycle;
 
@@ -68,6 +74,46 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     private final AtomicReference<ZLinkStreamCloseReason> lastCloseReason = new AtomicReference<>();
 
     DefaultZLinkStreamConnector(ZLinkStreamConnectorOptions options) {
+        this(options, null);
+    }
+
+    DefaultZLinkStreamConnector(
+            ZLinkStreamConnectorOptions options,
+            Supplier<CompletionStage<? extends ZLinkStreamTransportConnection>> openTransport) {
+        this(
+                options,
+                ZLinkStreamExecutionResources.timeouts(),
+                System::nanoTime,
+                () -> ThreadLocalRandom.current().nextInt(51),
+                openTransport);
+    }
+
+    DefaultZLinkStreamConnector(
+            ZLinkStreamConnectorOptions options,
+            ScheduledExecutorService timeouts,
+            LongSupplier clock,
+            IntSupplier admissionJitterMillis) {
+        this(options, timeouts, clock, admissionJitterMillis, null);
+    }
+
+    private DefaultZLinkStreamConnector(
+            ZLinkStreamConnectorOptions options,
+            ScheduledExecutorService timeouts,
+            LongSupplier clock,
+            IntSupplier admissionJitterMillis,
+            Supplier<CompletionStage<? extends ZLinkStreamTransportConnection>> openTransport) {
+        this.timeouts = timeouts;
+        this.pendingRequests =
+                new ZLinkStreamPendingRequests(
+                        timeouts,
+                        clock,
+                        admissionJitterMillis,
+                        new ZLinkStreamAdmissionQueue(
+                                timeouts,
+                                this::nextRequestSeq,
+                                this::sendAdmissionEnqueue,
+                                this::notifyAdmissionQueued,
+                                this::notifyAdmissionPosition));
         this.configuration = ZLinkStreamConnectorConfiguration.from(options);
         this.dispatchQueue = new ZLinkStreamDispatchQueue(this::publishError);
         this.actorRegistry =
@@ -97,7 +143,8 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
                         this::notifyDisconnected,
                         this::recordConnectAttemptFailure,
                         this::sendControl,
-                        sendChain::reset);
+                        sendChain::reset,
+                        openTransport);
     }
 
     @Override
@@ -138,16 +185,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
 
     @Override
     public ZLinkStreamLifecycleCall close() {
-        return new DefaultZLinkStreamLifecycleCall(this::closeInternal);
-    }
-
-    private CompletionStage<Void> closeInternal() {
-        try {
-            return lifecycle.close().whenComplete((ignored, failure) -> timeouts.shutdown());
-        } catch (RuntimeException error) {
-            timeouts.shutdown();
-            throw error;
-        }
+        return new DefaultZLinkStreamLifecycleCall(lifecycle::close);
     }
 
     @Override
@@ -215,6 +253,27 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
         Objects.requireNonNull(handler, "handler");
         replyReceivedHandlers.add(handler);
         return () -> replyReceivedHandlers.remove(handler);
+    }
+
+    @Override
+    public AutoCloseable onAdmissionWaiting(ZLinkStreamAdmissionWaitingHandler handler) {
+        Objects.requireNonNull(handler, "handler");
+        admissionWaitingHandlers.add(handler);
+        return () -> admissionWaitingHandlers.remove(handler);
+    }
+
+    @Override
+    public AutoCloseable onAdmissionQueued(ZLinkStreamAdmissionQueuedHandler handler) {
+        Objects.requireNonNull(handler, "handler");
+        admissionQueuedHandlers.add(handler);
+        return () -> admissionQueuedHandlers.remove(handler);
+    }
+
+    @Override
+    public AutoCloseable onAdmissionPosition(ZLinkStreamAdmissionPositionHandler handler) {
+        Objects.requireNonNull(handler, "handler");
+        admissionPositionHandlers.add(handler);
+        return () -> admissionPositionHandlers.remove(handler);
     }
 
     @Override
@@ -312,7 +371,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
             Duration timeout,
             boolean compress,
             ZLinkStreamActorRegistry.DefaultActor actor) {
-        long start = System.nanoTime();
+        long start = pendingRequests.nanoTime();
         String requestName = payload.packetName();
         String actorId = actor == null ? null : actor.actorId();
         BiFunction<ZLinkStreamEncodedPayload, BooleanSupplier, Boolean> onReply =
@@ -323,7 +382,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
                             reply == null || registered.isEmpty()
                                     ? null
                                     : reply.payload().toByteArray();
-                    Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+                    Duration elapsed = Duration.ofNanos(pendingRequests.nanoTime() - start);
                     boolean completed = complete.getAsBoolean();
                     if (completed)
                         publishReplyReceived(
@@ -338,7 +397,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
                         publishReplyReceived(
                                 requestName,
                                 actorId,
-                                Duration.ofNanos(System.nanoTime() - start),
+                                Duration.ofNanos(pendingRequests.nanoTime() - start),
                                 null,
                                 null,
                                 failure,
@@ -346,25 +405,27 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
                     return completed;
                 };
         try {
-            Map<String, String> metadata = new HashMap<>(payload.metadata());
-            ZLinkStreamRequestSendingContext context =
-                    new ZLinkStreamRequestSendingContext(payload.packetName(), actorId, metadata);
-            for (ZLinkStreamRequestSendingHandler handler : List.copyOf(requestSendingHandlers)) {
-                if (requestSendingHandlers.contains(handler)) {
-                    Map<String, String> before = new HashMap<>(metadata);
-                    try {
-                        handler.handle(context);
-                    } catch (Throwable failure) {
-                        metadata.clear();
-                        metadata.putAll(before);
-                        publishError(userCallbackFailed(failure));
+            Map<String, String> metadata = payload.metadata();
+            if (!requestSendingHandlers.isEmpty()) {
+                metadata = new HashMap<>(metadata);
+                ZLinkStreamRequestSendingContext context =
+                        new ZLinkStreamRequestSendingContext(requestName, actorId, metadata);
+                for (ZLinkStreamRequestSendingHandler handler :
+                        List.copyOf(requestSendingHandlers)) {
+                    if (requestSendingHandlers.contains(handler)) {
+                        Map<String, String> before = new HashMap<>(metadata);
+                        try {
+                            handler.handle(context);
+                        } catch (Throwable failure) {
+                            metadata.clear();
+                            metadata.putAll(before);
+                            publishError(userCallbackFailed(failure));
+                        }
                     }
                 }
             }
-            ZLinkStreamEncodedPayload outgoing =
-                    new ZLinkStreamEncodedPayload(
-                            payload.packetName(), payload.payload(), metadata, payload.codec());
-            return sendRequestFrame(outgoing, timeout, compress, actor, onReply, onFailure);
+            return sendRequestFrame(
+                    payload, metadata, timeout, compress, actor, onReply, onFailure);
         } catch (RuntimeException failure) {
             onFailure.apply(failure, () -> true);
             return CompletableFuture.failedFuture(failure);
@@ -373,50 +434,170 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
 
     private CompletionStage<ZLinkStreamEncodedPayload> sendRequestFrame(
             ZLinkStreamEncodedPayload payload,
+            Map<String, String> metadata,
             Duration timeout,
             boolean compress,
             ZLinkStreamActorRegistry.DefaultActor actor,
             BiFunction<ZLinkStreamEncodedPayload, BooleanSupplier, Boolean> onReply,
             BiFunction<Throwable, BooleanSupplier, Boolean> onFailure) {
-        Integer actorSlot = actorSlot(actor);
-        long requestSeq = nextRequestSeq();
         byte[] body = payloadCodec.encode(payload, compress);
-        ZLinkStreamWireProtocol.Header header =
+        String packetName = payload.packetName();
+        String correlation = nextCorrelationId();
+        int codec = ZLinkStreamConnectorPayloadCodec.toWireCodec(payload.codec());
+        int flags =
+                ZLinkStreamWireProtocol.FLAG_HAS_REQUEST_SEQ
+                        | (metadata.isEmpty() ? 0 : ZLinkStreamWireProtocol.FLAG_HAS_METADATA)
+                        | (compress ? ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED : 0);
+        var header =
                 new ZLinkStreamWireProtocol.Header(
                         ZLinkStreamWireProtocol.KIND_REQUEST,
-                        ZLinkStreamConnectorPayloadCodec.toWireCodec(payload.codec()),
-                        ZLinkStreamWireProtocol.FLAG_HAS_REQUEST_SEQ
-                                | (payload.metadata().isEmpty()
-                                        ? 0
-                                        : ZLinkStreamWireProtocol.FLAG_HAS_METADATA)
-                                | (compress ? ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED : 0),
-                        requestSeq,
-                        payload.packetName(),
-                        payload.metadata(),
-                        nextCorrelationId(),
+                        codec,
+                        flags,
+                        nextRequestSeq(),
+                        packetName,
+                        metadata,
+                        correlation,
                         null,
                         0,
-                        actorSlot);
-
+                        actorSlot(actor));
+        String actorId = actor == null ? null : actor.actorId();
         return sendFrame(
                 header,
                 body,
-                (write, writeFailure) ->
-                        sendChain.enqueueRequestDeferred(
-                                () -> traceWrite(header, write.get()),
+                (owner, write, writeFailure) -> {
+                    var request =
+                            pendingRequests.start(
+                                    owner,
+                                    packetName,
+                                    timeout,
+                                    configuration.timeouts().maxAdmissionWait(),
+                                    onReply,
+                                    onFailure,
+                                    delay -> notifyAdmissionWaiting(packetName, actorId, delay),
+                                    waiting -> retryRequest(waiting, header, body, actor));
+                    return enqueueRequestAttempt(request, header, write, writeFailure);
+                });
+    }
+
+    private void retryRequest(
+            ZLinkStreamPendingRequests.PendingRequest request,
+            ZLinkStreamWireProtocol.Header original,
+            byte[] body,
+            ZLinkStreamActorRegistry.DefaultActor actor) {
+        try {
+            var metadata = original.metadata();
+            String ticket = request.ticket();
+            if (ticket != null) {
+                metadata = new HashMap<>(metadata);
+                metadata.put(ZLinkStreamAdmissionQueue.TICKET, ticket);
+            }
+            var header =
+                    new ZLinkStreamWireProtocol.Header(
+                            original.kind(),
+                            original.codec(),
+                            original.flags(),
+                            nextRequestSeq(),
+                            original.name(),
+                            metadata,
+                            original.correlationId(),
+                            original.flowId(),
+                            original.flowOrigin(),
+                            actorSlot(actor));
+            sendFrame(
+                    header,
+                    body,
+                    (owner, write, writeFailure) -> {
+                        if (owner != request.owner) {
+                            throw ZLinkStreamException.disconnected(
+                                    "connection ended before admission retry");
+                        }
+                        return enqueueRequestAttempt(request, header, write, writeFailure);
+                    });
+        } catch (RuntimeException failure) {
+            request.fail(failure);
+        }
+    }
+
+    private CompletableFuture<ZLinkStreamEncodedPayload> enqueueRequestAttempt(
+            ZLinkStreamPendingRequests.PendingRequest request,
+            ZLinkStreamWireProtocol.Header header,
+            Supplier<CompletionStage<Void>> write,
+            Consumer<Throwable> writeFailure) {
+        long sequence = header.requestSeq();
+        return request.enqueueAttempt(
+                sequence,
+                canWrite ->
+                        sendChain.enqueueDeferred(
+                                request.owner,
+                                () ->
+                                        canWrite.getAsBoolean()
+                                                ? traceWrite(header, write.get())
+                                                : CompletableFuture.completedFuture(null),
                                 failure -> {
-                                    pendingRequests.fail(requestSeq, failure);
+                                    pendingRequests.fail(sequence, failure);
                                     writeFailure.accept(failure);
-                                },
-                                pending -> {
-                                    pendingRequests.add(
-                                            requestSeq,
-                                            payload.packetName(),
-                                            pending,
-                                            onReply,
-                                            onFailure);
-                                    pendingRequests.startTimeout(requestSeq, timeout, timeouts);
                                 }));
+    }
+
+    private void sendAdmissionEnqueue(
+            ZLinkStreamTransportConnection expected, long sequence, BooleanSupplier canWrite) {
+        var header =
+                new ZLinkStreamWireProtocol.Header(
+                        ZLinkStreamWireProtocol.KIND_REQUEST,
+                        ZLinkStreamWireProtocol.CODEC_JSON,
+                        ZLinkStreamWireProtocol.FLAG_HAS_REQUEST_SEQ,
+                        sequence,
+                        ZLinkStreamAdmissionQueue.ENQUEUE,
+                        Map.of(),
+                        nextCorrelationId());
+        sendFrame(
+                header,
+                new byte[] {'{', '}'},
+                (owner, write, writeFailure) -> {
+                    if (owner != expected) {
+                        throw ZLinkStreamException.disconnected(
+                                "connection ended before admission enqueue");
+                    }
+                    return sendChain.enqueueDeferred(
+                            owner,
+                            () ->
+                                    canWrite.getAsBoolean()
+                                            ? traceWrite(header, write.get())
+                                            : CompletableFuture.completedFuture(null),
+                            writeFailure);
+                });
+    }
+
+    private void notifyAdmissionQueued() {
+        for (var handler : admissionQueuedHandlers) {
+            dispatchUserCallback(
+                    () ->
+                            admissionQueuedHandlers.contains(handler)
+                                    ? handler.handle()
+                                    : CompletableFuture.completedFuture(null));
+        }
+    }
+
+    private void notifyAdmissionPosition(ZLinkStreamAdmissionQueue.Position position) {
+        for (var handler : admissionPositionHandlers) {
+            dispatchUserCallback(
+                    () ->
+                            admissionPositionHandlers.contains(handler)
+                                    ? handler.handle(
+                                            position.position(), position.estimatedWaitMs())
+                                    : CompletableFuture.completedFuture(null));
+        }
+    }
+
+    private void notifyAdmissionWaiting(String packetName, String actorId, Duration retryAfter) {
+        var event = new ZLinkStreamAdmissionWaiting(packetName, actorId, retryAfter);
+        for (ZLinkStreamAdmissionWaitingHandler handler : admissionWaitingHandlers) {
+            dispatchUserCallback(
+                    () ->
+                            admissionWaitingHandlers.contains(handler)
+                                    ? handler.handle(event)
+                                    : CompletableFuture.completedFuture(null));
+        }
     }
 
     private void dispatchRequestCallback(Runnable callback) {
@@ -501,19 +682,16 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     private <T> CompletionStage<T> sendFrame(
             ZLinkStreamWireProtocol.Header header,
             byte[] payload,
-            BiFunction<Supplier<CompletionStage<Void>>, Consumer<Throwable>, CompletableFuture<T>>
-                    enqueue) {
+            ZLinkStreamConnectionLifecycle.FrameEnqueue<T> enqueue) {
         //  The wire codec is internal and reports structural problems with
         //  plain exceptions. This is the connector boundary, so a rejection
-        //  the caller can act on (metadata limits, correlation id, send
-        //  payload limit) leaves here as ValidationFailed (spec 32 9, 9.2).
+        //  the caller can act on (metadata limits, correlation id, wire
+        //  length fields) leaves here as ValidationFailed (spec 32 9, 9.2).
         byte[] encodedHeader;
         byte[] frame;
         try {
             encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
-            frame =
-                    ZLinkStreamWireProtocol.encodeFrame(
-                            encodedHeader, payload, configuration.limits().sendPayload());
+            frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;
         } catch (IllegalArgumentException | IllegalStateException invalid) {
@@ -603,11 +781,15 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
         //  already the snapshot a callback that registers or removes a
         //  handler needs, so copying it again only allocates.
         for (ZLinkStreamDisconnectedHandler handler : disconnectedHandlers) {
-            if (configuration.dispatchMode() == ZLinkStreamDispatchMode.IMMEDIATE) {
-                invokeUserCallback(() -> handler.handle(event));
-            } else {
-                dispatchQueue.addAsync(() -> invokeUserCallback(() -> handler.handle(event)));
-            }
+            dispatchUserCallback(() -> handler.handle(event));
+        }
+    }
+
+    private void dispatchUserCallback(UserCallback callback) {
+        if (configuration.dispatchMode() == ZLinkStreamDispatchMode.IMMEDIATE) {
+            invokeUserCallback(callback);
+        } else {
+            dispatchQueue.addAsync(() -> invokeUserCallback(callback));
         }
     }
 
@@ -742,15 +924,6 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
 
     private long nextRequestSeq() {
         return nextRequestSeq(nextRequestSeq);
-    }
-
-    private static final class DaemonThreadFactory implements ThreadFactory {
-        @Override
-        public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable, "zlink-stream-connector-timeouts");
-            thread.setDaemon(true);
-            return thread;
-        }
     }
 
     static boolean traceEnabled() {

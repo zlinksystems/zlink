@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include <service_wire_codec.hpp>
 #include <service_wire_pilot_codec.hpp>
 
@@ -628,6 +628,49 @@ int main ()
     const auto protocolRoot = indexPath.parent_path ().parent_path ().parent_path ();
     bool passed = true;
     const auto context = maximum_codec_context ();
+
+    const auto regressions = load_json (protocolRoot / "golden/canonical-wire-regressions-v1.json");
+    const auto target_bytes = from_hex (regressions.at ("A").at ("hex").get<std::string> ());
+    const auto target = codec::decode_relocationPrepare_40_frames ({target_bytes});
+    if (!target || target.value.applicationVersion.value != 8
+        || !codec::encode_relocationPrepare_40_frames (target.value)
+        || codec::encode_relocationPrepare_40_frames (target.value).value
+             != std::vector<std::vector<std::uint8_t>>{target_bytes}) {
+        std::cerr << "canonical target application version changed on wire\n";
+        passed = false;
+    }
+    int phase_index = 0;
+    for (const auto &record : regressions.at ("B").at ("records")) {
+        const auto payload = from_hex (record.at ("payloadHex").get<std::string> ());
+        const auto state = codec::decode_authority_relocation_state (payload);
+        const auto expected = phase_index++ == 0 ? codec::relocation_phase_t::preparing
+                                                 : codec::relocation_phase_t::captured;
+        if (!state || state.value.tag != codec::authority_relocation_state_t::tag_t::case_1
+            || std::get<codec::authority_relocation_state_t::case_1_t> (state.value.value).phase
+                 != expected
+            || std::get<codec::authority_relocation_state_t::case_1_t> (state.value.value)
+                   .relocationChecksumCrc32c.value
+                 != regressions.at ("B").at ("expected").at ("relocationChecksumCrc32c")
+            || !codec::encode_authority_relocation_state (state.value)
+            || codec::encode_authority_relocation_state (state.value).value != payload) {
+            std::cerr << "canonical capture phase changed on wire\n";
+            passed = false;
+        }
+    }
+    const auto &boundary = regressions.at ("H");
+    std::vector<std::uint8_t> frozen;
+    for (const auto &record : boundary.at ("frozenRecordHex")) {
+        const auto part = from_hex (record.get<std::string> ());
+        frozen.insert (frozen.end (), part.begin (), part.end ());
+    }
+    if (frozen != from_hex (boundary.at ("checksumInputHex").get<std::string> ())
+        || boundary.at ("frozenRecordHex").size ()
+             != boundary.at ("expected").at ("boundaryRecordCount").get<std::size_t> ()
+        || codec::crc32c (frozen)
+             != boundary.at ("expected").at ("boundaryChecksumCrc32c").get<std::uint32_t> ()) {
+        std::cerr << "canonical cutover checksum input changed\n";
+        passed = false;
+    }
 
     const auto stateful = load_json (protocolRoot / "golden/stateful-message-v1.json");
     if (stateful.at ("valid").size () != 8 || stateful.at ("invalid").size () != 4)

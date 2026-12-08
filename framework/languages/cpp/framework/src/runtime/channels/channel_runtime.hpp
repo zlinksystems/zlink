@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include <variant>
 
@@ -33,6 +33,11 @@
 #include <string_view>
 #include <typeindex>
 #include <vector>
+
+namespace zlink::framework::runtime::protocol
+{
+struct wire_operation_id_t;
+}
 
 namespace zlink::framework::detail
 {
@@ -107,6 +112,18 @@ class route_client_state_t
     serializer_registry_t *serializers;
 };
 
+struct instance_spot_request_context_t
+{
+    instance_spot_request_context_t (std::chrono::steady_clock::time_point deadline,
+                                     runtime::protocol::wire_operation_id_t &operation);
+
+    std::chrono::milliseconds remaining () const;
+
+    const std::chrono::steady_clock::time_point deadline;
+    const std::chrono::system_clock::time_point activation_deadline;
+    runtime::protocol::wire_operation_id_t &operation;
+};
+
 class channel_runtime_state_t
 {
   public:
@@ -125,9 +142,8 @@ class channel_runtime_state_t
       const spot_activation_intent_t &,
       const std::optional<runtime::spot_address_t> &,
       std::string,
-      std::type_index,
       std::function<serialized_payload_t (serializer_registry_t &)>,
-      std::chrono::milliseconds,
+      instance_spot_request_context_t &,
       std::map<std::string, std::string>)>;
     using mesh_node_send_t = std::function<task_t<result_t<void>> (
       const zlink::routing_id_t &, runtime::messaging::message_parts_t)>;
@@ -201,11 +217,21 @@ class channel_runtime_state_t
                 runtime::messaging::envelope_header_t &&,
                 encoded_payload_t,
                 std::shared_ptr<const request_type_plan_t>,
-                std::shared_ptr<const prepared_header_fragment_t>) const;
+                std::shared_ptr<const std::string>) const;
+            entry_t (std::string_view channel_name,
+                     node_transport_t transport,
+                     request_encoder_t encode_request =
+                       &runtime::messaging::client_call_codec_t::encode_payload_parts) :
+                transport (std::move (transport)),
+                request_channel_fields (
+                  runtime::messaging::encode_request_channel_header_fields (channel_name)),
+                encode_request (encode_request)
+            {
+            }
+
             node_transport_t transport;
-            prepared_header_fragment_t channel;
-            request_encoder_t encode_request =
-              &runtime::messaging::client_call_codec_t::encode_payload_parts;
+            std::string request_channel_fields;
+            request_encoder_t encode_request;
         };
         std::map<std::string, entry_t> nodes;
         std::map<std::string, spot_mesh_send_t> spot_mesh_senders;
@@ -257,6 +283,29 @@ class channel_runtime_state_t
     bool auto_connect_active = false;
     bool shutdown = false;
     bool closed = false;
+};
+
+task_t<std::optional<runtime::spot_address_t>>
+resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &state,
+                              const std::shared_ptr<runtime::spot_address_resolver_t> &resolver,
+                              const spot_id_t &target,
+                              bool instance,
+                              std::chrono::steady_clock::time_point deadline);
+
+struct request_instance_activation_t
+{
+    static task_t<void>
+    run (const std::shared_ptr<channel_runtime_state_t> &state,
+         const std::shared_ptr<runtime::spot_address_resolver_t> &resolver,
+         channel_runtime_state_t::instance_spot_request_t activate,
+         const spot_id_t &target,
+         const spot_activation_intent_t &intent,
+         std::optional<runtime::spot_address_t> address,
+         const std::string &packet_name,
+         const std::function<serialized_payload_t (serializer_registry_t &)> &encode_payload,
+         std::chrono::steady_clock::time_point deadline,
+         const std::map<std::string, std::string> &metadata,
+         const request_receiver_t<encoded_payload_t> &receiver);
 };
 
 class zlink_builder_state_t
@@ -419,7 +468,6 @@ class channel_runtime_t
     dispatch_options_t dispatch_options () const;
     const dispatch_options_t &dispatch_options_ref () const noexcept { return _state->dispatch; }
     void mark_auto_connect_active ();
-    bool auto_connect_active () const;
     void drain () noexcept;
     void publish_socket_event (const std::string &channel_name,
                                socket_event_kind_t event,

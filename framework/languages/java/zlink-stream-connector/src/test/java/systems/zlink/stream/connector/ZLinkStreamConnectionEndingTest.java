@@ -2,6 +2,7 @@ package systems.zlink.stream.connector;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,7 +13,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.messaging.Message;
 
-import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -22,20 +22,19 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Spec 32 5.2, 5.7, 6.2, 9 and 12: how a connection ends and what a caller sees after it. */
 final class ZLinkStreamConnectionEndingTest {
     private static final long WAIT_SECONDS = 5;
 
     /**
-     * Spec 32 9, 12: a frame or header decode failure and a frame over the receive limit end the
-     * connection with ProtocolError, and a transport read failure with TransportError. The pending
+     * Spec 32 9, 12: a frame or header decode failure ends the connection with ProtocolError, and a transport read failure with TransportError. The pending
      * request fails with Disconnected whatever ended the connection.
      */
     @ParameterizedTest
     @CsvSource({
         "decode, PROTOCOL_ERROR",
-        "tooLarge, PROTOCOL_ERROR",
         "readFailure, TRANSPORT_ERROR"
     })
     void aReceiveFailureEndsTheConnectionWithTheReasonDecidedWhereItOccurs(
@@ -53,20 +52,13 @@ final class ZLinkStreamConnectionEndingTest {
                 ConnectorTestAwait.await(connector.connect());
                 CompletableFuture<ZLinkStreamEncodedPayload> request =
                         connector.request(payload("Pending")).submit().toCompletableFuture();
-                server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
 
                 switch (failure) {
                     case "decode" ->
                             server.sendRawAsync(
                                             new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
                                             new byte[0])
-                                    .join();
-                    case "tooLarge" ->
-                            server.sendBytesAsync(
-                                            ByteBuffer.allocate(6)
-                                                    .putShort((short) 0)
-                                                    .putInt(64 * 1024 + 1)
-                                                    .array())
                                     .join();
                     default -> server.closeCurrentSocket();
                 }
@@ -81,37 +73,95 @@ final class ZLinkStreamConnectionEndingTest {
     }
 
     /**
-     * Spec 32 9: a WebSocket message over the receive limit is FrameTooLarge. The error event
-     * reports it, the connection ends with ProtocolError, and the pending request fails with
-     * Disconnected, not with the code of the cause.
+     * Spec 32 9: a receive failure or heartbeat timeout ends the connection before its error is
+     * published. While the Immediate error handler runs, the connector is not connected and a
+     * request it makes fails with Disconnected.
      */
-    @Test
-    void aWebSocketMessageOverTheLimitIsFrameTooLarge() throws Exception {
-        try (WebSocketStreamConnectorTestServer server = new WebSocketStreamConnectorTestServer()) {
+    @ParameterizedTest
+    @CsvSource({
+        "decode, FRAME_DECODE_FAILED, PROTOCOL_ERROR",
+        "readFailure, DISCONNECTED, TRANSPORT_ERROR",
+        "heartbeat, DISCONNECTED, HEARTBEAT_TIMEOUT"
+    })
+    void aReceiveFailureEndsTheConnectionBeforeItsErrorHandlerRuns(
+            String failure, ZLinkStreamErrorCode expected, ZLinkStreamCloseReason expectedReason)
+            throws Exception {
+        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
-                    ZLinkStreamConnectorFactory.create(options(server.endpoint()));
+                    ZLinkStreamConnectorFactory.create(
+                            new ZLinkStreamConnectorOptions(
+                                    server.endpoint(),
+                                    ZLinkStreamDispatchMode.IMMEDIATE,
+                                    Duration.ofSeconds(30),
+                                    1,
+                                    Duration.ofSeconds(5),
+                                    failure.equals("heartbeat"),
+                                    Duration.ofMillis(20),
+                                    Duration.ofMillis(100),
+                                    false,
+                                    Duration.ofMillis(10),
+                                    Duration.ofMillis(20),
+                                    2.0));
             CompletableFuture<ZLinkStreamError> streamError = new CompletableFuture<>();
+            CompletableFuture<Boolean> connectedInHandler = new CompletableFuture<>();
+            CompletableFuture<ZLinkStreamEncodedPayload> requestInHandler =
+                    new CompletableFuture<>();
+            AtomicInteger errorCount = new AtomicInteger();
+            CompletableFuture<Void> disconnected = new CompletableFuture<>();
+            connector.onDisconnected(
+                    event -> {
+                        disconnected.complete(null);
+                        return CompletableFuture.completedFuture(null);
+                    });
             connector.onErrorReceived(
                     error -> {
-                        streamError.complete(error);
+                        errorCount.incrementAndGet();
+                        if (streamError.complete(error)) {
+                            connectedInHandler.complete(connector.isConnected());
+                            try {
+                                connector
+                                        .request(payload("Next"))
+                                        .submit()
+                                        .whenComplete(
+                                                (reply, requestFailure) -> {
+                                                    if (requestFailure == null) {
+                                                        requestInHandler.complete(reply);
+                                                    } else {
+                                                        requestInHandler.completeExceptionally(
+                                                                requestFailure);
+                                                    }
+                                                });
+                            } catch (RuntimeException rejected) {
+                                requestInHandler.completeExceptionally(rejected);
+                            }
+                        }
                         return CompletableFuture.completedFuture(null);
                     });
             try {
                 ConnectorTestAwait.await(connector.connect());
-                CompletableFuture<ZLinkStreamEncodedPayload> request =
-                        connector.request(payload("Pending")).submit().toCompletableFuture();
+                server.sendBytesAsync(new byte[0]).join();
 
-                server.sendRawAsync(new byte[6 + 65535 + 64 * 1024 + 1]).join();
+                switch (failure) {
+                    case "decode" ->
+                            server.sendRawAsync(
+                                            new byte[] {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
+                                            new byte[0])
+                                    .join();
+                    case "readFailure" -> server.closeCurrentSocket();
+                    default -> {} // The server remains silent until the heartbeat expires.
+                }
 
-                assertEquals(
-                        ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                        streamError.get(WAIT_SECONDS, TimeUnit.SECONDS).code());
-                assertEquals(ZLinkStreamErrorCode.DISCONNECTED, codeOf(request));
+                disconnected.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertTrue(
+                        streamError.isDone(),
+                        "The ending must publish its cause before onDisconnected");
+                assertEquals(expected, streamError.get(WAIT_SECONDS, TimeUnit.SECONDS).code());
+                assertFalse(connectedInHandler.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                assertEquals(ZLinkStreamErrorCode.DISCONNECTED, codeOf(requestInHandler));
                 TcpStreamConnectorTestServer.awaitCondition(
                         () -> connector.closeReason().isPresent());
-                assertEquals(
-                        Optional.of(ZLinkStreamCloseReason.PROTOCOL_ERROR),
-                        connector.closeReason());
+                assertEquals(Optional.of(expectedReason), connector.closeReason());
+                assertEquals(1, errorCount.get());
             } finally {
                 ConnectorTestAwait.await(connector.close());
             }
@@ -119,21 +169,27 @@ final class ZLinkStreamConnectionEndingTest {
     }
 
     /**
-     * A WebSocket message within the receive limit is delivered whole, even when the transport
-     * hands it over in parts. The spec has no rule against fragmented messages.
+     * A large WebSocket message can be sent and received whole, including when the transport
+     * delivers it in parts.
      */
     @Test
-    void aLargeWebSocketMessageWithinTheLimitIsDelivered() throws Exception {
-        int size = 130 * 1024;
+    void sendsAndReceivesLargeWebSocketMessages() throws Exception {
+        int size = 256 * 1024;
         try (WebSocketStreamConnectorTestServer server = new WebSocketStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
-                    ZLinkStreamConnectorFactory.create(options(server.endpoint(), 256 * 1024));
+                    ZLinkStreamConnectorFactory.create(options(server.endpoint()));
             try {
                 ConnectorTestAwait.await(connector.connect());
                 byte[] body = new byte[size];
                 for (int index = 0; index < size; index++) {
                     body[index] = (byte) index;
                 }
+                var send = new ZLinkStreamEncodedPayload("Large", Message.from(body), Map.of());
+                connector.send(send).submit().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                var sent = server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals("Large", sent.header().name());
+                assertArrayEquals(body, sent.payload());
+
                 byte[] header =
                         ZLinkStreamWireProtocol.encodeHeader(
                                 new ZLinkStreamWireProtocol.Header(
@@ -151,7 +207,7 @@ final class ZLinkStreamConnectionEndingTest {
                                 .submit()
                                 .toCompletableFuture();
 
-                server.sendRawAsync(ZLinkStreamWireProtocol.encodeFrame(header, body, size)).join();
+                server.sendRawAsync(ZLinkStreamWireProtocol.encodeFrame(header, body)).join();
 
                 ZLinkStreamMessage<ZLinkStreamEncodedPayload> message =
                         received.get(WAIT_SECONDS, TimeUnit.SECONDS);
@@ -161,64 +217,6 @@ final class ZLinkStreamConnectionEndingTest {
                     message.payload().payload().close();
                 }
                 assertTrue(connector.isConnected());
-            } finally {
-                ConnectorTestAwait.await(connector.close());
-            }
-        }
-    }
-
-    /**
-     * Spec 32 4.7, 9: the decompressed payload is compared with the receive limit too. Over it is
-     * FrameTooLarge, which ends the connection with ProtocolError; the pending request fails with
-     * Disconnected.
-     */
-    @Test
-    void aDecompressedPayloadOverTheReceiveLimitEndsTheConnection() throws Exception {
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    ZLinkStreamConnectorFactory.create(options(server.endpoint(), 1024));
-            CompletableFuture<ZLinkStreamError> streamError = new CompletableFuture<>();
-            CompletableFuture<ZLinkStreamCloseReason> disconnected = new CompletableFuture<>();
-            connector.onDisconnected(
-                    event -> {
-                        disconnected.complete(event.closeReason());
-                        return CompletableFuture.completedFuture(null);
-                    });
-            connector.onErrorReceived(
-                    error -> {
-                        streamError.complete(error);
-                        return CompletableFuture.completedFuture(null);
-                    });
-            try {
-                ConnectorTestAwait.await(connector.connect());
-                CompletableFuture<ZLinkStreamEncodedPayload> request =
-                        connector.request(payload("Pending")).submit().toCompletableFuture();
-                server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
-
-                byte[] compressed = ZLinkStreamLz4Pickler.pickle(new byte[4096]);
-                assertTrue(compressed.length <= 1024);
-                server.sendAsync(
-                                new ZLinkStreamWireProtocol.Header(
-                                        ZLinkStreamWireProtocol.KIND_SEND,
-                                        ZLinkStreamWireProtocol.CODEC_RAW,
-                                        ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED,
-                                        null,
-                                        "TooLarge",
-                                        Map.of(),
-                                        null),
-                                compressed)
-                        .join();
-
-                assertEquals(ZLinkStreamErrorCode.DISCONNECTED, codeOf(request));
-                assertEquals(
-                        ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                        streamError.get(WAIT_SECONDS, TimeUnit.SECONDS).code());
-                assertEquals(
-                        ZLinkStreamCloseReason.PROTOCOL_ERROR,
-                        disconnected.get(WAIT_SECONDS, TimeUnit.SECONDS));
-                assertEquals(
-                        Optional.of(ZLinkStreamCloseReason.PROTOCOL_ERROR),
-                        connector.closeReason());
             } finally {
                 ConnectorTestAwait.await(connector.close());
             }
@@ -242,7 +240,6 @@ final class ZLinkStreamConnectionEndingTest {
                                     Duration.ofSeconds(30),
                                     1,
                                     Duration.ofSeconds(5),
-                                    64 * 1024,
                                     false,
                                     Duration.ofSeconds(1),
                                     Duration.ofSeconds(5),
@@ -263,7 +260,7 @@ final class ZLinkStreamConnectionEndingTest {
                 CompletableFuture<ZLinkStreamEncodedPayload> request =
                         connector.request(payload("Cancelled")).submit().toCompletableFuture();
                 TcpStreamConnectorTestServer.ReceivedFrame sent =
-                        server.readFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
 
                 assertTrue(request.cancel(false));
                 assertThrows(CancellationException.class, request::join);
@@ -344,7 +341,6 @@ final class ZLinkStreamConnectionEndingTest {
                 Duration.ofSeconds(30),
                 1,
                 Duration.ofSeconds(5),
-                64 * 1024,
                 false,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(5),
@@ -354,31 +350,6 @@ final class ZLinkStreamConnectionEndingTest {
                 2.0);
     }
 
-    private static ZLinkStreamConnectorOptions options(
-            java.net.URI endpoint, int maxReceivePayloadSize) {
-        return new ZLinkStreamConnectorOptions(
-                endpoint,
-                ZLinkStreamDispatchMode.IMMEDIATE,
-                Duration.ofSeconds(30),
-                Duration.ofSeconds(5),
-                1,
-                Duration.ofSeconds(5),
-                64 * 1024,
-                maxReceivePayloadSize,
-                false,
-                Duration.ofSeconds(1),
-                Duration.ofSeconds(5),
-                false,
-                Duration.ofMillis(10),
-                Duration.ofMillis(20),
-                2.0,
-                false,
-                ZLinkStreamCompression.LZ4,
-                null,
-                ZLinkStreamPacketNameResolver.defaultResolver(),
-                null);
-    }
-
     private static ZLinkStreamConnectorOptions options(java.net.URI endpoint) {
         return new ZLinkStreamConnectorOptions(
                 endpoint,
@@ -386,7 +357,6 @@ final class ZLinkStreamConnectionEndingTest {
                 Duration.ofSeconds(30),
                 1,
                 Duration.ofSeconds(5),
-                64 * 1024,
                 false,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(5),

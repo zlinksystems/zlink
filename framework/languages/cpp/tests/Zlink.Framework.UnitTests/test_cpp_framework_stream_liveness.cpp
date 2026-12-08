@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/streams/session_liveness.hpp"
 #include "runtime/disconnect_rid.hpp"
 #include <zlink/Contracts/Errors/errors.hpp>
@@ -138,6 +138,36 @@ int main ()
     if (raw_data_idle.evaluate (established + 30s) == decision::idle_timeout
         || raw_data_idle.last_application_inbound != established + 30s)
         return 1;
+    session_liveness_t early (established);
+    session_liveness_t late (established + 400ms);
+    if (early.next_due () != established + 1s || late.next_due () != established + 1400ms
+        || early.evaluate (established + 999ms) != decision::none
+        || early.evaluate (established + 1s) != decision::send_heartbeat
+        || late.evaluate (established + 1s) != decision::none
+        || late.evaluate (established + 1400ms) != decision::send_heartbeat
+        || early.evaluate (established + 3250ms) != decision::send_heartbeat
+        || early.evaluate (established + 3250ms) != decision::none
+        || early.next_due () != established + 4s
+        || early.evaluate (established + 4s) != decision::send_heartbeat) {
+        std::cerr << "FAIL: delayed heartbeat must retain the connection phase\n";
+        return 1;
+    }
+    session_liveness_t::reader_t waiting_reader;
+    waiting_reader.observe_permit (false);
+    session_liveness_t waiting (
+      established,
+      {.heartbeat_interval = 200ms, .heartbeat_timeout = 1000ms, .idle_timeout = 450ms});
+    if (waiting.next_due (waiting_reader) != established + 200ms
+        || waiting.evaluate (established + 199ms, waiting_reader) != decision::none
+        || waiting.evaluate (established + 1050ms, waiting_reader) != decision::send_heartbeat
+        || waiting.evaluate (established + 1050ms, waiting_reader) != decision::none
+        || waiting.next_due (waiting_reader) != established + 1200ms
+        || waiting.evaluate (established + 1199ms, waiting_reader) != decision::none
+        || waiting.evaluate (established + 1200ms, waiting_reader) != decision::send_heartbeat) {
+        std::cerr
+          << "FAIL: permit wait must preserve the connection phase and coalesce late pings\n";
+        return 1;
+    }
     session_liveness_t periodic (established);
     for (int tick = 1; tick < 5; ++tick) {
         if (periodic.evaluate (established + tick * 1s) != decision::send_heartbeat) {
@@ -151,8 +181,9 @@ int main ()
     controls.record_inbound (established + 30s);
     if (controls.evaluate (established + 30s) != decision::idle_timeout)
         return 1;
-    session_liveness_t both_expired (established);
-    if (both_expired.evaluate (established + 30s) != decision::heartbeat_timeout)
+    session_liveness_t both_expired (established, {.idle_timeout = 5s});
+    if (both_expired.evaluate (established + 4999ms) == decision::heartbeat_timeout
+        || both_expired.evaluate (established + 5s) != decision::heartbeat_timeout)
         return 1;
     // Producers submit timestamps; the connection execution owner alone
     // mutates and evaluates the policy, including reordered handler entries.

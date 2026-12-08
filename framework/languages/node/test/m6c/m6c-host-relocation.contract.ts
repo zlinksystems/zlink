@@ -1,11 +1,36 @@
+import { goldenPath } from '../../scripts/wire-paths';
+import {
+  ZLinkInMemoryProviderLocationStore,
+  storeKey
+} from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
+import { RelocationReplyStore } from '../../packages/framework/src/runtime/locations/relocation-reply-store';
+import {
+  ZLinkMessageFlowDelivery,
+  type ZLinkDiagnosticRecord
+} from '../../packages/framework/src/runtime/diagnostics/message-flow-delivery';
+import diagnosticLog = require('../../packages/framework/src/runtime/diagnostics/diagnostic-log');
+import {
+  commitAuthorityRelocation,
+  encodeAuthorityAggregate,
+  standaloneActorOwnerChange
+} from '../../packages/framework/src/runtime/locations/authority-relocation-record';
+import { decodeRoutingId } from '../../packages/framework/src/runtime/routing-id';
+import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
+import path from 'node:path';
 import { ZLinkSpotActivation } from '../../packages/framework/src/runtime/spots/spot-activation-state';
+import { ZLinkSpotTimerRegistry } from '../../packages/framework/src/runtime/spots/spot-timer';
+import { ServiceRelocationObjectCaptureOwner } from '../../packages/framework/src/runtime/foundation/service-relocation-object-owner';
 import { ZLinkSpotActorMembership } from '../../packages/framework/src/runtime/spots/spot-actor-membership';
 import { resolveActorIngress } from '../../packages/framework/src/runtime/spots/spot-actor-ingress-admission';
 import { ZLinkActorRuntimeState } from '../../packages/framework/src/runtime/actors/actor-runtime-state';
 import { ZLinkSpotSerialExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-executor';
 import { ZLinkSpotSerialTurnExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-turn-executor';
-import { ZLinkUserSpotExecutionMode } from '../../packages/framework/src/contracts';
+import {
+  ZLinkFrameworkRuntimeState,
+  ZLinkObjectRole,
+  ZLinkUserSpotExecutionMode
+} from '../../packages/framework/src/contracts';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
 import { ZLinkSpotActorPacketDispatch } from '../../packages/framework/src/runtime/spots/spot-actor-packet-dispatch';
 import {
@@ -19,14 +44,23 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { requestDurableService } from '../../packages/framework/src/runtime/foundation/durable-service-request';
 import { ZLinkBackendResultError } from '../../packages/framework/src/runtime/backend/runtime-values';
 import assert from 'node:assert/strict';
-import { test, afterEach } from 'node:test';
+import { test, afterEach, type TestContext } from 'node:test';
 import { RequestRuntime } from '../../packages/framework/src/runtime/foundation/request-runtime';
 import type { PendingOperation } from '../../packages/framework/src/runtime/foundation/operation-registry';
 import { frameworkErrorMappingFixture } from './framework-error-mapping-fixture';
 import { Message, RequestResult, SubmitResult } from '@zlink-systems/zlink';
 import { ZLinkSpotKind } from '../../packages/framework/src/contracts';
-import type { ZLinkAuthoritySnapshot } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
+import type {
+  ZLinkAggregateFence,
+  ZLinkAuthorityKey,
+  ZLinkAuthoritySnapshot,
+  ZLinkLocationOwnerToken
+} from '../../packages/framework/src/runtime/locations/internal-location-contracts';
 import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
+import {
+  standaloneActorInventoryDigest,
+  ZLinkAggregateInventoryStore
+} from '../../packages/framework/src/runtime/locations/aggregate-inventory-store';
 import {
   createServiceRelocationId,
   decodeQueuedHandoffPacket,
@@ -56,10 +90,7 @@ import {
   type ServiceSessionRelocationSeal,
   type ServiceSessionRelocationSealed
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
-import {
-  crc32c,
-  ServiceRelocationAuthorityPayloadCodec
-} from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkActorTransferRuntime } from '../../packages/framework/src/runtime/host/actor-transfer-runtime';
 import { ZLinkActorSerialExecutor } from '../../packages/framework/src/runtime/actors/actor-mailbox';
@@ -71,14 +102,19 @@ import {
   attachActorMessageFollowContext,
   createInitialActorMessageFollowContext
 } from '../../packages/framework/src/runtime/actors/actor-message-follow-context';
-import { ReceiveKind } from '../../packages/framework/src/runtime/foundation/service-runtime-contracts';
+import {
+  MeshPeerRuntimeState,
+  ReadyDomain,
+  ReceiveKind
+} from '../../packages/framework/src/runtime/foundation/service-runtime-contracts';
 import {
   ServiceStatefulRuntime,
   type ServiceStatefulMailboxData
 } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-  SERVICE_WIRE_REQUIRED_CAPABILITY
+  SERVICE_WIRE_REQUIRED_CAPABILITY,
+  ServiceWireFrameworkErrorCode
 } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
@@ -281,7 +317,6 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
       nodeRid: 'source-node'
     },
     locationGeneration: 11n,
-    ownerLeaseGeneration: 3n,
     get boundSession() {
       return remoteTarget;
     },
@@ -311,6 +346,7 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
     storeNow: new Date()
   };
   const runtime = new ZLinkActorTransferRuntime({
+    currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 3n }),
     spotManager: () => ({
       async dispatchRoutedActorPacket(_origin: 'local' | 'remote') {
         return { handled: true };
@@ -469,6 +505,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
   let ownerAvailable = true;
   const rejectedControls: Array<{ outcome: string; errorReason: string }> = [];
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime(),
     currentOwner: () =>
       ownerAvailable ? { ownerId: 'session-owner-id', leaseGeneration: 8n } : undefined,
@@ -588,10 +625,10 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
   const harness = createActorJoinHostHarness({ dropCutover: true });
   harness.location.liveLeases.set('source-owner', 3n);
   let preparations = 0;
-  const prepareAggregate = harness.location.prepareAggregate.bind(harness.location);
-  harness.location.prepareAggregate = async (request) => {
-    preparations++;
-    return prepareAggregate(request);
+  const compareExchange = harness.location.compareExchangeAuthority.bind(harness.location);
+  harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
+    if (mutation.relocation?.phase === 'prepared') preparations++;
+    return compareExchange(key, expected, mutation);
   };
   let release!: () => void, restoreEntered!: () => void;
   const heldRestore = new Promise<void>((resolve) => {
@@ -688,6 +725,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
       release = resolve;
     });
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      spotManager: () => undefined,
       requests: fixtureRequestRuntime(),
       meshNode: () => ({})
     } as never);
@@ -778,6 +816,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
     consumeIdentityConflict: () => true
   };
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime(),
     meshNode: () => ({}),
     providerResolver: {
@@ -860,6 +899,7 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
   // cutover's boundaryRecordCount/boundaryChecksumCrc32c) must replace it as
   // a whole rather than being appended after it.
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime()
   } as never);
   const internals = runtime as unknown as {
@@ -882,11 +922,14 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
   try {
     const stale = [record('stale-0'), record('stale-1')];
-    const retransmitted = [record('whole-0'), record('whole-1'), record('whole-2')];
+    const boundary = require(
+      goldenPath('canonical-wire-regressions-v1.json')
+    ).H;
+    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map((hex: string) => record(Buffer.from(hex, 'hex').toString('latin1')));
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
-    const boundaryChecksumCrc32c = crc32c(
-      Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))
-    );
+    const boundaryChecksumCrc32c = boundary.expected.boundaryChecksumCrc32c;
+    assert.equal(crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))), boundaryChecksumCrc32c);
+    assert.notEqual(boundaryChecksumCrc32c, boundary.rejected.framedChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -908,6 +951,7 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
 test('cutover boundary reconciliation throws on an unordered-connection defect that no retransmission can explain', async () => {
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     requests: fixtureRequestRuntime()
   } as never);
   const internals = runtime as unknown as {
@@ -952,6 +996,21 @@ test('cutover boundary reconciliation throws on an unordered-connection defect t
 
 function targetCasFixture() {
   const actorKey = encodeAuthorityKey('actor', object.actorId);
+  const sourceIdentity = {
+    actorType: 'Player',
+    actor: {
+      actorId: object.actorId,
+      objectGeneration: object.objectGeneration,
+      meshName: 'mesh-a',
+      nodeRid: coordinator.nodeRid
+    },
+    meshName: 'mesh-a',
+    owner: { ownerId: coordinator.ownerId, leaseGeneration: coordinator.leaseGeneration },
+    ownerNodeGeneration: coordinator.nodeGeneration,
+    spotId: 'source-entry',
+    spotGeneration: coordinator.nodeGeneration,
+    spotKind: ZLinkSpotKind.Entry
+  } as const;
   const envelope = {
     aggregateId: '00000000-0000-0000-0000-000000000011',
     aggregateGeneration: 1n,
@@ -980,7 +1039,7 @@ function targetCasFixture() {
   const expected: ZLinkAuthoritySnapshot = {
     kind: 'snapshot',
     storeVersion: { value: 'source-v1' } as never,
-    payload: Buffer.alloc(0),
+    payload: encodeActorAuthorityIdentity(sourceIdentity),
     objectGeneration: object.objectGeneration,
     authorityOwnerGeneration: object.expectedAuthorityOwnerGeneration,
     ownerId: coordinator.ownerId,
@@ -1011,11 +1070,15 @@ function targetCasFixture() {
     payloadChecksumCrc32c: 1,
     applicationVersion: 4n
   };
-  const authorityPayload = Buffer.from('target-authority');
   const committedAuthority: ZLinkAuthoritySnapshot = {
     ...expected,
     storeVersion: { value: 'target-v2' } as never,
-    payload: authorityPayload,
+    payload: encodeActorAuthorityIdentity({
+      ...sourceIdentity,
+      actor: { ...sourceIdentity.actor, nodeRid: target.nodeRid },
+      owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
+      ownerNodeGeneration: target.nodeGeneration
+    }),
     authorityOwnerGeneration: expected.authorityOwnerGeneration + 1n,
     ownerId: target.ownerId,
     ownerLeaseGeneration: target.ownerLeaseGeneration,
@@ -1046,7 +1109,7 @@ function targetCasFixture() {
         // Only a verified cutover lets the target submit its CAS (spec 28 §4.4).
         cutoverReceived: true,
         boundaryRelay: [],
-        staging: { primaryAuthorityKey: actorKey, envelope }
+        staging: { primaryAuthorityKey: actorKey, envelope, hidden: new Map() }
       },
       {
         prepared: {
@@ -1061,7 +1124,7 @@ function targetCasFixture() {
                 key: actorKey,
                 expected,
                 ownerTransition: 'newOwner',
-                authorityPayload,
+                authorityPayload: expected.payload,
                 membershipMutation: Buffer.from('membership')
               }
             ],
@@ -1190,6 +1253,22 @@ test('target-only CAS reconciles an unknown response to the exact committed owne
   assert.equal(committed?.authorityOwnerGeneration, 12n);
 });
 
+test('target-only CAS rejects sealed source bytes on a row with the target owner fence', async () => {
+  const fixture = targetCasFixture();
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    locationStore: () => ({
+      commitAggregate: async () => ({ kind: 'committed' }),
+      readAuthority: async () => ({
+        ...fixture.committedAuthority,
+        payload: fixture.expected.payload
+      })
+    })
+  } as never);
+
+  assert.equal(await fixture.commit(runtime), undefined);
+});
+
 test('target CAS propagates public Store invalid key during reconciliation', async () => {
   const store = new ZLinkInMemoryLocationStore();
   const runtime = new ZLinkHostServiceRelocationRuntime({
@@ -1200,8 +1279,15 @@ test('target CAS propagates public Store invalid key during reconciliation', asy
     readAggregateForCommitRetry(prepared: unknown): Promise<unknown>;
   };
   await assert.rejects(
-    read.readAggregateForCommitRetry({ plan: { participants: [{ key: { value: '' } }] } }),
-    TypeError
+    read.readAggregateForCommitRetry({
+      plan: {
+        targetDescriptor: { rid: 'target' },
+        targetDescriptorLifecycleGeneration: 1n,
+        targetOwner: { ownerId: 'target-owner', leaseGeneration: 1n },
+        participants: [{ key: { value: '' } }]
+      }
+    }),
+    { name: 'TypeError', message: /authority key/ }
   );
 });
 
@@ -1347,7 +1433,261 @@ test('host relocation reports units settled on both sides as an authority error,
   await run(new Set(['actor-a', 'actor-b']));
 });
 
-test('target-ready authority keeps aggregate, attempt and coordinator StoreVersion distinct', () => {
+function createHostRelocationBatchHarness() {
+  class Room {}
+  const spotId = 'spot-wide';
+  const events: string[] = [];
+  const prepares: ServiceMaintenanceRelocationPrepare[] = [];
+  const actorBarriers = new Map(
+    ['entry-a', 'entry-b'].map((actorId) => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((complete, fail) => {
+        resolve = complete;
+        reject = fail;
+      });
+      return [actorId, { promise, resolve, reject }];
+    })
+  );
+  const actorStates = Array.from(actorBarriers.keys(), (actorId) => ({
+    actorId,
+    actor: {},
+    meshName: 'mesh-a',
+    spotId: 'source-entry'
+  }));
+  const activation = {
+    spotId,
+    spot: new Room(),
+    spotType: Room,
+    domain: { kind: 'user' },
+    executionMode: ZLinkUserSpotExecutionMode.SpotWide,
+    serial: { executeControlLifecycleOperation: (run: () => Promise<void>) => run() },
+    captureRelocation: async () => ({ timers: [] }),
+    abortRelocation: () => true
+  };
+  const location = actorJoinLocationStore(
+    {
+      kind: 'snapshot',
+      storeVersion: { value: 'source-v1' } as never,
+      payload: Buffer.alloc(0),
+      objectGeneration: 5n,
+      authorityOwnerGeneration: 11n,
+      ownerId: coordinator.ownerId,
+      ownerLeaseGeneration: coordinator.leaseGeneration,
+      allocation: {
+        state: 'active',
+        objectKind: 'user_spot',
+        stableType: 'Room',
+        descriptor: { meshName: 'mesh-a', rid: coordinator.nodeRid },
+        descriptorLifecycleGeneration: coordinator.nodeGeneration,
+        capacity: { actors: 0, spots: 1 }
+      },
+      storeNow: new Date()
+    },
+    events
+  );
+  const capacity = { limit: 0, active: 0, reserved: 0 };
+  const roomType = { objectKind: 'user_spot', stableType: 'Room' };
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    requests: fixtureRequestRuntime(),
+    registration: {
+      spotNodes: new Map([
+        [
+          'mesh-a',
+          {
+            spotFactoryRegistrations: {
+              Room: { implementation: Room, relocation: { kind: 'recreate' } }
+            }
+          }
+        ]
+      ])
+    },
+    spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
+      relocationActivations: () => [activation],
+      isSpotClosing: () => false,
+      pendingSpotCloseDecision: () => undefined
+    }),
+    actorManager: () => ({ snapshotStates: () => actorStates }),
+    locationStore: () => location,
+    liveDescriptors: async () => [
+      {
+        rid: target.nodeRid,
+        lifecycleGeneration: target.nodeGeneration,
+        ownerId: target.ownerId,
+        leaseGeneration: target.ownerLeaseGeneration,
+        applicationVersion: 4n,
+        state: ZLinkFrameworkRuntimeState.Serving,
+        objectRole: ZLinkObjectRole.Server,
+        placementWeight: 1,
+        activationConcurrency: capacity,
+        populationCapacity: {
+          actors: capacity,
+          spots: capacity,
+          spotTypes: [{ ...roomType, ...capacity }]
+        },
+        objectCapabilities: [{ ...roomType, policy: 'recreate' }]
+      }
+    ],
+    meshNode: () => ({
+      status: () => ({
+        routingId: coordinator.nodeRid,
+        lifecycleGeneration: coordinator.nodeGeneration
+      }),
+      peers: () => [
+        {
+          routingId: target.nodeRid,
+          lifecycleGeneration: target.nodeGeneration,
+          state: MeshPeerRuntimeState.Serving
+        }
+      ],
+      async requestInfrastructureControlFrames(_rid: string, frames: readonly Uint8Array[]) {
+        const prepare = decodeServiceRelocationControlRequest(Buffer.from(frames[0]!));
+        assert.equal(prepare?.kind, 'prepare');
+        assert.equal(prepare.object.kind, 'userSpot');
+        assert.equal(prepare.object.spotId, spotId);
+        prepares.push(prepare);
+        events.push('spot-wide:prepare');
+        // An explicit target rejection finishes the Spot unit without a second runtime.
+        return [
+          encodeServiceRelocationControlResponse({
+            ...prepare,
+            kind: 'failed',
+            senderRole: 'target',
+            failureCode: 17
+          })
+        ];
+      }
+    })
+  } as never);
+  runtime.relocateStandaloneActor = async (_mesh, { actorId }) => {
+    events.push(`${actorId}:started`);
+    try {
+      await actorBarriers.get(actorId)!.promise;
+    } finally {
+      events.push(`${actorId}:terminal`);
+    }
+  };
+  return { runtime, actorBarriers, events, prepares, activation };
+}
+
+test('PerActor Spot shell excludes Spot timers from relocation payload', async (t) => {
+  const { runtime, activation: fixture } = createHostRelocationBatchHarness();
+  const serial = new ZLinkSpotSerialTurnExecutor(true, fixture.spotId as never);
+  const timers = new ZLinkSpotTimerRegistry();
+  const activation = new ZLinkSpotActivation({
+    meshName: 'mesh-a',
+    spotId: fixture.spotId,
+    domain: {
+      kind: 'user',
+      executionMode: ZLinkUserSpotExecutionMode.PerActor,
+      relocationCoordinationMode: 'framework_managed'
+    },
+    spotType: fixture.spotType,
+    spot: fixture.spot,
+    serial,
+    timers,
+    actorHandlers: {},
+    handlers: {}
+  } as never);
+  class TimerHandler {
+    async handle(): Promise<void> {}
+  }
+  await timers.add(
+    'spot-timer',
+    60_000,
+    undefined,
+    TimerHandler as never,
+    serial,
+    fixture.spot as never
+  );
+  let captured:
+    | Awaited<ReturnType<ServiceRelocationObjectCaptureOwner['captureUserSpotAggregate']>>
+    | undefined;
+  const originalCapture = ServiceRelocationObjectCaptureOwner.prototype.captureUserSpotAggregate;
+  const stopped = new Error('Capture observed.');
+  t.mock.method(
+    ServiceRelocationObjectCaptureOwner.prototype,
+    'captureUserSpotAggregate',
+    async (
+      ...args: Parameters<ServiceRelocationObjectCaptureOwner['captureUserSpotAggregate']>
+    ) => {
+      captured = await originalCapture.call(new ServiceRelocationObjectCaptureOwner(), ...args);
+      await captured.abortSource();
+      throw stopped;
+    }
+  );
+  try {
+    await assert.rejects(
+      runtime.relocatePerActorSpotShell('mesh-a', activation, target as never, undefined),
+      stopped
+    );
+    assert.notEqual(captured, undefined);
+    assert.deepEqual(captured!.envelope.participants[0]!.timers, []);
+  } finally {
+    await timers.dispose();
+  }
+});
+
+for (const scenario of ['held', 'rejected', 'successful'] as const) {
+  test(`host relocation batch 2 ${scenario} before SpotWide PREPARE`, async () => {
+    const { runtime, actorBarriers, events, prepares } = createHostRelocationBatchHarness();
+    let hostTerminal = false;
+    const operation = runtime.relocateMesh('mesh-a').finally(() => {
+      hostTerminal = true;
+    });
+    const outcome = operation.catch((error: unknown) => error);
+    const actorA = actorBarriers.get('entry-a')!;
+    const actorB = actorBarriers.get('entry-b')!;
+    try {
+      await waitUntil(
+        () => events.includes('entry-a:started') && events.includes('entry-b:started')
+      );
+      if (scenario === 'held') {
+        await turn();
+        assert.equal(prepares.length, 0, 'both independent Actors are still in flight');
+        return;
+      }
+      if (scenario === 'rejected') {
+        const rejection = new Error('Entry Actor relocation rejected.');
+        actorA.reject(rejection);
+        await turn();
+        assert.ok(events.includes('entry-a:terminal'));
+        assert.equal(hostTerminal, false, 'the already-started Actor must settle');
+        assert.equal(prepares.length, 0, 'a rejected Actor prevents SpotWide PREPARE');
+        actorB.resolve();
+        const failure = await outcome;
+        assert(failure instanceof Error);
+        assert.equal(failure.name, 'ServiceRelocationAuthorityError');
+        assert.equal(failure.cause, rejection);
+        assert.ok(events.includes('entry-b:terminal'));
+        assert.equal(prepares.length, 0, 'the failed batch cannot start SpotWide PREPARE');
+        return;
+      }
+
+      actorA.resolve();
+      await turn();
+      assert.ok(events.includes('entry-a:terminal'));
+      actorB.resolve();
+      const failure = await outcome;
+      assert(failure instanceof Error);
+      assert.equal(failure.name, 'ServiceRelocationAuthorityError');
+      assert.equal(prepares.length, 1, String(failure.cause));
+      assert.deepEqual(
+        events.filter((event) => event.endsWith(':terminal') || event === 'spot-wide:prepare'),
+        ['entry-a:terminal', 'entry-b:terminal', 'spot-wide:prepare']
+      );
+    } finally {
+      actorA.resolve();
+      actorB.resolve();
+      await outcome;
+      await runtime.dispose();
+    }
+  });
+}
+
+test('target-ready application authority contains no relocation publication', () => {
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime()
   } as never);
@@ -1371,23 +1711,11 @@ test('target-ready authority keeps aggregate, attempt and coordinator StoreVersi
   });
   const projected = (
     runtime as unknown as {
-      authorityPayloadForPublication(
-        payload: Uint8Array,
-        publication: unknown,
-        target: unknown
-      ): Uint8Array;
+      authorityPayloadForTarget(payload: Uint8Array, target: unknown): Uint8Array;
     }
-  ).authorityPayloadForPublication(
+  ).authorityPayloadForTarget(
     sourceAuthority,
-    {
-      reference: 'root/1',
-      checksumCrc32c: 0x0102_0304,
-      aggregateId: '00000000-0000-0001-0000-000000000002',
-      aggregateGeneration: 2n,
-      inventoryDigest: '0'.repeat(64),
-      targetOwnerId: target.ownerId,
-      targetOwnerLeaseGeneration: target.ownerLeaseGeneration
-    },
+
     {
       owner: {
         ownerId: target.ownerId,
@@ -1397,26 +1725,19 @@ test('target-ready authority keeps aggregate, attempt and coordinator StoreVersi
       nodeRid: target.nodeRid,
       nodeGeneration: target.nodeGeneration,
       objectGeneration: object.objectGeneration,
-      targetAttemptGeneration: 3n,
-      coordinatorExpectedStoreVersion: 'source-v1',
       actorSpotId: 'target-entry',
       actorSpotGeneration: target.nodeGeneration,
       actorSpotKind: ZLinkSpotKind.Entry
     }
   );
-  const publication = new ServiceRelocationAuthorityPayloadCodec().read(projected)!;
-
-  assert.equal(publication.aggregateGeneration, 2n);
-  assert.equal(publication.targetAttemptGeneration, 3n);
-  assert.equal(publication.coordinatorExpectedStoreVersion, 'source-v1');
-  assert.equal(publication.sourceNodeRid, coordinator.nodeRid);
-  assert.equal(publication.targetNodeRid, target.nodeRid);
-  assert.equal(publication.coordinatorOwnerId, target.ownerId);
+  assert.equal(new LegacyRelocationAuthorityFixture().read(projected), undefined);
+  assert.equal(Buffer.from(projected).subarray(0, 4).toString(), 'ZLAU');
 });
 
-test('ActorJoin target keeps the route cache intact and preserves post-open relay order', async () => {
+test('ActorJoin without captured requests normalizes before completion and preserves Session route order', async () => {
   const events: string[] = [];
   const actor = { context: { actorId: 'actor-join', meshName: 'mesh-a' } };
+  const key = encodeAuthorityKey('actor', actor.context.actorId);
   const nativeRef = { actorId: 'actor-join', generation: 5n, nodeRid: 'target' };
   const authority = {
     kind: 'snapshot',
@@ -1436,30 +1757,32 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     },
     storeNow: new Date()
   } as ZLinkAuthoritySnapshot;
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     actorManager: () => ({ getState: () => ({ nativeActorRef: nativeRef }) }),
     spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
       async finalizeActorJoinRelocation(
         _meshName: string,
         _relocationId: string,
         _actor: unknown,
         _actorRef: unknown,
-        submitSourceLeave: (sourceNodeRid: string) => Promise<void>
+        submitSourceLeave: (sourceNodeRid: string) => Promise<void>,
+        _signal?: AbortSignal,
+        beforeJoinCompletion?: () => Promise<void>
       ) {
         events.push('onJoined');
         await submitSourceLeave('source');
+        await beforeJoinCompletion?.();
         events.push('accepted');
         return true;
       }
     }),
     meshNode: () => ({
-      async sendToNode() {
+      async sendInfrastructureControl() {
         events.push('sourceLeave:submit');
         return SubmitResult.NotConnected;
-      },
-      async sendInfrastructureControl() {
-        return SubmitResult.Ok;
       }
     }),
     actorTransfer: {
@@ -1488,11 +1811,37 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     memberships: []
   };
   const hidden = {
-    authorityKey: encodeAuthorityKey('actor', actor.context.actorId).value,
-    actor
+    actor,
+    replayPackets: []
   };
   const stage = {
-    offer: { prepareFingerprint: 'actor-join' },
+    offer: {
+      prepareFingerprint: 'actor-join',
+      reservation: {
+        prepared: {
+          actor: {
+            expected: {
+              ...authority,
+              payload: encodeActorAuthorityIdentity({
+                actorType: 'Player',
+                actor: {
+                  actorId: actor.context.actorId,
+                  meshName: 'mesh-a',
+                  nodeRid: 'source',
+                  objectGeneration: 5n
+                },
+                meshName: 'mesh-a',
+                ownerNodeGeneration: 2n,
+                owner: { ownerId: 'source-owner', leaseGeneration: 3n },
+                spotId: 'source-room',
+                spotGeneration: 4n,
+                spotKind: ZLinkSpotKind.User
+              })
+            }
+          }
+        }
+      }
+    },
     owner: {
       async publish() {
         events.push('route:closed');
@@ -1505,8 +1854,9 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
       }
     },
     staging: {
+      primaryAuthorityKey: key,
       envelope,
-      hidden: new Map([[hidden.authorityKey, hidden]])
+      hidden: new Map([[key.value, hidden]])
     },
     phase: 'ready',
     lane: Promise.resolve(),
@@ -1515,23 +1865,22 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
     releaseJoinAdmission: () => undefined,
     releaseActivation: () => undefined
   };
-  const originalWarn = console.warn;
-  console.warn = () => events.push('sourceLeave:warning');
+  const stopObserving = observeRelocationWarnings(() => events.push('sourceLeave:warning'));
   try {
     await runtime.finalizeTargetStage('mesh-a', 'actor-join-stage', stage as never);
   } finally {
-    console.warn = originalWarn;
+    stopObserving();
     await runtime.dispose();
   }
 
   assert.deepEqual(events, [
     'cas',
     'route:closed',
-    'publication:clear',
     'queue:merged',
     'onJoined',
     'sourceLeave:submit',
     'sourceLeave:warning',
+    'publication:clear',
     'accepted',
     'command44',
     'dispatch:open'
@@ -1541,7 +1890,7 @@ test('ActorJoin target keeps the route cache intact and preserves post-open rela
 test('target admission opens after one publication-clear conflict and a later cleanup clears it', async () => {
   const events: string[] = [];
   const key = encodeAuthorityKey('actor', 'actor-clear-retry');
-  const codec = new ServiceRelocationAuthorityPayloadCodec();
+  const codec = new LegacyRelocationAuthorityFixture();
   const publication = {
     reference: 'relocation-root',
     checksumCrc32c: 7,
@@ -1582,7 +1931,7 @@ test('target admission opens after one publication-clear conflict and a later cl
       async compareExchangeAuthority(
         _key: unknown,
         _version: unknown,
-        mutation: { payload: Uint8Array }
+        mutation: { payload: Uint8Array; relocation?: ZLinkAuthoritySnapshot['relocation'] | null }
       ) {
         clearAttempts += 1;
         if (conflictsRemaining > 0) {
@@ -1592,7 +1941,11 @@ test('target admission opens after one publication-clear conflict and a later cl
         current = {
           ...current,
           storeVersion: { value: `target-v${clearAttempts + 2}` } as never,
-          payload: Buffer.from(mutation.payload)
+          payload: Buffer.from(mutation.payload),
+          relocation:
+            mutation.relocation === undefined
+              ? current.relocation
+              : (mutation.relocation ?? undefined)
         };
         return { kind: 'stored' };
       }
@@ -1633,8 +1986,7 @@ test('target admission opens after one publication-clear conflict and a later cl
     releaseJoinAdmission: () => undefined,
     releaseActivation: () => undefined
   };
-  const originalWarn = console.warn;
-  console.warn = (marker) => events.push(String(marker));
+  const stopObserving = observeRelocationWarnings((marker) => events.push(marker));
   try {
     await runtime.finalizeTargetStage('mesh-a', 'clear-retry-stage', stage as never);
     assert.equal(
@@ -1659,7 +2011,7 @@ test('target admission opens after one publication-clear conflict and a later cl
     );
     assert.equal(codec.read(current.payload), undefined);
   } finally {
-    console.warn = originalWarn;
+    stopObserving();
     await runtime.dispose();
   }
 });
@@ -1684,8 +2036,38 @@ test('public ActorJoin profile crosses the Host Prepare READY DATA CUTOVER owner
     assert.equal(harness.location.commits, 1, 'only the target owner may commit Location CAS');
     assert.equal(harness.targetActorManager.published, 0, 'dispatch stays closed before Accepted');
 
+    await harness.joinTargetControl();
+    assert.equal(
+      harness.targetActorManager.published,
+      0,
+      'one-way control must finish while target lifecycle is still held'
+    );
     harness.releaseAccepted();
     await harness.targetIdle();
+    assert.deepEqual(
+      harness.location.progress.map((record) => record?.phase),
+      [
+        'preparing',
+        'captured',
+        'prepared',
+        'committed',
+        'activating',
+        'activated',
+        'cleaning',
+        'completed',
+        undefined
+      ]
+    );
+    for (const record of harness.location.progress.filter((value) => value !== undefined)) {
+      const coordinatorRecord = record!.coordinator as { expectedStoreVersion: string };
+      assert.equal(coordinatorRecord.expectedStoreVersion, 'source-v1');
+      assert.equal(typeof record!.applicationVersion, 'string');
+      assert.equal(
+        record!.target === null,
+        record!.phase === 'preparing' || record!.phase === 'captured'
+      );
+    }
+
     assert.deepEqual(
       harness.events.filter(
         (value) =>
@@ -1888,6 +2270,9 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
   let preparedContentType: string | undefined;
   const manager = {
     formalRemoteActorAdmissions: admissions,
+    activations: { resolve: () => ({}) },
+    isSpotClosing: () => false,
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     options: {
       actorTransferRuntime: {
         prepareDeferredJoinAccepted(
@@ -1935,6 +2320,8 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
   };
   const release = DefaultZLinkSpotManager.prototype.beginActorJoinRelocation.call(
     manager as never,
+    actorRef.meshName,
+    recovery.targetSpotId,
     handoffId
   );
   try {
@@ -1979,6 +2366,228 @@ test('canonical ActorJoin admission expires while only prepared', (t) => {
   assert.equal(admissions.get('prepared-only'), undefined);
 });
 
+test('canonical ActorJoin fails Unavailable if target preparation expires before PREPARE', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      t.mock.timers.tick(targetRequestTimeoutMs - 1);
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      t.mock.timers.tick(1);
+      assert.equal(harness.canonicalAdmissionState(), undefined);
+    }
+  });
+  try {
+    await assert.rejects(harness.relocate(), (error: unknown) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      return true;
+    });
+    assert.deepEqual(harness.controlKinds.slice(0, 1), ['prepare']);
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin PREPARE takes over before the first state chunk', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  let firstChunkWaiting!: () => void;
+  let deliverFirstChunk!: () => void;
+  const atFirstChunk = new Promise<void>((resolve) => {
+    firstChunkWaiting = resolve;
+  });
+  const firstChunkGate = new Promise<void>((resolve) => {
+    deliverFirstChunk = resolve;
+  });
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeFirstStateDelivery() {
+      firstChunkWaiting();
+      return firstChunkGate;
+    }
+  });
+  const relocation = harness.relocate();
+  try {
+    await Promise.race([
+      atFirstChunk,
+      relocation.then(() => assert.fail('first state chunk was not gated'))
+    ]);
+    assert.equal(harness.targetAssemblyCount(), 1);
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+
+    now += targetRequestTimeoutMs + 1;
+    t.mock.timers.tick(targetRequestTimeoutMs + 1);
+    const admissionWhileWaiting = harness.canonicalAdmissionState();
+    t.mock.timers.reset();
+    deliverFirstChunk();
+
+    const relocated = await relocation;
+    await harness.targetIdle();
+    assert.equal(String(relocated.actorRef.nodeRid), 'target');
+    assert.equal(admissionWhileWaiting, 'restoring');
+    assert.equal(harness.events.filter((event) => event === 'restore:hidden').length, 1);
+    assert.equal(harness.location.commits, 1);
+  } finally {
+    deliverFirstChunk();
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin rejects PREPARE at the preparation deadline before cleanup runs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      now += targetRequestTimeoutMs;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+    },
+    beforeFirstStateDelivery() {
+      t.mock.timers.reset();
+      return Promise.resolve();
+    }
+  });
+  try {
+    await assert.rejects(harness.relocate(), (error: unknown) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      return true;
+    });
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin uses PREPARE receipt time when the receiving turn runs past expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const targetRequestTimeoutMs = 25;
+  let admissionAfterExpiry: string | undefined;
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      now = targetRequestTimeoutMs - 1;
+      t.mock.timers.tick(now);
+    },
+    beforeFirstStateDelivery() {
+      // Run the now-due timers once the receiving turn has returned.
+      t.mock.timers.tick(2);
+      admissionAfterExpiry = harness.canonicalAdmissionState();
+      t.mock.timers.reset();
+      return Promise.resolve();
+    }
+  });
+  const handlePrepare = harness.targetRuntime.handlePrepareControl.bind(harness.targetRuntime);
+  t.mock.method(
+    harness.targetRuntime,
+    'handlePrepareControl',
+    (...args: Parameters<typeof handlePrepare>) => {
+      // PREPARE has arrived. Timer callbacks are still gated by this turn.
+      now += 2;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      return handlePrepare(...args);
+    }
+  );
+  try {
+    const relocated = await harness.relocate();
+    await harness.targetIdle();
+    assert.equal(String(relocated.actorRef.nodeRid), 'target');
+    assert.equal(admissionAfterExpiry, 'restoring');
+    assert.equal(harness.events.filter((event) => event === 'restore:hidden').length, 1);
+    assert.equal(harness.location.commits, 1);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin payload assembly fails DeadlineExceeded at the source deadline', async (t) => {
+  const start = 1_700_000_000_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  t.mock.method(performance, 'now', () => Date.now() - start);
+  const diagnostics = t.mock.method(diagnosticLog, 'logDiagnostic');
+  let firstChunkWaiting!: () => void;
+  let deliverFirstChunk!: () => void;
+  const atFirstChunk = new Promise<void>((resolve) => {
+    firstChunkWaiting = resolve;
+  });
+  const firstChunkGate = new Promise<void>((resolve) => {
+    deliverFirstChunk = resolve;
+  });
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs: 25,
+    beforeFirstStateDelivery() {
+      firstChunkWaiting();
+      return firstChunkGate;
+    }
+  });
+  const relocation = harness.relocate();
+  const settled = Promise.allSettled([relocation]);
+  try {
+    await Promise.race([
+      atFirstChunk,
+      relocation.then(() => assert.fail('first state chunk was not gated'))
+    ]);
+    const prepare = decodeServiceRelocationControlRequest(
+      Buffer.from(harness.prepareFingerprints[0]!, 'base64')
+    );
+    assert.equal(prepare?.kind, 'prepare');
+    assert.equal(harness.targetAssemblyCount(), 1);
+    const admissionBeforeDeadline = harness.canonicalAdmissionState();
+    assert.deepEqual(harness.readyReplies, []);
+
+    const remainingMs = Number(prepare.deadlineUnixMs - BigInt(Date.now()));
+    assert.ok(remainingMs > 1);
+    t.mock.timers.tick(remainingMs - 1);
+    await turn();
+    assert.equal(harness.targetAssemblyCount(), 1);
+    assert.deepEqual(harness.readyReplies, []);
+
+    t.mock.timers.tick(1);
+    await turn();
+    // Observe the target's reply independently of the source request's own timeout.
+    assert.equal(harness.readyReplies.length, 1, 'the target must fail while the chunk is held');
+    const reply = decodeServiceRelocationControlResponse(harness.readyReplies[0]!);
+    assert.equal(reply.kind, 'failed');
+    assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+    const failure = diagnostics.mock.calls.find(
+      ({ arguments: [, , , marker] }) => marker === '[zlink.runtime.relocation.restore_failed]'
+    )?.arguments[4]?.error;
+    assert.ok(failure instanceof ZLinkFrameworkException);
+    assert.equal(failure.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+    assert.equal(admissionBeforeDeadline, 'restoring');
+    assert.equal(harness.targetAssemblyCount(), 0);
+    assert.equal(harness.canonicalAdmissionState(), undefined);
+    assert.ok(!harness.events.includes('restore:hidden'));
+    assert.equal(harness.location.commits, 0);
+  } finally {
+    deliverFirstChunk();
+    await harness.dispose();
+    await settled;
+  }
+});
+
 test('canonical ActorJoin factory failure releases the claimed admission', async () => {
   const harness = createActorJoinHostHarness({ canonicalRecovery: true });
   harness.targetActorManager.prepareRelocationActor = async () => {
@@ -2019,6 +2628,107 @@ test('ActorJoin threads the admission-advertised chunk cap into the state chunk 
   }
 });
 
+test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () => {
+  // .NET AuthorityAggregateRelocationTests.Single_actor_inventory_hashes_the_canonical_utf8_of_opaque_store_versions.
+  const golden = require(
+    path.resolve(
+      process.cwd(),
+      goldenPath('aggregate-storage-v1.json')
+    )
+  ).standaloneActorOpaqueStoreVersion;
+  const digest = standaloneActorInventoryDigest(
+    {
+      value: `zla1:a:${Buffer.byteLength(golden.input.actorId)}:${golden.input.actorId}`
+    } as ZLinkAuthorityKey,
+    { value: golden.input.expectedStoreVersion } as ZLinkAuthoritySnapshot['storeVersion'],
+    Buffer.from(golden.input.payloadHex, 'hex')
+  );
+  assert.equal(digest, golden.expected.digestSha256);
+});
+
+test('singleton Spot inventory matches the shared canonical root', () => {
+  const golden = require(
+    goldenPath('canonical-wire-regressions-v1.json')
+  ).E;
+  const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+  const digest = inventory.plan({
+    aggregateId: { value: '01234567-89ab-cdef-0123-456789abcdef' } as never,
+    aggregateGeneration: 1n,
+    participants: [{
+      authorityKey: { value: golden.input.authorityKey } as never,
+      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+      ownerTransition: golden.input.ownerTransition,
+      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+    }]
+  }).digest;
+  assert.equal(digest, golden.expected.digestSha256);
+  assert.equal(digest, golden.expected.sourceInventorySha256);
+});
+
+test('singleton Spot inventory store writes the shared canonical root record', async () => {
+  // Golden E through the production inventory writer: a single-participant
+  // Spot still stores its root record, and that record is the golden root.
+  const golden = require(
+    goldenPath('canonical-wire-regressions-v1.json')
+  ).E;
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
+  const digest = await new ZLinkAggregateInventoryStore(provider).store({
+    aggregateId: { value: aggregateId } as never,
+    aggregateGeneration: 1n,
+    participants: [{
+      authorityKey: { value: golden.input.authorityKey } as never,
+      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+      ownerTransition: golden.input.ownerTransition,
+      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+    }]
+  });
+  assert.equal(digest, golden.expected.digestSha256);
+  const prefix = `zlink:v11:aggregate-inventory:${aggregateId}:1:`;
+  const scanned = await provider.scan({ prefix, limit: 256 });
+  assert.equal(scanned.kind, 'page');
+  const records = scanned.kind === 'page' ? scanned.value.items : [];
+  const root = records.find((item) => item.key.value === `${prefix}root`);
+  assert.ok(
+    root !== undefined,
+    `inventory root record is missing; stored records: ${records.map((item) => item.key.value).join(', ')}`
+  );
+  assert.deepEqual(Buffer.from(root.value.bytes), Buffer.from(golden.expected.rootJcsHex, 'hex'));
+});
+
+test('standalone Actor Join seals and restores without inventory records', async () => {
+  const harness = createActorJoinHostHarness({ missingInventory: true });
+  try {
+    const relocated = await harness.relocate();
+    await harness.targetIdle();
+    assert.equal(String(relocated.actorRef.nodeRid), 'target');
+    assert.equal(harness.location.commits, 1);
+    // Location runtime §8.3 omits inventory records for a standalone Actor.
+    assert.equal(harness.location.inventoryWrites, 0);
+    assert.equal(harness.location.inventoryReads, 0);
+    assert.equal(harness.location.aggregatePrepares, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('standalone Actor Join rejects a changed source inventory digest as DataLost', async () => {
+  const harness = createActorJoinHostHarness({
+    missingInventory: true,
+    corruptInventoryDigest: true
+  });
+  try {
+    await assert.rejects(harness.relocate(), { kind: ZLinkFrameworkErrorKind.DataLost });
+    // A missing Store root must not be the reason for the rejection.
+    assert.equal(harness.location.inventoryReads, 0);
+    assert.equal(harness.location.commits, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test('the 1000ms cutover wait records a Warning only; the source Preserve fence settles an unverified target', async () => {
   const originalSetTimeout = globalThis.setTimeout;
   const observedFallbacks: number[] = [];
@@ -2036,13 +2746,12 @@ test('the 1000ms cutover wait records a Warning only; the source Preserve fence 
   const fallbackObserved = new Promise<void>((resolve) => {
     reportFallback = resolve;
   });
-  const originalWarn = console.warn;
-  console.warn = (...args: unknown[]) => {
-    if (args[0] === '[zlink.runtime.relocation.cutover_timeout]') {
+  const stopObserving = observeRelocationWarnings((marker) => {
+    if (marker === '[zlink.runtime.relocation.cutover_timeout]') {
       harness.events.push('fallback:1000');
       reportFallback();
     }
-  };
+  });
   try {
     const relocation = harness.relocate();
     relocation.catch(() => undefined);
@@ -2068,7 +2777,7 @@ test('the 1000ms cutover wait records a Warning only; the source Preserve fence 
     assert.equal(harness.location.commits, 0);
     assert.equal(harness.targetActorManager.published, 0);
   } finally {
-    console.warn = originalWarn;
+    stopObserving();
     globalThis.setTimeout = originalSetTimeout;
     await harness.dispose();
   }
@@ -2108,7 +2817,7 @@ for (const observed of [
     );
     try {
       await readEntered;
-      await harness.joinTargetControl();
+      await harness.targetIdle();
       const first = await harness.location.readAuthority();
       assert.equal(first.kind, 'snapshot');
       assert.equal(first.ownerId, 'target-owner');
@@ -2121,7 +2830,7 @@ for (const observed of [
         window !== undefined && window.frameCount !== undefined && window.frameCount > 0,
         'the source retains the boundary batch while its read is blocked'
       );
-      const codec = new ServiceRelocationAuthorityPayloadCodec();
+      const codec = new LegacyRelocationAuthorityFixture();
       assert.equal(codec.read(first.payload), undefined, 'B is normalized before the source read');
       // A restarted node keeps its OwnerId and takes a new OwnerLeaseGeneration;
       // only the (OwnerId, OwnerLeaseGeneration) pair names the same owner.
@@ -2150,11 +2859,17 @@ for (const observed of [
           targetDescriptorLifecycleGeneration: second.generation
         });
       if (observed !== 'normalized-target')
-        assert.deepEqual(await harness.location.commitAggregate(), { kind: 'committed' });
+        assert.deepEqual(
+          await harness.location.commitAggregate({
+            aggregateId: { value: '00000000-0000-0000-0000-000000000092' } as never,
+            aggregateGeneration: 1n
+          }),
+          { kind: 'committed' }
+        );
       if (observed === 'steady') {
         const current = await harness.location.readAuthority();
         assert.equal(current.kind, 'snapshot');
-        const codec = new ServiceRelocationAuthorityPayloadCodec();
+        const codec = new LegacyRelocationAuthorityFixture();
         const publication = codec.read(current.payload);
         await harness.location.compareExchangeAuthority(undefined, current.storeVersion, {
           kind: 'put',
@@ -2420,7 +3135,7 @@ test(
       });
       assert.ok(
         performance.now() - started < 5_000,
-        'the explicit Failed must resolve the relocation well before the 30s control deadline'
+        'the explicit Failed must resolve the relocation well before the control deadline'
       );
       assert.equal(
         harness.location.aborts,
@@ -2528,8 +3243,7 @@ test('ActorJoin source profile reaches the existing Message Follow terminal afte
 
 test('post-commit local cleanup failure preserves Accepted and is diagnosed once', async (t) => {
   const failure = new Error('local cleanup failed after target commit');
-  const diagnostics: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => diagnostics.push(args));
+  const diagnostics = observeRelocationErrors(t);
   let attempts = 0;
   const harness = createActorJoinHostHarness({
     commitSource: async () => {
@@ -2541,9 +3255,8 @@ test('post-commit local cleanup failure preserves Accepted and is diagnosed once
     const result = await harness.relocate();
     assert.equal(String(result.actorRef.nodeRid), 'target');
     await harness.sourceLeaveIdle();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(diagnostics.length, 1);
-    assert.strictEqual(diagnostics[0]![1], failure);
+    await diagnostics.idle();
+    diagnostics.assertCleanupFailure([failure]);
     assert.equal(harness.events.filter((event) => event === 'source:removed').length, 1);
     assert.equal(attempts, 1);
     const authority = await harness.location.readAuthority();
@@ -2557,8 +3270,7 @@ test('post-commit local cleanup failure preserves Accepted and is diagnosed once
 test('source retirement completes registry removal and reports all failed stages once', async (t) => {
   const leaveFailure = new Error('source leave failed');
   const retireFailure = new Error('source registry cleanup failed');
-  const diagnostics: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => diagnostics.push(args));
+  const diagnostics = observeRelocationErrors(t);
   const harness = createActorJoinHostHarness({
     sourceLeaveFailure: leaveFailure,
     sourceRetirementFailure: retireFailure
@@ -2566,17 +3278,15 @@ test('source retirement completes registry removal and reports all failed stages
   try {
     await harness.relocate();
     await harness.sourceLeaveIdle();
-    // The retirement diagnostic follows the asynchronous manager completion.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await diagnostics.idle();
     assert.equal(harness.events.filter((event) => event === 'source:removed').length, 1);
-    assert.equal(diagnostics.length, 1);
-    assert.ok(diagnostics[0]![1] instanceof AggregateError);
-    assert.deepEqual((diagnostics[0]![1] as AggregateError).errors, [leaveFailure, retireFailure]);
+    diagnostics.assertCleanupFailure([leaveFailure, retireFailure]);
     assert.equal(await harness.deliverSourceLeaveAgain(), true);
     harness.completeSourceCleanup();
-    await Promise.resolve();
+    await harness.sourceLeaveIdle();
+    await diagnostics.idle();
     assert.equal(harness.events.filter((event) => event === 'source:removed').length, 1);
-    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics.records.length, 1);
   } finally {
     await harness.dispose();
   }
@@ -2586,8 +3296,7 @@ test('post-commit source cleanup failure preserves Accepted and reports all fail
   const failure = new Error('source cleanup failed after target commit');
   const leaveFailure = new Error('source leave failed after target commit');
   const retirementFailure = new Error('source disposal failed after target commit');
-  const diagnostics: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => diagnostics.push(args));
+  const diagnostics = observeRelocationErrors(t);
   let attempts = 0;
   const harness = createActorJoinHostHarness({
     sourceLeaveFailure: leaveFailure,
@@ -2602,15 +3311,9 @@ test('post-commit source cleanup failure preserves Accepted and reports all fail
     assert.equal(String(result.actorRef.nodeRid), 'target');
     assert.equal(attempts, 1);
     await harness.sourceLeaveIdle();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await diagnostics.idle();
     assert.equal(harness.events.filter((event) => event === 'source:removed').length, 1);
-    assert.equal(diagnostics.length, 1);
-    assert.ok(diagnostics[0]![1] instanceof AggregateError);
-    assert.deepEqual((diagnostics[0]![1] as AggregateError).errors, [
-      failure,
-      leaveFailure,
-      retirementFailure
-    ]);
+    diagnostics.assertCleanupFailure([failure, leaveFailure, retirementFailure]);
   } finally {
     await harness.dispose();
   }
@@ -2628,6 +3331,8 @@ interface NativeRouteChangePeers {
 }
 
 interface ActorJoinHarnessOptions {
+  readonly missingInventory?: boolean;
+  readonly corruptInventoryDigest?: boolean;
   readonly realSourceCapture?: boolean;
   readonly sourceQuiescenceChanged?: (safe: boolean) => void;
   readonly explicitFailureCode?: number;
@@ -2638,6 +3343,7 @@ interface ActorJoinHarnessOptions {
   readonly requestPeerReconcile?: () => Promise<void>;
   readonly transport?: NativeRouteChangePeers;
   readonly beforeControlSubmit?: (kind: string) => void;
+  readonly beforeFirstStateDelivery?: () => Promise<void>;
   readonly missingAfterTargetCommit?: boolean;
   readonly beforeSourceSettlementRead?: () => Promise<void>;
   readonly sourceLeaveFailure?: Error;
@@ -2650,6 +3356,7 @@ interface ActorJoinHarnessOptions {
   readonly sourceLeaveResult?: number;
   readonly dropCutover?: boolean;
   readonly canonicalRecovery?: boolean;
+  readonly targetRequestTimeoutMs?: number;
   readonly activationAdmission?: ZLinkActivationAdmission;
   readonly metrics?: ZLinkRuntimeMetrics;
 }
@@ -2666,7 +3373,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   let canonicalHandoffId: string | undefined;
   const actorId = 'actor-host-profile';
   const completionOperationId = { high: 61n, low: 67n };
-  let canonicalAdmissionOperationId = completionOperationId;
   const sourceActor = { context: { actorId, meshName: 'mesh-a' } };
   const sourceActorRef = {
     actorId,
@@ -2709,7 +3415,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     },
     storeNow: new Date()
   };
-  const location = actorJoinLocationStore(sourceAuthority, events);
+  const location = actorJoinLocationStore(sourceAuthority, events, options);
   const registration = {
     spotNodes: new Map([
       [
@@ -2732,8 +3438,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         spotId: options.canonicalRecovery === true ? 'entry-spot-estimate' : 'source-room',
         spotMembershipEpoch: 8n,
         nativeActorRef: { actorId, generation: 5n, nodeRid: 'source' },
-        locationGeneration: 11n,
-        ownerLeaseGeneration: 3n
+        locationGeneration: 11n
       };
   if (options.realSourceCapture) {
     sourceState.rememberMeshName('mesh-a');
@@ -2745,7 +3450,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceState.setNativeActorRef({ actorId, generation: 5n, nodeRid: 'source' });
     sourceState.setJoinedSpot('source-room', undefined, 8n, 4n);
     sourceState.setLocationGeneration(11n);
-    sourceState.setOwnerLeaseGeneration(3n);
   }
   const packets = ['B1', 'B2', 'D1'].map((label, index) => actorJoinHandoffPacket(index, label));
   let releaseAccepted = () => {};
@@ -2767,6 +3471,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceLeaveDone = resolve;
   });
   const sourceCleanupRefs: unknown[] = [];
+  let submittedSourceLeave: Buffer | undefined;
   const sourceLeaveSpotIds: unknown[] = [];
   const sourceActorManager = {
     detachRelocationSource(state: typeof sourceState) {
@@ -2862,7 +3567,12 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     assert.notEqual(activation, undefined);
     return resolveActorIngress({ actorId, parts: [] } as never, false, {
       resolveActor: () => sourceActor as never,
-      hasDepartedActor: (id) => activation!.hasDepartedActor(id)
+      membership: {
+        resolveOwner: () =>
+          activation!.hasDepartedActor(actorId)
+            ? {}
+            : { nativeActorRef: sourceState.nativeActorRef, meshName: activation!.meshName }
+      }
     }).kind;
   };
   const membership = {
@@ -2992,16 +3702,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         }
       };
 
-  let targetState: Record<string, any> | undefined;
-  let targetNativeAuthority:
-    | {
-        actor: { actorId: string; generation: bigint; nodeRid: string };
-        authorityOwnerGeneration: bigint;
-        spotId: string;
-        spotGeneration: bigint;
-        membershipEpoch: bigint;
-      }
-    | undefined;
+  let targetState: ZLinkActorRuntimeState | undefined;
   let releaseTargetPublication!: () => void;
   const targetPublication = new Promise<void>((resolve) => {
     releaseTargetPublication = resolve;
@@ -3012,7 +3713,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     aborted: 0,
     async prepareRelocationActor(
       restoredActorId: string,
-      _actorType: string,
+      actorType: string,
       objectGeneration: bigint,
       authorityOwnerGeneration: bigint,
       spotId: string | undefined,
@@ -3025,28 +3726,17 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         'Entry relocation preserves logical membership at the native boundary'
       );
       events.push('restore:hidden');
-      targetNativeAuthority = {
-        actor: { actorId: restoredActorId, generation: objectGeneration, nodeRid: 'target' },
+      const native = targetCanonicalRuntime.restoreActorAuthority(
+        restoredActorId,
+        actorType,
+        objectGeneration,
         authorityOwnerGeneration,
-        spotId: spotId ?? String(targetDescriptor.rid),
-        spotGeneration:
-          spotId === undefined ? targetDescriptor.lifecycleGeneration : spotGeneration,
+        spotId ?? String(targetDescriptor.rid),
+        spotId === undefined ? targetDescriptor.lifecycleGeneration : spotGeneration,
         membershipEpoch
-      };
-      targetState = {
-        actorId,
-        nativeActorRef: { actorId, generation: 5n, nodeRid: 'target' },
-        clearJoinedSpot() {
-          this.spotId = undefined;
-        },
-        setJoinedSpot(spotId: unknown) {
-          this.spotId = spotId;
-        },
-        installBoundSessionBinding(value: unknown) {
-          this.boundSession = value;
-          return true;
-        }
-      };
+      );
+      targetState = new ZLinkActorRuntimeState(restoredActorId);
+      targetState.setNativeActorRef(native.ref);
       return targetActor;
     },
     getState() {
@@ -3071,7 +3761,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       events.push('restore:aborted');
     }
   };
-  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry(options.targetRequestTimeoutMs);
   let restoredCanonicalRecovery: CanonicalActorJoinRecovery | undefined;
   if (options.canonicalRecovery !== true) {
     admissions.begin({
@@ -3117,7 +3807,12 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     const delivery = Promise.resolve(
       runtime.tryHandleControl('mesh-a', {
         kind: ReceiveKind.NodeSend,
+        domain: ReadyDomain.Infrastructure,
         sourceNodeRid,
+        sourceNodeGeneration:
+          sourceNodeRid === 'source'
+            ? sourceNode.status().lifecycleGeneration
+            : targetDescriptor.lifecycleGeneration,
         parts: [part]
       } as never)
     )
@@ -3145,11 +3840,21 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           return SubmitResult.Ok;
         }
       }
+      if (control !== undefined) options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined) {
-        if (control !== undefined) options.beforeControlSubmit?.(control.kind);
         return options.transport.source.raw
           .sendService(_targetRid, [bytes])
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
+      }
+      const gate =
+        control?.kind === 'state' && control.chunkOrdinal === 0
+          ? options.beforeFirstStateDelivery?.()
+          : undefined;
+      if (gate !== undefined) {
+        return gate.then(() => {
+          deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries);
+          return SubmitResult.Ok;
+        });
       }
       queueMicrotask(() => deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries));
       return SubmitResult.Ok;
@@ -3210,6 +3915,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           prepareFingerprints.push(Buffer.from(bytes).toString('base64'));
         }
       }
+      if (options.transport === undefined && control !== undefined)
+        options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined)
         return options.transport.source.raw.requestService(
           _targetRid,
@@ -3303,12 +4010,13 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     peers: () => [{ routingId: 'source', lifecycleGeneration: 2n, state: 3 }],
     actorLookup(lookupActorId: string) {
       assert.equal(lookupActorId, actorId);
-      assert.notEqual(targetNativeAuthority, undefined);
+      const native = targetCanonicalRuntime.actor(lookupActorId);
+      assert.ok(native);
       return {
-        actor: targetNativeAuthority!.actor,
-        spotId: targetNativeAuthority!.spotId,
-        spotGeneration: targetNativeAuthority!.spotGeneration,
-        membershipEpoch: targetNativeAuthority!.membershipEpoch
+        actor: native.ref,
+        spotId: native.spot.spotId,
+        spotGeneration: native.spot.generation,
+        membershipEpoch: native.membershipEpoch
       };
     },
     restoreActorAuthority(
@@ -3321,17 +4029,25 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       membershipEpoch: bigint
     ) {
       assert.equal(stableType, 'Player');
-      targetNativeAuthority = {
-        actor: { actorId: restoredActorId, generation: objectGeneration, nodeRid: 'target' },
+      const native = targetCanonicalRuntime.restoreActorAuthority(
+        restoredActorId,
+        stableType,
+        objectGeneration,
         authorityOwnerGeneration,
         spotId,
         spotGeneration,
         membershipEpoch
-      };
+      );
       events.push(`raw-authority:${authorityOwnerGeneration}`);
-      return targetNativeAuthority.actor;
+      return native.ref;
+    },
+    restoreActorSessionBinding(
+      ...args: Parameters<ServiceStatefulRuntime['restoreActorSessionBinding']>
+    ) {
+      targetCanonicalRuntime.restoreActorSessionBinding(...args);
     },
     sendInfrastructureControl(_sourceRid: string, bytes: Uint8Array) {
+      submittedSourceLeave = Buffer.from(bytes);
       events.push('sourceLeave:submit');
       if (options.sourceLeaveResult !== undefined) return options.sourceLeaveResult;
       if (options.transport !== undefined)
@@ -3340,20 +4056,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
       queueMicrotask(() => deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries));
       return SubmitResult.Ok;
-    },
-    sendToNode(_sourceRid: string, bytes: Uint8Array) {
-      events.push('sourceLeave:submit');
-      if (options.transport !== undefined)
-        return options.transport.target.raw
-          .sendService(_sourceRid, [bytes])
-          .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
-      const result = options.sourceLeaveResult ?? SubmitResult.Ok;
-      if (result === SubmitResult.Ok) {
-        queueMicrotask(() =>
-          deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries)
-        );
-      }
-      return result;
     }
   };
   const targetSpotManager = {
@@ -3373,6 +4075,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       return { terminal: Promise.all(terminals).then(() => undefined) };
     },
     beginActorJoinRelocation: DefaultZLinkSpotManager.prototype.beginActorJoinRelocation,
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     formalRemoteActorAdmissions: admissions,
     formalRemoteTransfers: { delete() {} },
     activations: { resolve: () => undefined },
@@ -3573,8 +4276,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       options.missingAfterTargetCommit
         ? {
             ...location,
-            async compareExchangeAuthority() {
-              assert.fail('Missing must not attempt source Preserve');
+            async compareExchangeAuthority(key: unknown, expected: any, mutation: any) {
+              if (location.settlingSource) assert.fail('Missing must not attempt source Preserve');
+              return location.compareExchangeAuthority(key, expected, mutation);
             },
             async readAuthority() {
               const current = await location.readAuthority();
@@ -3612,6 +4316,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     sourceQuiescenceChanged: () =>
       options.sourceQuiescenceChanged?.(sourceRuntime.isSafeToShutdown())
   } as never);
+  const settleSourceAuthority = sourceRuntime.settleSourceAuthority.bind(sourceRuntime);
+  sourceRuntime.settleSourceAuthority = (...args) =>
+    location.observeSourceSettlement(() => settleSourceAuthority(...args));
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
@@ -3643,8 +4350,17 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     actorTransfer: {
       admitRelocationPrefix: targetTransfer.admitRelocationPrefix.bind(targetTransfer),
       async publishRoutedActorOwnership() {
-        if (options.realSourceCapture) assert.equal(targetState?.boundSession, undefined);
-        else assert.notEqual(targetState?.boundSession, undefined);
+        const actor = targetCanonicalRuntime.actor(actorId);
+        assert.ok(actor);
+        const binding = targetCanonicalRuntime.actorSessionBinding(actor.ref);
+        if (options.realSourceCapture) {
+          assert.equal(binding, undefined);
+        } else {
+          assert.ok(binding);
+          assert.equal(binding.sessionOwnerNodeRid, 'session-owner');
+          assert.equal(binding.sessionRid, 'session-1');
+          assert.equal(binding.bindingGeneration, 5n);
+        }
         events.push('command44');
       }
     }
@@ -3661,7 +4377,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           const handled = await runtime.tryHandleControl('mesh-a', {
             kind:
               record.requestSequence === undefined ? ReceiveKind.NodeSend : ReceiveKind.NodeRequest,
+            domain: ReadyDomain.Infrastructure,
             sourceNodeRid: record.sourceRoutingId,
+            sourceNodeGeneration: record.sourceNodeGeneration,
             parts,
             reply: (reply: Uint8Array | readonly Uint8Array[]) => {
               if (record.reply === undefined)
@@ -3699,7 +4417,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         5_000
       );
       const admissionResult = await admission.promise;
-      canonicalAdmissionOperationId = { high: 2n, low: admission.id };
       assert.equal(admissionResult.terminalResult, RequestResult.Ok);
       assert.equal(admissionResult.kindData?.kind, 'actorJoinCompletion');
       canonicalHandoffId =
@@ -3714,7 +4431,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           `-${canonicalHandoffId!.slice(12, 16)}-${canonicalHandoffId!.slice(16, 20)}` +
           `-${canonicalHandoffId!.slice(20)}`
         : relocationId;
-    sourceDeadlineAtMs = performance.now() + 30_000;
+    // Leave time for the explicit Failed test's five-second pre-deadline assertion.
+    sourceDeadlineAtMs = performance.now() + 8_000;
     const result = await sourceRuntime.relocateActorJoin({
       meshName: 'mesh-a',
       actor: sourceActor as never,
@@ -3734,7 +4452,6 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         : {
             canonicalRecovery: {
               handoffId: canonicalHandoffId!,
-              admissionOperationId: canonicalAdmissionOperationId,
               requestContentType: 'application/json',
               request: Buffer.from('canonical-request'),
               replyContentType: 'application/octet-stream',
@@ -3796,8 +4513,11 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     readyReplies,
     location,
     targetActorManager,
-    targetAuthorityGeneration: () => targetNativeAuthority?.authorityOwnerGeneration,
+    targetRuntime,
+    targetAuthorityGeneration: () =>
+      targetCanonicalRuntime.actor(actorId)?.authorityOwnerGeneration,
     canonicalRecoveryIdentity: () => restoredCanonicalRecovery,
+    targetAssemblyCount: () => targetRuntime[inspectRuntime]().targetAssemblies,
     canonicalAdmissionState: () =>
       canonicalHandoffId === undefined ? undefined : admissions.get(canonicalHandoffId)?.state,
     canonicalAdmissionActorNodeRid: () => {
@@ -3849,31 +4569,23 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           assert.ok(events.includes('source:removed'));
           return undefined;
         },
-        async onDisconnectActor() {},
-        routeBeforeLocal: (delivery) => {
-          const captured = sourceHandoff.capture(
-            delivery.origin,
-            delivery.actorId,
-            delivery.parts,
-            delivery.returnResponse,
-            delivery.remoteBoundSessionTarget,
-            delivery.fallbackActorRef
-          );
-          return captured === undefined ? undefined : { handled: true, response: captured };
-        }
+        async onDisconnectActor() {}
       });
       try {
-        return await dispatch.dispatch(
+        const result = await dispatch.admitDelivery(
           undefined,
-          'remote',
-          actorId,
-          parts,
-          true,
-          undefined,
-          withFollowContext
-            ? attachActorMessageFollowContext(sourceActorRef as never, context)
-            : (sourceActorRef as never)
+          {
+            origin: 'remote',
+            actorId,
+            parts,
+            returnResponse: true,
+            fallbackActorRef: withFollowContext
+              ? attachActorMessageFollowContext(sourceActorRef as never, context)
+              : (sourceActorRef as never)
+          },
+          sourceHandoff
         );
+        return 'terminal' in result ? await result.terminal : result.response;
       } finally {
         parts.forEach((part) => part.close());
       }
@@ -3952,7 +4664,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       const wire = {
         kind: 'cutover',
         relocation: { high: 0n, low: 145n },
-        targetAttemptGeneration: 6n,
+        targetAttemptGeneration: 1n,
         coordinator,
         senderRole: 'source',
         object: {
@@ -3967,20 +4679,14 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       await dispatchRelocationControl(targetRuntime, 'source', wire as never);
     },
     async deliverSourceLeaveAgain() {
-      const part = Message.from(
-        Buffer.from(
-          JSON.stringify({
-            packetName: '__zlink.actor.source_leave.terminal',
-            transferId: relocationId,
-            actorId,
-            succeeded: true
-          })
-        )
-      );
+      assert.ok(submittedSourceLeave, 'target must submit the original ActorLeft command');
+      const part = Message.from(submittedSourceLeave);
       try {
         return await sourceRuntime.tryHandleControl('mesh-a', {
           kind: ReceiveKind.NodeSend,
+          domain: ReadyDomain.Infrastructure,
           sourceNodeRid: 'target',
+          sourceNodeGeneration: targetDescriptor.lifecycleGeneration,
           parts: [part]
         } as never);
       } finally {
@@ -4025,28 +4731,114 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   };
 }
 
-function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[]) {
+function actorJoinLocationStore(
+  initial: ZLinkAuthoritySnapshot,
+  events: string[],
+  options: Pick<ActorJoinHarnessOptions, 'missingInventory' | 'corruptInventoryDigest'> = {}
+) {
+  const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+  let inventoryWrites = 0;
+  let inventoryReads = 0;
+  let aggregatePrepares = 0;
   let current = initial;
   let removed = false;
   let prepared: any;
   let commits = 0;
   let aborts = 0;
   let preserves = 0;
+  let settlingSource = false;
+  let phaseWrites = 0;
+  const progress: (Record<string, unknown> | undefined)[] = [];
+  function publishOwnerChange(
+    payload: Uint8Array,
+    relocation: ZLinkAuthoritySnapshot['relocation'],
+    owner: { ownerId: string; leaseGeneration: bigint },
+    descriptor: ZLinkAuthoritySnapshot['allocation']['descriptor'],
+    descriptorLifecycleGeneration: bigint
+  ) {
+    commits += 1;
+    events.push('cas');
+    current = {
+      ...current,
+      storeVersion: { value: `target-v${commits + 1}` } as never,
+      payload: Buffer.from(payload),
+      relocation,
+      authorityOwnerGeneration: current.authorityOwnerGeneration + 1n,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      allocation: { ...current.allocation, descriptor, descriptorLifecycleGeneration }
+    };
+    if (relocation !== undefined) recordProgress(relocation);
+  }
+  function recordProgress(relocation?: ZLinkAuthoritySnapshot['relocation']) {
+    progress.push(
+      encodeAuthorityAggregate(undefined, relocation)?.relocation as
+        Record<string, unknown> | undefined
+    );
+  }
+  const replyProvider = new ZLinkInMemoryProviderLocationStore();
+  const writerCondition = (writer: ZLinkLocationOwnerToken) => ({
+    kind: 'value' as const,
+    key: storeKey(`fixture-writer:${writer.ownerId}`),
+    expected: Buffer.from(writer.leaseGeneration.toString())
+  });
+  const relocationReplies = new RelocationReplyStore(replyProvider, writerCondition);
   return {
+    relocationReplies,
+    get progress() {
+      return [...progress];
+    },
     get commits() {
       return commits;
     },
     get aborts() {
       return aborts;
     },
+    get settlingSource() {
+      return settlingSource;
+    },
+    async observeSourceSettlement<T>(operation: () => Promise<T>): Promise<T> {
+      settlingSource = true;
+      try {
+        return await operation();
+      } finally {
+        settlingSource = false;
+      }
+    },
     get preserves() {
       return preserves;
+    },
+    get inventoryWrites() {
+      return inventoryWrites;
+    },
+    get inventoryReads() {
+      return inventoryReads;
+    },
+    get aggregatePrepares() {
+      return aggregatePrepares;
+    },
+    async storeAggregateInventory(...args: Parameters<typeof inventory.store>) {
+      inventoryWrites++;
+      return options.missingInventory ? inventory.plan(args[0]).digest : inventory.store(...args);
+    },
+    readAggregateInventory(
+      fence: Parameters<typeof inventory.read>[0],
+      digest: string,
+      signal?: AbortSignal
+    ) {
+      inventoryReads++;
+      return inventory.read(fence, Buffer.from(digest, 'hex'), signal);
     },
     async readAuthority() {
       return removed ? { kind: 'missing' as const, storeNow: new Date() } : current;
     },
     async prepareAggregate(request: any) {
+      aggregatePrepares++;
       prepared = request;
+      if (request.participants[0]?.relocation !== undefined) {
+        current = { ...current, relocation: request.participants[0].relocation };
+        recordProgress(current.relocation);
+      }
       return {
         kind: 'prepared',
         fence: {
@@ -4055,17 +4847,32 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
         }
       };
     },
-    async commitAggregate() {
+    async commitAggregate(fence: ZLinkAggregateFence) {
       commits += 1;
       events.push('cas');
       const participant = prepared.participants[0];
       if (participant.expectedStoreVersion.value !== current.storeVersion.value) {
         return { kind: 'stale' };
       }
+      const replies = (fence.capturedRequests ?? []).map((request) =>
+        RelocationReplyStore.accepted(request, prepared.targetOwner)
+      );
+      if (replies.length > 0) {
+        const writer = writerCondition(prepared.targetOwner);
+        const saved = await replyProvider.write({
+          conditions: replies.map(({ key }) => ({ kind: 'missing', key })),
+          mutations: [{ kind: 'put', key: writer.key, bytes: writer.expected }, ...replies]
+        });
+        assert.equal(saved.kind, 'applied');
+      }
       current = {
         ...current,
         storeVersion: { value: `target-v${commits + 1}` } as never,
         payload: Buffer.from(participant.authorityPayload),
+        relocation:
+          participant.relocation === undefined
+            ? undefined
+            : commitAuthorityRelocation(participant.relocation, fence.aggregateId.value),
         authorityOwnerGeneration: current.authorityOwnerGeneration + 1n,
         ownerId: prepared.targetOwner.ownerId,
         ownerLeaseGeneration: prepared.targetOwner.leaseGeneration,
@@ -4075,6 +4882,9 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
           descriptorLifecycleGeneration: prepared.targetDescriptorLifecycleGeneration
         }
       };
+      if (current.relocation !== undefined) {
+        recordProgress(current.relocation);
+      }
       return { kind: 'committed' };
     },
     async abortAggregate() {
@@ -4084,15 +4894,89 @@ function actorJoinLocationStore(initial: ZLinkAuthoritySnapshot, events: string[
     async compareExchangeAuthority(_key: unknown, expected: any, mutation: any) {
       if (removed || expected.value !== current.storeVersion.value)
         return { kind: 'conflict', current: await this.readAuthority() };
+      if (mutation.kind === 'newOwner') {
+        const relocation = current.relocation;
+        assert.ok(relocation);
+        assert.equal(relocation.relocationId, mutation.relocationId);
+        const target = relocation.target;
+        assert.ok(target);
+        assert.equal(target.attemptGeneration, mutation.targetAttemptGeneration);
+        const owner = {
+          ownerId: target.ownerId,
+          leaseGeneration: target.ownerLeaseGeneration
+        };
+        const replies = mutation.acceptedReplies.map((request: any) =>
+          RelocationReplyStore.accepted(request, owner)
+        );
+        if (replies.length > 0) {
+          const writer = writerCondition(owner);
+          const saved = await replyProvider.write({
+            conditions: replies.map((reply: any) => ({ kind: 'missing' as const, key: reply.key })),
+            mutations: [{ kind: 'put', key: writer.key, bytes: writer.expected }, ...replies]
+          });
+          assert.equal(saved.kind, 'applied');
+        }
+        publishOwnerChange(
+          mutation.payload,
+          commitAuthorityRelocation(relocation, mutation.relocationId),
+          owner,
+          {
+            meshName: current.allocation.descriptor.meshName,
+            rid: decodeRoutingId('', target.nodeRid)
+          },
+          target.nodeGeneration
+        );
+        return { ...current, kind: 'stored' };
+      }
       if (mutation.kind === 'delete') {
         removed = true;
         return { kind: 'deleted', storeNow: new Date() };
       }
-      if (mutation.generationTransition === 'preserve') preserves += 1;
+      if (options.corruptInventoryDigest && mutation.relocation?.phase === 'captured') {
+        mutation = {
+          ...mutation,
+          relocation: { ...mutation.relocation, sourceInventorySha256: '00'.repeat(32) }
+        };
+      }
+      if (mutation.kind === 'newOwner') {
+        commits += 1;
+        events.push('cas');
+        const change = standaloneActorOwnerChange(
+          _key as Parameters<typeof standaloneActorOwnerChange>[0],
+          current,
+          mutation
+        );
+        if (change === undefined) return { kind: 'conflict', current };
+        current = {
+          ...current,
+          storeVersion: { value: 'target-v' + (commits + 1) } as never,
+          payload: Buffer.from(mutation.payload),
+          relocation: change.relocation,
+          allocation: change.allocation,
+          ownerId: change.owner.ownerId,
+          ownerLeaseGeneration: change.owner.leaseGeneration,
+          authorityOwnerGeneration: current.authorityOwnerGeneration + 1n
+        };
+        recordProgress(current.relocation);
+        return { ...current, kind: 'stored' };
+      }
+      if (mutation.relocation !== undefined) recordProgress(mutation.relocation ?? undefined);
+      const settlesOwner =
+        mutation.relocation === undefined ||
+        (settlingSource && mutation.relocation?.phase === 'aborted') ||
+        (mutation.relocation === null &&
+          (current.ownerId !== initial.ownerId ||
+            current.ownerLeaseGeneration !== initial.ownerLeaseGeneration));
+      if (mutation.generationTransition === 'preserve' && settlesOwner) preserves += 1;
+      else if (mutation.relocation !== undefined) phaseWrites += 1;
       current = {
         ...current,
-        storeVersion: { value: `normalized-v${commits + preserves + 1}` } as never,
-        payload: Buffer.from(mutation.payload)
+        storeVersion: { value: `normalized-v${commits + preserves + phaseWrites + 1}` } as never,
+        payload: Buffer.from(mutation.payload),
+        relocation:
+          mutation.relocation === undefined
+            ? current.relocation
+            : (mutation.relocation ?? undefined)
       };
       return { ...current, kind: 'stored' };
     },
@@ -4449,6 +5333,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   });
   const compare = harness.location.compareExchangeAuthority.bind(harness.location);
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     assert.equal(mutation.generationTransition, 'preserve');
     entered();
     await held;
@@ -4459,7 +5344,7 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
   const relocation = harness.relocate();
   void relocation.catch(() => undefined);
   try {
-    await preserving; // The original 30s absolute deadline is unchanged.
+    await preserving; // Wait for the original operation's absolute deadline.
     assert.equal(harness.location.preserves, 0);
     assert.equal(harness.sourceState.isMoving, true);
     assert.equal(harness.resumeObservations.length, 0);
@@ -4506,6 +5391,7 @@ test('uncertain Preserve response retains real source FIFO until Store readback 
     return read();
   };
   harness.location.compareExchangeAuthority = async (key, expected, mutation) => {
+    if (!harness.location.settlingSource) return compare(key, expected, mutation);
     const result = await compare(key, expected, mutation);
     if (uncertain) {
       uncertain = false;
@@ -4593,8 +5479,7 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
   for (const cleanupFails of [false, true]) {
     test(`source relocation metrics and original error/${mode}/cleanup=${cleanupFails}`, async (t) => {
       const collector = createRuntimeMetricCollector();
-      const diagnostics: unknown[][] = [];
-      t.mock.method(console, 'error', (...args: unknown[]) => diagnostics.push(args));
+      const diagnostics = mode === 'target' ? observeRelocationErrors(t) : undefined;
       const original = new Error('synchronous creation refusal');
       const cleanup = new Error('source cleanup failed');
       const windowCleanup: unknown[] = [];
@@ -4677,13 +5562,13 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
           await harness.waitForReadyAttempt(1);
           await harness.reachRestoreDeadline();
         }
-        if (mode === 'target') {
+        if (diagnostics !== undefined) {
           const result = await relocation;
           assert.equal(String(result.actorRef.nodeRid), 'target');
           await harness.sourceLeaveIdle();
-          await turn();
-          assert.equal(diagnostics.length, cleanupFails ? 1 : 0);
-          if (cleanupFails) assert.equal(diagnostics[0]![1], cleanup);
+          await diagnostics.idle();
+          if (cleanupFails) diagnostics.assertCleanupFailure([cleanup]);
+          else assert.equal(diagnostics.records.length, 0);
         } else
           await assert.rejects(relocation, (error) => {
             if (mode === 'never-started') assert.equal(error, original);
@@ -4787,7 +5672,10 @@ test('source Preserve keeps membership rejection failed and preserves original r
     await harness.sourceFifoIdle();
     assert.equal(harness.location.preserves, 1);
     assert.equal(harness.membershipFailures.length, 1);
-    assert.match(String(harness.membershipFailures[0]), /committed Close/);
+    const [membershipFailure] = harness.membershipFailures;
+    assert.ok(membershipFailure instanceof ZLinkFrameworkException);
+    assert.equal(membershipFailure.kind, ZLinkFrameworkErrorKind.NotFound);
+    assert.equal(membershipFailure.message, 'SPOT is closing.');
     assert.equal(harness.sourceActivation!.hasDepartedActor('actor-host-profile'), true);
     assert.equal(harness.freshIngress(), 'stale');
     assert.equal(harness.sourceState.isMoving, false);
@@ -4844,4 +5732,95 @@ for (const terminal of ['Store validation error', 'source disposal'] as const) {
       await harness.dispose();
     }
   });
+}
+
+function observeRelocationWarnings(observe: (marker: string) => void): () => void {
+  const prototype = ZLinkMessageFlowDelivery.prototype;
+  const submit = prototype.submit;
+  prototype.submit = function (lease, record) {
+    if ('marker' in record && record.level === 'warn' && record.category === 'relocation') {
+      observe(record.marker);
+      return;
+    }
+    submit.call(this, lease, record);
+  };
+  return () => {
+    prototype.submit = submit;
+  };
+}
+
+function observeRelocationErrors(t: TestContext) {
+  const marker = '[zlink.runtime.relocation.source_cleanup_failed]';
+  const producer = t.mock.method(diagnosticLog, 'logDiagnostic');
+  const records: ZLinkDiagnosticRecord[] = [];
+  const { port1: send, port2: receive } = new MessageChannel();
+  let acknowledge: (() => void) | undefined;
+  receive.on('message', (record: ZLinkDiagnosticRecord | null) => {
+    if (record !== null) {
+      records.push(record);
+      return;
+    }
+    const completed = acknowledge;
+    acknowledge = undefined;
+    completed?.();
+  });
+  t.after(() => {
+    send.close();
+    receive.close();
+  });
+  const prototype = ZLinkMessageFlowDelivery.prototype;
+  const submit = prototype.submit;
+  const observe: typeof submit = function (this: ZLinkMessageFlowDelivery, lease, record) {
+    if (
+      'marker' in record &&
+      record.level === 'error' &&
+      record.category === 'relocation' &&
+      record.marker !== '[zlink.runtime.relocation]'
+    ) {
+      send.postMessage(record);
+      return;
+    }
+    submit.call(this, lease, record);
+  };
+  t.mock.method(prototype, 'submit', observe);
+
+  return {
+    idle() {
+      // The fence follows all records already posted to the test sink.
+      return new Promise<void>((resolve) => {
+        acknowledge = resolve;
+        send.postMessage(null);
+      });
+    },
+    records,
+    assertCleanupFailure(failures: readonly Error[]) {
+      assert.equal(records.length, 1);
+      const record = records[0]!;
+      assert.equal(record.marker, marker);
+      const calls = producer.mock.calls.filter(
+        ({ arguments: [, , , submittedMarker] }) => submittedMarker === marker
+      );
+      assert.equal(calls.length, 1);
+      const error = calls[0]!.arguments[4]?.error;
+      const firstFailure = failures[0]!;
+      if (failures.length === 1) {
+        assert.strictEqual(error, firstFailure);
+        assert.deepEqual(record.error, {
+          errorType: firstFailure.name,
+          errorMessage: firstFailure.message
+        });
+      } else {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.errors.length, failures.length);
+        failures.forEach((failure, index) => assert.strictEqual(error.errors[index], failure));
+        assert.deepEqual(record.error, {
+          errorType: 'AggregateError',
+          errorMessage: 'Actor source retirement failed.',
+          errorCauseType: firstFailure.name,
+          errorCauseMessage: firstFailure.message
+        });
+        assert.equal(record.detail?.failureCount, failures.length);
+      }
+    }
+  };
 }

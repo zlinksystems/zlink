@@ -1,4 +1,6 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_host_relocation_fixture.hpp"
+#include "../support/aggregate_page_read_fixture.hpp"
 #include <zlink/json.hpp>
 #include <zlink/framework.hpp>
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -6,18 +8,20 @@
 #include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/public_store_adapters.hpp"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
-#include <thread>
 
 namespace
 {
 namespace fw = zlink::framework;
 using namespace std::chrono_literals;
-constexpr auto wait_budget = 5s;
+using fw::test::spot_host_relocation::host_t;
+using fw::test::spot_host_relocation::observe;
+using fw::test::spot_host_relocation::wait_budget;
 constexpr auto mesh_name = "spotwide-relocation";
 constexpr auto actor_type = "member";
 constexpr auto room_type = "room";
@@ -197,7 +201,7 @@ class room_t final : public fw::spot_t<member_t>
   private:
     fw::spot_context_t _context;
 };
-class failing_capture_t final : public fw::spot_relocation_adapter_t<room_t>
+class room_capture_adapter_t final : public fw::spot_relocation_adapter_t<room_t>
 {
   public:
     fw::task_t<std::vector<std::byte>> capture (room_t &spot, std::stop_token) override
@@ -209,33 +213,6 @@ class failing_capture_t final : public fw::spot_relocation_adapter_t<room_t>
         co_return;
     }
 };
-struct host_t
-{
-    fw::app_t app = fw::app_t::create ();
-    std::thread worker;
-    ~host_t ()
-    {
-        app.request_stop ();
-        if (worker.joinable ())
-            worker.join ();
-    }
-    void start ()
-    {
-        worker = std::thread ([this] {
-            char name[] = "spotwide-relocation";
-            char *argv[]{name, nullptr};
-            app.run (1, argv);
-        });
-    }
-};
-template <class Predicate> bool observe (Predicate predicate)
-{
-    const auto deadline = std::chrono::steady_clock::now () + wait_budget;
-    while (!predicate () && std::chrono::steady_clock::now () < deadline)
-        std::this_thread::yield ();
-    return predicate ();
-}
-
 TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
 {
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
@@ -264,8 +241,7 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
     };
     host_t owner, requester;
     configure (owner, "first-request-owner");
-    owner.start ();
-    ASSERT_TRUE (observe ([&] { return owner.app.is_ready (); }));
+    ASSERT_TRUE (owner.start ("spotwide-relocation"));
     auto owner_services = owner.app.advanced ().services ().build_provider ();
     const auto created = owner_services.get_required<fw::spot_manager_t> ()
                            .get_or_create (fw::spot_id_t (room_id), room_type)
@@ -275,8 +251,7 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
     ASSERT_EQ (created.value ().state, fw::spot_create_state_t::created);
 
     configure (requester, "first-request-caller");
-    requester.start ();
-    ASSERT_TRUE (observe ([&] { return requester.app.is_ready (); }));
+    ASSERT_TRUE (requester.start ("spotwide-relocation"));
     auto services = requester.app.advanced ().services ().build_provider ();
     const auto existing = services.get_required<fw::spot_manager_t> ()
                             .get_or_create (fw::spot_id_t (room_id), room_type)
@@ -296,11 +271,220 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
     EXPECT_EQ (requests.load (), 1u);
 }
 
+TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregatePrepare)
+{
+    namespace stateful = fw::runtime::stateful;
+    for (const auto changed : {"none", "owner", "lease", "baseline", "attempt"}) {
+        SCOPED_TRACE (changed);
+        joins_t joins;
+        fw::runtime::in_memory_location_store_t store;
+        auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
+        auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+        const auto configure = [&] (host_t &host, const char *rid) {
+            auto &options = host.app.add_zlink_framework ();
+            options.configure_locations ().owner_lease_renew_interval =
+              std::chrono::milliseconds (10);
+            options.configure_locations ().owner_lease_fencing_margin =
+              std::chrono::milliseconds (1);
+            options.add_location_store (locations);
+            options.add_relocation_store (relocations);
+            options.add_route_mesh (mesh_name)
+              .set_object_role (fw::object_role_t::server)
+              .set_routing_id (zlink::routing_id_t::from (rid))
+              .listen ("tcp://127.0.0.1:0")
+              .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+                  return std::make_shared<entry_t> (std::move (context));
+              })
+              .add_actor_factory<member_t, member_factory_t> (
+                actor_type, std::make_shared<member_factory_t> (joins),
+                [] (auto &factory) { factory.recreate_on_relocation (); })
+              .add_spot_factory<room_t> (
+                room_type,
+                [] (fw::spot_context_t context) {
+                    return std::make_shared<room_t> (std::move (context));
+                },
+                [] (auto &factory) { factory.recreate_on_relocation (); });
+        };
+        host_t source, target;
+        configure (source, source_rid);
+        ASSERT_TRUE (source.start ("spotwide-relocation"));
+        auto services = source.app.advanced ().services ().build_provider ();
+        ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                       .get_or_create (fw::spot_id_t (room_id), room_type)
+                       .async ()
+                       .result ());
+        ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                       .get_or_create (fw::actor_id_t ("fenced-member"), actor_type)
+                       .async ()
+                       .result ());
+        ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
+                       .send (fw::actor_id_t ("fenced-member"), enter_t{room_id})
+                       .async ()
+                       .result ());
+        {
+            std::unique_lock lock (joins.mutex);
+            ASSERT_TRUE (
+              joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 1; }));
+        }
+        configure (target, target_rid);
+        ASSERT_TRUE (target.start ("spotwide-relocation"));
+        auto &repository = services.get_required<fw::location_repository_t> ();
+        const auto spot = std::get<fw::authority_snapshot_t> (
+          repository.read_authority (fw::runtime::spot_authority_key (room_id)).result ().value ());
+        const auto actor = std::get<fw::authority_snapshot_t> (
+          repository.read_authority (fw::runtime::actor_authority_key ("fenced-member"))
+            .result ()
+            .value ());
+        const auto nodes = repository.list_mesh_nodes (mesh_name).result ().value ();
+        const auto destination =
+          std::find_if (nodes.items.begin (), nodes.items.end (),
+                        [] (const auto &node) { return node.rid.to_string () == target_rid; });
+        ASSERT_NE (destination, nodes.items.end ());
+        const fw::location_owner_token_t target_owner{destination->owner_id,
+                                                      destination->lease_generation};
+        const std::vector<stateful::object_ref_t> participants{
+          {stateful::object_kind_t::user_spot, room_id, spot.object_generation,
+           spot.authority_owner_generation, mesh_name, source_rid},
+          {stateful::object_kind_t::actor, "fenced-member", actor.object_generation,
+           actor.authority_owner_generation, mesh_name, source_rid}};
+        const auto source_generation = spot.allocation.target.node_lifecycle_generation;
+        const auto source_node = zlink::routing_id_t::from (source_rid).to_bytes ();
+        const fw::runtime::protocol::relocation_prepare_t prepare{
+          .relocation = {4718, 2},
+          .target_attempt_generation = 1,
+          .coordinator = {spot.owner.owner_id,
+                          static_cast<std::uint64_t> (spot.owner.lease_generation), source_node,
+                          source_generation, spot.store_version},
+          .target = {destination->rid.to_bytes (), destination->lifecycle_generation,
+                     target_owner.owner_id,
+                     static_cast<std::uint64_t> (target_owner.lease_generation)},
+          .source_node_routing_id = source_node,
+          .source_node_generation = source_generation,
+          .application_version = 1};
+        auto fence =
+          stateful::relocation_authority_fence_t::from_prepare (participants.front (), prepare);
+        stateful::public_authority_store_adapter_t authority (repository);
+        const auto preparing =
+          authority.begin_source_capture (participants, fence, 1).result ().value ();
+        ASSERT_TRUE (preparing);
+        ASSERT_TRUE (
+          authority.capture_source (participants.front (), *preparing).result ().value ());
+        ASSERT_TRUE (
+          authority.record_target_prepared (participants.front (), prepare).result ().value ());
+        if (std::string_view (changed) == "owner")
+            fence.source_owner.owner_id += "-other";
+        if (std::string_view (changed) == "lease")
+            ++fence.source_owner.lease_generation;
+        if (std::string_view (changed) == "baseline")
+            fence.expected_store_version += "-other";
+        stateful::public_aggregate_authority_adapter_t adapter (repository);
+        const auto prepared =
+          adapter.prepare (participants, target_rid, target_owner, "fenced-unit", 1, {}, fence);
+        if (std::string_view (changed) == "attempt") {
+            ASSERT_EQ (prepared.status, stateful::aggregate_publish_status_t::prepared);
+            const auto spot_key = fw::runtime::spot_authority_key (room_id);
+            const auto representative = [&] {
+                return std::get<fw::authority_snapshot_t> (
+                  repository.read_authority (spot_key).result ().value ());
+            };
+            const auto inventory_prefix =
+              "zlink:v11:aggregate-inventory:"
+              + fw::runtime::aggregate_inventory::key_suffix (prepared.fence.durable_fence) + ":";
+            const auto inventory_rows = [&] {
+                auto page = store.scan ({inventory_prefix, {}, 50}).result ().value ();
+                return std::get<fw::store_scan_page_t> (std::move (page)).items;
+            };
+            const auto inventory = inventory_rows ();
+            ASSERT_FALSE (inventory.empty ());
+            auto stale_commit = repository.commit_aggregate (prepared.fence.durable_fence);
+            fw::test::scope_exit_t release_commit (
+              [&] { locations->release.complete (fw::result_t<void>::success ()); });
+            ASSERT_TRUE (
+              observe ([&] { return locations->commit_waiting.task ().await_ready (); }));
+            const auto commit_key = locations->commit_waiting.task ().result ().value ();
+            ASSERT_TRUE (commit_key);
+            const auto aggregate =
+              std::get<fw::store_found_t> (store.read (*commit_key).result ().value ()).value;
+            const auto original = representative ();
+            auto next = prepare;
+            ++next.target_attempt_generation;
+            auto other_target = next;
+            ++other_target.target.target_node_generation;
+            EXPECT_FALSE (authority.record_target_prepared (participants.front (), other_target)
+                            .result ()
+                            .value ());
+            auto skipped = next;
+            ++skipped.target_attempt_generation;
+            EXPECT_FALSE (
+              authority.record_target_prepared (participants.front (), skipped).result ().value ());
+            ASSERT_TRUE (
+              authority.record_target_prepared (participants.front (), next).result ().value ());
+            const auto replacement = representative ();
+            EXPECT_EQ (replacement.store_version, original.store_version);
+            ASSERT_TRUE (replacement.aggregate && replacement.aggregate->relocation);
+            EXPECT_EQ (replacement.aggregate->encoded.at ("relocation")
+                         .at ("target")
+                         .at ("attemptGeneration"),
+                       std::to_string (next.target_attempt_generation));
+            EXPECT_TRUE (
+              authority.record_target_prepared (participants.front (), next).result ().value ());
+            EXPECT_FALSE (
+              authority.record_target_prepared (participants.front (), prepare).result ().value ());
+            const auto next_fence =
+              stateful::relocation_authority_fence_t::from_prepare (participants.front (), next);
+            const auto retried = adapter.prepare (participants, target_rid, target_owner,
+                                                  "fenced-unit", 1, {}, next_fence);
+            ASSERT_EQ (retried.status, stateful::aggregate_publish_status_t::prepared);
+            EXPECT_EQ (retried.fence.durable_fence.aggregate_id.value,
+                       prepared.fence.durable_fence.aggregate_id.value);
+            release_commit.run ();
+            EXPECT_EQ (stale_commit.result ().value (), fw::aggregate_commit_result_t::stale);
+            EXPECT_FALSE (locations->commit_applied.task ().result ().value ());
+            EXPECT_EQ (adapter.commit (prepared.fence).status,
+                       stateful::aggregate_publish_status_t::conflict);
+            adapter.abort (prepared.fence);
+            const auto after =
+              std::get<fw::store_found_t> (store.read (*commit_key).result ().value ()).value;
+            EXPECT_EQ (after.version.value, aggregate.version.value);
+            EXPECT_EQ (after.bytes, aggregate.bytes);
+            const auto retained = inventory_rows ();
+            ASSERT_EQ (retained.size (), inventory.size ());
+            for (std::size_t i = 0; i < inventory.size (); ++i) {
+                EXPECT_EQ (retained[i].key.value, inventory[i].key.value);
+                EXPECT_EQ (retained[i].value.version.value, inventory[i].value.version.value);
+                EXPECT_EQ (retained[i].value.bytes, inventory[i].value.bytes);
+            }
+            EXPECT_EQ (representative ().owner.owner_id, spot.owner.owner_id);
+            EXPECT_EQ (adapter.commit (retried.fence).status,
+                       stateful::aggregate_publish_status_t::committed);
+            EXPECT_EQ (representative ().owner.owner_id, target_owner.owner_id);
+            continue;
+        }
+        const bool accepted = std::string_view (changed) == "none";
+        EXPECT_EQ (prepared.status, accepted ? stateful::aggregate_publish_status_t::prepared
+                                             : stateful::aggregate_publish_status_t::conflict);
+        if (prepared.status == stateful::aggregate_publish_status_t::prepared)
+            adapter.abort (prepared.fence);
+        for (const auto &entry : participants) {
+            const auto key = entry.kind == stateful::object_kind_t::actor
+                               ? fw::runtime::actor_authority_key (entry.key)
+                               : fw::runtime::spot_authority_key (entry.key);
+            const auto current = std::get<fw::authority_snapshot_t> (
+              repository.read_authority (key).result ().value ());
+            EXPECT_EQ (current.owner.owner_id, spot.owner.owner_id);
+            EXPECT_EQ (current.owner.lease_generation, spot.owner.lease_generation);
+            EXPECT_EQ (current.authority_owner_generation, entry.authority_owner_generation);
+        }
+    }
+}
+
 TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
 {
     joins_t joins;
     auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    std::atomic<bool> actor_committed_before_spot_capture = false;
+    fw::location_repository_t *repository = nullptr;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
@@ -321,26 +505,40 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
             [] (auto &factory) { factory.recreate_on_relocation (); })
           .add_spot_factory<room_t> (
             room_type,
-            [] (fw::spot_context_t context) {
-                return std::make_shared<room_t> (std::move (context));
+            [&] (fw::spot_context_t context) {
+                auto spot = std::make_shared<room_t> (std::move (context));
+                spot->capture = [&] () -> fw::task_t<std::vector<std::byte>> {
+                    const auto read = co_await repository->read_authority (
+                      fw::runtime::actor_authority_key ("entry-member"));
+                    const auto *actor = std::get_if<fw::authority_snapshot_t> (&read);
+                    actor_committed_before_spot_capture =
+                      actor && actor->allocation.target.node_rid.value () == target_rid;
+                    co_return std::vector<std::byte>{};
+                };
+                return spot;
             },
             [] (auto &factory) {
-                // Keep the public defaults: SpotWide and framework_managed.
-                factory.recreate_on_relocation ();
+                factory.template preserve_state_with<room_capture_adapter_t> ();
             });
     };
     host_t source, target;
     configure (source, source_rid);
-    source.start ();
-    ASSERT_TRUE (observe ([&] { return source.app.is_ready (); }));
+    ASSERT_TRUE (source.start ("spotwide-relocation"));
     auto services = source.app.advanced ().services ().build_provider ();
+    repository = &services.get_required<fw::location_repository_t> ();
     auto &actors = services.get_required<fw::actor_manager_t> ();
     auto &client = services.get_required<fw::actor_client_t> ();
     ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
                    .get_or_create (fw::spot_id_t (room_id), room_type)
                    .async ()
                    .result ());
-    for (const auto *id : {"wide-member-1", "wide-member-2", "entry-member"})
+    const auto created =
+      actors.get_or_create (fw::actor_id_t ("wide-member-2"), actor_type).async ().result ();
+    ASSERT_TRUE (created);
+    const auto *returning = std::get_if<fw::actor_create_created_t> (&created.value ());
+    ASSERT_NE (returning, nullptr);
+    ASSERT_EQ (returning->actor.node_rid ().value (), source_rid);
+    for (const auto *id : {"wide-member-1", "entry-member"})
         ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type).async ().result ());
     for (const auto *id : {"wide-member-1", "wide-member-2"})
         ASSERT_TRUE (client.send (fw::actor_id_t (id), enter_t{room_id}).async ().result ());
@@ -360,10 +558,17 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
         ASSERT_EQ (before.value ().node, source_rid);
     }
     configure (target, target_rid);
-    target.start ();
-    ASSERT_TRUE (observe ([&] { return target.app.is_ready (); }));
+    ASSERT_TRUE (target.start ("spotwide-relocation"));
+    fw::detail::spot_node_runtime_t target_spots (
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state);
+    // The Actor previously left this node for an intermediate host and has since moved again.
+    target_spots.record_actor_route (returning->actor,
+                                     {fw::node_rid_t::from_string ("intermediate-host"),
+                                      fw::spot_id_t ("previous-room"), room_type});
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
@@ -371,6 +576,7 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_TRUE (actor_committed_before_spot_capture.load ());
     auto target_services = target.app.advanced ().services ().build_provider ();
     auto &target_client = target_services.get_required<fw::actor_client_t> ();
     for (const auto *id : {"wide-member-1", "wide-member-2", "entry-member"}) {
@@ -418,8 +624,7 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     };
     host_t source, target;
     configure (source, source_rid);
-    source.start ();
-    ASSERT_TRUE (observe ([&] { return source.app.is_ready (); }));
+    ASSERT_TRUE (source.start ("spotwide-relocation"));
     auto services = source.app.advanced ().services ().build_provider ();
     const auto created = services.get_required<fw::spot_manager_t> ()
                            .get_or_create (fw::spot_id_t (room_id), room_type)
@@ -429,12 +634,11 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     ASSERT_EQ (created.value ().state, fw::spot_create_state_t::created);
     ASSERT_EQ (created.value ().spot.node_rid ().value (), source_rid);
     configure (target, target_rid);
-    target.start ();
-    ASSERT_TRUE (observe ([&] { return target.app.is_ready (); }));
+    ASSERT_TRUE (target.start ("spotwide-relocation"));
     ASSERT_TRUE (observe ([&] {
         return services.get_required<fw::route_mesh_runtime_t> ()
                  .snapshot (mesh_name)
-                 .ready_peer_count
+                 ->ready_peer_count
                == 1;
     }));
     const auto moved =
@@ -451,15 +655,11 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     ASSERT_NE (current, nullptr);
     ASSERT_EQ (current->allocation.state, fw::placement_allocation_state_t::active);
     ASSERT_EQ (current->allocation.target.node_rid.value (), target_rid);
-    const auto relocation =
-      fw::runtime::stateful::authority_relocation_payload_codec_t::decode (*current);
-    ASSERT_TRUE (relocation);
-    const auto ready =
-      fw::runtime::decode_direct_user_spot_authority_payload (relocation->application_payload);
+    EXPECT_FALSE (fw::runtime::stateful::authority_relocation_payload_codec_t::decode (*current));
+    const auto ready = fw::runtime::decode_direct_user_spot_authority_payload (current->payload);
     ASSERT_TRUE (ready);
     ASSERT_EQ (ready->state, fw::runtime::user_spot_authority_state_t::ready);
-    ASSERT_EQ (ready->node_rid.value (), source_rid);
-    ASSERT_NE (ready->node_rid.value (), current->allocation.target.node_rid.value ());
+    ASSERT_EQ (ready->node_rid.value (), current->allocation.target.node_rid.value ());
     const auto calls_after_relocation = factory_calls.load ();
     ASSERT_EQ (calls_after_relocation, 2u);
     auto target_services = target.app.advanced ().services ().build_provider ();
@@ -476,6 +676,161 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     EXPECT_EQ (existing.value ().spot.object_generation (), current->object_generation);
     EXPECT_EQ (current->object_generation, created.value ().spot.object_generation ());
     EXPECT_EQ (factory_calls.load (), calls_after_relocation);
+}
+
+TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommitIsHeld)
+{
+    using namespace fw::runtime;
+    joins_t joins;
+    in_memory_location_store_t store;
+    auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
+    auto relocations = std::make_shared<in_memory_relocation_store_t> ();
+    const auto configure = [&] (host_t &host, const char *rid) {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.add_location_store (locations);
+        options.add_relocation_store (relocations);
+        options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        host.app.logging ().use_file (std::string (rid) + "-preserve.flow");
+        options.add_route_mesh (mesh_name)
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (rid))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context));
+          })
+          .add_actor_factory<member_t, member_factory_t> (
+            actor_type, std::make_shared<member_factory_t> (joins),
+            [] (auto &factory) { factory.recreate_on_relocation (); })
+          .add_spot_factory<room_t> (
+            room_type,
+            [] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context));
+            },
+            [] (auto &factory) { factory.recreate_on_relocation (); });
+    };
+    host_t source, target;
+    fw::test::scope_exit_t release_commit (
+      [&] { locations->release.complete (fw::result_t<void>::success ()); });
+    configure (source, source_rid);
+    source.start ();
+    ASSERT_TRUE (observe ([&] { return source.app.is_ready (); }));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (room_id), room_type)
+                   .async ()
+                   .result ());
+    const fw::actor_id_t actor_id ("preserved-member");
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (actor_id, actor_type)
+                   .async ()
+                   .result ());
+    ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
+                   .send (actor_id, enter_t{room_id})
+                   .async ()
+                   .result ());
+    {
+        std::unique_lock lock (joins.mutex);
+        ASSERT_TRUE (
+          joins.changed.wait_for (lock, wait_budget, [&] { return joins.accepted == 1; }));
+    }
+    configure (target, target_rid);
+    target.start ();
+    ASSERT_TRUE (observe ([&] { return target.app.is_ready (); }));
+    auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
+
+    const auto key = spot_authority_key (room_id);
+    provider_location_repository_t repository (*locations);
+    const auto read_authority = [&] {
+        return std::get<fw::authority_snapshot_t> (
+          repository.read_authority (key).result ().value ());
+    };
+    // The observation window includes the source's first settlement poll after Restore expires.
+    auto moving =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 2s});
+    ASSERT_TRUE (observe ([&] { return locations->commit_waiting.task ().await_ready (); }))
+      << "Target did not submit the aggregate commit";
+    const auto marker = *locations->commit_waiting.task ().result ().value ();
+    const auto read_record = [&] (const fw::store_key_t &record_key) {
+        const auto read = store.read (record_key).result ().value ();
+        return nlohmann::json::parse (std::get<fw::store_found_t> (read).value.bytes);
+    };
+    const auto read_capacity = [&] (const char *rid) -> std::optional<fw::placement_capacity_t> {
+        const auto page = repository.list_mesh_nodes (mesh_name).result ().value ();
+        const auto descriptor = std::ranges::find (page.items, zlink::routing_id_t::from (rid),
+                                                   &fw::mesh_node_descriptor_t::rid);
+        if (descriptor == page.items.end ())
+            return std::nullopt;
+        return descriptor->capacity;
+    };
+    const auto before = read_authority ();
+    ASSERT_TRUE (before.aggregate && before.aggregate->relocation);
+    ASSERT_EQ (before.aggregate->relocation->phase, "prepared");
+    ASSERT_EQ (read_record (marker).at ("state"), "prepared");
+    const auto actor = std::get<fw::authority_snapshot_t> (
+      repository.read_authority (actor_authority_key (actor_id.value ())).result ().value ());
+    const auto suffix = before.aggregate->relocation->relocation_id + ":1";
+    const auto read_sealed_payload = [&] (const fw::authority_snapshot_t &participant) {
+        const auto index = participant.aggregate->encoded.at ("index").get<std::size_t> ();
+        const auto read = store
+                            .read ({"zlink:v11:aggregate-inventory:" + suffix + ":participant:"
+                                    + std::to_string (index) + ":authorityPayload"})
+                            .result ()
+                            .value ();
+        return std::get<fw::store_found_t> (read).value.bytes;
+    };
+    ASSERT_TRUE (actor.aggregate);
+    EXPECT_EQ (read_sealed_payload (before), before.payload) << "sealed Spot source bytes";
+    EXPECT_EQ (read_sealed_payload (actor), actor.payload) << "sealed Actor source bytes";
+    const auto target_before = read_capacity (target_rid);
+    ASSERT_TRUE (target_before);
+    ASSERT_EQ (target_before->spots.reserved, 1);
+    ASSERT_EQ (target_before->actors.reserved, 1);
+    const auto source_before = read_capacity (source_rid);
+    ASSERT_TRUE (source_before);
+
+    ASSERT_TRUE (observe ([&] { return read_record (marker).at ("state") == "aborted"; }))
+      << "Source Preserve did not abort the aggregate at the Restore deadline";
+    const auto after = read_authority ();
+    ASSERT_TRUE (after.aggregate && after.aggregate->relocation);
+    EXPECT_EQ (after.aggregate->relocation->phase, "aborted");
+    EXPECT_NE (after.store_version, before.store_version);
+    EXPECT_EQ (after.owner.owner_id, before.owner.owner_id);
+    EXPECT_EQ (after.owner.lease_generation, before.owner.lease_generation);
+    EXPECT_EQ (after.object_generation, before.object_generation);
+    EXPECT_EQ (after.authority_owner_generation, before.authority_owner_generation);
+    EXPECT_EQ (after.payload, before.payload);
+    const auto source_after = read_capacity (source_rid);
+    ASSERT_TRUE (source_after);
+    EXPECT_EQ (source_after->spots.reserved, source_before->spots.reserved);
+    EXPECT_EQ (source_after->spots.active, source_before->spots.active);
+    EXPECT_EQ (source_after->actors.reserved, source_before->actors.reserved);
+    EXPECT_EQ (source_after->actors.active, source_before->actors.active);
+    ASSERT_EQ (source_after->spot_types.size (), source_before->spot_types.size ());
+    for (std::size_t index = 0; index < source_after->spot_types.size (); ++index) {
+        const auto &before_type = source_before->spot_types[index];
+        const auto &after_type = source_after->spot_types[index];
+        EXPECT_EQ (after_type.stable_type, before_type.stable_type);
+        EXPECT_EQ (after_type.object_kind, before_type.object_kind);
+        EXPECT_EQ (after_type.usage.reserved, before_type.usage.reserved);
+        EXPECT_EQ (after_type.usage.active, before_type.usage.active);
+        EXPECT_EQ (after_type.usage.limit, before_type.usage.limit);
+    }
+    EXPECT_EQ (source_after->spots.limit, source_before->spots.limit);
+    EXPECT_EQ (source_after->actors.limit, source_before->actors.limit);
+    const auto target_after = read_capacity (target_rid);
+    ASSERT_TRUE (target_after);
+    EXPECT_EQ (target_after->spots.reserved, 0);
+    EXPECT_EQ (target_after->spots.active, 0);
+    EXPECT_EQ (target_after->actors.reserved, 0);
+    EXPECT_EQ (target_after->actors.active, 0);
+    release_commit.run ();
+    ASSERT_TRUE (observe ([&] { return locations->commit_applied.task ().await_ready (); }));
+    EXPECT_FALSE (locations->commit_applied.task ().result ().value ());
+    ASSERT_TRUE (observe ([&] { return moving.await_ready (); }));
+    EXPECT_EQ (read_authority ().store_version, after.store_version);
 }
 
 TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
@@ -516,7 +871,9 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
                 };
                 return spot;
             },
-            [] (auto &factory) { factory.template preserve_state_with<failing_capture_t> (); });
+            [] (auto &factory) {
+                factory.template preserve_state_with<room_capture_adapter_t> ();
+            });
     };
     host_t source, target;
     struct release_capture_t
@@ -529,21 +886,22 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
         }
     } release_capture{release};
     configure (source, "abort-source");
-    configure (target, "abort-target");
-    source.start ();
-    target.start ();
-    ASSERT_TRUE (observe ([&] { return source.app.is_ready () && target.app.is_ready (); }));
+    ASSERT_TRUE (source.start ("spotwide-relocation"));
     auto services = source.app.advanced ().services ().build_provider ();
+    const auto created = services.get_required<fw::spot_manager_t> ()
+                           .get_or_create (fw::spot_id_t (room_id), room_type)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+    ASSERT_EQ (created.value ().spot.node_rid ().value (), "abort-source");
+    configure (target, "abort-target");
+    ASSERT_TRUE (target.start ("spotwide-relocation"));
     ASSERT_TRUE (observe ([&] {
         return services.get_required<fw::route_mesh_runtime_t> ()
                  .snapshot (mesh_name)
-                 .ready_peer_count
+                 ->ready_peer_count
                == 1;
     }));
-    ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
-                   .get_or_create (fw::spot_id_t (room_id), room_type)
-                   .async ()
-                   .result ());
     const auto registration =
       fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ()).front ();
     const auto gate = fw::detail::spot_node_runtime_t (registration->spot_state)

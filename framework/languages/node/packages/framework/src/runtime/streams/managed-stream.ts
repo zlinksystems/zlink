@@ -1,4 +1,5 @@
-import { routingIdsEqual } from '../routing-id';
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
+import { isRelocationDebugEnabled, relocationDebug, relocationDebugTerminal } from '../diagnostics';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -25,9 +26,12 @@ import type {
   ZLinkBackendSendFlags,
   ZLinkBackendStreamSocket
 } from '../backend/contracts';
-import { RequestResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import {
+  RequestResult,
+  isBackendNotConnectedError,
+  isZLinkBackendResultError
+} from '../backend/runtime-values';
 import { ZLinkBufferMessage as NativeMessage } from '../backend/runtime-message';
-import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
 import type {
   StreamSessionActorAuthorityFence,
   StreamSessionService
@@ -44,7 +48,7 @@ import {
   encodeActorBoundFrame,
   encodeActorUnboundFrame,
   encodeSessionClosingFrame,
-  encodeStreamControlFrame,
+  streamControlFrame,
   ZLinkStreamCloseReasonCode
 } from './protocol';
 import type { ZLinkActorSessionAuthorityFence } from './actor-session-binding-registry';
@@ -69,6 +73,7 @@ interface ZLinkManagedActorBinding {
 }
 
 export class ZLinkManagedStream implements ZLinkStream {
+  shutdownSignal?: AbortSignal;
   private currentLocalAddr: string | undefined;
   private currentRemoteAddr: string | undefined;
   private transportClosed = false;
@@ -83,7 +88,9 @@ export class ZLinkManagedStream implements ZLinkStream {
     private readonly publicSessionId = streamSessionIdFromRoutingId(backendSessionRoutingId),
     private readonly nativeSessionRouteForMesh?: (
       meshName: string
-    ) => ZLinkNativeSessionRoute | undefined
+    ) => ZLinkNativeSessionRoute | undefined,
+    private readonly onTransportClosed?: () => void,
+    readonly diagnosticLease?: ZLinkTelemetryLease
   ) {}
 
   get sessionId(): string {
@@ -107,6 +114,14 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.nativeActorBindings.get(actorId)?.binding;
   }
 
+  get shutdownTransportClosed(): boolean {
+    return this.transportClosed;
+  }
+
+  isShutdownForced(): boolean {
+    return this.shutdownSignal?.aborted === true;
+  }
+
   private isTransportClosed(): boolean {
     return this.transportClosed;
   }
@@ -120,6 +135,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   write(payload: ZLinkMessage, flags?: ZLinkBackendSendFlags): boolean {
+    if (this.isShutdownForced()) return false;
     const message = encodeFrameworkPayloadMessage(payload, this.messageSerializers);
     try {
       return this.socket.send(this.backendRoutingId(), message, flags ?? 0);
@@ -129,19 +145,25 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   writeRaw(payload: Message, flags?: ZLinkBackendSendFlags): boolean {
+    if (this.isShutdownForced()) return false;
     return this.socket.send(this.backendRoutingId(), payload, flags ?? 0);
   }
 
-  async submitRaw(payload: Message): Promise<ZLinkSubmitResult> {
-    try {
-      await this.socket.submit(this.backendRoutingId(), payload);
-      return { status: ZLinkSubmitStatus.Submitted };
-    } catch (error) {
-      if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-        return classifySubmitResult(error.result, 'STREAM submit', error.phase);
-      }
-      throw error;
+  captureBoundSessionSubmission(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult> {
+    if (this.isShutdownForced()) return (payload) => this.submitRaw(payload);
+    const native = this.nativeActorBindings.get(actorId);
+    if (native?.route === undefined || native.binding === undefined) {
+      return (payload) => this.submitRaw(payload);
     }
+    const enqueue = native.route.service.captureSubmission(native.binding);
+    return enqueue === undefined
+      ? () => Promise.resolve({ status: ZLinkSubmitStatus.TargetNotFound })
+      : (payload) => enqueue(() => this.submitRaw(payload));
+  }
+
+  submitRaw(payload: Message): Promise<ZLinkSubmitResult> {
+    if (this.isShutdownForced()) return Promise.resolve({ status: ZLinkSubmitStatus.Shutdown });
+    return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
 
   async submitBoundActor(actorId: string, parts: readonly Message[]): Promise<ZLinkSubmitResult> {
@@ -152,8 +174,29 @@ export class ZLinkManagedStream implements ZLinkStream {
 
   async close(signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal);
+    if (this.isShutdownForced()) return;
     this.markTransportClosed();
-    this.socket.disconnectPeer(this.backendRoutingId());
+
+    relocationDebug(
+      'closeForDrain.disconnectPeer.start',
+      { sessionId: this.sessionId },
+      this.diagnosticLease
+    );
+    let failure: { error: unknown } | undefined;
+    try {
+      this.socket.disconnectPeer(this.backendRoutingId());
+    } catch (error) {
+      failure = { error };
+      throw error;
+    } finally {
+      if (isRelocationDebugEnabled())
+        relocationDebugTerminal(
+          'closeForDrain.disconnectPeer.terminal',
+          { sessionId: this.sessionId },
+          failure,
+          this.diagnosticLease
+        );
+    }
   }
 
   async closeForDrain(signal?: AbortSignal): Promise<void> {
@@ -161,7 +204,8 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   async writeControl(name: string): Promise<void> {
-    const control = NativeMessage.from(encodeStreamControlFrame(name));
+    if (this.isShutdownForced()) return;
+    const control = streamControlFrame(name);
     try {
       await this.socket.submit(this.backendRoutingId(), control);
     } finally {
@@ -174,15 +218,54 @@ export class ZLinkManagedStream implements ZLinkStream {
     diagnostic: string,
     signal?: AbortSignal
   ): Promise<void> {
-    throwIfAborted(signal);
-    this.markTransportClosed();
-    const closing = NativeMessage.from(encodeSessionClosingFrame(diagnostic, reason));
+    relocationDebug(
+      'closeForDrain.enter',
+      { sessionId: this.sessionId, reason, diagnostic },
+      this.diagnosticLease
+    );
+    let failure: { error: unknown } | undefined;
     try {
-      await this.socket.submit(this.backendRoutingId(), closing);
+      throwIfAborted(signal);
+      if (this.isShutdownForced()) return;
+      this.markTransportClosed();
+      const closing = NativeMessage.from(encodeSessionClosingFrame(diagnostic, reason));
+      try {
+        relocationDebug(
+          'closeForDrain.submit.start',
+          { sessionId: this.sessionId },
+          this.diagnosticLease
+        );
+        let failure: { error: unknown } | undefined;
+        try {
+          await this.socket.submit(this.backendRoutingId(), closing);
+        } catch (error) {
+          failure = { error };
+          throw error;
+        } finally {
+          if (isRelocationDebugEnabled())
+            relocationDebugTerminal(
+              'closeForDrain.submit.terminal',
+              { sessionId: this.sessionId },
+              failure,
+              this.diagnosticLease
+            );
+        }
+      } finally {
+        closing.close();
+        await this.close();
+      }
+    } catch (error) {
+      failure = { error };
+      throw error;
     } finally {
-      closing.close();
+      if (isRelocationDebugEnabled())
+        relocationDebugTerminal(
+          'closeForDrain.exit',
+          { sessionId: this.sessionId, reason, diagnostic },
+          failure,
+          this.diagnosticLease
+        );
     }
-    this.socket.disconnectPeer(this.backendRoutingId());
   }
 
   async bindActor(
@@ -196,8 +279,7 @@ export class ZLinkManagedStream implements ZLinkStream {
     authorityFence?: ZLinkActorSessionAuthorityFence
   ): Promise<void> {
     const operationName = `Actor '${actor.actorId}' native session bind`;
-    // One deadline for lookup and bind. A timeout of 0 keeps the socket default for both
-    // stages; a positive timeout that runs out before bind fails without submitting it.
+    // A positive timeout covers the bind, including logical request admission.
     const deadlineMs = timeoutMs > 0 ? performance.now() + timeoutMs : undefined;
     const bindTimeoutMs = () => remainingRequestTimeout(operationName, deadlineMs) ?? timeoutMs;
     throwIfAborted(signal);
@@ -212,13 +294,6 @@ export class ZLinkManagedStream implements ZLinkStream {
     if (route !== undefined) {
       if (route.service.status().state === 1) {
         route.service.start();
-      }
-      await this.ensureNativeActorRoute(route, actor, timeoutMs, signal);
-      if (this.isTransportClosed()) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          `Stream session '${this.sessionId}' is disconnected.`
-        );
       }
       await this.requireSuccessfulCompletion(
         route.completions.submit(
@@ -294,51 +369,6 @@ export class ZLinkManagedStream implements ZLinkStream {
     this.nativeActorBindings.set(actor.actorId, { actor: nativeActor });
   }
 
-  private async ensureNativeActorRoute(
-    route: ZLinkNativeSessionRoute,
-    actor: ActorRef,
-    timeoutMs: number,
-    signal?: AbortSignal
-  ): Promise<void> {
-    const completion = await route.completions.submit(
-      () => route.service.lookupActor(actor.nodeRid, actor.actorId, timeoutMs),
-      signal
-    );
-    try {
-      if (completion.terminalResult !== RequestResult.Ok || completion.failureErrno !== 0) {
-        throw wireReplyFailureException(
-          completion.terminalResult,
-          completion.failureErrno,
-          completion.failureMessage ?? `Actor '${actor.actorId}' native route lookup failed.`
-        );
-      }
-      const resolved =
-        completion.kindData?.kind === 'actorLookupCompletion'
-          ? completion.kindData.location.actor
-          : undefined;
-      if (
-        resolved === undefined ||
-        resolved.actorId !== actor.actorId ||
-        resolved.generation !== actor.objectGeneration ||
-        !routingIdsEqual(resolved.nodeRid, actor.nodeRid)
-      ) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorRouteNotFound,
-          `Actor '${actor.actorId}' native route fence does not match its ActorRef ` +
-            `(expected ${String(actor.nodeRid)}/${actor.objectGeneration}, ` +
-            `resolved ${diagnosticTextOrAbsent(
-              resolved === undefined
-                ? undefined
-                : `${String(resolved.nodeRid)}/${resolved.generation}`
-            )}, ` +
-            `terminal=${completion.terminalResult}, failure=${completion.failureErrno}).`
-        );
-      }
-    } finally {
-      closeMeshCompletion(completion);
-    }
-  }
-
   async unbindActor(actorId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     throwIfAborted(signal);
     if (this.transportClosed) {
@@ -398,10 +428,16 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   async enqueueActorUnbound(actorSlot: number): Promise<void> {
-    await this.submitActorBindingControl(encodeActorUnboundFrame(actorSlot));
+    if (this.transportClosed) return;
+    try {
+      await this.submitActorBindingControl(encodeActorUnboundFrame(actorSlot));
+    } catch (error) {
+      if (!isBackendNotConnectedError(error)) throw error;
+    }
   }
 
   private async submitActorBindingControl(frame: Uint8Array): Promise<void> {
+    if (this.isShutdownForced()) return;
     const message = NativeMessage.from(frame);
     try {
       await this.socket.submit(this.backendRoutingId(), message);
@@ -449,7 +485,9 @@ export class ZLinkManagedStream implements ZLinkStream {
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
   markTransportClosed(): void {
+    if (this.transportClosed) return;
     this.transportClosed = true;
+    this.onTransportClosed?.();
   }
 
   private hasNativeBinding(
@@ -508,6 +546,22 @@ export class ZLinkManagedStream implements ZLinkStream {
           }
         : undefined)
     );
+  }
+}
+
+export async function submitStreamRaw(
+  socket: ZLinkBackendStreamSocket,
+  routingId: unknown,
+  payload: Message
+): Promise<ZLinkSubmitResult> {
+  try {
+    await socket.submit(routingId as never, payload);
+    return { status: ZLinkSubmitStatus.Submitted };
+  } catch (error) {
+    if (isZLinkBackendResultError(error) && error.operation === 'submit') {
+      return classifySubmitResult(error.result, 'STREAM submit', error.phase);
+    }
+    throw error;
   }
 }
 

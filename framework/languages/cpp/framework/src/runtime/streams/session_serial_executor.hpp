@@ -1,11 +1,13 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <utility>
 
@@ -20,45 +22,49 @@ class session_serial_executor_t
   public:
     using queue_t = serial_execution_queue_t;
     using async_work_t = queue_t::async_work_t;
+    using discard_t = std::function<void (result_t<void>)>;
 
-    explicit session_serial_executor_t (std::shared_ptr<offload_executor_t> worker_executor) :
+    explicit session_serial_executor_t (std::shared_ptr<offload_executor_t> worker_executor,
+                                        std::stop_token shutdown_cancellation = {}) :
         _worker_executor (std::move (worker_executor)),
         _queue (std::make_shared<queue_t> (*_worker_executor,
                                            serial_execution_queue_options_t{},
                                            queue_t::error_handler_t{},
-                                           serial_lane_policy_t::session ()))
+                                           serial_lane_policy_t::session ())),
+        _cancel_on_shutdown (std::move (shutdown_cancellation), cancel_pending_t{_queue})
     {
     }
 
     session_serial_executor_t (const session_serial_executor_t &) = delete;
     session_serial_executor_t &operator= (const session_serial_executor_t &) = delete;
 
-    bool execute_application (std::string name,
-                              async_work_t work,
-                              std::function<bool ()> cancelled = {}) const
+    bool execute_application (async_work_t work,
+                              std::function<bool ()> cancelled = {},
+                              discard_t discarded = {}) const
     {
-        return execute_lane (std::move (name), std::move (work), std::move (cancelled));
+        return execute_lane (std::move (work), std::move (cancelled), std::move (discarded));
     }
 
-    bool execute_control (std::string name,
-                          async_work_t work,
-                          std::function<bool ()> cancelled = {}) const
+    bool execute_control (async_work_t work,
+                          std::function<bool ()> cancelled = {},
+                          discard_t discarded = {}) const
     {
-        return execute_lane (std::move (name), std::move (work), std::move (cancelled),
+        return execute_lane (std::move (work), std::move (cancelled), std::move (discarded),
                              serial_work_lane_t::lifecycle);
     }
 
-    bool execute_infrastructure (std::string name,
-                                 async_work_t work,
-                                 std::function<bool ()> cancelled = {}) const
+    bool execute_infrastructure (async_work_t work,
+                                 std::function<bool ()> cancelled = {},
+                                 discard_t discarded = {}) const
     {
-        return execute_lane (std::move (name), std::move (work), std::move (cancelled));
+        return execute_lane (std::move (work), std::move (cancelled), std::move (discarded));
     }
 
-    bool
-    execute_final (std::string name, async_work_t work, std::function<bool ()> cancelled = {}) const
+    bool execute_final (async_work_t work,
+                        std::function<bool ()> cancelled = {},
+                        discard_t discarded = {}) const
     {
-        return execute_lane (std::move (name), std::move (work), std::move (cancelled));
+        return execute_lane (std::move (work), std::move (cancelled), std::move (discarded));
     }
 
     void drain () const
@@ -67,19 +73,34 @@ class session_serial_executor_t
             _queue->drain ();
     }
 
+    bool is_current_turn () const noexcept
+    {
+        const auto turn = detail::capture_current_serial_turn ();
+        return turn && turn->belongs_to (_queue.get ());
+    }
+
   private:
-    bool execute_lane (std::string name,
-                       async_work_t work,
+    bool execute_lane (async_work_t work,
                        std::function<bool ()> cancelled,
+                       discard_t discarded,
                        serial_work_lane_t lane = serial_work_lane_t::application) const
     {
+        serial_work_options_t options{lane};
+        options.completion = std::move (discarded);
         return _queue
-               && _queue->post_async_wait (std::move (name), std::move (work),
-                                           serial_work_options_t{lane}, std::move (cancelled));
+               && _queue->post_async_wait ({}, std::move (work), std::move (options),
+                                           std::move (cancelled));
     }
+
+    struct cancel_pending_t
+    {
+        std::shared_ptr<queue_t> queue;
+        void operator() () const noexcept { queue->cancel_pending (); }
+    };
 
     std::shared_ptr<offload_executor_t> _worker_executor;
     std::shared_ptr<queue_t> _queue;
+    std::stop_callback<cancel_pending_t> _cancel_on_shutdown;
 };
 
 } // namespace zlink::framework::runtime

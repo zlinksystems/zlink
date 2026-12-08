@@ -3,11 +3,6 @@ const LZ4_MATCH_OFFSET_BYTES = 2;
 const LZ4_EXTENDED_LENGTH_NIBBLE = 15;
 const LZ4_EXTENDED_LENGTH_BYTE = 255;
 
-// Resolved inside the function body rather than in a parameter default: see the
-// note on defaultHeaderFlags in index.ts. Emscripten's dead-code pass deletes a
-// binding whose only references are parameter defaults.
-export const defaultMaxDecompressedPayloadSize = 64 * 1024;
-
 export function lz4PickleUncompressed(payload: Uint8Array): Uint8Array {
   if (payload.length === 0) {
     return new Uint8Array();
@@ -45,7 +40,7 @@ export function lz4PickledLength(payload: Uint8Array): number {
 }
 
 export function lz4UnpicklePayload(payload: Uint8Array, maxSize?: number): Uint8Array {
-  const maxDecompressedSize = maxSize ?? defaultMaxDecompressedPayloadSize;
+  const maxDecompressedSize = maxSize ?? Infinity;
   if (payload.length === 0) {
     return new Uint8Array();
   }

@@ -1,3 +1,10 @@
+import {
+  createActive,
+  reserveRequest,
+  userSpotCapacity,
+  writeTargetDescriptor
+} from './user-spot-authority-fixture';
+import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
 import { ZLinkStatefulAuthorityRouteRuntime } from '../../packages/framework/src/runtime/host/stateful-authority-route-runtime';
 import { encodeServiceInstanceAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
@@ -8,13 +15,12 @@ import type {
   ZLinkAuthorityKey,
   ZLinkCreationOperationIdentity,
   ZLinkLocationOwnerToken,
+  ZLinkMeshNodeDescriptor,
   ZLinkObjectCreationTarget
 } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
 import {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException,
-  ZLinkFrameworkRuntimeState,
-  ZLinkObjectRole,
   ZLinkSpotKind,
   ZLinkSpotCloseReason,
   ZLinkSpotCreateState
@@ -27,14 +33,12 @@ import { ZLinkInternalMeshNodeWriteIntent } from '../../packages/framework/src/r
 import { ZLinkInMemoryAuthorityStore } from '../../packages/framework/src/runtime/locations/in-memory-authority-store';
 import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import {
+  PROVIDER_STORAGE_NAMESPACE_PREFIX,
   ZLinkInMemoryProviderLocationStore,
   storeKey
 } from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
-import {
-  ownerLeaseReleaseDelayScope,
-  ZLinkOwnerLeaseReleaseDelay
-} from '../../packages/framework/src/runtime/locations/owner-lease-release-delay';
+import { ZLinkOwnerLeaseReleaseDelay } from '../../packages/framework/src/runtime/locations/owner-lease-release-delay';
 import { opaqueRecordPreimage } from '../../packages/framework/src/runtime/locations/opaque-record-key';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkUserSpotCreationCoordinator } from '../../packages/framework/src/runtime/host/user-spot-creation-coordinator';
@@ -43,7 +47,6 @@ import { randomOperationId } from '../../packages/framework/src/runtime/location
 import { createFrameworkOptions } from '../../packages/framework/src/contracts/Configuration/RegistrationBuilders';
 import type { ZLinkActorContext } from '../../packages/framework/src/contracts/Actors/ZLinkActorContext';
 import type { ZLinkSpotNodeOptions } from '../../packages/framework/src/contracts/Configuration/RegistrationTypes';
-import { ServiceRelocationAuthorityPayloadCodec } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import {
   decodeCreationOperationTerminalV1,
   encodeCreationOperationTerminalV1
@@ -114,27 +117,38 @@ for (const backend of ['provider', 'memory'] as const) {
           await store.updateMeshNode(
             {
               ...descriptor,
-              objectCapabilities: [
-                {
-                  objectKind: 'actor',
-                  stableType: 'player',
-                  policy: 'disabled',
-                  hasSnapshotAdapter: false,
-                  entryAccepted: false,
-                  limit: 0
-                },
-                {
-                  objectKind: kind,
-                  stableType: 'room',
-                  policy:
-                    scenario === 'factory' && descriptor.ownerId === 'owner-b'
-                      ? 'recreate'
-                      : 'disabled',
-                  hasSnapshotAdapter: false,
-                  entryAccepted: false,
-                  limit: 0
-                }
-              ],
+              objectCapabilities: (
+                [
+                  {
+                    objectKind: 'actor',
+                    stableType: 'player',
+                    policy: 'disabled',
+                    hasSnapshotAdapter: false,
+                    entryAccepted: false,
+                    limit: 0
+                  },
+                  {
+                    objectKind: kind,
+                    stableType: 'room',
+                    policy:
+                      descriptor.ownerId === 'owner-b'
+                        ? scenario === 'recreate'
+                          ? 'recreate'
+                          : scenario === 'snapshot'
+                            ? 'snapshot'
+                            : 'disabled'
+                        : 'disabled',
+                    hasSnapshotAdapter: scenario === 'snapshot' && descriptor.ownerId === 'owner-b',
+                    entryAccepted: false,
+                    limit: 0
+                  }
+                ] satisfies ZLinkMeshNodeDescriptor['objectCapabilities']
+              ).filter(
+                (capability) =>
+                  scenario !== 'unregistered' ||
+                  descriptor.ownerId !== 'owner-b' ||
+                  capability.objectKind !== kind
+              ),
               populationCapacity: {
                 ...descriptor.populationCapacity,
                 actors: { active: 0, reserved: 0, limit: 2 },
@@ -154,8 +168,7 @@ for (const backend of ['provider', 'memory'] as const) {
             actors: 0,
             spots: 1,
             spotType: { objectKind: kind, stableType: 'room', count: 1 }
-          },
-          actorRelocationPolicy: 'disabled' as const
+          }
         };
         const first = await store.reserve(request);
         assert.equal(first.kind, 'reserved');
@@ -208,8 +221,7 @@ for (const backend of ['provider', 'memory'] as const) {
             },
             target: request.target,
             creatingPayload: Buffer.from('creating'),
-            capacity: { actors: 1, spots: 0 },
-            actorRelocationPolicy: 'disabled' as const
+            capacity: { actors: 1, spots: 0 }
           };
           const member = await store.reserve(actorRequest);
           if (member.kind !== 'reserved') throw new Error('Actor reservation missing');
@@ -270,7 +282,7 @@ for (const backend of ['provider', 'memory'] as const) {
             {
               kind: 'put',
               generationTransition: 'preserve',
-              payload: new ServiceRelocationAuthorityPayloadCodec().publish(payload, {
+              payload: new LegacyRelocationAuthorityFixture().publish(payload, {
                 reference: 'old-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000001',
@@ -292,15 +304,7 @@ for (const backend of ['provider', 'memory'] as const) {
             ...target('node-b', 'owner-b'),
             nodeLifecycleGeneration: 1n,
             owner: { ownerId: replacement.ownerId, leaseGeneration: replacement.leaseGeneration }
-          },
-          actorRelocationPolicy:
-            scenario === 'unregistered'
-              ? undefined
-              : scenario === 'snapshot'
-                ? ('snapshot' as const)
-                : scenario === 'recreate'
-                  ? ('recreate' as const)
-                  : ('disabled' as const)
+          }
         };
         const beforeAttempt = await store.readAuthority(
           encodeAuthorityKey(kind, request.key.globalId)
@@ -406,17 +410,20 @@ for (const backend of ['provider', 'memory'] as const) {
           assert.equal(retained.storeVersion.value, committed.ready.storeVersion.value);
         } else if (scenario === 'factory') {
           let factories = 0;
+          let selections = 0;
           const coordinator = new ZLinkUserSpotCreationCoordinator({
             leaseTracker: creationLeaseTracker(store),
             store,
-            relocationPolicy: () => 'disabled',
-            target: async () => ({
-              meshName: 'mesh',
-              nodeRid: 'node-b',
-              nodeGeneration: 1n,
-              owner: next.target.owner,
-              isLocal: true
-            })
+            target: async () => {
+              selections++;
+              return {
+                meshName: 'mesh',
+                nodeRid: 'node-b',
+                nodeGeneration: 1n,
+                owner: next.target.owner,
+                isLocal: true
+              };
+            }
           });
           const result = await coordinator.getOrCreate(
             {
@@ -436,6 +443,7 @@ for (const backend of ['provider', 'memory'] as const) {
             }
           );
           assert.equal(factories, 1);
+          assert.equal(selections, 1);
           assert.equal(result.result.state, ZLinkSpotCreateState.Created);
           const ready = await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId));
           if (ready.kind !== 'snapshot') throw new Error('new authority missing');
@@ -526,14 +534,18 @@ for (const backend of ['provider', 'memory'] as const) {
             ]);
           }
           if (backend === 'provider') {
-            const capacity = await provider.read(storeKey('zlink:v11:capacity:mesh:node-a'));
-            if (capacity.kind !== 'found') throw new Error('capacity missing');
-            const stored = JSON.parse(Buffer.from(capacity.value.bytes).toString('utf8'));
-            assert.equal(stored.active.spots, 0);
-            assert.equal(
-              Object.values(stored.active.spotTypes).every((value) => value === 0),
-              true
+            const total = await provider.read(capacityCounterKey('node-a', 'spots', 'active'));
+            const type = await provider.read(
+              capacityCounterKey(
+                'node-a',
+                `spot-type\0${kind === 'user_spot' ? 'userSpot' : 'instanceSpot'}\0room`,
+                'active'
+              )
             );
+            if (total.kind !== 'found' || type.kind !== 'found')
+              throw new Error('capacity missing');
+            assert.equal(Buffer.from(total.value.bytes).toString(), '0');
+            assert.equal(Buffer.from(type.value.bytes).toString(), '0');
           }
         }
       });
@@ -564,10 +576,13 @@ for (const backend of ['provider', 'memory'] as const) {
         backend === 'provider'
           ? new ZLinkLocationStoreRepository(provider, () => now)
           : new ZLinkInMemoryLocationStore(() => now);
-      // Batch keys: Spot authority, owner lease, descriptor and capacity plus one key per
-      // member (all members share the Spot's owner and node). member-a plus 2,043 bulk
-      // members fill the unchanged 2,048-key bound exactly; route rows are not counted.
-      const bulk = scenario === 'batchFits' ? 2043 : scenario === 'batchBound' ? 2044 : 0;
+      // The Spot and member-a share one owner lease and the source descriptor.
+      // The batch also fences the target descriptor. Provider uses three active
+      // counter keys, while memory models capacity with one key for the source.
+      const fixedBatchKeys = backend === 'provider' ? 8 : 6;
+      const batchFits = 2048 - fixedBatchKeys;
+      const bulk =
+        scenario === 'batchFits' ? batchFits : scenario === 'batchBound' ? batchFits + 1 : 0;
       const configure = async (descriptor: Awaited<ReturnType<typeof writeTargetDescriptor>>) => {
         await store.removeMeshNode({ meshName: 'mesh', rid: descriptor.rid }, descriptor);
         const configured = {
@@ -606,8 +621,7 @@ for (const backend of ['provider', 'memory'] as const) {
       });
       const spotId = `member-release-${scenario}`;
       const request = {
-        ...reserveRequest(spotId, placement(old)),
-        actorRelocationPolicy: 'disabled' as const
+        ...reserveRequest(spotId, placement(old))
       };
       const first = await store.reserve(request);
       if (first.kind !== 'reserved') throw new Error('Spot reservation missing');
@@ -665,8 +679,7 @@ for (const backend of ['provider', 'memory'] as const) {
             options.activated === false
               ? memberPayload(actorId, descriptor, 'creating')
               : Buffer.from('creating'),
-          capacity: { actors: 1, spots: 0 },
-          actorRelocationPolicy: 'disabled' as const
+          capacity: { actors: 1, spots: 0 }
         };
         const reserved = await store.reserve(actorRequest);
         if (reserved.kind !== 'reserved') throw new Error(`member ${actorId} not reserved`);
@@ -737,7 +750,7 @@ for (const backend of ['provider', 'memory'] as const) {
         members.push(
           await addMember('member-moving', old, {
             wrap: (payload) =>
-              new ServiceRelocationAuthorityPayloadCodec().publish(payload, {
+              new LegacyRelocationAuthorityFixture().publish(payload, {
                 reference: 'member-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000002',
@@ -765,7 +778,6 @@ for (const backend of ['provider', 'memory'] as const) {
               membershipMutation: Buffer.from('aggregate-membership')
             }
           ],
-          inventoryDigest: Buffer.alloc(32, 7),
           targetDescriptor: { meshName: 'mesh', rid: 'node-c' },
           targetDescriptorLifecycleGeneration: live.lifecycleGeneration,
           capacity: { actors: 1, spots: 0 },
@@ -792,8 +804,7 @@ for (const backend of ['provider', 'memory'] as const) {
       now = new Date(61_000);
       const next = {
         ...request,
-        target: placement(live),
-        actorRelocationPolicy: 'disabled' as const
+        target: placement(live)
       };
       if (scenario === 'dead')
         await assert.rejects(
@@ -807,8 +818,7 @@ for (const backend of ['provider', 'memory'] as const) {
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
-            capacity: { actors: 1, spots: 0 },
-            actorRelocationPolicy: 'disabled'
+            capacity: { actors: 1, spots: 0 }
           }),
           (error: unknown) =>
             error instanceof ZLinkFrameworkException &&
@@ -826,8 +836,7 @@ for (const backend of ['provider', 'memory'] as const) {
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
-            capacity: { actors: 1, spots: 0 },
-            actorRelocationPolicy: 'disabled'
+            capacity: { actors: 1, spots: 0 }
           }),
           (error: unknown) =>
             error instanceof ZLinkFrameworkException &&
@@ -883,7 +892,7 @@ for (const backend of ['provider', 'memory'] as const) {
           ).kind,
           'applied'
         );
-        const capacityKey = storeKey('zlink:v11:capacity:mesh:node-d');
+        const capacityKey = capacityCounterKey('node-d', 'actors', 'active');
         const capacityBefore = await provider.read(capacityKey);
         const write = provider.write.bind(provider);
         let writes = 0;
@@ -898,27 +907,24 @@ for (const backend of ['provider', 'memory'] as const) {
         return;
       }
       if (scenario === 'memberCapacityCorrupt') {
-        const capacityKey = storeKey('zlink:v11:capacity:mesh:node-d');
+        const capacityKey = capacityCounterKey('node-d', 'actors', 'active');
         const capacity = await provider.read(capacityKey);
         if (capacity.kind !== 'found') throw new Error('member capacity missing');
-        const corrupted = JSON.parse(Buffer.from(capacity.value.bytes).toString('utf8'));
-        corrupted.active.actors = 0;
         assert.equal(
           (
             await provider.write({
               conditions: [{ kind: 'version', key: capacityKey, expected: capacity.value.version }],
-              mutations: [
-                { kind: 'put', key: capacityKey, bytes: Buffer.from(JSON.stringify(corrupted)) }
-              ]
+              mutations: [{ kind: 'put', key: capacityKey, bytes: Buffer.from('0') }]
             })
           ).kind,
           'applied'
         );
         const write = provider.write.bind(provider);
-        let writes = 0;
+        const results: string[] = [];
         provider.write = async (...args: Parameters<typeof write>) => {
-          writes++;
-          return write(...args);
+          const result = await write(...args);
+          results.push(result.kind);
+          return result;
         };
         await assert.rejects(
           store.reserve(next),
@@ -926,17 +932,22 @@ for (const backend of ['provider', 'memory'] as const) {
             error instanceof ZLinkFrameworkException &&
             error.kind === ZLinkFrameworkErrorKind.DataLost
         );
-        assert.equal(writes, 0);
+        assert.deepEqual(results, ['corrupt']);
         assert.deepEqual(await versions(), before);
         return;
       }
       if (scenario === 'memberReclaimed') {
-        const read = provider.read.bind(provider);
+        const write = provider.write.bind(provider);
         let replacementGeneration: bigint | undefined;
         let replacementVersion: string | undefined;
-        provider.read = async (...args: Parameters<typeof read>) => {
-          if (args[0].value === 'zlink:v11:capacity:mesh:node-d') {
-            provider.read = read;
+        provider.write = async (...args: Parameters<typeof write>) => {
+          if (
+            args[0].mutations.some(
+              (mutation) =>
+                mutation.kind === 'delete' && mutation.key.value === 'authority\0actor\0member-a'
+            )
+          ) {
+            provider.write = write;
             const replacement = await store.reserve({
               key: { kind: 'actor', globalId: 'member-a' },
               intent: {
@@ -947,8 +958,7 @@ for (const backend of ['provider', 'memory'] as const) {
               },
               target: placement(live),
               creatingPayload: Buffer.from('creating'),
-              capacity: { actors: 1, spots: 0 },
-              actorRelocationPolicy: 'disabled'
+              capacity: { actors: 1, spots: 0 }
             });
             assert.equal(replacement.kind, 'reserved');
             if (replacement.kind !== 'reserved') throw new Error('member replacement missing');
@@ -961,7 +971,7 @@ for (const backend of ['provider', 'memory'] as const) {
             if (unchangedSpot.kind === 'snapshot')
               assert.equal(unchangedSpot.storeVersion.value, before[0]);
           }
-          return read(...args);
+          return write(...args);
         };
         const recreated = await store.reserve(next);
         assert.equal(recreated.kind, 'reserved');
@@ -974,12 +984,11 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(retained.objectGeneration, replacementGeneration);
         assert.equal(retained.storeVersion.value, replacementVersion);
         assert.equal(retained.allocation.state, 'reserved');
-        const releasedCapacity = await provider.read(storeKey('zlink:v11:capacity:mesh:node-d'));
-        if (releasedCapacity.kind !== 'found') throw new Error('member capacity missing');
-        assert.equal(
-          JSON.parse(Buffer.from(releasedCapacity.value.bytes).toString('utf8')).active.actors,
-          0
+        const releasedCapacity = await provider.read(
+          capacityCounterKey('node-d', 'actors', 'active')
         );
+        if (releasedCapacity.kind !== 'found') throw new Error('member capacity missing');
+        assert.equal(Buffer.from(releasedCapacity.value.bytes).toString(), '0');
         return;
       }
       if (scenario === 'dead' || scenario === 'staleRoute' || scenario === 'batchFits') {
@@ -987,16 +996,14 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(recreated.kind, 'reserved');
         if (recreated.kind !== 'reserved') return;
         assert.ok(recreated.creating.objectGeneration > committed.ready.objectGeneration);
-        if (scenario === 'dead') assert.equal(releaseDelayObservationCount(store), 0);
+        if (scenario === 'dead') assert.equal(releaseDelayObservationCount(store), 1);
         assert.ok((await versions()).slice(1).every((version) => version === 'missing'));
         assert.equal(await memberRow(), 'found');
         if (backend === 'provider') {
-          const capacity = await provider.read(storeKey('zlink:v11:capacity:mesh:node-a'));
-          if (capacity.kind !== 'found') throw new Error('capacity missing');
-          assert.equal(
-            JSON.parse(Buffer.from(capacity.value.bytes).toString('utf8')).active.actors,
-            0
-          );
+          const capacity = await provider.read(capacityCounterKey('node-a', 'actors', 'active'));
+          assert.equal(capacity.kind, scenario === 'staleRoute' ? 'missing' : 'found');
+          if (capacity.kind === 'found')
+            assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
         }
         // A released member is Missing: its next creation starts a new incarnation.
         const again = await store.reserve({
@@ -1009,8 +1016,7 @@ for (const backend of ['provider', 'memory'] as const) {
           },
           target: placement(live),
           creatingPayload: Buffer.from('creating'),
-          capacity: { actors: 1, spots: 0 },
-          actorRelocationPolicy: 'disabled'
+          capacity: { actors: 1, spots: 0 }
         });
         assert.equal(again.kind, 'reserved');
         if (again.kind === 'reserved' && members.length > 0)
@@ -1041,7 +1047,9 @@ for (const backend of ['provider', 'memory'] as const) {
     'relocationRecreate',
     ...(backend === 'provider' ? (['capacityRace', 'capacityCorrupt'] as const) : [])
   ] as const) {
-    test(`ended Active Actor recreation: ${backend} ${scenario}`, async () => {
+    test(`ended Active Actor recreation: ${backend} ${scenario}`, async (t) => {
+      let monotonicMs = 0;
+      t.mock.method(performance, 'now', () => monotonicMs);
       class ReclaimFactory {
         async create(context: ZLinkActorContext) {
           return { context };
@@ -1049,14 +1057,14 @@ for (const backend of ['provider', 'memory'] as const) {
       }
       const registration = createFrameworkOptions((options) => {
         options
-          .addRouteMesh('reclaim-source')
+          .addRouteMesh('reclaim-target')
           .listen('tcp://127.0.0.1:0')
           .objects()
           .server()
           .addActorFactory('player', ReclaimFactory, (factory) => factory.disableRelocation());
       });
       const policy = (registration.spotNodes as Readonly<Record<string, ZLinkSpotNodeOptions>>)[
-        'reclaim-source'
+        'reclaim-target'
       ].actorFactoryRegistrations!['player'].relocation.kind;
       let now = new Date(100);
       const provider = new ZLinkInMemoryProviderLocationStore(() => now);
@@ -1092,15 +1100,14 @@ for (const backend of ['provider', 'memory'] as const) {
           ...reserveRequest('unused', target('node-a', 'owner-a')).intent,
           stableType: 'player'
         },
-        capacity: { actors: 1, spots: 0 },
-        actorRelocationPolicy: 'disabled' as const
+        capacity: { actors: 1, spots: 0 }
       };
       const first = await store.reserve(request);
       assert.equal(first.kind, 'reserved');
       if (first.kind !== 'reserved') throw new Error('reservation missing');
       const readyPayload =
         scenario === 'relocation' || scenario === 'relocationRecreate'
-          ? new ServiceRelocationAuthorityPayloadCodec().publish(
+          ? new LegacyRelocationAuthorityFixture().publish(
               Buffer.from('old-state-and-membership'),
               {
                 reference: 'reclaim-relocation',
@@ -1112,7 +1119,19 @@ for (const backend of ['provider', 'memory'] as const) {
                 targetOwnerLeaseGeneration: 1n
               }
             )
-          : Buffer.from('old-state-and-membership');
+          : encodeActorAuthorityPayload({
+              state: 'ready',
+              stableType: request.intent.stableType,
+              actorId: request.key.globalId,
+              currentSpotId: 'node-a-entry',
+              currentSpotGeneration: 1n,
+              currentSpotKind: ZLinkSpotKind.Entry,
+              ownerId: old.ownerId,
+              ownerLeaseGeneration: old.leaseGeneration,
+              meshName: old.meshName,
+              nodeRid: old.rid,
+              nodeGeneration: old.lifecycleGeneration
+            });
       const completed = await store.completeCreation({
         key: request.key,
         target: request.target,
@@ -1145,7 +1164,8 @@ for (const backend of ['provider', 'memory'] as const) {
             {
               objectKind: 'actor',
               stableType: 'player',
-              policy: 'disabled',
+              policy:
+                scenario === 'recreate' || scenario === 'relocationRecreate' ? 'recreate' : policy,
               hasSnapshotAdapter: false,
               entryAccepted: false,
               limit: 0
@@ -1161,15 +1181,20 @@ for (const backend of ['provider', 'memory'] as const) {
           nodeLifecycleGeneration: 1n,
           owner: { ownerId: replacement.ownerId, leaseGeneration: replacement.leaseGeneration }
         },
-        actorRelocationPolicy:
-          scenario === 'recreate' || scenario === 'relocationRecreate'
-            ? ('recreate' as const)
-            : policy,
         intent: {
           ...request.intent,
           stableType: scenario === 'typeMismatch' ? 'different' : 'player'
         }
       };
+      if (['expired', 'race', 'capacityRace', 'capacityCorrupt'].includes(scenario)) {
+        await assert.rejects(
+          store.reserve(next),
+          (error: unknown) =>
+            error instanceof ZLinkFrameworkException &&
+            error.kind === ZLinkFrameworkErrorKind.Unavailable
+        );
+        monotonicMs = 15_000;
+      }
       if (scenario === 'recreate') {
         await assert.rejects(
           store.reserve(next),
@@ -1193,15 +1218,13 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(retained.objectGeneration, first.creating.objectGeneration);
         assert.deepEqual(retained.payload, readyPayload);
       } else if (scenario === 'capacityCorrupt') {
-        const key = storeKey('zlink:v11:capacity:mesh:node-a');
+        const key = capacityCounterKey('node-a', 'actors', 'active');
         const read = await provider.read(key);
         assert.equal(read.kind, 'found');
         if (read.kind !== 'found') throw new Error('capacity missing');
-        const capacity = JSON.parse(Buffer.from(read.value.bytes).toString('utf8'));
-        capacity.active.actors = 0;
         const write = await provider.write({
           conditions: [{ kind: 'version', key, expected: read.value.version }],
-          mutations: [{ kind: 'put', key, bytes: Buffer.from(JSON.stringify(capacity)) }]
+          mutations: [{ kind: 'put', key, bytes: Buffer.from('0') }]
         });
         assert.equal(write.kind, 'applied');
         await assert.rejects(
@@ -1216,17 +1239,25 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(current.kind, 'snapshot');
         if (current.kind === 'snapshot') {
           assert.equal(current.objectGeneration, first.creating.objectGeneration);
-          assert.deepEqual(current.payload, Buffer.from('old-state-and-membership'));
+          assert.deepEqual(current.payload, completed.ready.payload);
         }
       } else if (scenario === 'capacityRace') {
-        const read = provider.read.bind(provider);
+        const activeKey = capacityCounterKey('node-a', 'actors', 'active');
+        const write = provider.write.bind(provider);
         let winner: Awaited<ReturnType<typeof store.reserve>> | undefined;
-        provider.read = async (key, signal) => {
-          if (key.value.includes('capacity:')) {
-            provider.read = read;
+        provider.write = async (request, signal) => {
+          if (
+            request.mutations.some(
+              (mutation) =>
+                mutation.kind === 'add' &&
+                mutation.key.value === activeKey.value &&
+                mutation.delta < 0n
+            )
+          ) {
+            provider.write = write;
             winner = await store.reserve(next);
           }
-          return read(key, signal);
+          return write(request, signal);
         };
         const loser = await store.reserve(next);
         assert.equal(winner?.kind, 'reserved');
@@ -1248,13 +1279,10 @@ for (const backend of ['provider', 'memory'] as const) {
           assert.ok(result.creating.objectGeneration > first.creating.objectGeneration);
           assert.deepEqual(result.creating.payload, request.creatingPayload);
           if (backend === 'provider') {
-            const capacity = await provider.read(storeKey('zlink:v11:capacity:mesh:node-a'));
+            const capacity = await provider.read(capacityCounterKey('node-a', 'actors', 'active'));
             assert.equal(capacity.kind, 'found');
             if (capacity.kind === 'found')
-              assert.equal(
-                JSON.parse(Buffer.from(capacity.value.bytes).toString()).active.actors,
-                0
-              );
+              assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
           }
         }
       }
@@ -1299,8 +1327,7 @@ for (const backend of ['provider', 'memory'] as const) {
         nodeRid: newDescriptor.rid,
         nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
         owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
-      }),
-      actorRelocationPolicy: 'disabled' as const
+      })
     };
     const key = encodeAuthorityKey('user_spot', 'release-delay');
     const expectUnavailable = async (observer: typeof store) => {
@@ -1338,7 +1365,13 @@ for (const backend of ['provider', 'memory'] as const) {
   });
 }
 
-test('a Missing authority row clears its previous owner release delay', async (t) => {
+function capacityCounterKey(nodeRid: string, dimension: string, state: 'active' | 'pending') {
+  return storeKey(
+    `zlink:v12:capacity\0mesh\0${Buffer.from(nodeRid).toString('hex')}\0${dimension}\0${state}`
+  );
+}
+
+test('a Missing authority row retains the previous owner token release delay', async (t) => {
   let now = new Date(100);
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
@@ -1365,8 +1398,7 @@ test('a Missing authority row clears its previous owner release delay', async (t
       nodeRid: newDescriptor.rid,
       nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
-    }),
-    actorRelocationPolicy: 'disabled' as const
+    })
   };
   await assert.rejects(
     store.reserve(request),
@@ -1392,7 +1424,7 @@ test('a Missing authority row clears its previous owner release delay', async (t
     (await store.readAuthority(encodeAuthorityKey('user_spot', 'missing-release'))).kind,
     'missing'
   );
-  assert.equal(releaseDelayObservationCount(store), 0);
+  assert.equal(releaseDelayObservationCount(store), 1);
 
   const replacement = await store.reserve(request);
   assert.equal(replacement.kind, 'reserved');
@@ -1570,19 +1602,22 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
       nodeRid: newDescriptor.rid,
       nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
-    }),
-    actorRelocationPolicy: 'disabled' as const
+    })
   };
-  const capacityKey = storeKey('zlink:v11:capacity:mesh:race-old-node');
+  const descriptorKey = opaqueRecordPreimage(
+    'mesh-node',
+    'mesh',
+    Buffer.from('race-old-node').toString('hex')
+  );
   let staleLeaseReadPending = true;
-  let capacityReadPending = true;
-  let signalCapacityEntered!: () => void;
-  const capacityEntered = new Promise<void>((resolve) => {
-    signalCapacityEntered = resolve;
+  let descriptorReadPending = true;
+  let signalDescriptorEntered!: () => void;
+  const descriptorEntered = new Promise<void>((resolve) => {
+    signalDescriptorEntered = resolve;
   });
-  let releaseCapacity!: () => void;
-  const capacityGate = new Promise<void>((resolve) => {
-    releaseCapacity = resolve;
+  let releaseDescriptor!: () => void;
+  const descriptorGate = new Promise<void>((resolve) => {
+    releaseDescriptor = resolve;
   });
   provider.read = async (key, signal) => {
     if (staleLeaseReadPending && key.value === leaseKey.value) {
@@ -1590,10 +1625,10 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
       return liveLeaseRead;
     }
     const result = await originalRead(key, signal);
-    if (capacityReadPending && key.value === capacityKey.value) {
-      capacityReadPending = false;
-      signalCapacityEntered();
-      await capacityGate;
+    if (descriptorReadPending && key.value === descriptorKey) {
+      descriptorReadPending = false;
+      signalDescriptorEntered();
+      await descriptorGate;
     }
     return result;
   };
@@ -1601,7 +1636,7 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
   now = new Date(201);
   monotonicMs = 9_000;
   const liveAttempt = store.reserve(request);
-  await capacityEntered;
+  await descriptorEntered;
   monotonicMs = 10_000;
   await assert.rejects(
     store.reserve(request),
@@ -1609,29 +1644,14 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
       error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
   monotonicMs = 12_000;
-  releaseCapacity();
+  releaseDescriptor();
   assert.equal((await liveAttempt).kind, 'alreadyExists');
 
   monotonicMs = 40_000;
   assert.equal((await store.reserve(request)).kind, 'reserved');
 });
 
-test('Spot member delay scope separates object generations', () => {
-  const delay = new ZLinkOwnerLeaseReleaseDelay(30);
-  const memberOwner = owner('member-owner', 1n);
-  const g1Prefix = ownerLeaseReleaseDelayScope.userSpotMembers('same-spot', 1n);
-  const g1Scope = ownerLeaseReleaseDelayScope.userSpotMember('same-spot', 1n, 'actor:g1');
-  const g2Scope = ownerLeaseReleaseDelayScope.userSpotMember('same-spot', 2n, 'actor:g2');
-  assert.equal(delay.allows(g1Scope, memberOwner, false, 0), false);
-  assert.equal(delay.allows(g2Scope, memberOwner, false, 0), false);
-
-  delay.clearExcept(g1Prefix, new Set());
-
-  assert.equal(delay.allows(g2Scope, memberOwner, false, 29), false);
-  assert.equal(delay.allows(g2Scope, memberOwner, false, 30), true);
-});
-
-test('deferred g1 Spot scan and release write preserve g2 member t0', async () => {
+test('deferred Spot scan and release write preserve a different owner token t0', async () => {
   let now = new Date(100);
   let monotonicMs = 0;
   const marginMs = 10_000;
@@ -1655,7 +1675,7 @@ test('deferred g1 Spot scan and release write preserve g2 member t0', async () =
     nodeLifecycleGeneration: oldDescriptor.lifecycleGeneration,
     owner: owner(oldDescriptor.ownerId, oldDescriptor.leaseGeneration)
   };
-  const ready = await createActive(store, 'same-spot-generation', oldTarget);
+  await createActive(store, 'same-spot-generation', oldTarget);
   const newDescriptor = await writeTargetDescriptor(
     store,
     'generation-new',
@@ -1668,15 +1688,9 @@ test('deferred g1 Spot scan and release write preserve g2 member t0', async () =
       nodeRid: newDescriptor.rid,
       nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
-    }),
-    actorRelocationPolicy: 'disabled' as const
+    })
   };
   const delay = store.ownerLeaseReleaseDelayForTesting;
-  const g2Scope = ownerLeaseReleaseDelayScope.userSpotMember(
-    'same-spot-generation',
-    ready.objectGeneration + 1n,
-    encodeAuthorityKey('actor', 'future-member').value
-  );
   const g2Owner = owner('future-member-owner', 1n);
   const scanStarted = createDeferred<void>();
   const finishScan = createDeferred<void>();
@@ -1694,7 +1708,7 @@ test('deferred g1 Spot scan and release write preserve g2 member t0', async () =
   now = new Date(201);
   const firstAttempt = store.reserve(request);
   await scanStarted.promise;
-  assert.equal(delay.allows(g2Scope, g2Owner, false, 0), false);
+  assert.equal(delay.allowsAuthority(g2Owner, 0), false);
   monotonicMs = 5_000;
   finishScan.resolve();
   await assert.rejects(
@@ -1702,8 +1716,8 @@ test('deferred g1 Spot scan and release write preserve g2 member t0', async () =
     (error: unknown) =>
       error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
-  assert.equal(delay.allows(g2Scope, g2Owner, false, 29_999), false);
-  assert.equal(delay.allows(g2Scope, g2Owner, false, 30_000), true);
+  assert.equal(delay.allowsAuthority(g2Owner, 29_999), false);
+  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
 
   const spotRowKey = storeKey(opaqueRecordPreimage('authority', 'spot', 'same-spot-generation'));
   const writeStarted = createDeferred<void>();
@@ -1726,10 +1740,10 @@ test('deferred g1 Spot scan and release write preserve g2 member t0', async () =
   monotonicMs = 30_000;
   const releaseAttempt = store.reserve(request);
   await writeStarted.promise;
-  assert.equal(delay.allows(g2Scope, g2Owner, false, 30_000), true);
+  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
   finishWrite.resolve();
   assert.equal((await releaseAttempt).kind, 'reserved');
-  assert.equal(delay.allows(g2Scope, g2Owner, false, 30_000), true);
+  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
 });
 
 test('a completed member release preserves a newer token observation made after the batch applies', async () => {
@@ -1758,7 +1772,6 @@ test('a completed member release preserves a newer token observation made after 
   };
   const spotId = 'deferred-member-release';
   const readySpot = await createActive(store, spotId, oldTarget);
-  const memberKey = encodeAuthorityKey('actor', 'member-after-release');
   await createReadyMember(
     store,
     'member-after-release',
@@ -1778,8 +1791,7 @@ test('a completed member release preserves a newer token observation made after 
       nodeRid: newDescriptor.rid,
       nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
-    }),
-    actorRelocationPolicy: 'disabled' as const
+    })
   };
   const spotRowKey = storeKey(opaqueRecordPreimage('authority', 'spot', spotId));
   const memberRowKey = storeKey(opaqueRecordPreimage('authority', 'actor', 'member-after-release'));
@@ -1817,24 +1829,15 @@ test('a completed member release preserves a newer token observation made after 
   await writeApplied.promise;
   const delay = store.ownerLeaseReleaseDelayForTesting;
   const newOwner = owner('member-new-token-owner', 2n);
-  const authorityScope = ownerLeaseReleaseDelayScope.authority(memberKey.value);
-  const memberScope = ownerLeaseReleaseDelayScope.userSpotMember(
-    spotId,
-    readySpot.objectGeneration,
-    memberKey.value
-  );
   monotonicMs = 31_000;
-  assert.equal(delay.allows(authorityScope, newOwner, false), false);
-  assert.equal(delay.allows(memberScope, newOwner, false), false);
+  assert.equal(delay.allowsAuthority(newOwner), false);
   finishWrite.resolve();
   assert.equal((await releaseAttempt).kind, 'reserved');
 
   monotonicMs = 60_999;
-  assert.equal(delay.allows(authorityScope, newOwner, false), false);
-  assert.equal(delay.allows(memberScope, newOwner, false), false);
+  assert.equal(delay.allowsAuthority(newOwner), false);
   monotonicMs = 61_000;
-  assert.equal(delay.allows(authorityScope, newOwner, false), true);
-  assert.equal(delay.allows(memberScope, newOwner, false), true);
+  assert.equal(delay.allowsAuthority(newOwner), true);
 });
 
 test('a delayed Missing authority read preserves a newer token observation', async () => {
@@ -1850,9 +1853,8 @@ test('a delayed Missing authority read preserves a newer token observation', asy
     marginMs
   );
   const key = encodeAuthorityKey('actor', 'delayed-missing-authority');
-  const scope = ownerLeaseReleaseDelayScope.authority(key.value);
   const delay = store.ownerLeaseReleaseDelayForTesting;
-  assert.equal(delay.allows(scope, owner('missing-old-owner', 1n), false), false);
+  assert.equal(delay.allowsAuthority(owner('missing-old-owner', 1n)), false);
 
   const missingReadStarted = createDeferred<void>();
   const finishMissingRead = createDeferred<void>();
@@ -1873,14 +1875,14 @@ test('a delayed Missing authority read preserves a newer token observation', asy
   await missingReadStarted.promise;
   const replacementOwner = owner('missing-new-owner', 2n);
   monotonicMs = 1_000;
-  assert.equal(delay.allows(scope, replacementOwner, false), false);
+  assert.equal(delay.allowsAuthority(replacementOwner), false);
   finishMissingRead.resolve();
   assert.equal((await missingAttempt).kind, 'missing');
 
   monotonicMs = 30_999;
-  assert.equal(delay.allows(scope, replacementOwner, false), false);
+  assert.equal(delay.allowsAuthority(replacementOwner), false);
   monotonicMs = 31_000;
-  assert.equal(delay.allows(scope, replacementOwner, false), true);
+  assert.equal(delay.allowsAuthority(replacementOwner), true);
 });
 
 for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as const) {
@@ -1893,7 +1895,7 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
     const first = await store.reserve(request);
     assert.equal(first.kind, 'reserved');
     if (first.kind !== 'reserved') throw new Error('reservation missing');
-    const capacityKey = storeKey('zlink:v11:capacity:mesh:node-a');
+    const capacityKey = capacityCounterKey('node-a', 'spots', 'pending');
     if (scenario === 'missingCapacity' || scenario === 'underflow') {
       await provider.write({
         conditions: [],
@@ -1903,27 +1905,21 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
             : {
                 kind: 'put',
                 key: capacityKey,
-                bytes: Buffer.from(
-                  JSON.stringify({
-                    active: { actors: 0, spots: 0, spotTypes: {} },
-                    pending: { actors: 0, spots: 0, spotTypes: {} }
-                  })
-                )
+                bytes: Buffer.from('0')
               }
         ]
       });
     }
     if (scenario !== 'live') now = new Date(61_000);
     const key = encodeAuthorityKey('user_spot', request.key.globalId);
-    if (scenario === 'underflow') {
+    if (scenario === 'underflow' || scenario === 'missingCapacity') {
       const capacityBefore = await provider.read(capacityKey);
-      assert.equal(capacityBefore.kind, 'found');
-      await assert.rejects(
-        store.releaseEndedReservation(key, first.creating.storeVersion.value),
-        /underflow/
-      );
+      assert.equal(capacityBefore.kind, scenario === 'underflow' ? 'found' : 'missing');
+      await assert.rejects(store.releaseEndedReservation(key, first.creating.storeVersion.value), {
+        kind: ZLinkFrameworkErrorKind.DataLost
+      });
       const capacityAfter = await provider.read(capacityKey);
-      assert.equal(capacityAfter.kind, 'found');
+      assert.deepEqual(capacityAfter, capacityBefore);
       if (capacityBefore.kind === 'found' && capacityAfter.kind === 'found') {
         assert.equal(capacityBefore.value.version.value, capacityAfter.value.version.value);
         assert.deepEqual(capacityBefore.value.bytes, capacityAfter.value.bytes);
@@ -1965,8 +1961,6 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
           'stale'
         );
       }
-      if (scenario === 'missingCapacity')
-        assert.equal((await provider.read(capacityKey)).kind, 'missing');
     }
   });
 }
@@ -2085,9 +2079,9 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
           (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
           'missing'
         );
-        const capacity = await provider.read(storeKey('zlink:v11:capacity:mesh:node-a'));
+        const capacity = await provider.read(capacityCounterKey('node-a', 'spots', 'pending'));
         if (capacity.kind !== 'found') throw new Error('capacity missing');
-        assert.equal(JSON.parse(Buffer.from(capacity.value.bytes).toString()).pending.spots, 0);
+        assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
         rootExists = false;
       }
     } as never,
@@ -2208,7 +2202,7 @@ for (const operation of [
     assert.equal(corrupted.value.expiresAt, undefined);
     const authorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
     const authorityBefore = await store.readAuthority(authorityKey);
-    const capacityKey = storeKey('zlink:v11:capacity:mesh:node-a');
+    const capacityKey = capacityCounterKey('node-a', 'spots', 'pending');
     const capacityBefore = await provider.read(capacityKey);
     const write = provider.write.bind(provider);
     let writes = 0;
@@ -2687,6 +2681,7 @@ test('Actor creation replays a retained terminal after uncertain remote completi
     const actorId = `actor-replayed-${outcome}`;
     const reply = Buffer.from(`reply-${outcome}`);
     const targetCoordinator = new ZLinkActorPlacementCoordinator({
+      leaseTracker: creationLeaseTracker(store),
       store,
       target: async () => undefined,
       remoteCreate: async () => {
@@ -2694,6 +2689,7 @@ test('Actor creation replays a retained terminal after uncertain remote completi
       }
     });
     const coordinator = new ZLinkActorPlacementCoordinator({
+      leaseTracker: creationLeaseTracker(store),
       store,
       target: async () => target,
       remoteCreate: async (_mesh, _node, request) => {
@@ -2773,6 +2769,7 @@ test('Actor factory failure records and replays a typed failed terminal', async 
   );
   let operation: ZLinkCreationOperationIdentity | undefined;
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => undefined,
     remoteCreate: async () => {
@@ -2780,6 +2777,7 @@ test('Actor factory failure records and replays a typed failed terminal', async 
     }
   });
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
     remoteCreate: async (_mesh, _node, request) => {
@@ -2874,6 +2872,7 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
   );
   let operation: ZLinkCreationOperationIdentity | undefined;
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => undefined,
     remoteCreate: async () => {
@@ -2881,6 +2880,7 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
     }
   });
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
     remoteCreate: async (_mesh, _node, request) => {
@@ -2954,6 +2954,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
   const store = authority(new Set(['mesh:node-b:2:owner-b:2']));
   let operation: ZLinkCreationOperationIdentity | undefined;
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => undefined,
     remoteCreate: async () => {
@@ -2961,6 +2962,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
     }
   });
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
     remoteCreate: async (_mesh, _node, request) => {
@@ -3041,6 +3043,7 @@ test('Actor admission failure aborts without recording a terminal', async () => 
   );
   let operation: ZLinkCreationOperationIdentity | undefined;
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => undefined,
     remoteCreate: async () => {
@@ -3048,6 +3051,7 @@ test('Actor admission failure aborts without recording a terminal', async () => 
     }
   });
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
     remoteCreate: async (_mesh, _node, request) => {
@@ -3875,16 +3879,18 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
 
   published = false;
   const spotWideSerial = new ZLinkSpotSerialTurnExecutor(true, 'owner');
-  let initialTurn = 0;
-  let resumedTurn = 0;
+  let initialSegment: object | undefined;
+  let resumedSegment: object | undefined;
   const yielded = await spotWideSerial.execute(async () => {
-    initialTurn = spotWideSerial.activeTurnId;
+    initialSegment = spotWideSerial.currentSegment;
+    assert.ok(initialSegment);
     const created = await manager.getOrCreate('room-yield', 'room').inMesh('mesh').yield();
-    resumedTurn = spotWideSerial.activeTurnId;
+    resumedSegment = spotWideSerial.currentSegment;
+    assert.ok(resumedSegment);
     return created;
   });
   assert.equal(yielded.state, ZLinkSpotCreateState.Created);
-  assert.notEqual(resumedTurn, initialTurn);
+  assert.notStrictEqual(resumedSegment, initialSegment);
 });
 
 test('User Spot create reports its first generated SpotId collision without another UUID or reservation', async () => {
@@ -4262,18 +4268,17 @@ test('aggregate prepare reserves one typed bundle until aggregate commit or abor
         authorityKey: authorityKey('aggregate-a'),
         expectedStoreVersion: first.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from('aggregate-ready-a'),
+        authorityPayload: Buffer.from(first.payload),
         membershipMutation: Buffer.from('membership-a')
       },
       {
         authorityKey: authorityKey('aggregate-b'),
         expectedStoreVersion: second.storeVersion,
         ownerTransition: 'newOwner',
-        authorityPayload: Buffer.from('aggregate-ready-b'),
+        authorityPayload: Buffer.from(second.payload),
         membershipMutation: Buffer.from('membership-b')
       }
     ],
-    inventoryDigest: Buffer.alloc(32, 7),
     targetDescriptor: { meshName: 'mesh', rid: 'node-b' },
     targetDescriptorLifecycleGeneration: 2n,
     capacity,
@@ -4311,6 +4316,71 @@ function creationLeaseTracker(store: object): Pick<ZLinkOwnerLeaseTracker, 'isOw
   return (store as ReturnType<typeof authority>).leaseTracker;
 }
 
+test('provider aggregate publishes the preparing state before prepared', async (t) => {
+  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
+  const source = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
+  const destination = await writeTargetDescriptor(store, 'owner-b', 'node-b', 60_000);
+  const key = authorityKey('aggregate-state');
+  const active = await createActive(store, 'aggregate-state', {
+    meshName: 'mesh',
+    nodeRid: source.rid,
+    nodeLifecycleGeneration: source.lifecycleGeneration,
+    owner: owner(source.ownerId, source.leaseGeneration)
+  });
+  const aggregateId = { value: '55555555-5555-4555-8555-555555555555' } as ZLinkAggregateId;
+  const aggregateRow = `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate:${aggregateId.value}:1`;
+  const write = provider.write.bind(provider);
+  const states = new Set<unknown>();
+  t.mock.method(provider, 'write', async (...args: Parameters<typeof write>) => {
+    const result = await write(...args);
+    if (result.kind === 'applied') {
+      for (const mutation of args[0].mutations) {
+        if (mutation.kind === 'put' && mutation.key.value === aggregateRow) {
+          states.add(JSON.parse(Buffer.from(mutation.bytes).toString('utf8')).state);
+        }
+      }
+    }
+    return result;
+  });
+
+  const prepared = await store.prepareAggregate({
+    aggregateId,
+    aggregateGeneration: 1n,
+    participants: [
+      {
+        authorityKey: key,
+        expectedStoreVersion: active.storeVersion,
+        ownerTransition: 'newOwner',
+        authorityPayload: Buffer.from(active.payload),
+        membershipMutation: Buffer.from('aggregate-membership')
+      }
+    ],
+    targetDescriptor: { meshName: 'mesh', rid: destination.rid },
+    targetDescriptorLifecycleGeneration: destination.lifecycleGeneration,
+    capacity: userSpotCapacity('room'),
+    targetOwner: owner(destination.ownerId, destination.leaseGeneration)
+  });
+
+  assert.equal(prepared.kind, 'prepared');
+  assert.deepEqual([...states], ['preparing', 'prepared']);
+  const visible = await store.readAuthority(key);
+  assert.equal(visible.kind, 'snapshot');
+  assert.deepEqual(visible.storeVersion, active.storeVersion);
+
+  const authorityRow = storeKey(opaqueRecordPreimage('authority', 'spot', 'aggregate-state'));
+  const stored = await provider.read(authorityRow);
+  assert.equal(stored.kind, 'found');
+  const record = JSON.parse(Buffer.from(stored.value.bytes).toString('utf8'));
+  delete record.visibleStoreVersion;
+  const corrupted = await write({
+    conditions: [{ kind: 'version', key: authorityRow, expected: stored.value.version }],
+    mutations: [{ kind: 'put', key: authorityRow, bytes: Buffer.from(JSON.stringify(record)) }]
+  });
+  assert.equal(corrupted.kind, 'applied');
+  await assert.rejects(store.readAuthority(key), /missing visibleStoreVersion/);
+});
+
 for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target lease loss'] as const) {
   const description =
     boundary === 'cancellation' || boundary === 'target lease loss'
@@ -4335,11 +4405,10 @@ for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target leas
           authorityKey: authorityKey('aggregate-retry'),
           expectedStoreVersion: active.storeVersion,
           ownerTransition: 'newOwner',
-          authorityPayload: Buffer.from('retry-ready'),
+          authorityPayload: Buffer.from(active.payload),
           membershipMutation: Buffer.from('retry-membership')
         }
       ],
-      inventoryDigest: Buffer.alloc(32, 9),
       targetDescriptor: { meshName: 'mesh', rid: destination.rid },
       targetDescriptorLifecycleGeneration: destination.lifecycleGeneration,
       capacity: userSpotCapacity('room'),
@@ -4396,55 +4465,6 @@ for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target leas
       assert.equal(attempts, 66);
     }
   });
-}
-
-async function writeTargetDescriptor(
-  store: ZLinkInMemoryLocationStore,
-  ownerId: string,
-  nodeRid: string,
-  leaseTtlMs: number
-) {
-  const claimed = await store.claimOwnerLease(ownerId, leaseTtlMs);
-  assert.equal(claimed.kind, 'claimed');
-  if (claimed.kind !== 'claimed') throw new Error('owner lease claim failed');
-  const descriptor = {
-    meshName: 'mesh',
-    rid: nodeRid,
-    lifecycleGeneration: 1n,
-    descriptorRevision: 1n,
-    endpoint: `tcp://${nodeRid}`,
-    objectRole: ZLinkObjectRole.Server,
-    placementWeight: 100,
-    populationCapacity: {
-      actors: { active: 0, reserved: 0, limit: 1 },
-      spots: { active: 0, reserved: 0, limit: 1 },
-      spotTypes: [
-        { objectKind: 'user_spot' as const, stableType: 'room', active: 0, reserved: 0, limit: 1 }
-      ]
-    },
-    activationConcurrency: { active: 0, limit: 1 },
-    channelWeights: {},
-    applicationVersion: 1n,
-    spotTypes: [],
-    objectCapabilities: [
-      {
-        objectKind: 'user_spot' as const,
-        stableType: 'room',
-        policy: 'disabled' as const,
-        hasSnapshotAdapter: false,
-        entryAccepted: false,
-        limit: 0
-      }
-    ],
-    state: ZLinkFrameworkRuntimeState.Serving,
-    securityIdentity: nodeRid,
-    ownerId,
-    leaseGeneration: claimed.token.leaseGeneration,
-    updatedAt: new Date(100)
-  };
-  const stored = await store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NewClaim);
-  assert.equal(stored.status, ZLinkLocationWriteStatus.Stored);
-  return descriptor;
 }
 
 async function writeActorTargetDescriptor(
@@ -4539,62 +4559,6 @@ function target(rid: string, ownerId: string): ZLinkObjectCreationTarget {
   };
 }
 
-function reserveRequest(globalId: string, placement: ZLinkObjectCreationTarget) {
-  return {
-    key: { kind: 'user_spot' as const, globalId },
-    intent: {
-      stableType: 'room',
-      requestContentReference: `request:${globalId}`,
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 10n
-    },
-    target: placement,
-    creatingPayload: Buffer.from('creating'),
-    capacity: userSpotCapacity('room')
-  };
-}
-
-function userSpotCapacity(stableType: string) {
-  return {
-    actors: 0,
-    spots: 1,
-    spotType: {
-      objectKind: 'user_spot' as const,
-      stableType,
-      count: 1
-    }
-  };
-}
-
-async function createActive(
-  store: Pick<ZLinkInMemoryAuthorityStore, 'reserve' | 'commit'>,
-  globalId: string,
-  placement: ZLinkObjectCreationTarget
-) {
-  const reserved = await store.reserve(reserveRequest(globalId, placement));
-  assert.equal(reserved.kind, 'reserved');
-  if (reserved.kind !== 'reserved') throw new Error('reservation failed');
-  const committed = await store.commit({
-    key: { kind: 'user_spot', globalId },
-    reservationId: reserved.reservationId,
-    expectedStoreVersion: reserved.creating.storeVersion.value,
-    target: placement,
-    readyPayload: encodeServiceUserSpotAuthorityPayload({
-      state: 'ready',
-      stableType: 'room',
-      spotId: globalId,
-      ownerId: placement.owner.ownerId,
-      ownerLeaseGeneration: placement.owner.leaseGeneration,
-      ownerMeshName: placement.meshName,
-      ownerNodeRid: String(placement.nodeRid),
-      ownerNodeGeneration: placement.nodeLifecycleGeneration
-    })
-  });
-  assert.equal(committed.kind, 'committed');
-  if (committed.kind !== 'committed') throw new Error('commit failed');
-  return committed.ready;
-}
-
 async function createReadyMember(
   store: Pick<ZLinkInMemoryAuthorityStore, 'reserve' | 'commit'>,
   actorId: string,
@@ -4612,8 +4576,7 @@ async function createReadyMember(
     },
     target: placement,
     creatingPayload: Buffer.from('creating'),
-    capacity: { actors: 1, spots: 0 },
-    actorRelocationPolicy: 'disabled' as const
+    capacity: { actors: 1, spots: 0 }
   };
   const reserved = await store.reserve(request);
   assert.equal(reserved.kind, 'reserved');
@@ -4679,13 +4642,14 @@ test('capacity Store observations follow reserve commit external polling and fai
   let fail = false;
   let reads = 0;
   const watched = {
-    read: async (...args: Parameters<typeof provider.read>) => {
-      reads++;
-      if (fail) throw new Error('capacity read failed');
-      return provider.read(...args);
-    },
+    read: provider.read.bind(provider),
     write: provider.write.bind(provider),
-    scan: provider.scan.bind(provider)
+    scan: async (...args: Parameters<typeof provider.scan>) => {
+      reads++;
+      if (fail && args[0].prefix.startsWith('zlink:v12:capacity\0'))
+        throw new Error('capacity read failed');
+      return provider.scan(...args);
+    }
   };
   const store = new ZLinkLocationStoreRepository(watched);
   const other = new ZLinkLocationStoreRepository(provider);
@@ -4708,6 +4672,7 @@ test('capacity Store observations follow reserve commit external polling and fai
   const first = await store.reserve(reserveRequest('capacity-one', placement));
   assert.equal(first.kind, 'reserved');
   if (first.kind !== 'reserved') throw new Error('missing reservation');
+  await store.listMeshNodes('mesh');
   assert.equal(store.confirmedCapacity(key, limits)?.spots.reserved, 1);
   assert.equal(store.confirmedCapacity(key, limits)?.spotTypes[0]?.reserved, 1);
   assert.equal(store.confirmedCapacity(key, limits)?.spots.limit, 8);
@@ -4723,6 +4688,7 @@ test('capacity Store observations follow reserve commit external polling and fai
     ).kind,
     'committed'
   );
+  await store.listMeshNodes('mesh');
   assert.equal(store.confirmedCapacity(key, limits)?.spots.active, 1);
   assert.equal(store.confirmedCapacity(key, limits)?.spots.reserved, 0);
   assert.equal((await other.reserve(reserveRequest('capacity-two', placement))).kind, 'reserved');
@@ -4745,3 +4711,91 @@ test('capacity Store observations follow reserve commit external polling and fai
   assert.equal(await store.removeMeshNode(key, placement.owner), ZLinkLocationWriteStatus.Stored);
   assert.equal(store.confirmedCapacity(key, limits), undefined);
 });
+
+for (const outcome of ['abort', 'commit'] as const) {
+  test(`provider aggregate marker ${outcome} retains canonical relocation and terminal cleanup omits aggregate`, async () => {
+    const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
+    const source = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60000);
+    const destination = await writeTargetDescriptor(store, 'owner-b', 'node-b', 60000);
+    const key = authorityKey('canonical-relocation');
+    const active = await createActive(store, 'canonical-relocation', {
+      meshName: 'mesh',
+      nodeRid: source.rid,
+      nodeLifecycleGeneration: source.lifecycleGeneration,
+      owner: owner(source.ownerId, source.leaseGeneration)
+    });
+    const fence = {
+      nodeRid: Buffer.from(String(source.rid)).toString('hex'),
+      nodeGeneration: source.lifecycleGeneration,
+      ownerId: source.ownerId,
+      ownerLeaseGeneration: source.leaseGeneration
+    };
+    const relocation = {
+      relocationId: '11111111-1111-4111-8111-111111111111',
+      phase: 'captured' as const,
+      source: fence,
+      target: null,
+      coordinator: { ...fence, expectedStoreVersion: active.storeVersion.value },
+      sourceInventorySha256: 'a'.repeat(64),
+      applicationVersion: 9007199254740993n
+    };
+    const updated = await store.compareExchangeAuthority(key, active.storeVersion, {
+      kind: 'put',
+      generationTransition: 'preserve',
+      payload: active.payload,
+      relocation
+    });
+    assert.equal(updated.kind, 'stored');
+    if (updated.kind !== 'stored') throw new Error('phase CAS failed');
+    const prepared = await store.prepareAggregate({
+      aggregateId: { value: relocation.relocationId } as ZLinkAggregateId,
+      aggregateGeneration: 1n,
+      participants: [
+        {
+          authorityKey: key,
+          expectedStoreVersion: updated.storeVersion,
+          ownerTransition: 'newOwner',
+          authorityPayload: Buffer.from(active.payload),
+          membershipMutation: Buffer.from('membership')
+        }
+      ],
+      targetDescriptor: { meshName: 'mesh', rid: destination.rid },
+      targetDescriptorLifecycleGeneration: destination.lifecycleGeneration,
+      capacity: userSpotCapacity('room'),
+      targetOwner: owner(destination.ownerId, destination.leaseGeneration)
+    });
+    assert.equal(prepared.kind, 'prepared');
+    if (prepared.kind !== 'prepared') throw new Error('aggregate prepare failed');
+    const rowKey = storeKey(opaqueRecordPreimage('authority', 'spot', 'canonical-relocation'));
+    const raw = await provider.read(rowKey);
+    if (raw.kind !== 'found') throw new Error('authority is missing');
+    const json = JSON.parse(Buffer.from(raw.value.bytes).toString());
+    assert.equal(json.aggregate.aggregateId, relocation.relocationId);
+    assert.equal(json.aggregate.relocation.phase, 'captured');
+    assert.equal(
+      json.aggregate.relocation.coordinator.expectedStoreVersion,
+      active.storeVersion.value
+    );
+    const projected = await store.readAuthority(key);
+    assert.equal(projected.kind, 'snapshot');
+    if (projected.kind !== 'snapshot') throw new Error('authority is missing');
+    assert.deepEqual(projected.relocation, relocation);
+    if (outcome === 'abort')
+      assert.equal((await store.abortAggregate(prepared.fence)).kind, 'aborted');
+    else assert.equal((await store.commitAggregate(prepared.fence)).kind, 'committed');
+    const afterAbort = await store.readAuthority(key);
+    if (afterAbort.kind !== 'snapshot') throw new Error('authority is missing');
+    assert.deepEqual(afterAbort.relocation, relocation);
+    const cleanup = await store.compareExchangeAuthority(key, afterAbort.storeVersion, {
+      kind: 'put',
+      generationTransition: 'preserve',
+      payload: afterAbort.payload,
+      relocation: null
+    });
+    assert.equal(cleanup.kind, 'stored');
+    const final = await provider.read(rowKey);
+    if (final.kind !== 'found') throw new Error('authority is missing');
+    assert.equal(JSON.parse(Buffer.from(final.value.bytes).toString()).aggregate, undefined);
+  });
+}

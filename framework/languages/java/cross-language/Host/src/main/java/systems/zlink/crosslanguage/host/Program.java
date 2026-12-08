@@ -6,8 +6,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,11 +27,13 @@ import systems.zlink.crosslanguage.host.SpotRouteContracts.TestHostSpotRouteRequ
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangActorCreateReq;
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangProbeReq;
 import systems.zlink.crosslanguage.host.EntryRelocationContracts.CrossLangProbeRes;
+import systems.zlink.crosslanguage.host.UserSpotJoinContracts.BeginEntrySpotJoinReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.BeginUserSpotJoinReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotCreateReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotDiscoveryProbeReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotDiscoveryProbeRes;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotJoinRes;
+import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotLateSend;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotProbeReq;
 import systems.zlink.crosslanguage.host.UserSpotJoinContracts.UserSpotProbeRes;
 import systems.zlink.framework.actors.ZLinkActorClient;
@@ -39,6 +43,9 @@ import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
+import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
+import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotManager;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -47,9 +54,14 @@ import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locations.ZLinkPageRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
 import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle;
@@ -68,17 +80,38 @@ import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle;
 @SpringBootApplication(proxyBeanMethods = false)
 public final class Program {
     private static final String ENTRY_RELOCATION_ACTOR_TYPE = "cross-lang-relocation-actor-type";
+    private static final Duration START_FILE_TIMEOUT = Duration.ofSeconds(60);
 
     private Program() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         HostArgs parsed = new HostArgs(args);
+        if ("login-admission-queue-connector".equals(parsed.mode())) {
+            LoginAdmissionQueue.connect(
+                parsed.require("stream-endpoint"), parsed.require("peer-stream-endpoint"));
+            return;
+        }
+        if ("login-admission-connector".equals(parsed.mode())) {
+            LoginAdmission.connect(parsed.require("stream-endpoint"));
+            return;
+        }
         ConfigurableApplicationContext context = new SpringApplicationBuilder(Program.class)
             .web(WebApplicationType.NONE)
             .initializers(applicationContext ->
                 applicationContext.getBeanFactory().registerSingleton("hostArgs", parsed))
             .run();
+        if (ActorDestroyScenario.enabled(parsed)) {
+            try (context) {
+                var store = (ActorDestroyStore) context.getBean(ZLinkLocationStore.class);
+                var scenario = new ActorDestroyScenario(parsed, context, store);
+                awaitServing(context.getBean(ZLinkFrameworkLifecycle.class).runtimeBean());
+                store.events().emit("hostReady", "pid", ProcessHandle.current().pid());
+                writeReadyFile(parsed);
+                scenario.run();
+            }
+            return;
+        }
         writeReadyFile(parsed);
         watchStopFile(parsed, context);
     }
@@ -120,14 +153,24 @@ public final class Program {
     }
 
     @Bean
-    ZLinkRedisLocationStore relocationLocationStore(HostArgs args) {
-        String redisEndpoint = args.option("redis-endpoint", null);
+    SealedJoinObservation sealedJoinObservation(HostArgs args, EventSink sink) {
+        return new SealedJoinObservation(args, sink);
+    }
+
+    @Bean
+    ZLinkLocationStore relocationLocationStore(HostArgs args, EventSink sink) {
+        String redisEndpoint = ActorDestroyScenario.enabled(args)
+            ? args.require("redis-endpoint") : args.option("redis-endpoint", null);
         if (redisEndpoint == null || redisEndpoint.isBlank()) {
             return null;
         }
-        return new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions()
+        ZLinkRedisLocationStore redis = new ZLinkRedisLocationStore(new ZLinkRedisLocationOptions()
             .setConnectionString(redisEndpoint)
             .setKeyPrefix(args.option("redis-key-prefix", "zlink-cross-relocation") + ":location"));
+        if (ActorDestroyScenario.enabled(args)) return new ActorDestroyStore(redis, args, sink);
+        if (args.option("outage-control-prefix", null) == null) return redis;
+        return new CrossLanguageOutageStore(redis, args.require("mesh-name"), args.require("node-rid"),
+            args.option("actor-id", "cross-lang-user-spot-actor"));
     }
 
     @Bean
@@ -144,15 +187,42 @@ public final class Program {
     @Bean
     ZLinkFrameworkConfigurer crossLanguageFramework(
         HostArgs args,
-        ObjectProvider<ZLinkRedisLocationStore> locationStoreProvider,
+        SealedJoinObservation sealedJoin,
+        ObjectProvider<ZLinkLocationStore> locationStoreProvider,
         ObjectProvider<ZLinkRedisRelocationStore> relocationStoreProvider) {
         // The store beans are null in modes without --redis-endpoint
         // (spot-route, channel); ObjectProvider keeps them optional so those
         // modes can still wire this configurer.
-        ZLinkRedisLocationStore locationStore = locationStoreProvider.getIfAvailable();
+        ZLinkLocationStore locationStore = locationStoreProvider.getIfAvailable();
         ZLinkRedisRelocationStore relocationStore = relocationStoreProvider.getIfAvailable();
         return options -> {
+            if (args.option("outage-control-prefix", null) != null) {
+                var locations = options.configureLocations();
+                locations.setStoreOutageRetention(OutageLeaseProfile.retention());
+                locations.setOwnerLeaseTtl(OutageLeaseProfile.duration("ttlMs"));
+                locations.setOwnerLeaseRenewInterval(OutageLeaseProfile.duration("renewIntervalMs"));
+                locations.setOwnerLeaseFencingMargin(OutageLeaseProfile.duration("fencingMarginMs"));
+                locations.setOwnerLeaseRenewTimeout(OutageLeaseProfile.duration("renewTimeoutMs"));
+                locations.setStoreFailureGrace(OutageLeaseProfile.duration("storeFailureGraceMs"));
+            }
             String mode = args.mode();
+            if (ActorDestroyScenario.enabled(args)) {
+                ActorDestroyScenario.configure(options, args, locationStore);
+                return;
+            }
+            if ("login-admission-server".equals(mode)) {
+                options.addStreamNode("stream.login-admission")
+                    .bind(args.require("stream-endpoint"))
+                    .registerSession(LoginAdmission.Session.class)
+                    .authenticationPacketName(LoginAdmission.setting("ZLINK_LOGIN_PACKET"))
+                    .maxConcurrentAuthentications(LoginAdmission.number("ZLINK_LOGIN_LIMIT"))
+                    .authenticationRetryDelay(Duration.ofMillis(LoginAdmission.number("ZLINK_LOGIN_RETRY_MS")));
+                return;
+            }
+            if ("login-admission-queue-server".equals(mode)) {
+                LoginAdmissionQueue.configure(options, args, locationStore, relocationStore);
+                return;
+            }
             if ("entry-spot-source".equals(mode) || "entry-spot-target".equals(mode)) {
                 String meshName = args.require("mesh-name");
                 String nodeRid = args.require("node-rid");
@@ -199,9 +269,8 @@ public final class Program {
                 // section 9) -- this host never selects the transport.
                 boolean target = "user-spot-target".equals(mode);
                 String meshName = args.require("mesh-name");
-                // Message-flow evidence lands in the host log (the framework
-                // traces through SLF4J); no <event-file>.flow is produced by
-                // the Java host, so no canonical-28 wire probe exists here.
+                // Framework message flow is emitted through SLF4J. The sealed
+                // Join observer captures it; Java does not log the wire command.
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 if (locationStore != null) {
                     options.addLocationStore(locationStore);
@@ -216,11 +285,14 @@ public final class Program {
                     // the source always wins the Actor's initial placement.
                     .setPlacementWeight(100);
                 mesh.channelName(meshName).server();
-                mesh.addRouteRequestHandler(
-                    UserSpotDiscoveryProbeHandler.class,
-                    UserSpotDiscoveryProbeReq.class,
-                    UserSpotDiscoveryProbeRes.class);
                 mesh.objects().client();
+                if (!target && System.getenv("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") != null) {
+                    return;
+                }
+                mesh.addRouteRequestHandler(
+                        UserSpotDiscoveryProbeHandler.class,
+                        UserSpotDiscoveryProbeReq.class,
+                        UserSpotDiscoveryProbeRes.class);
                 var objects = mesh.objects().server();
                 // The target registers an Entry Spot too: without it the
                 // arriving Actor has no local Entry Spot placement path.
@@ -310,7 +382,9 @@ public final class Program {
         ObjectProvider<ZLinkActorClient> actorClientProvider,
         ObjectProvider<ZLinkRouteClient> routeClientProvider,
         ObjectProvider<ZLinkRouteMeshRuntime> meshRuntimeProvider,
-        ObjectProvider<ZLinkRouteMeshRuntimeOptions> runtimeOptionsProvider) {
+        ObjectProvider<ZLinkRouteMeshRuntimeOptions> runtimeOptionsProvider,
+        ObjectProvider<ZLinkLocationStore> locationStoreProvider,
+        ObjectProvider<ZLinkFrameworkLifecycle> lifecycleProvider) {
         return applicationArguments -> {
             String mode = args.mode();
             if ("user-spot-source".equals(mode)) {
@@ -320,7 +394,9 @@ public final class Program {
                         sink,
                         actorsProvider.getObject(),
                         actorClientProvider.getObject(),
-                        meshRuntimeProvider.getObject()),
+                        meshRuntimeProvider.getObject(),
+                        locationStoreProvider.getIfAvailable(),
+                        lifecycleProvider.getObject()),
                     "user-spot-source");
                 worker.setDaemon(true);
                 worker.start();
@@ -329,13 +405,20 @@ public final class Program {
             if ("user-spot-target".equals(mode)) {
                 runUserSpotTarget(
                     args,
+                    locationStoreProvider.getIfAvailable(),
                     sink,
                     observer,
+                    lifecycleProvider.getObject().runtimeBean(),
                     spotsProvider.getObject(),
                     actorClientProvider.getObject(),
                     routeClientProvider.getObject(),
                     meshRuntimeProvider.getObject(),
                     runtimeOptionsProvider.getObject());
+                if (locationStoreProvider.getIfAvailable() instanceof CrossLanguageOutageStore outageStore) {
+                    startDaemon("user-spot-outage-target", () -> new OutageScenario(args, sink, outageStore,
+                        actorsProvider.getObject(), actorClientProvider.getObject(),
+                        lifecycleProvider.getObject().runtimeBean()).run());
+                }
             }
         };
     }
@@ -345,7 +428,9 @@ public final class Program {
         EventSink sink,
         ZLinkActorManager actors,
         ZLinkActorClient actorClient,
-        ZLinkRouteMeshRuntime meshRuntime) {
+        ZLinkRouteMeshRuntime meshRuntime,
+        ZLinkLocationStore locationStore,
+        ZLinkFrameworkLifecycle lifecycle) {
         String meshName = args.require("mesh-name");
         String actorId = args.option("actor-id", "cross-lang-user-spot-actor");
         String targetSpotId = args.require("spot-id");
@@ -363,26 +448,19 @@ public final class Program {
             // Optional reciprocal barrier: the harness touches this file once
             // BOTH sides have observed the peer, matching the Node source.
             String startFile = args.option("start-file", null);
-            if (startFile != null && !startFile.isBlank()) {
-                Path path = Path.of(startFile);
-                long startDeadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-                while (!Files.exists(path)) {
-                    if (System.nanoTime() >= startDeadline) {
-                        sink.append("user-spot-source-start-timeout|file=" + startFile);
-                        return;
-                    }
-                    sleepQuietly(25);
-                }
+            if (startFile != null && !startFile.isBlank()
+                && !awaitFile(Path.of(startFile), START_FILE_TIMEOUT)) {
+                sink.append("user-spot-source-start-timeout|file=" + startFile);
+                return;
             }
 
-            ZLinkActorCreateResult created = actors
-                .getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
-                .inMesh(meshName)
-                .request(new CrossLangActorCreateReq(7, 4))
-                .timeout(Duration.ofSeconds(15))
-                .submit()
-                .toCompletableFuture()
-                .get(20, TimeUnit.SECONDS);
+            String timeout = System.getenv("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS");
+            if (timeout != null) {
+                probeSealedActor(sink, actorClient, actorId, timeout, Path.of(startFile + ".request"));
+                return;
+            }
+
+            ZLinkActorCreateResult created = createJoinActor(actors, meshName, actorId);
             String createStatus = switch (created) {
                 case ZLinkActorCreateResult.Created ignored -> "created";
                 case ZLinkActorCreateResult.Existing ignored -> "existing";
@@ -396,14 +474,19 @@ public final class Program {
             sink.append("user-spot-source-actor-created|status=" + createStatus
                 + "|node=" + ownerNode);
 
-            UserSpotJoinRes reply = actorClient
-                .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, "canonical-28"))
-                .timeout(Duration.ofSeconds(45))
-                .submit(UserSpotJoinRes.class)
-                .toCompletableFuture()
-                .get(50, TimeUnit.SECONDS);
-            sink.append("user-spot-join-request-reply|accepted=" + reply.accepted()
-                + "|actor=" + reply.actorId() + "|spot=" + reply.spotId());
+            if (locationStore instanceof CrossLanguageOutageStore outageStore) {
+                new OutageScenario(args, sink, outageStore, actors, actorClient, lifecycle.runtimeBean()).run();
+                return;
+            }
+
+            requestUserSpotJoin(sink, actorClient, actorId, targetSpotId);
+            if (isEntryJoinScenario(args)) {
+                String restartActorId = restartActorId(actorId);
+                ZLinkActorCreateResult second = createJoinActor(actors, meshName, restartActorId);
+                sink.append("entry-join-restart-actor-created|status="
+                    + (second instanceof ZLinkActorCreateResult.Created ? "created" : "other"));
+                requestUserSpotJoin(sink, actorClient, restartActorId, targetSpotId);
+            }
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-source-error|" + describe(error));
         } catch (InterruptedException error) {
@@ -411,10 +494,46 @@ public final class Program {
         }
     }
 
+    private static boolean isEntryJoinScenario(HostArgs args) {
+        return "1".equals(args.option("entry-join", "0"));
+    }
+
+    private static String restartActorId(String actorId) {
+        return actorId + "-restart";
+    }
+
+    private static ZLinkActorCreateResult createJoinActor(
+        ZLinkActorManager actors, String meshName, String actorId)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        return actors
+            .getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
+            .inMesh(meshName)
+            .request(new CrossLangActorCreateReq(7, 4))
+            .timeout(Duration.ofSeconds(15))
+            .submit()
+            .toCompletableFuture()
+            .get(20, TimeUnit.SECONDS);
+    }
+
+    private static void requestUserSpotJoin(
+        EventSink sink, ZLinkActorClient actorClient, String actorId, String targetSpotId)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        UserSpotJoinRes reply = actorClient
+            .requestToActor(actorId, new BeginUserSpotJoinReq(targetSpotId, "canonical-28"))
+            .timeout(Duration.ofSeconds(45))
+            .submit(UserSpotJoinRes.class)
+            .toCompletableFuture()
+            .get(50, TimeUnit.SECONDS);
+        sink.append("user-spot-join-request-reply|accepted=" + reply.accepted()
+            + "|actor=" + reply.actorId() + "|spot=" + reply.spotId());
+    }
+
     private static void runUserSpotTarget(
         HostArgs args,
+        ZLinkLocationStore locationStore,
         EventSink sink,
         UserSpotJoinObserver observer,
+        ZLinkFrameworkRuntime runtime,
         ZLinkSpotManager spots,
         ZLinkActorClient actorClient,
         ZLinkRouteClient routes,
@@ -425,6 +544,7 @@ public final class Program {
         String actorId = args.option("actor-id", "cross-lang-user-spot-actor");
         String sourceNodeRid = args.option("peer-rid", null);
         try {
+            awaitServing(runtime);
             ZLinkSpotCreateResult created = spots
                 .getOrCreate(spotId, RelocationUserSpot.SPOT_TYPE)
                 .inMesh(meshName)
@@ -439,10 +559,15 @@ public final class Program {
             // cross-node admission rather than a local self-join. A cell that
             // wants the create itself to travel here passes
             // --placement-weight 100 and gives the source 0 instead.
-            runtimeOptions.mesh(meshName).setPlacementWeight(
-                Integer.parseInt(args.option("placement-weight", "0")));
+            int placementWeight = Integer.parseInt(args.option("placement-weight", "0"));
+            runtimeOptions.mesh(meshName).setPlacementWeight(placementWeight);
+            // The publisher writes the change on its own schedule; the source
+            // starts after the ready file, so wait until the Store carries it.
+            awaitPublishedPlacementWeight(locationStore, meshName,
+                args.require("node-rid"), placementWeight);
             sink.append("user-spot-created|spot=" + created.spot().spotId()
-                + "|nodeRid=" + targetNodeRid + "|state=" + created.state().name());
+                + "|nodeRid=" + targetNodeRid + "|state=" + created.state().name()
+                + "|endpoint=" + runtime.listenerStatus(ZLinkListenerKind.ROUTE_MESH, meshName).endpoint());
             // ApplicationRunners run before main() writes the ready file, and
             // the source only starts after it appears; write it here.
             writeReadyFile(args);
@@ -450,13 +575,87 @@ public final class Program {
                 startDaemon("user-spot-target-discovery",
                     () -> observeSourcePeer(sink, routes, meshRuntime, meshName, sourceNodeRid));
             }
-            startDaemon("user-spot-target-probe",
-                () -> probeJoinedActor(sink, observer, actorClient, actorId, targetNodeRid));
+            if (args.option("outage-control-prefix", null) == null
+                && !SealedJoinObservation.injectsCompletionFailure()) {
+                startDaemon("user-spot-target-probe", () -> {
+                    if (probeJoinedActor(sink, observer, actorClient, actorId, targetNodeRid)
+                        && isEntryJoinScenario(args)) {
+                        joinEntrySpotBeforeAndAfterRestart(
+                            Path.of(args.require("restart-file")), sink, actorClient, actorId, targetNodeRid);
+                    }
+                });
+            }
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-target-error|" + describe(error));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * A runtime placement-weight change reaches the Location Store through the
+     * publisher, not before the setter returns. Test code reads the row through
+     * the internal repository, like the Java unit tests do.
+     */
+    private static void awaitPublishedPlacementWeight(
+            ZLinkLocationStore store, String meshName, String nodeRid, int weight)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        var repository = new ZLinkProviderLocationRepository(store);
+        var rid = RoutingId.from(nodeRid);
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadlineNanos) {
+            var rows = repository
+                .listMeshNodes(meshName, ZLinkPageRequest.firstPage())
+                .toCompletableFuture()
+                .get(10, TimeUnit.SECONDS)
+                .items();
+            if (rows.stream().anyMatch(
+                    row -> rid.equals(row.rid()) && row.placementWeight() == weight)) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new TimeoutException("placement weight " + weight + " was not published");
+    }
+
+    private static void awaitServing(ZLinkFrameworkRuntime runtime)
+            throws InterruptedException, ExecutionException {
+        var serving = new java.util.concurrent.CompletableFuture<Void>();
+        runtime.observe().subscribe(new Flow.Subscriber<ZLinkObservedStatus<ZLinkFrameworkRuntimeStatus>>() {
+            private Flow.Subscription subscription;
+
+            @Override
+            public void onSubscribe(Flow.Subscription value) {
+                subscription = value;
+                value.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(ZLinkObservedStatus<ZLinkFrameworkRuntimeStatus> observed) {
+                var state = observed.status().state();
+                if (state == ZLinkFrameworkRuntimeState.SERVING) {
+                    serving.complete(null);
+                    subscription.cancel();
+                } else if (state == ZLinkFrameworkRuntimeState.ERROR
+                        || state == ZLinkFrameworkRuntimeState.STOPPED) {
+                    serving.completeExceptionally(
+                            new IllegalStateException("Framework runtime reached " + state + " before serving"));
+                    subscription.cancel();
+                }
+            }
+
+            @Override
+            public void onError(Throwable failure) {
+                serving.completeExceptionally(failure);
+            }
+
+            @Override
+            public void onComplete() {
+                serving.completeExceptionally(
+                        new IllegalStateException("Framework runtime observation ended before serving"));
+            }
+        });
+        serving.get();
     }
 
     private static void observeSourcePeer(
@@ -495,7 +694,7 @@ public final class Program {
         sink.append("user-spot-source-peer-ready|ready=false|reason=probe-timeout");
     }
 
-    private static void probeJoinedActor(
+    private static boolean probeJoinedActor(
         EventSink sink,
         UserSpotJoinObserver observer,
         ZLinkActorClient actorClient,
@@ -506,39 +705,94 @@ public final class Program {
         } catch (ExecutionException | TimeoutException error) {
             sink.append("user-spot-probe-timeout|targetRid=" + targetNodeRid
                 + "|failure=join-not-observed");
-            return;
+            return false;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            return;
+            return false;
         }
-        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(90).toNanos();
-        String lastFailure = "none";
-        while (System.nanoTime() < deadlineNanos) {
+        // One request right after joined: a retry loop would hide a first request that fails (#4743).
+        String failure;
+        try {
+            UserSpotProbeRes reply = actorClient
+                .requestToActor(actorId, new UserSpotProbeReq("target-owner-probe"))
+                .timeout(Duration.ofSeconds(5))
+                .submit(UserSpotProbeRes.class)
+                .toCompletableFuture()
+                .get(7, TimeUnit.SECONDS);
+            if (targetNodeRid.equals(reply.nodeRid())) {
+                sink.append("user-spot-probe|nodeRid=" + reply.nodeRid()
+                    + "|targetRid=" + targetNodeRid
+                    + "|actor=" + reply.actorId()
+                    + "|stateVersion=" + reply.stateVersion());
+                return true;
+            }
+            failure = "unexpected-owner:" + reply.nodeRid();
+        } catch (ExecutionException | TimeoutException error) {
+            failure = describe(error);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        sink.append("user-spot-probe-timeout|targetRid=" + targetNodeRid + "|failure=" + failure);
+        return false;
+    }
+
+    private static void joinEntrySpotBeforeAndAfterRestart(
+        Path restartFile, EventSink sink, ZLinkActorClient actorClient, String actorId, String ownNodeRid) {
+        try {
+            beginEntryJoin(sink, actorClient, actorId, "join");
+            observeRemoteEntryOwner(sink, actorClient, actorId, ownNodeRid);
+            // The harness signals after the second Actor joins our User Spot
+            // and the replacement node publishes its descriptor.
+            if (!awaitFile(restartFile, Duration.ofSeconds(180))) {
+                sink.append("entry-join-restart-file-timeout");
+                return;
+            }
+            beginEntryJoin(sink, actorClient, restartActorId(actorId), "restart");
+        } catch (ExecutionException | TimeoutException error) {
+            sink.append("entry-join-error|" + describe(error));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void beginEntryJoin(
+        EventSink sink, ZLinkActorClient actorClient, String id, String phase)
+        throws InterruptedException, ExecutionException, TimeoutException {
+        UserSpotJoinRes reply = actorClient
+            .requestToActor(id, new BeginEntrySpotJoinReq(phase))
+            .timeout(Duration.ofSeconds(45))
+            .submit(UserSpotJoinRes.class)
+            .toCompletableFuture()
+            .get(50, TimeUnit.SECONDS);
+        sink.append("entry-join-request-reply|phase=" + phase + "|accepted=" + reply.accepted()
+            + "|actor=" + reply.actorId());
+    }
+
+    private static void observeRemoteEntryOwner(
+        EventSink sink, ZLinkActorClient actorClient, String id, String ownNodeRid)
+        throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        String last = "none";
+        while (System.nanoTime() < deadline) {
             try {
                 UserSpotProbeRes reply = actorClient
-                    .requestToActor(actorId, new UserSpotProbeReq("target-owner-probe"))
+                    .requestToActor(id, new UserSpotProbeReq("entry-join-probe"))
                     .timeout(Duration.ofSeconds(5))
                     .submit(UserSpotProbeRes.class)
                     .toCompletableFuture()
                     .get(7, TimeUnit.SECONDS);
-                if (targetNodeRid.equals(reply.nodeRid())) {
-                    sink.append("user-spot-probe|nodeRid=" + reply.nodeRid()
-                        + "|targetRid=" + targetNodeRid
-                        + "|actor=" + reply.actorId()
-                        + "|stateVersion=" + reply.stateVersion());
+                last = reply.nodeRid();
+                if (!ownNodeRid.equals(last)) {
+                    sink.append("entry-join-probe|actor=" + id + "|nodeRid=" + last + "|originRid=" + ownNodeRid);
                     return;
                 }
-                lastFailure = "unexpected-owner:" + reply.nodeRid();
             } catch (ExecutionException | TimeoutException error) {
-                lastFailure = describe(error);
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                return;
+                last = describe(error);
             }
             sleepQuietly(500);
         }
-        sink.append("user-spot-probe-timeout|targetRid=" + targetNodeRid
-            + "|failure=" + lastFailure);
+        sink.append("entry-join-probe-timeout|actor=" + id + "|last=" + last);
     }
 
     private static void startDaemon(String name, Runnable body) {
@@ -564,7 +818,7 @@ public final class Program {
                 runEntryRelocationSource(args, sink, actorsProvider.getObject(), lifecycle);
             } else if ("entry-spot-target".equals(mode)) {
                 runEntryRelocationTarget(
-                    args, sink, actorClientProvider.getObject(), runtimeOptionsProvider.getObject());
+                    args, sink, actorClientProvider.getObject(), runtimeOptionsProvider.getObject(), lifecycle);
             }
         };
     }
@@ -574,6 +828,7 @@ public final class Program {
         String actorId = args.option("actor-id", "cross-lang-relocation-actor");
         int payloadBytes = Integer.parseInt(args.option("payload-bytes", "100000"));
         try {
+            awaitServing(lifecycle.runtimeBean());
             ZLinkActorCreateResult created = actors
                 .getOrCreate(actorId, ENTRY_RELOCATION_ACTOR_TYPE)
                 .request(new CrossLangActorCreateReq(1, payloadBytes))
@@ -628,11 +883,12 @@ public final class Program {
         HostArgs args,
         EventSink sink,
         ZLinkActorClient actorClient,
-        ZLinkRouteMeshRuntimeOptions runtimeOptions) {
+        ZLinkRouteMeshRuntimeOptions runtimeOptions,
+        ZLinkFrameworkLifecycle lifecycle) throws ExecutionException, InterruptedException {
         // ApplicationRunners execute inside SpringApplication.run(), BEFORE
-        // main() writes the ready file -- but this runner polls for up to 60s
-        // for a probe that the harness only triggers AFTER seeing the ready
-        // file. Write it up front so the source side can start.
+        // main() writes the ready file. Wait until the Framework runtime is
+        // Serving before the harness starts the source side.
+        awaitServing(lifecycle.runtimeBean());
         writeReadyFile(args);
         String actorId = args.option("actor-id", "cross-lang-relocation-actor");
         String nodeRid = args.require("node-rid");
@@ -769,6 +1025,65 @@ public final class Program {
             cause = cause.getCause();
         }
         return null;
+    }
+
+    private static boolean awaitFile(Path path, Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!Files.exists(path)) {
+            if (System.nanoTime() >= deadline) {
+                return false;
+            }
+            Thread.sleep(25);
+        }
+        return true;
+    }
+
+    private static void probeSealedActor(
+            EventSink sink,
+            ZLinkActorClient actors,
+            String actorId,
+            String timeoutMs,
+            Path requestFile)
+            throws InterruptedException, TimeoutException {
+        try {
+            actors.sendToActor(actorId, new UserSpotLateSend("late-send"))
+                    .submit()
+                    .toCompletableFuture()
+                    .get();
+            sink.append("late-actor-send|submitted=true");
+        } catch (ExecutionException failure) {
+            sink.append("late-actor-send|submitted=false|message=" + describe(failure));
+        }
+
+        if (!awaitFile(requestFile, START_FILE_TIMEOUT)) {
+            throw new TimeoutException("Timed out waiting for " + requestFile);
+        }
+        Duration timeout = Duration.ofMillis(Long.parseLong(timeoutMs));
+        long started = System.nanoTime();
+        String kind = "success";
+        String message = "";
+        try {
+            actors.requestToActor(actorId, new UserSpotProbeReq("late-request"))
+                    .timeout(timeout)
+                    .submit(UserSpotProbeRes.class)
+                    .toCompletableFuture()
+                    .get();
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            kind =
+                    cause instanceof ZLinkFrameworkException frameworkFailure
+                            ? frameworkFailure.kind().name().toLowerCase(Locale.ROOT)
+                            : cause.getClass().getSimpleName();
+            message = describe(failure);
+        }
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        sink.append(
+                "late-actor-request|kind="
+                        + kind
+                        + "|elapsedMs="
+                        + elapsed
+                        + "|message="
+                        + message);
     }
 
     private static String describe(Throwable error) {

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include <zlink/stream_connector.hpp>
 #include <zlink/stream_e2e_client.hpp>
@@ -209,10 +209,8 @@ zlink::message_t make_server_frame (zlink::stream_connector::message_kind_t kind
     header.name = std::move (name);
     auto header_bytes = zlink::stream_connector::detail::header_codec_t{}.encode (header);
     std::vector<std::uint8_t> payload_bytes (payload.begin (), payload.end ());
-    zlink::stream_connector::connector_options_t options;
-    options.max_send_payload_size = std::max (options.max_send_payload_size, payload_bytes.size ());
     auto frame = zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (),
-                                                                         payload_bytes, options);
+                                                                         payload_bytes);
     return zlink::message_t::from (std::string (frame.value ().begin (), frame.value ().end ()));
 }
 

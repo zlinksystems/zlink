@@ -1,8 +1,10 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include "allocation_counter.hpp"
+#include "runtime_failure_fixture.hpp"
+#include <cstring>
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_packet_dispatcher.hpp"
@@ -11,6 +13,11 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
 #include <new>
@@ -164,7 +171,56 @@ TEST (EnvelopeAllocations, CounterDetectsAnOwningStringCopy)
     ::operator delete (probe);
 }
 
-TEST (EnvelopeAllocations, TypedAndErasedEncodingDoNotCloneTheHeader)
+TEST (EnvelopeAllocations, ViewDecodeBorrowsHeaderStringsWithoutAllocating)
+{
+    msg::envelope_codec_t codec;
+    msg::envelope_header_t header;
+    header.channel_name = std::string (128, 'c');
+    header.message_name = std::string (128, 'm');
+    header.content_type = "application/" + std::string (128, 't');
+    header.correlation_id = std::string (32, 'a');
+    header.deadline = std::string (96, 'd');
+    header.error_code = std::string (48, 'e');
+    header.error_message = std::string (96, 'f');
+    header.source = std::string (48, 's');
+    header.topic = std::string (48, 'p');
+    header.flow_id = "0196bc30-dce0-7abc-8def-0123456789ab";
+    header.flow_origin = fw::flow_origin_t::inbound;
+    auto wire = codec.encode_header (header);
+    auto decoded = codec.decode_header_view (wire, true);
+    ASSERT_TRUE (decoded);
+    EXPECT_EQ (decoded.value ().channel_name, header.channel_name);
+    EXPECT_EQ (decoded.value ().message_name, header.message_name);
+    EXPECT_EQ (decoded.value ().content_type, header.content_type);
+    EXPECT_EQ (decoded.value ().correlation_id, header.correlation_id);
+    EXPECT_EQ (decoded.value ().deadline, header.deadline);
+    EXPECT_EQ (decoded.value ().error_code, header.error_code);
+    EXPECT_EQ (decoded.value ().error_message, header.error_message);
+    EXPECT_EQ (decoded.value ().source, header.source);
+    EXPECT_EQ (decoded.value ().topic, header.topic);
+    EXPECT_EQ (decoded.value ().flow_id, header.flow_id);
+
+    // Mesh receive passes a rejection slot; an accepted header must not be copied into it.
+    std::optional<decltype (decoded)> measured;
+    std::optional<msg::envelope_header_t> rejected;
+    EXPECT_EQ (count_allocations (
+                 [&] { measured.emplace (codec.decode_header_view (wire, true, &rejected)); }),
+               0u);
+    ASSERT_TRUE (*measured);
+    EXPECT_FALSE (rejected.has_value ());
+    EXPECT_FALSE (codec.decode_header_view (wire, false).value ().flow_id);
+
+    const auto snapshot = measured->value ();
+    std::memset (wire.bytes ().data (), 0, wire.size ());
+    wire = zlink::message_t{};
+    EXPECT_EQ (snapshot.error_code, header.error_code);
+    EXPECT_EQ (snapshot.error_message, header.error_message);
+    EXPECT_EQ (snapshot.source, header.source);
+    EXPECT_EQ (snapshot.topic, header.topic);
+    EXPECT_EQ (snapshot.flow_id, header.flow_id);
+}
+
+TEST (EnvelopeAllocations, TypedAndErasedEncodingPreservesHeaders)
 {
     fw::serializer_registry_t serializers;
     const std::string content_type = "application/" + std::string (128, 'p');
@@ -181,12 +237,7 @@ TEST (EnvelopeAllocations, TypedAndErasedEncodingDoNotCloneTheHeader)
     header.source = std::string (128, 's');
     header.metadata.emplace (std::string (128, 'k'), std::string (128, 'v'));
     const payload_t value{};
-    const auto warm = codec.encode_parts (header, value, serializers);
-    std::optional<msg::message_parts_t> parts;
-    // Only the final two-part vector owns a C++ allocation on the typed path.
-    EXPECT_EQ (
-      count_allocations ([&] { parts.emplace (codec.encode_parts (header, value, serializers)); }),
-      1u);
+    std::optional<msg::message_parts_t> parts = codec.encode_parts (header, value, serializers);
     auto decoded = codec.decode_header (*parts);
     ASSERT_TRUE (decoded);
     EXPECT_EQ (decoded.value ().metadata, header.metadata);
@@ -194,19 +245,12 @@ TEST (EnvelopeAllocations, TypedAndErasedEncodingDoNotCloneTheHeader)
     EXPECT_EQ ((*parts)[1].to_string (), "7");
     parts.reset ();
     header.correlation_id = std::string (32, 'b');
-    EXPECT_EQ (
-      count_allocations ([&] { parts.emplace (codec.encode_parts (header, value, serializers)); }),
-      1u);
+    parts.emplace (codec.encode_parts (header, value, serializers));
     decoded = codec.decode_header (*parts);
     ASSERT_TRUE (decoded);
     EXPECT_EQ (decoded.value ().correlation_id, header.correlation_id);
     parts.reset ();
-    // The erased registry additionally returns an owning content-type string.
-    EXPECT_EQ (count_allocations ([&] {
-                   parts.emplace (
-                     codec.encode_parts (header, typeid (payload_t), &value, serializers));
-               }),
-               2u);
+    parts.emplace (codec.encode_parts (header, typeid (payload_t), &value, serializers));
     EXPECT_EQ (header.content_type, "application/original");
     decoded = codec.decode_header (*parts);
     ASSERT_TRUE (decoded);
@@ -275,12 +319,120 @@ TEST (EnvelopeEncoding, ChangedValuesAndInvalidHeadersCannotReusePreviousBytes)
     invalid.flow_origin = fw::flow_origin_t::application;
     EXPECT_THROW (codec.encode_header (invalid), fw::framework_exception_t);
     const auto recovered = codec.encode_header (original).to_string ();
-    EXPECT_EQ (nlohmann::json::parse (recovered).at ("channelName"), "cache-values");
+    const auto recovered_header = codec.decode_header (zlink::message_t::from (recovered));
+    ASSERT_TRUE (recovered_header);
+    EXPECT_EQ (recovered_header.value ().channel_name, "cache-values");
 }
 
-// Container members (std::map metadata) may allocate even when empty, and how
-// many allocations that costs differs by standard library (MSVC allocates a
-// sentinel node). Measure a header whose strings fit inline as the baseline.
+TEST (EnvelopeDecoding, MissingOptionalFieldsKeepTheirDefaults)
+{
+    const std::string bytes = "\x08\x03\x12\x01"
+                              "c"
+                              "\x1a\x01"
+                              "m"
+                              "\x22\x01"
+                              "x";
+    const auto decoded = msg::envelope_codec_t{}.decode_header (
+      std::span<const std::byte> (reinterpret_cast<const std::byte *> (bytes.data ()),
+                                  bytes.size ()),
+      false);
+    ASSERT_TRUE (decoded);
+    EXPECT_EQ (decoded.value ().kind, msg::message_kind_t::command);
+    EXPECT_EQ (decoded.value ().channel_name, "c");
+    EXPECT_EQ (decoded.value ().message_name, "m");
+    EXPECT_EQ (decoded.value ().content_type, "x");
+    EXPECT_TRUE (decoded.value ().correlation_id.empty ());
+    EXPECT_FALSE (decoded.value ().deadline.has_value ());
+    EXPECT_FALSE (decoded.value ().error_code.has_value ());
+    EXPECT_FALSE (decoded.value ().error_message.has_value ());
+    EXPECT_FALSE (decoded.value ().flow_id.has_value ());
+    EXPECT_FALSE (decoded.value ().flow_origin.has_value ());
+    EXPECT_FALSE (decoded.value ().source.has_value ());
+    EXPECT_FALSE (decoded.value ().topic.has_value ());
+    EXPECT_TRUE (decoded.value ().metadata.empty ());
+}
+
+TEST (EnvelopeDecoding, UnknownProtobufFieldsDoNotChangeHeader)
+{
+    const std::array<std::byte, 13> bytes{
+      std::byte{0x08}, std::byte{0x03}, std::byte{0x12}, std::byte{0x01}, std::byte{'c'},
+      std::byte{0x1a}, std::byte{0x01}, std::byte{'m'},  std::byte{0x22}, std::byte{0x01},
+      std::byte{'x'},  std::byte{0x78}, std::byte{0x01}};
+    const auto decoded = msg::envelope_codec_t{}.decode_header (bytes, false);
+    ASSERT_TRUE (decoded);
+    EXPECT_EQ (decoded.value ().kind, msg::message_kind_t::command);
+    EXPECT_EQ (decoded.value ().channel_name, "c");
+    EXPECT_EQ (decoded.value ().message_name, "m");
+    EXPECT_EQ (decoded.value ().content_type, "x");
+}
+
+TEST (EnvelopeAllocations, HeaderEncodeAndDecodeMessageAllocations)
+{
+    msg::envelope_codec_t codec;
+    msg::envelope_header_t header{.kind = msg::message_kind_t::request,
+                                  .channel_name = std::string (64, 'c'),
+                                  .message_name = std::string (64, 'm'),
+                                  .content_type = "application/x-protobuf",
+                                  .correlation_id = std::string (36, 'a'),
+                                  .deadline = std::string (20, 'd')};
+    auto wire = codec.encode_header (header);
+    (void) codec.decode_header (wire, false);
+    const auto encode_allocations = count_allocations ([&] {
+        for (int index = 0; index != 10; ++index) {
+            header.correlation_id[35] = header.correlation_id[35] == 'a' ? 'b' : 'a';
+            auto encoded = codec.encode_header (header);
+            EXPECT_EQ (encoded.size (), wire.size ());
+        }
+    });
+    const auto decode_allocations = count_allocations ([&] {
+        for (int index = 0; index != 10; ++index) {
+            auto decoded = codec.decode_header (wire, false);
+            EXPECT_TRUE (decoded);
+        }
+    });
+    std::printf ("header message allocations per 10: encode=%zu decode=%zu\n", encode_allocations,
+                 decode_allocations);
+    EXPECT_EQ (encode_allocations, 0u);
+    EXPECT_EQ (decode_allocations, 50u);
+}
+
+TEST (EnvelopeHeaderMicro, FixedAndChangingCorrelation)
+{
+    if (!std::getenv ("ZLINK_ENVELOPE_HEADER_MICRO"))
+        GTEST_SKIP () << "Set ZLINK_ENVELOPE_HEADER_MICRO=1 to measure header encoding";
+    const char *input = std::getenv ("ZLINK_ENVELOPE_HEADER_MICRO_INPUT");
+    const bool changing = input && std::string_view (input) == "changing";
+    msg::envelope_codec_t codec;
+    msg::envelope_header_t header{.kind = msg::message_kind_t::request,
+                                  .channel_name = "bench",
+                                  .message_name = "BenchPayload",
+                                  .content_type = "application/x-protobuf",
+                                  .correlation_id = "00000000-0000-0000-0000-000000000000"};
+    constexpr std::size_t iterations = 500000;
+    std::uint64_t checksum = 0;
+    const auto begin = std::chrono::steady_clock::now ();
+    for (std::size_t index = 0; index != iterations; ++index) {
+        if (changing) {
+            auto value = index;
+            for (std::size_t digit = header.correlation_id.size (); digit > 26; --digit) {
+                header.correlation_id[digit - 1] = static_cast<char> ('0' + value % 10);
+                value /= 10;
+            }
+        }
+        auto encoded = codec.encode_header (header);
+        checksum += encoded.size ();
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds> (
+                           std::chrono::steady_clock::now () - begin)
+                           .count ();
+    std::printf ("header-micro input=%s iterations=%zu total_ns=%lld ns_per_message=%.2f "
+                 "checksum=%llu\n",
+                 changing ? "changing" : "fixed", iterations, static_cast<long long> (elapsed),
+                 static_cast<double> (elapsed) / iterations,
+                 static_cast<unsigned long long> (checksum));
+}
+
+// Measure header construction without heap-backed strings or metadata entries.
 std::size_t header_container_baseline ()
 {
     std::optional<msg::envelope_header_t> header;
@@ -308,19 +460,297 @@ void expect_same_header (const msg::envelope_header_t &actual,
     EXPECT_EQ (actual.flow_origin, expected.flow_origin);
 }
 
-std::string node_ordered_header (std::string_view wire)
+TEST (EnvelopeAllocations, CanonicalHeaderDecodeAddsNoStorageBeyondHeaderOwnership)
 {
-    constexpr std::array<std::string_view, 14> node_field_order = {
-      "formatMarker",  "kind",     "channelName", "messageName", "contentType",
-      "correlationId", "deadline", "topic",       "errorCode",   "errorMessage",
-      "source",        "metadata", "flowId",      "flowOrigin"};
-    const auto parsed = nlohmann::json::parse (wire);
-    auto ordered = nlohmann::ordered_json::object ();
-    for (const auto field : node_field_order) {
-        const std::string name (field);
-        ordered.emplace (name, parsed.at (name));
+    msg::envelope_codec_t codec;
+    const msg::envelope_header_t header{
+      .channel_name = "c", .message_name = "m", .content_type = "x/y"};
+    const auto wire = codec.encode_header (header);
+    ASSERT_TRUE (codec.decode_header (wire, false));
+    using decoded_t = decltype (codec.decode_header (wire, false));
+    std::optional<decoded_t> decoded;
+    const auto allocations =
+      count_allocations ([&] { decoded.emplace (codec.decode_header (wire, false)); });
+    ASSERT_TRUE (*decoded);
+    EXPECT_EQ (decoded->value ().channel_name, "c");
+    EXPECT_EQ (decoded->value ().message_name, "m");
+    EXPECT_EQ (decoded->value ().content_type, "x/y");
+    std::printf ("canonical protobuf header decode allocations: %zu\n", allocations);
+    EXPECT_EQ (allocations, 0u);
+}
+
+TEST (EnvelopeAllocations, HeaderViewDecodeDoesNotAllocateAfterWarmup)
+{
+    msg::envelope_codec_t codec;
+    const msg::envelope_header_t header{.channel_name = std::string (48, 'c'),
+                                        .message_name = std::string (48, 'm'),
+                                        .content_type = std::string (48, 't'),
+                                        .correlation_id = std::string (48, 'i'),
+                                        .deadline = "2026-11-14T00:00:00Z"};
+    const auto wire = codec.encode_header (header);
+    ASSERT_TRUE (codec.decode_header_view (wire, false));
+    const auto allocations = count_allocations ([&] {
+        for (int index = 0; index < 10; ++index) {
+            auto decoded = codec.decode_header_view (wire, false);
+            EXPECT_TRUE (decoded);
+            if (decoded) {
+                EXPECT_EQ (decoded.value ().channel_name, header.channel_name);
+                EXPECT_EQ (decoded.value ().message_name, header.message_name);
+                EXPECT_EQ (decoded.value ().content_type, header.content_type);
+                EXPECT_EQ (decoded.value ().correlation_id, header.correlation_id);
+                EXPECT_EQ (decoded.value ().deadline, header.deadline);
+            }
+        }
+    });
+    std::printf ("warm protobuf header-view decode allocations per message: %zu\n",
+                 allocations / 10);
+    EXPECT_EQ (allocations, 0u);
+}
+
+TEST (EnvelopeAllocations, HeaderViewSurvivesEncodeUntilNextHeaderDecode)
+{
+    msg::envelope_codec_t codec;
+    const msg::envelope_header_t first{.channel_name = std::string (48, 'a'),
+                                       .message_name = std::string (48, 'b'),
+                                       .content_type = std::string (48, 'c')};
+    const msg::envelope_header_t next{.channel_name = std::string (48, 'x'),
+                                      .message_name = std::string (48, 'y'),
+                                      .content_type = std::string (48, 'z')};
+    const auto first_wire = codec.encode_header (first);
+    const auto next_wire = codec.encode_header (next);
+    auto view = codec.decode_header_view (first_wire, false);
+    ASSERT_TRUE (view);
+    (void) codec.encode_header (next);
+    EXPECT_EQ (view.value ().channel_name, first.channel_name);
+    EXPECT_EQ (view.value ().message_name, first.message_name);
+    EXPECT_EQ (view.value ().content_type, first.content_type);
+    ASSERT_TRUE (codec.decode_header_view (next_wire, false));
+}
+
+TEST (EnvelopeL2Cost, SynchronousSendBorrowsNamesUntilEncodingFinishes)
+{
+    fw::serializer_registry_t serializers;
+    serializers.add<payload_t> (
+      [] (const payload_t &) { return fw::encoded_payload_t::from_string ("7"); },
+      [] (const fw::encoded_payload_t &) { return payload_t{}; }, "application/json");
+    for (const bool long_names : {false, true}) {
+        const std::string channel = long_names ? std::string (48, 'c') : "bench";
+        const std::string packet = long_names ? std::string (48, 'm') : "BenchPayload";
+        const auto target = zlink::routing_id_t::from ("n");
+        const std::map<std::string, std::string> metadata;
+        fw::dispatch_options_t options;
+        options.message_flow (fw::message_flow_log_mode_t::off);
+        msg::client_call_codec_t calls;
+        msg::envelope_codec_t codec;
+        auto serialize = [&] {
+            return serializers.get<payload_t> ().serialize_with_content_type (payload_t{});
+        };
+        auto reference = [&] {
+            auto serialized = serialize ();
+            const msg::envelope_header_t header{.kind = msg::message_kind_t::command,
+                                                .channel_name = msg::header_text_t::view (channel),
+                                                .message_name = msg::header_text_t::view (packet),
+                                                .content_type =
+                                                  std::move (serialized.content_type)};
+            return codec.encode_raw_body_parts (
+              header, fw::detail::encoded_payload_to_raw (std::move (serialized.payload)));
+        };
+        auto send = [&] {
+            return calls.encode_node_send_parts (channel, packet, target, metadata, options,
+                                                 serializers,
+                                                 [&] (auto &) { return serialize (); });
+        };
+        (void) reference ();
+        (void) send ();
+        std::optional<msg::message_parts_t> expected;
+        const auto baseline = count_allocations ([&] { expected.emplace (reference ()); });
+        std::optional<msg::message_parts_t> actual;
+        const auto allocations = count_allocations ([&] { actual.emplace (send ()); });
+        std::printf ("synchronous send %s allocations: actual=%zu reference=%zu\n",
+                     long_names ? "long" : "short", allocations, baseline);
+        EXPECT_EQ (allocations, baseline);
+        EXPECT_EQ (allocations, 2u);
+        ASSERT_TRUE (actual);
+        EXPECT_EQ ((*actual)[0].to_string (), (*expected)[0].to_string ());
+        EXPECT_EQ ((*actual)[1].to_string (), "7");
     }
-    return ordered.dump ();
+}
+
+TEST (EnvelopeL2Cost, CompletionBorrowsNativeAndSpanBackedHeaderText)
+{
+    fw::serializer_registry_t serializers;
+    serializers.add<payload_t> (
+      [] (const payload_t &) { return fw::encoded_payload_t::from_string ("7"); },
+      [] (const fw::encoded_payload_t &body) {
+          if (std::string_view (reinterpret_cast<const char *> (body.bytes ().data ()),
+                                body.bytes ().size ())
+              != "7")
+              throw fw::framework_exception_t (fw::framework_error_kind_t::protocol_error,
+                                               "bad body");
+          return payload_t{};
+      },
+      "application/json");
+    const msg::envelope_header_t header{.kind = msg::message_kind_t::response,
+                                        .channel_name = std::string (48, 'c'),
+                                        .message_name = std::string (48, 'm'),
+                                        .correlation_id = std::string (64, 'i')};
+    const auto parts =
+      msg::envelope_codec_t{}.encode_raw_body_parts (header, zlink::message_t::from ("7"));
+    const std::array<std::span<const std::byte>, 2> spans{parts.part_bytes (0),
+                                                          parts.part_bytes (1)};
+    const auto borrowed = msg::message_parts_t::borrow (spans);
+    msg::client_call_codec_t calls;
+    const std::string empty = "empty";
+    const std::string error = "error";
+    const std::string operation = "request";
+    const auto baseline = count_allocations ([&] {
+        const auto view = msg::envelope_codec_t{}.decode_header_view (parts, false);
+        EXPECT_TRUE (view);
+    });
+    for (const auto *reply : {&parts, &borrowed}) {
+        ASSERT_TRUE (
+          calls.decode_envelope_reply<payload_t> (*reply, serializers, empty, error, operation));
+        std::optional<fw::result_t<payload_t>> decoded;
+        const auto allocations = count_allocations ([&] {
+            decoded.emplace (calls.decode_envelope_reply<payload_t> (*reply, serializers, empty,
+                                                                     error, operation));
+        });
+        std::printf ("completion %s allocations: actual=%zu header-view=%zu\n",
+                     reply == &parts ? "native" : "span", allocations, baseline);
+        ASSERT_TRUE (*decoded);
+        EXPECT_EQ (decoded->value ().value, 7);
+        EXPECT_EQ (allocations, baseline);
+        EXPECT_EQ (allocations, 0u);
+    }
+}
+
+TEST (EnvelopeL2Cost, RequestTargetAndResponseCosts)
+{
+    msg::client_call_codec_t calls;
+    msg::envelope_codec_t codec;
+    msg::envelope_header_t header{.channel_name = "bench",
+                                  .message_name = "BenchPayload",
+                                  .correlation_id = "42",
+                                  .deadline = "2026-11-14T00:00:00Z"};
+    auto type = std::make_shared<const fw::detail::request_type_plan_t> (
+      fw::detail::request_type_plan_t{header.content_type});
+    (void) codec.encode_header (header);
+    auto outbound = header;
+    std::optional<msg::message_parts_t> request;
+    const auto request_allocations = count_allocations ([&] {
+        request.emplace (calls.encode_payload_parts (
+          std::move (outbound), fw::encoded_payload_t::from_string ("7"), type));
+    });
+    ASSERT_TRUE (request);
+    std::optional<fw::result_t<msg::envelope_header_t>> received;
+    const auto target_allocations =
+      count_allocations ([&] { received.emplace (codec.decode_header_view (*request, false)); });
+    ASSERT_TRUE (*received);
+    fw::detail::channel_reply_writer_t writer;
+    auto make_response = [&] {
+        return writer.reply_raw_envelope (
+          writer.create_reply_header (msg::message_kind_t::response, "bench", received->value ()),
+          zlink::message_t::from ("7"));
+    };
+    (void) make_response ();
+    std::optional<msg::message_parts_t> response;
+    const auto response_allocations =
+      count_allocations ([&] { response.emplace (make_response ()); });
+    ASSERT_TRUE (response);
+    auto decoded_response = codec.decode_header (*response, false);
+    ASSERT_TRUE (decoded_response);
+    EXPECT_EQ (decoded_response.value ().correlation_id, "42");
+    std::printf ("request-target-response allocations: request=%zu target=%zu response=%zu\n",
+                 request_allocations, target_allocations, response_allocations);
+    EXPECT_EQ (request_allocations, 1u);
+    EXPECT_EQ (target_allocations, 0u);
+    EXPECT_EQ (response_allocations, 1u);
+}
+
+struct protobuf_request_payload_t
+{
+    static constexpr const char *packet_name =
+      "protobuf-request-payload-with-a-long-production-packet-name";
+    int value = 7;
+};
+
+TEST (EnvelopeL2Cost, ProductionNodeRequestKeepsNamesAndCompletes)
+{
+    fw::serializer_registry_t serializers;
+    const std::string content_type = "application/" + std::string (117, 'x');
+    serializers.add<protobuf_request_payload_t> (
+      [] (const protobuf_request_payload_t &) { return fw::encoded_payload_t::from_string ("7"); },
+      [] (const fw::encoded_payload_t &) { return protobuf_request_payload_t{}; }, content_type);
+    auto builder = fw::test::runtime_failure_builder ();
+    auto runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+    runtime.bind_serializers (serializers);
+    const std::string channel = "protobuf-request-channel-with-a-long-production-name";
+    const auto target = zlink::routing_id_t::from ("n");
+    unsigned received = 0;
+    std::size_t fixed_text_allocations = 0;
+    auto completed =
+      [] (msg::message_parts_t parts) -> fw::request_task_t<fw::result_t<msg::message_parts_t>> {
+        co_return fw::result_t<msg::message_parts_t>::success (std::move (parts));
+    };
+    runtime.bind_mesh_node_transport (
+      channel, {}, [&] (const auto &, auto parts, auto, auto receiver) {
+          fixed_text_allocations = fw::tests::tracked_allocation_count;
+          const auto decoded = msg::envelope_codec_t{}.decode_header_view (parts, false);
+          ASSERT_TRUE (decoded);
+          EXPECT_EQ (decoded.value ().channel_name, channel);
+          EXPECT_EQ (decoded.value ().message_name, protobuf_request_payload_t::packet_name);
+          EXPECT_EQ (decoded.value ().content_type, content_type);
+          EXPECT_EQ (decoded.value ().kind, msg::message_kind_t::request);
+          EXPECT_TRUE (decoded.value ().deadline);
+          EXPECT_FALSE (decoded.value ().correlation_id.empty ());
+          const auto canonical = msg::envelope_codec_t{}.encode_header (decoded.value ());
+          EXPECT_TRUE (std::ranges::equal (parts.part_bytes (0), canonical.bytes ()));
+          ++received;
+          fw::detail::channel_reply_writer_t writer;
+          auto reply = writer.reply_raw_envelope (
+            writer.create_reply_header (msg::message_kind_t::response, channel, decoded.value ()),
+            zlink::message_t::from ("7"));
+          receiver.observe (completed (std::move (reply)));
+      });
+    auto client = builder.route_client (serializers);
+    const auto request = [&] {
+        auto result = client.request_to_node (channel, target, protobuf_request_payload_t{})
+                        .async<protobuf_request_payload_t> ()
+                        .result ();
+        EXPECT_TRUE (result);
+        if (result)
+            EXPECT_EQ (result.value ().value, 7);
+    };
+    request ();
+    (void) count_allocations (request, content_type.size () + 1);
+    std::printf ("registered request media-type allocations=%zu\n", fixed_text_allocations);
+    EXPECT_EQ (fixed_text_allocations, 0u);
+    EXPECT_EQ (received, 2u);
+}
+
+TEST (EnvelopeL2Cost, DeferredServicePackingDoesNotAllocateAHeaderWriter)
+{
+    msg::client_call_codec_t codec;
+    const auto type = std::make_shared<const fw::detail::request_type_plan_t> (
+      fw::detail::request_type_plan_t{"application/json"});
+    auto header = codec.create_envelope (msg::message_kind_t::request, "mesh", "packet");
+    auto parts = codec.encode_service_payload_parts (
+      std::move (header), fw::encoded_payload_t::from_string ("7"), type);
+    std::optional<msg::message_parts_t> retained;
+    const auto copies = count_allocations ([&] { retained.emplace (parts); });
+    std::printf ("deferred service encoder copy allocations=%zu\n", copies);
+    EXPECT_EQ (copies, 0u);
+    auto application = std::move (parts).take_application_payload ();
+    zlink::message_t frame;
+    const auto allocations = count_allocations (
+      [&] { frame = fw::runtime::protocol::encode_application_payload_message (application); });
+    std::printf ("deferred service packing allocations=%zu\n", allocations);
+    EXPECT_EQ (allocations, 0u);
+    EXPECT_TRUE (frame.valid ());
+    auto retained_application = std::move (*retained).take_application_payload ();
+    auto retained_frame =
+      fw::runtime::protocol::encode_application_payload_message (retained_application);
+    EXPECT_TRUE (std::ranges::equal (frame.bytes (), retained_frame.bytes ()));
 }
 
 TEST (EnvelopeAllocations, ReplyInitializesOnlyItsFinalFields)
@@ -347,141 +777,24 @@ TEST (EnvelopeAllocations, ReplyInitializesOnlyItsFinalFields)
     EXPECT_TRUE (reply->metadata.empty ());
 }
 
-TEST (EnvelopeAllocations, CanonicalHeaderDecodeAddsNoStorageBeyondHeaderOwnership)
-{
-    msg::envelope_codec_t codec;
-    const msg::envelope_header_t header{
-      .channel_name = "c", .message_name = "m", .content_type = "x/y"};
-    const auto wire = codec.encode_header (header);
-    auto warm = codec.decode_header (wire, false);
-    ASSERT_TRUE (warm);
-    std::optional<decltype (warm)> decoded;
-    const auto allocations =
-      count_allocations ([&] { decoded.emplace (codec.decode_header (wire, false)); });
-    ASSERT_TRUE (*decoded);
-    EXPECT_EQ (decoded->value ().channel_name, "c");
-    EXPECT_EQ (decoded->value ().message_name, "m");
-    EXPECT_EQ (decoded->value ().content_type, "x/y");
-    // The SAX metadata owner, final header and result moves are required
-    // storage. MSVC allocates a head node even for an empty map. This also
-    // rejects a discarded JSON default without assuming string capacity.
-    const auto reference = [] {
-        std::map<std::string, std::string> metadata;
-        msg::envelope_header_t value{
-          .channel_name = "c", .message_name = "m", .content_type = "x/y"};
-        value.metadata = std::move (metadata);
-        return fw::result_t<msg::envelope_header_t>::success (std::move (value));
-    };
-    std::optional<decltype (warm)> reference_decoded;
-    const auto reference_allocations =
-      count_allocations ([&] { reference_decoded.emplace (reference ()); });
-    ASSERT_TRUE (*reference_decoded);
-    EXPECT_EQ (allocations, reference_allocations);
-}
-
-TEST (EnvelopeAllocations, CanonicalHeaderDecodeMatchesFallbackForEscapesAndUnicode)
-{
-    msg::envelope_codec_t codec;
-    msg::envelope_header_t header{.kind = msg::message_kind_t::error,
-                                  .channel_name = "orders\"\\\n",
-                                  .message_name = "검색/😀",
-                                  .content_type = "application/json",
-                                  .correlation_id = "corr-17"};
-    header.deadline = "2026-10-31T00:00:00Z\t";
-    header.topic = "topic/한글";
-    header.error_code = "internal_failure";
-    header.error_message = std::string ("line\nzero\0end", 13);
-    header.source = "node-é";
-    header.metadata.emplace ("a\"key", std::string ("value\n\x01") + "한글");
-    header.metadata.emplace ("z", "tail");
-    header.flow_id = "01890a5d-ac96-774b-bcce-b302099a8057";
-    header.flow_origin = zlink::framework::flow_origin_t::inbound;
-
-    const auto wire = codec.encode_header (header).to_string ();
-    const auto canonical_message = zlink::message_t::from (wire);
-    const auto whitespace_message = zlink::message_t::from (" \n\t" + wire);
-    auto canonical = codec.decode_header (canonical_message);
-    auto whitespace_fallback = codec.decode_header (whitespace_message);
-    auto reordered_fallback =
-      codec.decode_header (zlink::message_t::from (node_ordered_header (wire)));
-    auto canonical_reply = codec.decode_header (canonical_message, false);
-    auto fallback_reply = codec.decode_header (whitespace_message, false);
-    std::optional<decltype (canonical)> canonical_measurement;
-    std::optional<decltype (canonical)> fallback_measurement;
-    const auto canonical_allocations = count_allocations (
-      [&] { canonical_measurement.emplace (codec.decode_header (canonical_message)); });
-    const auto fallback_allocations = count_allocations (
-      [&] { fallback_measurement.emplace (codec.decode_header (whitespace_message)); });
-    ASSERT_TRUE (canonical);
-    ASSERT_TRUE (whitespace_fallback);
-    ASSERT_TRUE (reordered_fallback);
-    ASSERT_TRUE (canonical_reply);
-    ASSERT_TRUE (fallback_reply);
-    ASSERT_TRUE (*canonical_measurement);
-    ASSERT_TRUE (*fallback_measurement);
-    EXPECT_LT (canonical_allocations, fallback_allocations);
-    std::printf ("Escaped canonical header decode: %zu allocations; SAX fallback: %zu.\n",
-                 canonical_allocations, fallback_allocations);
-    expect_same_header (canonical.value (), whitespace_fallback.value ());
-    expect_same_header (canonical.value (), reordered_fallback.value ());
-    expect_same_header (canonical_reply.value (), fallback_reply.value ());
-    EXPECT_FALSE (canonical_reply.value ().flow_id);
-    EXPECT_FALSE (canonical_reply.value ().flow_origin);
-}
-
-TEST (EnvelopeAllocations, MissingOptionalFieldsMatchCanonicalDefaults)
-{
-    msg::envelope_codec_t codec;
-    const msg::envelope_header_t expected{
-      .kind = msg::message_kind_t::command, .channel_name = "c", .message_name = "m"};
-    const auto canonical = codec.decode_header (codec.encode_header (expected));
-    const auto missing_optional = codec.decode_header (zlink::message_t::from (
-      R"({"formatMarker":242,"kind":3,"channelName":"c","messageName":"m"})"));
-    ASSERT_TRUE (canonical);
-    ASSERT_TRUE (missing_optional);
-    expect_same_header (canonical.value (), missing_optional.value ());
-}
-
-TEST (EnvelopeAllocations, MalformedCanonicalPrefixKeepsJsonParserError)
-{
-    msg::envelope_codec_t codec;
-    const msg::envelope_header_t header{
-      .channel_name = "c", .message_name = "m", .content_type = "x/y"};
-    auto malformed = codec.encode_header (header).to_string ();
-    malformed.pop_back ();
-    std::string json_error;
-    try {
-        json_error = nlohmann::json::parse (malformed).dump ();
-    }
-    catch (const nlohmann::json::parse_error &error) {
-        json_error = error.what ();
-    }
-
-    const auto decoded = codec.decode_header (zlink::message_t::from (malformed));
-    ASSERT_FALSE (decoded);
-    ASSERT_TRUE (decoded.error ());
-    EXPECT_EQ (decoded.error_kind (), zlink::framework::framework_error_kind_t::protocol_error);
-    EXPECT_EQ (std::string (decoded.error ()->what ()),
-               std::string ("invalid ZLink envelope header: ") + json_error);
-}
-
 TEST (EnvelopeAllocations, MailboxRecordDoesNotConstructAnUnusedContentType)
 {
     using record_t = fw::runtime::mesh::service_mailbox_record_t;
-    alignas (record_t) std::byte baseline_storage[sizeof (record_t)];
+    using header_t = fw::runtime::messaging::envelope_header_t;
+    alignas (header_t) std::byte header_storage[sizeof (header_t)];
     alignas (record_t) std::byte actual_storage[sizeof (record_t)];
-    record_t *baseline = nullptr;
+    header_t *header = nullptr;
     record_t *actual = nullptr;
-    const auto container_allocations = count_allocations ([&] {
-        baseline = ::new (static_cast<void *> (baseline_storage)) record_t{};
-        baseline->envelope_header = {.content_type = {}};
-    });
+    // Construct the same header directly to isolate the cost of the mailbox record.
+    // A default content type string would add to the record only.
+    const auto container_allocations = count_allocations (
+      [&] { header = ::new (static_cast<void *> (header_storage)) header_t{.content_type = {}}; });
     const auto allocations =
       count_allocations ([&] { actual = ::new (static_cast<void *> (actual_storage)) record_t{}; });
     EXPECT_EQ (allocations, container_allocations);
-    EXPECT_TRUE (baseline->parts ().empty ());
+    EXPECT_TRUE (actual->envelope_header.content_type.empty ());
     EXPECT_TRUE (actual->parts ().empty ());
-    std::destroy_at (baseline);
+    std::destroy_at (header);
     std::destroy_at (actual);
 }
 
@@ -586,20 +899,35 @@ TEST (EnvelopeDeadline, IntegerUtcMatchesCalendarBoundaries)
     }
 }
 
-TEST (EnvelopeAllocations, CsitesHeaderViewsRetainWireAcrossCopiesAndSuspension)
+TEST (EnvelopeDeadline, SameSecondEncodingDoesNotAllocateTemporaryText)
+{
+    using namespace std::chrono;
+    const auto second = sys_days (year (2026) / 11 / 21) + hours (8);
+    auto first = msg::format_utc_deadline (second + milliseconds (1));
+    auto second_text = msg::format_utc_deadline (second + milliseconds (999));
+    EXPECT_EQ (first, second_text);
+    EXPECT_EQ (msg::format_utc_deadline (second + seconds (1)), "2026-11-21T08:00:01Z");
+    msg::envelope_header_t header{
+      .channel_name = "mesh", .message_name = "packet", .correlation_id = "1"};
+    std::array<char, 20> deadline;
+    std::copy (first.begin (), first.end (), deadline.begin ());
+    header.deadline = msg::header_text_t (deadline);
+    const msg::envelope_codec_t codec;
+    (void) codec.encode_header (header);
+    zlink::message_t encoded;
+    const auto allocations = count_allocations ([&] { encoded = codec.encode_header (header); });
+    std::printf ("warmed deadline header allocations=%zu\n", allocations);
+    EXPECT_EQ (allocations, 0u);
+    auto decoded = codec.decode_header (encoded);
+    ASSERT_TRUE (decoded);
+    EXPECT_EQ (decoded.value ().deadline, first);
+}
+
+TEST (EnvelopeAllocations, DecodedHeadersRetainValuesAcrossCopiesAndSuspension)
 {
     namespace msg = zlink::framework::runtime::messaging;
     msg::envelope_codec_t codec;
     const std::string packet (128, 'p');
-    std::optional<msg::envelope_header_t> short_retained;
-    auto short_wire = codec.encode_header (
-      msg::envelope_header_t{.channel_name = "c", .message_name = "m", .content_type = "x/y"});
-    const auto container_allocations = zlink::framework::tests::count_allocations ([&] {
-        auto decoded = codec.decode_header_view (short_wire, false);
-        ASSERT_TRUE (decoded);
-        decoded.value ().retained_header.message = std::move (short_wire);
-        short_retained.emplace (std::move (decoded.value ()));
-    });
     std::optional<msg::envelope_header_t> retained;
     {
         msg::envelope_header_t header{.channel_name = "mesh",
@@ -607,20 +935,10 @@ TEST (EnvelopeAllocations, CsitesHeaderViewsRetainWireAcrossCopiesAndSuspension)
                                       .content_type = "application/json",
                                       .correlation_id = std::string (48, 'c')};
         auto wire = codec.encode_header (header);
-        auto warm = codec.decode_header (wire, false);
-        ASSERT_TRUE (warm);
-        const auto start = reinterpret_cast<std::uintptr_t> (wire.data ());
-        const auto allocations = zlink::framework::tests::count_allocations ([&] {
-            auto decoded = codec.decode_header_view (wire, false);
-            ASSERT_TRUE (decoded);
-            decoded.value ().retained_header.message = std::move (wire);
-            retained.emplace (std::move (decoded.value ()));
-        });
-        EXPECT_EQ (allocations, container_allocations);
-        std::printf ("csites header views=%zu container=%zu\n", allocations, container_allocations);
-        const auto text = reinterpret_cast<std::uintptr_t> (retained->message_name.data ());
-        EXPECT_GE (text, start);
-        EXPECT_LT (text, start + retained->retained_header.message->size ());
+        auto decoded = codec.decode_header (wire, false);
+        ASSERT_TRUE (decoded);
+        decoded.value ().retained_header.message = std::move (wire);
+        retained.emplace (std::move (decoded.value ()));
     }
     *retained = *retained;
     EXPECT_TRUE (retained->retained_header.message.has_value ());
@@ -633,7 +951,7 @@ TEST (EnvelopeAllocations, CsitesHeaderViewsRetainWireAcrossCopiesAndSuspension)
     EXPECT_EQ (copied.message_name, packet);
     auto reply = zlink::framework::detail::channel_reply_writer_t{}.create_reply_header (
       msg::message_kind_t::response, "mesh", copied);
-    EXPECT_EQ (reply.message_name.data (), copied.message_name.data ());
+    EXPECT_EQ (reply.message_name, packet);
     const auto wire = codec.encode_header (reply);
     EXPECT_EQ (codec.decode_header (wire).value ().message_name, packet);
 }

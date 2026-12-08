@@ -42,11 +42,13 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
         );
     }
 
-    internal async ValueTask UnregisterAsync(ZLinkTimer timer)
-    {
-        await _lane.RunAsync(() => _timers.Remove(timer)).ConfigureAwait(false);
-        SignalWake();
-    }
+    internal ValueTask UnregisterAsync(ZLinkTimer timer) =>
+        _lane.RunAsync(() =>
+        {
+            _timers.Remove(timer);
+            if (!_closed)
+                SignalWakeOnLane();
+        });
 
     internal void Schedule(ZLinkTimer timer, TimeSpan dueAt, long version)
     {
@@ -59,9 +61,9 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
                     new ScheduledTimer(timer, version),
                     new ZLinkTimerScheduleKey(dueAt.Ticks, ++_nextSequence)
                 );
+                SignalWakeOnLane();
             })
         );
-        SignalWake();
     }
 
     public async ValueTask DisposeAsync()
@@ -87,7 +89,6 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
         try
         {
             _stopSource.Cancel();
-            SignalWake();
             await _pump.ConfigureAwait(false);
         }
         finally
@@ -106,11 +107,11 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
+        Task? wake = null;
         try
         {
-            while (true)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 var next = await _lane.RunAsync(TryTakeDueOnLane).ConfigureAwait(false);
                 if (next.HasDue)
                 {
@@ -120,30 +121,35 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
                     continue;
                 }
 
+                wake ??= _wake.WaitAsync(cancellationToken);
                 if (next.Delay is null)
                 {
-                    await _wake.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await wake.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    wake = null;
                     continue;
                 }
 
                 using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken
                 );
-                var wake = _wake.WaitAsync(waitCancellation.Token);
                 var deadline = Task.Delay(next.Delay.Value, TimeProvider, waitCancellation.Token);
                 await Task.WhenAny(wake, deadline).ConfigureAwait(false);
+                if (wake.IsCompleted)
+                {
+                    await wake.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    wake = null;
+                }
                 waitCancellation.Cancel();
-                try
-                {
-                    await Task.WhenAll(wake, deadline).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested)
-                {
-                    // The other wait won, or the scheduler is stopping.
-                }
+                await deadline.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        finally
+        {
+            _stopSource.Cancel();
+            if (wake is not null)
+                await wake.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
     }
 
     private (bool HasDue, ScheduledTimer DueTimer, TimeSpan? Delay) TryTakeDueOnLane()
@@ -161,15 +167,10 @@ internal sealed class ZLinkTimerScheduler : IAsyncDisposable
         return (true, _queue.Dequeue(), TimeSpan.Zero);
     }
 
-    private void SignalWake()
+    private void SignalWakeOnLane()
     {
-        try
-        {
-            if (_wake.CurrentCount == 0)
-                _wake.Release();
-        }
-        catch (SemaphoreFullException) { }
-        catch (ObjectDisposedException) { }
+        if (_wake.CurrentCount == 0)
+            _wake.Release();
     }
 
     private readonly record struct ScheduledTimer(ZLinkTimer Timer, long Version);

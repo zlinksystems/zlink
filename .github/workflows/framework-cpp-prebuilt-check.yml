@@ -14,9 +14,32 @@ on:
         default: all
         type: choice
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
-  # Only the inputs that decide how the prebuilt archive is built and verified (#997). A runtime or
-  # sample change does not re-run four platforms here; the release job builds all four again.
+      update_lock:
+        description: 'Regenerate the Conan pin files on each runner and upload them instead of building the archive'
+        required: false
+        default: false
+        type: boolean
+  # Packaging inputs and shared JSON storage ownership need installed-consumer
+  # coverage; unrelated runtime and sample changes use the regular C++ job.
   pull_request:
+    branches: [main]
+    paths:
+      - 'framework/languages/cpp/CMakeLists.txt'
+      - 'framework/languages/cpp/cmake/**'
+      - 'framework/languages/cpp/common/include/zlink/detail/json_profile/**'
+      - 'framework/languages/cpp/common/include/zlink/json_profile.hpp'
+      - 'framework/languages/cpp/framework/src/runtime/codecs/json_profile_engine.cpp'
+      - 'framework/languages/cpp/packaging/**'
+      - 'framework/languages/cpp/scripts/package-prebuilt.sh'
+      - 'framework/languages/cpp/scripts/verify-apple-exports.py'
+      - 'framework/languages/cpp/tests/Zlink.Framework.PackageTests/**'
+      - 'scripts/local-package/core/**'
+      - 'VERSION'
+      - '.github/actions/msvc-env/**'
+      - '.github/actions/udp-issuer/**'
+      - '.github/actions/main-cache/**'
+      - '.github/workflows/framework-cpp-prebuilt-check.yml'
+  push:
     branches: [main]
     paths:
       - 'framework/languages/cpp/CMakeLists.txt'
@@ -27,6 +50,8 @@ on:
       - 'scripts/local-package/core/**'
       - 'VERSION'
       - '.github/actions/msvc-env/**'
+      - '.github/actions/udp-issuer/**'
+      - '.github/actions/main-cache/**'
       - '.github/workflows/framework-cpp-prebuilt-check.yml'
 
 # A new commit on the same PR cancels the older run.
@@ -63,6 +88,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -72,6 +101,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Conan
+        id: conan
         shell: bash
         # ConanCenter recipes fetch upstream sources (m4 from ftp.gnu.org); fall back to
         # ConanCenter's backup of the same sha256 when the upstream mirror is unreachable.
@@ -80,6 +110,18 @@ jobs:
           conan_home="$(conan config home)"
           mkdir -p "${conan_home}"
           echo 'core.sources:download_urls=["origin", "https://c3i.jfrog.io/artifactory/conan-center-backup-sources/"]' >> "${conan_home}/global.conf"
+          echo 'core.net.http:max_retries=5' >> "${conan_home}/global.conf"
+          echo 'core.net.http:timeout=120' >> "${conan_home}/global.conf"
+          echo "conan_home=${conan_home}" >> "${GITHUB_OUTPUT}"
+
+      # Conan's p directory contains both the cache database and package data.
+      - name: Cache Conan packages
+        if: ${{ !inputs.update_lock && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ steps.conan.outputs.conan_home }}/p
+          key: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-2.32.0-${{ hashFiles(format('framework/languages/cpp/packaging/conan/conan.{0}.lock', matrix.platform)) }}-${{ hashFiles('framework/languages/cpp/scripts/package-prebuilt.sh', 'framework/languages/cpp/packaging/prebuilt-platforms.json') }}-${{ matrix.c_compiler }}-${{ matrix.cxx_compiler }}-${{ matrix.compiler_version }}
+          restore-keys: framework-cpp-conan-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-2.32.0-
 
       - name: Set up MSVC
         if: matrix.platform == 'windows-x64'
@@ -131,12 +173,22 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
+      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64' || matrix.platform == 'macos-arm64' || matrix.platform == 'windows-x64'
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ matrix.platform }}
+
       - name: Build and verify the prebuilt archive
+        if: ${{ !inputs.update_lock }}
         shell: bash
         env:
           ZLINK_PLATFORM: ${{ matrix.platform }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
+          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
         run: |
           set -euo pipefail
           mkdir -p dist/framework-cpp-prebuilt
@@ -145,6 +197,30 @@ jobs:
             --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
 
       - uses: actions/upload-artifact@v6
+        if: ${{ !inputs.update_lock }}
         with:
           name: framework-cpp-check-${{ matrix.platform }}
           path: dist/framework-cpp-prebuilt/*
+
+      # Pin files are created on the platform they describe (package-prebuilt.sh:269). A pin
+      # change dispatches this workflow with update_lock and commits the uploaded files (#4077).
+      - name: Regenerate the Conan pin files
+        if: ${{ inputs.update_lock }}
+        shell: bash
+        env:
+          ZLINK_PLATFORM: ${{ matrix.platform }}
+          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
+          ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
+        run: |
+          set -euo pipefail
+          bash framework/languages/cpp/scripts/package-prebuilt.sh \
+            --update-lock --platform "${ZLINK_PLATFORM}"
+
+      - uses: actions/upload-artifact@v6
+        if: ${{ inputs.update_lock }}
+        with:
+          name: framework-cpp-conan-pins-${{ matrix.platform }}
+          path: |
+            framework/languages/cpp/packaging/conan/conan.${{ matrix.platform }}.lock
+            framework/languages/cpp/packaging/conan/conan.${{ matrix.platform }}.packages.json
+          if-no-files-found: error

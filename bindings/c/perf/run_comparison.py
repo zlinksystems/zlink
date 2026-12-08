@@ -689,8 +689,8 @@ def select_transports(pattern_name):
 
 
 _env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-DEFAULT_MSG_SIZES = [64, 256, 1024, 65536, 131072, 262144]
-DEFAULT_MULTI_MSG_SIZES = [64, 256, 1024, 4096, 65536, 131072]
+DEFAULT_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
+DEFAULT_MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MULTI_STREAM_MSG_SIZES = [64, 256, 1024, 65536]
 if _env_sizes:
     MSG_SIZES = _env_sizes
@@ -916,9 +916,10 @@ _AUTO_HWM_DETAIL_TABLE_SEEN = set()
 
 def emit_benchmark_diag_line(line):
     stripped = (line or "").strip()
-    if stripped.startswith(("MATCHED_DIAG,", "PACED_DIAG,", "BENCH_DIAG,")):
-        print(stripped, flush=True)
-    elif stripped.startswith("REFERENCE,"):
+    if stripped.startswith((
+        "MATCHED_DIAG,", "PACED_DIAG,", "BENCH_DIAG,", "REFERENCE,",
+        "PUBSUB_CATCHUP_DIAG,", "PUBSUB_CATCHUP_PROGRESS,", "PUBSUB_LATENCY_DIAG,",
+    )):
         print(stripped, flush=True)
 
 
@@ -2261,6 +2262,9 @@ def run_sizes_test_split(
         else:
             timeout_sec = max(45, duration_seconds * size_count * 3 + 20)
         timeout_sec += multi_latency_phase_seconds(duration_seconds) * size_count
+        if pattern_name == "PUBSUB":
+            # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains per size.
+            timeout_sec += 120 * size_count
 
     ready_timeout_ms = max(0, parse_env_int("PERF_SERVER_READY_TIMEOUT_MS", 10000))
     shutdown_timeout_ms = max(0, parse_env_int("PERF_SERVER_SHUTDOWN_TIMEOUT_MS", 5000))
@@ -4236,6 +4240,8 @@ def prune_result_files(dir_path, max_files, exclude_names=None):
     candidates = []
     for entry in os.listdir(dir_path):
         if entry in excludes:
+            continue
+        if not entry.startswith(f"perf_{RESULT_LANG}_"):
             continue
         if not entry.endswith(".txt"):
             continue

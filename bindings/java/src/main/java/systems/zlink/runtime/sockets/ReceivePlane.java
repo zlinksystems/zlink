@@ -32,22 +32,29 @@ final class ReceivePlane {
     boolean recvInto(Received result, ReceiveFlag flags) {
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(flags, "flags");
-        prepareRecvLikeOperation();
-        RecvScratch scratch = socket.recvScratch();
-        Message[] parts = receivePartsOrNull(scratch, flags,
-            flags == ReceiveFlag.DONTWAIT);
-        if (parts == null) {
-            return false;
-        }
-        boolean adopted = false;
+
+        MemorySegment handle = socket.handle();
+        socket.socketCore().reserveNativeCall();
         try {
-            populate(result, parts, null, 0L, false);
-            adopted = true;
-            return true;
-        } finally {
-            if (!adopted) {
-                Message.closeAll(parts);
+            prepareRecvLikeOperation();
+            RecvScratch scratch = socket.recvScratch();
+            Message[] parts = receivePartsOrNull(handle, scratch, flags,
+                flags == ReceiveFlag.DONTWAIT);
+            if (parts == null) {
+                return false;
             }
+            boolean adopted = false;
+            try {
+                populate(result, parts, null, 0L, false);
+                adopted = true;
+                return true;
+            } finally {
+                if (!adopted) {
+                    Message.closeAll(parts);
+                }
+            }
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
     }
 
@@ -133,24 +140,31 @@ final class ReceivePlane {
         if (state.hasPending()) {
             return state.poll();
         }
-        prepareRecvLikeOperation(state);
-        RecvScratch scratch = socket.recvScratch();
-        Message[] parts = receivePartsOrNull(scratch, flags, nonBlocking);
-        if (parts == null) {
-            return null;
-        }
-        Message routingFrame = NativeRoutingIds.readRoutingFrameOut(
-            scratch.sourceRidOut);
-        if (routingFrame != null) {
+
+        MemorySegment handle = socket.handle();
+        socket.socketCore().reserveNativeCall();
+        try {
+            prepareRecvLikeOperation(state);
+            RecvScratch scratch = socket.recvScratch();
+            Message[] parts = receivePartsOrNull(handle, scratch, flags, nonBlocking);
+            if (parts == null) {
+                return null;
+            }
+            Message routingFrame = NativeRoutingIds.readRoutingFrameOut(
+                scratch.sourceRidOut);
+            if (routingFrame != null) {
+                state.replace(parts);
+                InternalAccess.messageSetMore(routingFrame, true);
+                return routingFrame;
+            }
+            if (parts.length == 1) {
+                return parts[0];
+            }
             state.replace(parts);
-            InternalAccess.messageSetMore(routingFrame, true);
-            return routingFrame;
+            return state.poll();
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
-        if (parts.length == 1) {
-            return parts[0];
-        }
-        state.replace(parts);
-        return state.poll();
     }
 
     void prepareRecvLikeOperation() {
@@ -188,35 +202,42 @@ final class ReceivePlane {
 
     private Received recvLazyOrNull(ReceiveFlag flags, boolean allowNoData) {
         Objects.requireNonNull(flags, "flags");
-        prepareRecvLikeOperation();
-        RecvScratch scratch = socket.recvScratch();
-        Message[] parts = receivePartsOrNull(scratch, flags, allowNoData);
-        if (parts == null) {
-            return null;
-        }
-        boolean adopted = false;
+
+        MemorySegment handle = socket.handle();
+        socket.socketCore().reserveNativeCall();
         try {
-            RoutingId routingId = NativeRoutingIds.readOut(
-                scratch.sourceRidOut);
-            Received received = InternalAccess.received(routingId, parts,
-                true, 0L, false, null, null);
-            adopted = true;
-            return received;
-        } finally {
-            if (!adopted) {
-                Message.closeAll(parts);
+            prepareRecvLikeOperation();
+            RecvScratch scratch = socket.recvScratch();
+            Message[] parts = receivePartsOrNull(handle, scratch, flags, allowNoData);
+            if (parts == null) {
+                return null;
             }
+            boolean adopted = false;
+            try {
+                RoutingId routingId = NativeRoutingIds.readOut(
+                    scratch.sourceRidOut);
+                Received received = InternalAccess.received(routingId, parts,
+                    true, 0L, false, null, null);
+                adopted = true;
+                return received;
+            } finally {
+                if (!adopted) {
+                    Message.closeAll(parts);
+                }
+            }
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
     }
 
-    private Message[] receivePartsOrNull(RecvScratch scratch,
+    private Message[] receivePartsOrNull(MemorySegment handle, RecvScratch scratch,
                                          ReceiveFlag flags,
                                          boolean allowNoData) {
         int rc = flags == ReceiveFlag.DONTWAIT
-            ? Native.recvNoWaitCritical(socket.handle(),
+            ? Native.recvNoWaitCritical(handle,
                 scratch.sourceRidOut, scratch.partsOut,
                 scratch.partCountOut, flags.getValue())
-            : Native.recv(socket.handle(), scratch.sourceRidOut,
+            : Native.recv(handle, scratch.sourceRidOut,
                 scratch.partsOut, scratch.partCountOut, flags.getValue());
         if (rc == RecvResult.OK.value()) {
             return InternalAccess.messageFromOwnedMessageVector(

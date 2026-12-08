@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
@@ -161,6 +163,12 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     CompletionStage<Void> admitRoute(
             ZLinkBackendReceived received, CompletableFuture<Void> admission) {
+        CompletableFuture<Void> accepted =
+                admission == null ? new CompletableFuture<>() : admission;
+        accepted.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) received.close();
+                });
         CompletionStage<Void> dispatched =
                 host.admitNewApplicationJob(
                         context,
@@ -170,17 +178,16 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                                 return CompletableFuture.failedFuture(hostRejection);
                             if (host.dispatchSpotRouteBridgePacket(received)) {
                                 received.close();
-                                if (admission != null) admission.complete(null);
+                                accepted.complete(null);
                                 return CompletableFuture.completedFuture(null);
                             }
-                            dispatchRoute(received, admission);
+                            dispatchRoute(received, accepted);
                             return CompletableFuture.completedFuture(null);
                         });
         dispatched.whenComplete(
                 (done, failure) -> {
                     if (failure != null) {
-                        received.close();
-                        if (admission != null) admission.completeExceptionally(failure);
+                        accepted.completeExceptionally(failure);
                     }
                 });
         return dispatched;
@@ -198,47 +205,27 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
         trackRouteReceived(received);
         //  Spec 27 §4: decode and install the inbound flow pair (or start a new
         //  flow) only while capture is enabled; at Off suppress flow state.
-        ZLinkFlowContext.State inboundFlow = null;
-        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header envelope = null;
         boolean captureFlow = host.flowCaptureEnabled();
-        if (captureFlow) {
-            try {
-                envelope =
-                        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
-                                .decodeDispatchHeader(received.parts(), true);
-                inboundFlow =
-                        envelope == null
-                                ? ZLinkSpotFlowFrame.decode(received.parts())
-                                : ZLinkSpotFlowFrame.fromEnvelopeHeader(envelope);
-            } catch (ZLinkFrameworkException invalidFlow) {
-                failRouteInvalidFlow(received, invalidFlow);
-                if (admission != null) admission.complete(null);
-                return;
-            }
+        if (ZLinkSpotRuntime.isProbeFrame(received.parts())) {
+            closeRouteReceived(received);
+            if (admission != null) admission.complete(null);
+            return;
         }
+        ParsedPacket packet;
+        try {
+            packet = ZLinkSpotRuntime.parsePacket(received.parts(), captureFlow);
+        } catch (ZLinkFrameworkException invalidEnvelope) {
+            failRouteInvalidFlow(received, invalidEnvelope);
+            if (admission != null) admission.complete(null);
+            return;
+        }
+        ZLinkFlowContext.State inboundFlow =
+                captureFlow ? ZLinkSpotFlowFrame.fromEnvelopeHeader(packet.header()) : null;
         var flowScope =
                 captureFlow
                         ? ZLinkFlowContext.enterOrCreate(inboundFlow, ZLinkFlowOrigin.INBOUND)
                         : ZLinkFlowContext.suppress();
         try {
-            if (ZLinkSpotRuntime.isProbeFrame(received.parts())) {
-                closeRouteReceived(received);
-                if (admission != null) admission.complete(null);
-                return;
-            }
-            ParsedPacket packet;
-            try {
-                packet =
-                        envelope == null
-                                ? ZLinkSpotRuntime.parsePacket(received.parts())
-                                : ZLinkSpotRuntime.parsePacket(received.parts(), envelope);
-            } catch (ZLinkFrameworkException invalidEnvelope) {
-                //  A JSON-object first frame that is not a valid shared envelope
-                //  is a protocol error (C++ decode parity).
-                failRouteInvalidFlow(received, invalidEnvelope);
-                if (admission != null) admission.complete(null);
-                return;
-            }
             host.traceSpotRouteFlow(
                     ZLinkMessageFlowOutcome.RECEIVED,
                     received.requestSeq().isPresent()
@@ -247,19 +234,6 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                     packet.packetName(),
                     received.requestSeq(),
                     backendSpot.spotId());
-            if (ZLinkActorSpotRoutePackets.BOUND_SESSION_SEND_PACKET_NAME.equals(
-                    packet.packetName())) {
-                if (received.requestSeq().isPresent()) {
-                    handleRoutedBoundSessionSendRequestParts(received.parts())
-                            .thenAccept(received::reply)
-                            .whenComplete((ignored, error) -> closeRouteReceived(received));
-                } else {
-                    handleRoutedBoundSessionSendParts(received.parts());
-                    closeRouteReceived(received);
-                }
-                if (admission != null) admission.complete(null);
-                return;
-            }
             if (ZLinkActorSpotRoutePackets.ACTOR_PACKET_NAME.equals(packet.packetName())) {
                 handleRoutedActorPacketParts(received.parts(), received.receivedAt())
                         .thenAccept(
@@ -296,7 +270,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     }
 
     CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
-            ZLinkActorSpotRoutePackets.TransferRequest request, RoutingId sourcePeerRid) {
+            ZLinkActorSpotRoutePackets.TransferRequest request,
+            RoutingId sourcePeerRid,
+            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28
+                    canonicalJoin) {
         return host.actorAdmissions()
                 .prepareCanonicalRoutedActor(
                         request,
@@ -304,9 +281,14 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         sourcePeerRid,
                         backendSpot.spotId(),
                         entrySpot,
-                        null,
-                        "application/octet-stream",
-                        new byte[0],
+                        canonicalJoin,
+                        canonicalJoin.payload() == null
+                                ? BINARY_CONTENT_TYPE
+                                : canonicalJoin.payload().contentType(),
+                        canonicalJoin.payload() == null
+                                ? new byte[0]
+                                : canonicalJoin.payload().payload(),
+                        host::actorJoinPreparationTime,
                         actor -> host.notifySpotActorLifecycle(entrySpot, actor, true),
                         actorId ->
                                 CompletableFuture.completedFuture(

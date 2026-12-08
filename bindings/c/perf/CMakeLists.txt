@@ -6,7 +6,6 @@ endif()
 
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(Python3 COMPONENTS Interpreter)
 
 get_filename_component(ZLINK_C_BINDINGS_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_C_BINDINGS_DIR}/../.." ABSOLUTE)
@@ -14,18 +13,36 @@ get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_C_BINDINGS_DIR}/../.." ABSOL
 set(PERF_BINDINGS_C_INCLUDE_DIR "${ZLINK_C_BINDINGS_DIR}/include")
 
 include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_INCLUDES "${PERF_BINDINGS_C_INCLUDE_DIR}")
-check_cxx_source_compiles(
-    "#include <zlink.h>\nint main() { zlink_completion_t completion; (void) completion; return 0; }"
-    PERF_ZLINK_HAS_COMPLETION_RECORD_API)
-unset(CMAKE_REQUIRED_INCLUDES)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_INCLUDES "${ZLINK_C_PUBLIC_INCLUDE_DIR}")
+get_target_property(PERF_CORE_IS_IMPORTED ${ZLINK_C_CORE_TARGET} IMPORTED)
+if(PERF_CORE_IS_IMPORTED)
+    set(CMAKE_REQUIRED_LIBRARIES ${ZLINK_C_CORE_TARGET})
+    set(CMAKE_REQUIRED_DEFINITIONS -DPERF_CHECK_COMPLETION_LINK)
+endif()
+unset(PERF_ZLINK_HAS_COMPLETION_RECORD_API CACHE)
+check_cxx_source_compiles([=[
+    #include <zlink.h>
+    int main() {
+        zlink_completion_t completion = {};
+        completion.struct_size = sizeof(completion);
+        #ifdef PERF_CHECK_COMPLETION_LINK
+        zlink_completion_recv(0, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
+        zlink_completion_close(&completion);
+        #else
+        (void) sizeof(&zlink_completion_recv);
+        (void) sizeof(&zlink_completion_close);
+        #endif
+        return 0;
+    }
+]=] PERF_ZLINK_HAS_COMPLETION_RECORD_API)
+cmake_pop_check_state()
 
 set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/core/external")
 if(NOT EXISTS "${PERF_EXTERNAL_INCLUDE_DIR}")
     set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/external")
 endif()
-set(PERF_BENCH_SINGLE_COMMON_DIR
-    "${ZLINK_C_BINDINGS_DIR}/bench/with_zmq/single/common")
 set(PERF_BENCH_MULTI_COMMON_DIR
     "${ZLINK_C_BINDINGS_DIR}/bench/with_zmq/multi/common")
 
@@ -48,30 +65,14 @@ function(add_current_bench_single name source)
         target_link_libraries(${name} PRIVATE dl)
     endif()
     target_include_directories(${name} PRIVATE
-        ${PERF_BINDINGS_C_INCLUDE_DIR}
+        ${ZLINK_C_PUBLIC_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/single/common
         ${PERF_EXTERNAL_INCLUDE_DIR})
     target_compile_options(${name} PRIVATE ${PERF_CXX_FLAGS})
     target_compile_features(${name} PRIVATE cxx_std_11)
     if(NOT PERF_ZLINK_HAS_COMPLETION_RECORD_API)
-        target_compile_definitions(${name} PRIVATE PERF_ZLINK_LEGACY_REQUEST_CALLBACK_API=1)
+        target_compile_definitions(${name} PRIVATE PERF_SINGLE_CORE_MISSING_COMPLETION_API=1)
     endif()
-    configure_current_bench_runtime(${name})
-endfunction()
-
-function(add_current_bench_single_recv name source)
-    add_executable(${name} ${source})
-    target_link_libraries(${name} PRIVATE zlink_c Threads::Threads)
-    if(NOT WIN32)
-        target_link_libraries(${name} PRIVATE dl)
-    endif()
-    target_include_directories(${name} PRIVATE
-        ${PERF_BINDINGS_C_INCLUDE_DIR}
-        ${PERF_BENCH_SINGLE_COMMON_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/single/common
-        ${PERF_EXTERNAL_INCLUDE_DIR})
-    target_compile_options(${name} PRIVATE ${PERF_CXX_FLAGS})
-    target_compile_features(${name} PRIVATE cxx_std_11)
     configure_current_bench_runtime(${name})
 endfunction()
 
@@ -154,14 +155,26 @@ endif()
                            multi/src/perf_multi_pubsub_client.cpp)
     add_current_bench_multi(perf_multi_metrics_test
                            multi/tests/test_perf_multi_metrics.cpp)
+    add_current_bench_multi(perf_multi_echo_pacing_test
+                           multi/tests/test_perf_multi_echo_pacing.cpp)
     add_current_bench_multi(perf_relay_completion_progress_test
                            tests/test_relay_completion_progress.cpp)
     add_current_bench_multi(perf_reqrep_reply_progress_test
                            tests/test_reqrep_reply_progress.cpp)
     if(ZLINK_C_REGISTER_CTEST)
+        add_current_bench_single(perf_single_batch_policy_test single/tests/test_perf_single_batch_policy.cpp)
+        add_test(NAME perf_single_batch_policy_test COMMAND perf_single_batch_policy_test)
+        set_tests_properties(perf_single_batch_policy_test PROPERTIES
+            LABELS "perf-regression"
+            TIMEOUT 30
+            ENVIRONMENT "PERF_PART_COUNT=2;PERF_SINGLE_BATCH=1024;PERF_SINGLE_DURATION_SECONDS=1;PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=0")
         add_test(NAME perf_multi_metrics_test COMMAND perf_multi_metrics_test)
         set_tests_properties(perf_multi_metrics_test PROPERTIES
             LABELS "perf-metric"
+            TIMEOUT 30)
+        add_test(NAME perf_multi_echo_pacing_test COMMAND perf_multi_echo_pacing_test)
+        set_tests_properties(perf_multi_echo_pacing_test PROPERTIES
+            LABELS "perf-regression"
             TIMEOUT 30)
         add_test(NAME perf_relay_completion_progress_test
                  COMMAND perf_relay_completion_progress_test)

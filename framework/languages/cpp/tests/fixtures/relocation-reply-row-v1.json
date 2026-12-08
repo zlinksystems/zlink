@@ -1,0 +1,10 @@
+{
+  "format": "relocation-reply-row-v1",
+  "producer": "framework/languages/java ZLinkRelocationReplyRow.encode()",
+  "cases": [
+    {"name": "accepted", "expect": "accept", "state": "accepted", "bytes": "{\"formatVersion\":\"1\",\"objectKey\":\"zla1:a:5:actor\",\"operationId\":\"00000000000000010000000000000002\",\"relocationId\":\"00000000-0000-0001-0000-000000000002\",\"replyRouteId\":\"17\",\"source\":{\"leaseGeneration\":\"1\",\"nodeGeneration\":\"3\",\"nodeRid\":\"73\",\"ownerId\":\"requester\"},\"state\":\"accepted\",\"writer\":{\"leaseGeneration\":\"2\",\"ownerId\":\"target\"}}"},
+    {"name": "pending", "expect": "accept", "state": "pending", "bytes": "{\"formatVersion\":\"1\",\"objectKey\":\"zla1:a:5:actor\",\"operationId\":\"00000000000000010000000000000002\",\"relocationId\":\"00000000-0000-0001-0000-000000000002\",\"reply\":\"cmVzdWx0\",\"replyRouteId\":\"17\",\"source\":{\"leaseGeneration\":\"1\",\"nodeGeneration\":\"3\",\"nodeRid\":\"73\",\"ownerId\":\"requester\"},\"state\":\"pending\",\"writer\":{\"leaseGeneration\":\"2\",\"ownerId\":\"target\"}}"},
+    {"name": "terminal-received", "expect": "accept", "state": "terminalReceived", "bytes": "{\"formatVersion\":\"1\",\"objectKey\":\"zla1:a:5:actor\",\"operationId\":\"00000000000000010000000000000002\",\"relocationId\":\"00000000-0000-0001-0000-000000000002\",\"reply\":\"cmVzdWx0\",\"replyRouteId\":\"17\",\"source\":{\"leaseGeneration\":\"1\",\"nodeGeneration\":\"3\",\"nodeRid\":\"73\",\"ownerId\":\"requester\"},\"state\":\"terminalReceived\",\"writer\":{\"leaseGeneration\":\"2\",\"ownerId\":\"target\"}}"},
+    {"name": "numeric-format-version", "expect": "reject", "reason": "formatVersion must be the decimal JSON string 1", "bytes": "{\"formatVersion\":1,\"objectKey\":\"zla1:a:5:actor\",\"operationId\":\"00000000000000010000000000000002\",\"relocationId\":\"00000000-0000-0001-0000-000000000002\",\"replyRouteId\":\"17\",\"source\":{\"leaseGeneration\":\"1\",\"nodeGeneration\":\"3\",\"nodeRid\":\"73\",\"ownerId\":\"requester\"},\"state\":\"accepted\",\"writer\":{\"leaseGeneration\":\"2\",\"ownerId\":\"target\"}}"}
+  ]
+}

@@ -21,9 +21,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.spots.ZLinkSpotSubscriptionHandler;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -212,7 +212,7 @@ final class ZLinkPayloadOwnershipConformanceTest {
             Object value = invoker.deserializeSubscription(firstRegistration, owner);
             invoker.invokeSubscriptionDecoded(
                             firstRegistration,
-                            new Object(),
+                            new PayloadSpot(),
                             "channel",
                             "topic",
                             Optional.empty(),
@@ -224,7 +224,7 @@ final class ZLinkPayloadOwnershipConformanceTest {
                     .join();
             invoker.invokeSubscriptionDecoded(
                             secondRegistration,
-                            new Object(),
+                            new PayloadSpot(),
                             "channel",
                             "topic",
                             Optional.empty(),
@@ -247,26 +247,16 @@ final class ZLinkPayloadOwnershipConformanceTest {
                         "channel", "topic"),
                 handlerType,
                 null,
-                Object.class,
+                PayloadSpot.class,
                 Probe.class,
                 "Probe",
                 java.util.List.of());
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(sharedFixture()));
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/payload-ownership-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared payload ownership fixture was not found");
+        return new ObjectMapper()
+                .readTree(
+                        Files.readString(ZLinkWireFiles.conformance("payload-ownership-v1.json")));
     }
 
     private record Probe(String value) {}
@@ -274,11 +264,14 @@ final class ZLinkPayloadOwnershipConformanceTest {
     private record OtherProbe(String value) {}
 
     @ZLinkSpotSubscription(channelName = "channel", topic = "topic")
-    private static final class FirstHandler implements ZLinkSpotSubscriptionHandler<Object, Probe> {
+    private static final class PayloadSpot {}
+
+    private static final class FirstHandler
+            implements ZLinkSpotSubscriptionHandler<PayloadSpot, Probe> {
         private Probe received;
 
         @Override
-        public CompletableFuture<Void> handle(Object spot, Probe event) {
+        public CompletableFuture<Void> handle(PayloadSpot spot, Probe event) {
             received = event;
             return CompletableFuture.completedFuture(null);
         }
@@ -286,11 +279,11 @@ final class ZLinkPayloadOwnershipConformanceTest {
 
     @ZLinkSpotSubscription(channelName = "channel", topic = "topic")
     private static final class SecondHandler
-            implements ZLinkSpotSubscriptionHandler<Object, Probe> {
+            implements ZLinkSpotSubscriptionHandler<PayloadSpot, Probe> {
         private Probe received;
 
         @Override
-        public CompletableFuture<Void> handle(Object spot, Probe event) {
+        public CompletableFuture<Void> handle(PayloadSpot spot, Probe event) {
             received = event;
             return CompletableFuture.completedFuture(null);
         }

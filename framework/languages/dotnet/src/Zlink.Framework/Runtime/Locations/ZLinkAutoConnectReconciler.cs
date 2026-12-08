@@ -17,6 +17,10 @@ internal interface IZLinkAutoConnectExecutor
     bool Connect(ZLinkAutoConnectTarget target);
 
     bool Disconnect(ZLinkAutoConnectTarget target);
+
+    void RefreshTarget(ZLinkAutoConnectTarget target) { }
+
+    void ForgetTarget(ZLinkAutoConnectTarget target) { }
 }
 
 /// <summary>
@@ -140,6 +144,8 @@ internal sealed class ZLinkAutoConnectReconciler
     /// <summary>Status of the last local descriptor write, or null when the
     /// current local row has not been written.</summary>
     internal ZLinkLocationWriteStatus? LocalWriteStatus => RunState(() => _localWriteStatus);
+
+    internal ZLinkFrameworkRuntimeState? LocalDescriptorState => RunState(() => _localRow?.State);
 
     internal void SetLocalWeight(uint weight) => Volatile.Write(ref _pendingLocalWeight, weight);
 
@@ -483,7 +489,7 @@ internal sealed class ZLinkAutoConnectReconciler
             return;
         }
 
-        var connectableDesired = await _lane
+        var desiredUpdate = await _lane
             .RunAsync(() =>
             {
                 if (_storeFailed)
@@ -514,6 +520,13 @@ internal sealed class ZLinkAutoConnectReconciler
                 {
                     foreach (var (key, target) in _lastDesired)
                         selected.TryAdd(key, target);
+                }
+                List<ZLinkAutoConnectTarget>? forgottenTargets = null;
+                foreach (var (key, target) in _lastDesired)
+                {
+                    if (selected.ContainsKey(key) || _active.ContainsKey(key))
+                        continue;
+                    (forgottenTargets ??= []).Add(target);
                 }
                 _lastDesired = selected;
                 // Membership snapshot for fail-fast target classification on the
@@ -557,10 +570,19 @@ internal sealed class ZLinkAutoConnectReconciler
                     _retainedMemberRids = retained;
                 }
 
-                return selected;
+                return (Selected: selected, Forgotten: forgottenTargets);
             })
             .ConfigureAwait(false);
-        await ReconcileConnectionsAsync(connectableDesired, peer).ConfigureAwait(false);
+        if (desiredUpdate.Forgotten is { } forgottenTargets)
+        {
+            foreach (var target in forgottenTargets)
+            {
+                if (Volatile.Read(ref _ownerCleanupStarted) != 0)
+                    return;
+                _executor.ForgetTarget(target);
+            }
+        }
+        await ReconcileConnectionsAsync(desiredUpdate.Selected, peer).ConfigureAwait(false);
     }
 
     private async ValueTask ReconcileConnectionsAsync(
@@ -621,8 +643,9 @@ internal sealed class ZLinkAutoConnectReconciler
                 );
                 await acceptance.ConfigureAwait(false);
             }
-            else if (OwnerChanged(current, target) || current.Draining != target.Draining)
+            else if (RequiresTargetRefresh(current, target))
             {
+                _executor.RefreshTarget(target);
                 await _lane.RunAsync(() => _active[key] = target).ConfigureAwait(false);
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"autoconnect_refresh local={ZLinkFrameworkDebugLog.OrAbsent(_local.NodeRid)} target={target.NodeRid} endpoint={target.Endpoint} owner_changed={OwnerChanged(current, target)} draining={target.Draining}"

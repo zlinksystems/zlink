@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -111,16 +112,7 @@ final class ZLinkActorAuthorityPayloadCodecTest {
     }
 
     private static Path authorityRelocationFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture =
-                    current.resolve("runtime/protocol/golden/authority-relocation-state-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                return fixture;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared authority relocation fixture was not found");
+        return ZLinkWireFiles.golden("authority-relocation-state-v1.json");
     }
 
     @Test

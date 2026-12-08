@@ -18,6 +18,9 @@ const {
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  encodeActorAuthorityIdentity
+} = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const { Message, RequestResult } = require('@zlink-systems/zlink');
 const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/internal');
 
@@ -57,8 +60,8 @@ for (const [changedVersion, departed] of [
         }
       },
       leaseTracker: {
-        async remainingOwnerTokenLeaseMs() {
-          return 60_000;
+        async ownerTokenLeaseDeadlineMs() {
+          return performance.now() + 60_000;
         }
       }
     });
@@ -148,7 +151,6 @@ for (const [changedVersion, departed] of [
       async handle(_spot, actor, _context, packet) {
         const state = manager.getState(actor.context.actorId);
         // This is the committed source-fence input used by the next Deferred Join.
-        assert.equal(state.ownerLeaseGeneration, 1n, 'handler must have a committed owner lease');
         assert.equal(state.locationGeneration, 12n);
         handlers++;
         order.push(packet.order);
@@ -204,7 +206,10 @@ for (const [changedVersion, departed] of [
       locationLifecycle: () => undefined,
       createLocationSpotRouteResolver: () => undefined,
       boundSessionRelay: {},
-      spotNodeRuntime: () => undefined,
+      spotNodeRuntime: () => ({
+        entrySpotIdForMesh: () => undefined,
+        meshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 1n }) })
+      }),
       dispatchErrorReporter: () => undefined
     }).create(undefined);
     const spotManager = new DefaultZLinkSpotManager({
@@ -269,7 +274,16 @@ for (const [changedVersion, departed] of [
       authorityOwnerGeneration: 12n,
       ownerLeaseGeneration: 1n
     };
+    let prefixAdmissions = 0;
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      actorTransfer: {
+        admitRelocationPrefix(actor, generation, packets) {
+          assert.strictEqual(actor, manager.getState(actorId).actor);
+          assert.equal(generation, 7n);
+          assert.deepEqual(packets, []);
+          prefixAdmissions++;
+        }
+      },
       invalidateActorRoute: (id) => resolver.invalidateActorRoute(id),
       observeActorAuthorityVersion: (id, version) =>
         resolver.observeActorAuthorityVersion(id, version),
@@ -313,23 +327,52 @@ for (const [changedVersion, departed] of [
       ],
       memberships: [{ actorKey, spotKey, membershipEpoch: 3n, spotObjectGeneration: 5n }]
     });
+    const sourceMembership = { spotId: 'source-spot', objectGeneration: 3n };
+    const sourceAuthority = {
+      objectGeneration: 7n,
+      payload: encodeActorAuthorityIdentity({
+        actorType: 'player',
+        actor: { actorId, nodeRid: 'source', meshName: 'play', objectGeneration: 7n },
+        meshName: 'play',
+        ownerNodeGeneration: 1n,
+        owner: { ownerId: 'source-owner', leaseGeneration: 1n },
+        spotId: sourceMembership.spotId,
+        spotGeneration: sourceMembership.objectGeneration,
+        spotKind: framework.ZLinkSpotKind.User
+      })
+    };
     try {
       assert.equal(await manager.findActor(actorId), undefined);
-      assert.equal(manager.getState(actorId).ownerLeaseGeneration, undefined);
       await probe();
       const stage = {
         ...materialized,
+        finalize: Promise.resolve(),
         phase: 'ready',
         releaseActivation() {},
         releaseJoinAdmission() {},
-        offer: { reservation: {}, prepareFingerprint: 'move' }
+        offer: {
+          reservation: { prepared: { actor: { expected: sourceAuthority } } },
+          prepareFingerprint: 'move'
+        }
       };
       runtime.commitTargetReservation = async () => committed;
       runtime.clearTargetRelocationPublication = async () => {
-        await probe();
+        assert.equal(await manager.findActor(actorId), manager.getState(actorId).actor);
         return committed;
       };
-      runtime.submitActorJoinSourceLeave = async () => {};
+      let sourceLeaveSubmissions = 0;
+      runtime.submitActorJoinSourceLeave = async (meshName, sourceRid, command) => {
+        assert.equal(meshName, 'play');
+        assert.equal(sourceRid, 'source');
+        assert.deepEqual(command, {
+          command: 'actorLeft',
+          flags: 0,
+          actor: { actorId, objectGeneration: sourceAuthority.objectGeneration },
+          previousMembership: { spot: sourceMembership },
+          currentAuthorityOwnerGeneration: committed.authorityOwnerGeneration
+        });
+        sourceLeaveSubmissions++;
+      };
       runtime.publishSessionRoutes = async () => {
         await probe();
         await park();
@@ -339,6 +382,8 @@ for (const [changedVersion, departed] of [
       await runtime.finalizeTargetStage('play', 'move', stage).catch((error) => {
         throw error.cause ?? error;
       });
+      assert.equal(sourceLeaveSubmissions, 1);
+      assert.equal(prefixAdmissions, 1, 'an empty saved journal still installs target admission');
       assert.equal(await manager.findActor(actorId), manager.getState(actorId).actor);
       assert.equal(activation.resolveJoinedActor(actorId), manager.getState(actorId).actor);
       assert.equal(admission.get('move').parked.length, 0);

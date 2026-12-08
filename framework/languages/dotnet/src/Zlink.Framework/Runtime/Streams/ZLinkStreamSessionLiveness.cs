@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Dispatch;
+
 namespace Zlink.Framework.Runtime.Streams;
 
 internal enum ZLinkStreamLivenessDecision
@@ -10,25 +12,64 @@ internal enum ZLinkStreamLivenessDecision
 
 internal sealed class ZLinkStreamSessionLiveness
 {
-    public static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(1);
+    internal sealed class Reader(TimeProvider time, Action wakePoller)
+    {
+        // PACKET ingress identifies the peer only after a permit and a complete read.
+        private long _permitResumedAt = long.MinValue;
+        private int _wakeRequested;
+
+        internal bool WakeRequested => Volatile.Read(ref _wakeRequested) != 0;
+
+        internal void Wake()
+        {
+            if (Interlocked.Exchange(ref _wakeRequested, 1) == 0)
+                wakePoller();
+        }
+
+        internal bool TakeWake() => Interlocked.Exchange(ref _wakeRequested, 0) != 0;
+
+        internal long PermitResumedAt => Volatile.Read(ref _permitResumedAt);
+
+        internal async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
+            ValueTask<ZLinkApplicationJobQueueLease> permit
+        )
+        {
+            var resumedAt = _permitResumedAt;
+            Volatile.Write(ref _permitResumedAt, WaitingForPermit);
+            try
+            {
+                var lease = await permit.ConfigureAwait(false);
+                resumedAt = time.GetTimestamp();
+                return lease;
+            }
+            finally
+            {
+                Volatile.Write(ref _permitResumedAt, resumedAt);
+            }
+        }
+    }
+
+    private const long WaitingForPermit = long.MaxValue;
     private readonly ZLinkStreamNodeRegistration _options;
+    private readonly Reader? _reader;
 
     private readonly TimeProvider _time;
     private long _lastApplicationInbound;
-    private long _lastHeartbeatPing;
-    private long _lastInbound;
+    private readonly long _createdAt;
+    private TimeSpan _lastHeartbeatPhase;
+    private long _lastInbound = long.MinValue;
 
     public ZLinkStreamSessionLiveness(
         TimeProvider? timeProvider = null,
-        ZLinkStreamNodeRegistration? options = null
+        ZLinkStreamNodeRegistration? options = null,
+        Reader? reader = null
     )
     {
         _options = options ?? new ZLinkStreamNodeRegistration { StreamNodeName = string.Empty };
+        _reader = reader;
         _time = timeProvider ?? TimeProvider.System;
-        var connectedAt = _time.GetTimestamp();
-        _lastApplicationInbound = connectedAt;
-        _lastHeartbeatPing = connectedAt;
-        _lastInbound = connectedAt;
+        _createdAt = _time.GetTimestamp();
+        _lastApplicationInbound = _createdAt;
     }
 
     public void RecordApplicationInbound()
@@ -49,34 +90,56 @@ internal sealed class ZLinkStreamSessionLiveness
         }
     }
 
-    public void RecordHeartbeatPing()
+    public (ZLinkStreamLivenessDecision Decision, TimeSpan Delay) Evaluate(
+        long? connectedAt = null,
+        long? timestamp = null,
+        bool confirmExpiry = true
+    )
     {
-        Interlocked.Exchange(ref _lastHeartbeatPing, _time.GetTimestamp());
-    }
+        var now = timestamp ?? _time.GetTimestamp();
+        var established = connectedAt ?? _createdAt;
+        var resumedAt = _reader?.PermitResumedAt ?? long.MinValue;
+        var heartbeatTimeout = InboundRemaining(
+            Math.Max(Volatile.Read(ref _lastInbound), established),
+            _options.HeartbeatTimeout
+        );
+        if (heartbeatTimeout <= TimeSpan.Zero)
+            return (ZLinkStreamLivenessDecision.HeartbeatTimeout, Timeout.InfiniteTimeSpan);
 
-    public ZLinkStreamLivenessDecision Evaluate(long? connectedAt = null)
-    {
-        var now = _time.GetTimestamp();
-        var inboundBaseline = Volatile.Read(ref _lastInbound);
-        var pingBaseline = Volatile.Read(ref _lastHeartbeatPing);
-        if (connectedAt is { } connectedTimestamp)
+        var idleTimeout = InboundRemaining(
+            Volatile.Read(ref _lastApplicationInbound),
+            _options.IdleTimeout
+        );
+        if (idleTimeout <= TimeSpan.Zero)
+            return (ZLinkStreamLivenessDecision.IdleTimeout, Timeout.InfiniteTimeSpan);
+
+        var age = _time.GetElapsedTime(established, now);
+        var interval = _options.HeartbeatInterval;
+        var sinceLastPhase = age - _lastHeartbeatPhase;
+        var decision = ZLinkStreamLivenessDecision.None;
+        if (sinceLastPhase >= interval)
         {
-            inboundBaseline = Math.Max(inboundBaseline, connectedTimestamp);
-            pingBaseline = Math.Max(pingBaseline, connectedTimestamp);
+            sinceLastPhase = TimeSpan.FromTicks(sinceLastPhase.Ticks % interval.Ticks);
+            _lastHeartbeatPhase = age - sinceLastPhase;
+            decision = ZLinkStreamLivenessDecision.SendHeartbeat;
         }
-        if (_time.GetElapsedTime(inboundBaseline, now) >= _options.HeartbeatTimeout)
-            return ZLinkStreamLivenessDecision.HeartbeatTimeout;
+        return (
+            decision,
+            TimeSpan.FromTicks(
+                Math.Min(
+                    (interval - sinceLastPhase).Ticks,
+                    Math.Min(heartbeatTimeout.Ticks, idleTimeout.Ticks)
+                )
+            )
+        );
 
-        if (
-            _options.IdleTimeout > TimeSpan.Zero
-            && _time.GetElapsedTime(Volatile.Read(ref _lastApplicationInbound), now)
-                >= _options.IdleTimeout
-        )
-            return ZLinkStreamLivenessDecision.IdleTimeout;
+        TimeSpan InboundRemaining(long lastActivity, TimeSpan timeout)
+        {
+            if (!confirmExpiry || timeout <= TimeSpan.Zero || resumedAt == WaitingForPermit)
+                return TimeSpan.MaxValue;
 
-        if (_time.GetElapsedTime(pingBaseline, now) >= _options.HeartbeatInterval)
-            return ZLinkStreamLivenessDecision.SendHeartbeat;
-
-        return ZLinkStreamLivenessDecision.None;
+            var baseline = Math.Min(now, Math.Max(lastActivity, resumedAt));
+            return timeout - _time.GetElapsedTime(baseline, now);
+        }
     }
 }

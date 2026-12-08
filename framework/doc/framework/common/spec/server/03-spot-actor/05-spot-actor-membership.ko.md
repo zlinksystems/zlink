@@ -55,6 +55,9 @@ Runtime route cache는 [authority](../00-foundation/02-glossary.ko.md#authority)
 User Spot에 membership을 추가하는 transaction은 same-node와 cross-node 모두 대상 Spot authority의
 SpotId·`ObjectGeneration`·`StoreVersion`과 그 authority에 기록된 owner lease의 유효성을 commit 조건으로
 검사한다. Application의 Join 승인이나 local 활성 Spot 확인으로 이 조건을 대신하지 않는다.
+Relocation aggregate commit이 그 Spot authority를 같은 commit으로 함께 옮기면, "그 authority에 기록된 owner
+lease"는 이 commit이 기록하는 target owner lease다. 함께 옮겨지지 않는 Spot이면 현재 기록된 lease다. 이 lease
+조건은 membership 추가의 조건이며, commit 자체의 target liveness 검증이 아니다([Location runtime §9.1](../05-location-relocation/01-location-runtime.ko.md#91-복원-데이터가-공식-데이터가-되는-시점)).
 
 Object Client 또는 Server role은 Location Store가 필수다. Store가 없으면 startup에서 거부하며 hidden local
 Store, runtime-local object manager와 같은 이름의 축소된 의미를 만들지 않는다. Object role이 `None`인 manual
@@ -213,7 +216,12 @@ authority를 유지한다. Caller가 명시적 leave 또는 destroy를 끝낸 �
 ## 4. Actor join과 commit 순서
 
 `JoinSpot`은 이동할 User Spot의 global Spot ID를 받는다. `JoinEntrySpot`은 target node
-RID를 받지 않는다. Framework가 사용할 target Spot과 owner node를 찾는다. Actor와 target
+RID를 받지 않는다. Framework가 사용할 target Spot과 owner node를 찾는다. `JoinEntrySpot`의 target node는
+[MeshNode §5.2](03-mesh-node.ko.md)의 조건 1~5를 그 Actor의 Mesh와 stable type에 적용해 고른다. 후보는 그 Actor
+stable type을 받는 Entry Spot type을 등록한 node(descriptor의 `entryAccepted`가 `true`)이며, Actor가 지금 속한
+node도 같은 조건으로 후보에 넣는다. 현재 node를 우선하지 않고 남은 후보에 node-wide placement weight를
+적용한다. 선택된 node가 Actor의 현재 node이면 same-node Join으로 처리하고, 후보가 없으면 `Unavailable`로
+끝낸다. Actor와 target
 Spot의 owner node가 다르면 같은 Join operation 안에서 Actor relocation도 수행한다.
 Framework는 같은 node의 Actor Join을 단일 local Join 경로에서 직접 처리하며, Mesh `actorJoin`
 요청과 그 요청을 대신하는 local control record를 제출하지 않는다.
@@ -341,7 +349,11 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 `Accepted`는 위치와 membership 변경이 commit되었다는 뜻이다. Completion callback 실행까지
 끝났다는 뜻은 아니다. Framework는 lifecycle callback과 source membership cleanup을 처리한
 뒤 completion callback을 실행한다. Completion이 계속 실패하면 Actor를 sealed 상태로
-유지하고 barrier 뒤의 일반 message를 실행하지 않는다.
+유지하고 barrier 뒤의 일반 message를 실행하지 않는다. 그 뒤 도착한 일반 request는 기다리게 두지 않고
+실행 없이 즉시 `Unavailable`로 끝낸다. 다른 node의 송신 측도 같은 `Unavailable`을 받는다(handoff·Message Follow·
+relocation terminal relay가 오류 종류를 그대로 전달한다).
+`OnJoinedActor`와 completion callback은 위치 변경을 commit한 뒤 실행되므로, 이 callback의 예외나 그 안의 application
+송신 실패는 이미 commit한 `Accepted`와 target publication을 되돌리거나 실패로 바꾸지 않는다.
 
 한 handler가 여러 Actor의 Join을 등록해도 각 Join은 해당 Actor의 operation이다. 위 표의 "Actor가 이동
 중이다"는 그 Actor 자신의 Join terminal과
@@ -463,7 +475,8 @@ Actor handler가 `JoinSpot(...)` 또는 `JoinEntrySpot(...)`을 호출한 뒤 �
    수신 상한을 함께 싣는다 — 이 값은 재계산에도 낮아지지 않는 안정 하한 기반의 보수값이다.
    `Accepted`이면 계속하고, `Rejected`이면 target이 같은 처리 안에서 등록한 temporary
    queue와 준비한 factory 자원을 제거하며 source membership을 유지한 채 끝낸다. Target이
-   Entry Spot이면 `OnActorJoin`을 호출하지 않는다. Join 요청을 받은 node는 자기 node의 활성 target Spot
+   Entry Spot이면 같은 승인 request를 처리하되 `OnActorJoin`을 호출하지 않는다 — temporary
+   queue 등록, factory 실행 준비와 승인 reply의 chunk 상한은 User Spot과 같다. Join 요청을 받은 node는 자기 node의 활성 target Spot
    항목으로만 Join을 수락한다. `Closing` 상태인 target은
    [Spot 주소 메시징 §9](06-spot-address-messaging.ko.md#9-실패와-관측)의 `Closing` 행을 따른다. 그 밖에
    항목이 없거나 활성화되지 않았으면 Spot을 생성하지 않고 `Unavailable`로 거절한다.
@@ -475,14 +488,15 @@ Actor handler가 `JoinSpot(...)` 또는 `JoinEntrySpot(...)`을 호출한 뒤 �
    payload 전체 크기, chunk 수와 checksum을 담은 manifest가 포함되고, payload는 같은
    ordered 연결로 chunk 단위로 뒤따라 전송된다 — chunk 크기·checksum 규칙은
    [Actor와 Spot relocation 전체 흐름](../05-location-relocation/04-relocation-flow.ko.md)이 정의한다. Target
-   dispatcher는 승인 처리에서 등록한 relocation temporary queue를 사용하고, 승인 왕복이
-   없는 Entry Spot join에서는 다음 packet을 dispatch하기 전에 temporary queue를 등록한다.
-   이후 같은 Actor로 들어오는 message는 application instance를 찾지 않고 temporary queue에
+   dispatcher는 승인 처리에서 등록한 relocation temporary queue를 사용한다. 이후 같은 Actor로 들어오는 message는 application instance를 찾지 않고 temporary queue에
    넣는다. Target은 조립한 payload의 checksum을 확인한 뒤 Actor를 만들고 application
    state와 기존 queue를 복원하지만 아직 application 작업을 실행하지 않는다.
-5. Source의 ingress hold와 boundary 전 relay는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 순서를 따른다. Target은 Join 승인 또는 Restore 요청 때 등록한 temporary queue를 사용한다.
+5. Source의 ingress hold와 boundary 전 relay는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 순서를 따른다. Target은 Join 승인 때 등록한 temporary queue를 사용한다.
 6. Cutover 검증 뒤 target의 owner·membership·capacity·generation CAS는 [공통 relocation §4.4–§4.5](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따른다. Join membership 변경은 이 CAS에 포함한다.
-7. CAS 뒤 queue 병합과 regular route 전환은 [공통 relocation §4.6](../05-location-relocation/04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)을 따른다. Target Spot의 `OnJoinedActor`를 호출하고 source Spot에 `OnLeaveActor`를 one-way로 보낸 뒤 Actor의 Join completion callback을 끝내고 dispatch를 연다.
+7. CAS 뒤 queue 병합과 regular route 전환은 [공통 relocation §4.6](../05-location-relocation/04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)을 따른다. Target Spot의 `OnJoinedActor`를 호출하고 source Spot에 `OnLeaveActor`를 one-way로 보낸 뒤 Actor의 Join completion callback을 끝내고 dispatch를 연다. Target은 authority의 relocation 기록을 [Location runtime §9.3](../05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)의 완료 조건이 충족된 뒤 steady로 정규화한다. 수락한 request가 없으면 Join completion callback 전에 정규화한다. 있으면 dispatch를 열 때 정규화하고, 그 request의 남은 완료 결과는 reply row가 전달한다([Location runtime §9.3](../05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)). 정규화는 row 상태를 기다리지 않는다. 수락한 request가 있을 때 Join completion callback과 dispatch 개방은 그 정규화를 기다리지 않는다.
+
+   Source PerActor User Spot 셸이 `OnClosing(RelocationOut)`을 성공적으로 마쳐 정상 종료한 뒤 그 셸에 대한 일치하는 유효 `actorLeft`(29) 통지가 도착하면, source runtime은 `Information` 진단(`source_leave_relocation_closed`)을 남기고 통지를 무시한다. 셸이 비정상 종료되었거나 shutdown으로 닫혔거나 일치하지 않는 통지는 오류로 보고한다.
+
 8. Actor가 Session에 bind되어 있으면 target runtime은 CAS와 queue 개방 뒤 command 44
    `sessionRelocationRoute` commit을 Session owner에 one-way로 제출한다. Command 구성과 Session
    owner의 검증·route 적용·held message·seal·timeout 처리는
@@ -492,7 +506,10 @@ Actor handler가 `JoinSpot(...)` 또는 `JoinEntrySpot(...)`을 호출한 뒤 �
 승인이 `Accepted`여도 그 뒤의 relocation policy 검사(`DisableRelocation`), capacity
 충돌이나 state 호환성 실패로 이동이 시작되지 않을 수 있다. 준비 자원은 `RelocationId`와
 target attempt로 구성한 identity로 식별하며, 이동이 시작되지 않으면 준비
-유효시간이 지난 뒤 target이 제거한다. 준비만 된 target이 owner가 되는 경로는 없고,
+유효시간이 지난 뒤 target이 제거한다. 준비 유효시간은 target이 그 Join을 `Accepted`로 승인한 때부터
+target 자신의 기본 request timeout이다. `actorJoin`(28) 요청에는 deadline이 없으므로 source의 기한을 쓰지 않으며,
+따로 정한 보존 시간이나 상수 사본을 두지 않는다. 준비 유효시간이 지난 뒤 도착한
+Actor Restore 요청은 target이 이미 준비를 제거했으므로 `Unavailable`로 끝난다. 준비 유효시간 안에 도착한 첫 Actor Restore 요청(command 40)은 그 target attempt의 준비 자원을 인수하며, 인수한 뒤에는 준비 유효시간 만료로 준비를 제거하지 않는다. 그 뒤의 기한은 command 40의 source operation deadline이다(확정: PM 판정 2026-12-08). 준비만 된 target이 owner가 되는 경로는 없고,
 temporary queue가 등록되어 있어도 Location Store CAS 전에는 application handler를
 실행하지 않는다.
 
@@ -501,10 +518,15 @@ temporary queue가 등록되어 있어도 Location Store CAS 전에는 applicati
 abort·정리한 뒤 새 identity의 준비를 만든다 — 나중 attempt가 유효하며, 이전 identity의
 늦은 chunk와 Restore는 조립에 연결하지 않고 폐기한다.
 
-`JoinEntrySpot`은 target에서 `OnActorJoin`을 호출하지 않아 승인 왕복 자체가 없으므로 이
-준비 동승이 없다. Entry Spot join은 Restore 요청에서 준비를 수행하고, 협상한 chunk
-상한이 없으므로 어느 배치에서도 보장되는 32 KiB의 보수 chunk 크기(chunk 하나의 encoded
-크기)로 전송한다.
+같은 object의 이전 이동이 source 정리를 아직 끝내지 않았다는 것은 승인을 거절할 이유가 아니다.
+Target은 요청을 받아들이고, Restore 전에 그 source 정리가 끝나기를 기다린다. 남은 source 이동을
+충돌로 보고하지 않는다.
+
+승인 뒤 Restore를 기다리는 동안 target Spot이 Close되면, target은 Restore를 받을 때 위 2단계의
+수락 규칙으로 결과 종류를 정한다 — `Closing`이면 [Spot 주소 메시징 §9](06-spot-address-messaging.ko.md#9-실패와-관측)의
+`Closing` 행, 항목이 없거나 활성화되지 않았으면 `Unavailable`이다. Target은 그 종류를
+`relocationFailed`(53)의 `failureCode`로 보내고, source는 그 값으로 Join을 정산하며 다른 종류로
+바꾸지 않는다.
 
 Relay-ready 뒤 target staging 폐기와 source 재개는 [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 authority 판정을 따른다. Target
 commit(Location Store CAS)이 성공한 뒤부터는 이동이 확정된 것으로 보고, 실패해도 이미 이동한
@@ -568,9 +590,8 @@ sequenceDiagram
 
 이 다이어그램은 정상적으로 끝나는 경로만 보여준다. `OnActorJoin`이 `Rejected`를
 반환하거나 relay-ready reply가 accepted 상태가 되기 전에 명시적으로 실패하면 source membership을
-유지한다(위 규칙 참고). `OnLeaveActor`는 owner commit 뒤에만 보내므로 이 source 복구 경로에서는 호출하지 않는다. User Spot target은 승인 처리에서
-등록한 relocation temporary queue를 사용하고, Entry Spot join에서는 Restore 요청을 받은
-target이 temporary queue를 먼저 등록한다. 그동안 도착한 message와 request는 temporary queue에서
+유지한다(위 규칙 참고). `OnLeaveActor`는 owner commit 뒤에만 보내므로 이 source 복구 경로에서는 호출하지 않는다. Target은 승인 처리에서
+등록한 relocation temporary queue를 사용한다. 그동안 도착한 message와 request는 temporary queue에서
 기다리며 실제 Actor queue로 옮기기 전에는 실행하지 않는다. Target commit 뒤에 실패하면
 source로 되돌리지 않는다. 같은 target process가
 실행 중일 때만 deadline 안에서 다시 시도하며, process가 종료되면 relocation을 자동으로
@@ -889,16 +910,15 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
   reservation ID와 aggregate commit ID를 재사용하지 않는다.
 - `Defer()` 뒤 source seal 전 message는 barrier 뒤 Actor queue에 두고, seal 뒤
   message만 [relocation ingress hold](../00-foundation/02-glossary.ko.md#relocation-ingress-hold)에 보관한다.
-- Cross-node Join의 target이 Actor instance보다 먼저 relocation temporary queue를
-  등록한다 — User Spot join은 `OnActorJoin` 승인 처리에서, Entry Spot join은 Restore 요청
-  처리에서 등록한다. Restore 중 message는 이 queue에서 application handler를 실행하지 않는다.
+- Cross-node Join의 target이 Join 승인 처리에서 Actor instance보다 먼저 relocation
+  temporary queue를 등록한다 — User Spot join과 Entry Spot join이 같다. Restore 중 message는 이 queue에서 application handler를 실행하지 않는다.
 - Join 승인이 `Rejected`이면 target에 temporary queue와 준비한 factory 자원이 남지 않는다.
 - 승인 왕복에서 준비를 마친 target도 Location Store CAS 전에는 application handler를
   실행하지 않으며, 이동이 시작되지 않으면 준비 유효시간 뒤 준비 자원이 제거된다.
 - 기존 준비가 남은 상태에서 다른 identity의 승인·Restore가 도착하면 기존 준비가
   먼저 정리되고 나중 attempt가 유효하다.
-- 승인 reply가 target의 유효 수신 chunk 상한을 실어 보내고, 승인 왕복이 없는
-  `JoinEntrySpot`은 32 KiB의 보수 chunk 크기를 사용한다.
+- 승인 reply가 target의 유효 수신 chunk 상한을 실어 보낸다. `JoinEntrySpot`의 승인
+  reply도 같다.
 - `Restore` 재시도의 payload 원본이 저장소가 아니라 source memory 재전송이다.
 - Queue 병합과 source 복구 결과는 [공통 relocation §4.4–§4.6](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)을 따른다.
 - `RelocationId`, target attempt와 owner generation이 같은 중복 Restore는 작업을 다시

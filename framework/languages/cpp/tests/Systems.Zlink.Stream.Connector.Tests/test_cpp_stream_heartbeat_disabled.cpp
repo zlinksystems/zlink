@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/stream_connector.hpp>
 #include "runtime/protocol/header_codec.hpp"
 #include "runtime/protocol/framing/frame_codec.hpp"
@@ -24,7 +24,7 @@ int main ()
         header.codec = connector::codec_t::raw;
         header.name = name;
         const auto encoded = connector::detail::header_codec_t{}.encode (header);
-        return connector::detail::frame_codec_t::encode (encoded.value (), {}, options).value ();
+        return connector::detail::frame_codec_t::encode (encoded.value (), {}).value ();
     };
     const auto ping = frame (connector::detail::heartbeat_ping_name);
     const auto expected_pong = frame (connector::detail::heartbeat_pong_name);

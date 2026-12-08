@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(zlink_cpp VERSION 1.25.0 LANGUAGES CXX)
+project(zlink_cpp VERSION 1.29.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -8,12 +8,12 @@ get_filename_component(ZLINK_CPP_BINDINGS_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLU
 get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_CPP_BINDINGS_DIR}/../.." ABSOLUTE)
 
 set(ZLINK_CORE_DIR "${ZLINK_REPO_ROOT_DIR}/core" CACHE PATH "Path to zlink core")
-set(ZLINK_CPP_CORE_VERSION "1.25.0" CACHE STRING
+set(ZLINK_CPP_CORE_VERSION "1.29.0" CACHE STRING
     "Exact Core package version required by this C++ binding")
 set(ZLINK_CPP_CORE_BUILD_DIR "${ZLINK_REPO_ROOT_DIR}/core/build" CACHE PATH
     "Path to an existing zlink core build directory")
 set(ZLINK_CPP_CORE_PACKAGE_PREFIX "" CACHE PATH
-    "Path to an installed Zlink 1.25.0 Core release prefix")
+    "Path to an installed Zlink 1.29.0 Core release prefix")
 option(ZLINK_CPP_USE_CORE_BUILD_RUNTIME
   "Require the targeted core/build runtime instead of an installed Core package"
   OFF)
@@ -221,7 +221,7 @@ function(zlink_cpp_ensure_core_target out_target_var out_runtime_dir_var)
 
   message(FATAL_ERROR
     "No zlink core runtime found for this platform. "
-    "Expected an installed Core 1.25.0 package, an existing libzlink target, "
+    "Expected an installed Core 1.29.0 package, an existing libzlink target, "
     "or a targeted source build under ${ZLINK_CPP_CORE_BUILD_DIR}.")
 endfunction()
 
@@ -511,6 +511,7 @@ if(ZLINK_CPP_BUILD_TESTS)
 
   set(ZLINK_CPP_CONTRACT_TEST_SOURCES
     test_cpp_contract_message.cpp
+    test_cpp_contract_first_part.cpp
     test_cpp_contract_socket.cpp
     test_cpp_contract_request_reply.cpp
     test_cpp_contract_submit_result_terminal.cpp
@@ -527,6 +528,7 @@ if(ZLINK_CPP_BUILD_TESTS)
     test_cpp_contract_optimization_guard.cpp
     test_cpp_contract_flow_state.cpp
     test_cpp_contract_lifecycle_rules.cpp
+    test_cpp_contract_concurrent_close.cpp
     test_cpp_contract_router_selected_route.cpp
     test_cpp_perf_application_ready_queue.cpp
   )
@@ -548,6 +550,22 @@ if(ZLINK_CPP_BUILD_TESTS)
   )
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_cpp_contract_test(test_cpp_contract_consumed_message
+      "tests/contract/test_cpp_contract_consumed_message.cpp")
+    target_link_options(test_cpp_contract_consumed_message PRIVATE
+      "LINKER:--wrap=zlink_send" "LINKER:--wrap=zlink_send_rid"
+      "LINKER:--wrap=zlink_request" "LINKER:--wrap=zlink_reply"
+      "LINKER:--wrap=zlink_publish")
+    add_cpp_contract_test(test_cpp_contract_subscription_at
+      "tests/contract/test_cpp_contract_subscription_at.cpp")
+    target_link_options(test_cpp_contract_subscription_at PRIVATE
+      "LINKER:--wrap=zlink_subscription_at")
+    add_cpp_contract_test(test_cpp_contract_receive_close_admission
+      "tests/contract/test_cpp_contract_receive_close_admission.cpp")
+    target_link_options(test_cpp_contract_receive_close_admission PRIVATE
+      "LINKER:--wrap=zlink_recv" "LINKER:--wrap=zlink_router_recv"
+      "LINKER:--wrap=zlink_subscribe" "LINKER:--wrap=zlink_stream_recv_packet"
+      "LINKER:--wrap=zlink_xpub_recv")
     add_cpp_contract_test(test_cpp_contract_submit_close_admission
       "tests/contract/test_cpp_contract_submit_close_admission.cpp")
     target_include_directories(test_cpp_contract_submit_close_admission PRIVATE
@@ -556,8 +574,21 @@ if(ZLINK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_send" "LINKER:--wrap=zlink_request"
       "LINKER:--wrap=zlink_reply" "LINKER:--wrap=zlink_publish"
       "LINKER:--wrap=zlink_close" "LINKER:--wrap=zlink_completion_recv")
+    add_cpp_contract_test(test_cpp_contract_send_without_wait_token
+      "tests/contract/test_cpp_contract_send_without_wait_token.cpp")
+    target_include_directories(test_cpp_contract_send_without_wait_token PRIVATE
+      ${CMAKE_CURRENT_LIST_DIR}/src)
+    target_link_options(test_cpp_contract_send_without_wait_token PRIVATE
+      "LINKER:--wrap=zlink_send" "LINKER:--wrap=zlink_send_rid"
+      "LINKER:--wrap=zlink_completion_recv")
+    add_cpp_contract_test(test_cpp_contract_reply_submit_errno
+      "tests/contract/test_cpp_contract_reply_submit_errno.cpp")
+    target_link_options(test_cpp_contract_reply_submit_errno PRIVATE
+      "LINKER:--wrap=zlink_reply" "LINKER:--wrap=zlink_msg_close")
     foreach(test_name IN ITEMS
         test_cpp_contract_writable_token_delivery
+        test_cpp_contract_invalid_wait_token_errno
+        test_cpp_contract_late_invalid_wait_token
         test_cpp_contract_completion_drain_order)
       add_cpp_contract_test(${test_name} "tests/contract/${test_name}.cpp")
       target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
@@ -566,6 +597,10 @@ if(ZLINK_CPP_BUILD_TESTS)
         "LINKER:--wrap=zlink_request"
         "LINKER:--wrap=zlink_completion_recv")
     endforeach()
+    target_link_options(test_cpp_contract_concurrent_close PRIVATE
+      "LINKER:--wrap=zlink_ctx_term"
+      "LINKER:--wrap=zlink_timer_destroy"
+      "LINKER:--wrap=zlink_monitor_close")
     target_link_options(test_cpp_contract_lifecycle_rules PRIVATE
       "LINKER:--wrap=zlink_poller_destroy"
       "LINKER:--wrap=zlink_poller_wait"

@@ -3,11 +3,11 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
@@ -133,11 +133,9 @@ final class ZLinkUserSpotCloseClassificationTest {
             store = new RewritingStore(inner, spotId);
             repository = new ZLinkProviderLocationRepository(store);
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-            options.configureLocations().setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
             options.addLocationStore(store);
             var node = options.addRouteMesh("classify-mesh");
-            node.listen("inproc://spot-close-classify-" + UUID.randomUUID())
-                    .setRoutingId(RoutingId.from("spot-close-classify-" + UUID.randomUUID()));
+            node.listen("inproc://spot-close-classify-" + UUID.randomUUID());
             node.objects()
                     .server()
                     .addSpotFactory(
@@ -145,11 +143,12 @@ final class ZLinkUserSpotCloseClassificationTest {
                             ClassifySpot.class,
                             factory -> factory.disableRelocation());
             runtime =
-                    ZLinkFrameworkRuntimeTestAccess.start(
+                    ZLinkFrameworkRuntimeTestAccess.startHost(
                             options, new ZLinkJavaBackendAdapterFactory());
         }
 
         SpotRef create() throws Exception {
+            assertTrue(runtime.isReady());
             return runtime.spotManager()
                     .getOrCreate(spotId, "classify-spot")
                     .submit()

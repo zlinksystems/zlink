@@ -34,6 +34,404 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Context_Close_during_finalization_joins_the_committed_Close(
+        bool cancelJoined,
+        bool failOwner
+    )
+    {
+        using var flow = ClosingFlow(
+            nameof(Context_Close_during_finalization_joins_the_committed_Close),
+            cancelJoined,
+            failOwner ? 1 : 0
+        );
+        using var cancellation = new CancellationTokenSource();
+        await using var host = await SpotCloseHost.StartAsync();
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        var spotId = $"unstarted-close-join-{Guid.NewGuid():N}";
+        if (failOwner)
+        {
+            host.Store.ThrowAuthorityMutationFor = spotId;
+            host.Store.ThrowAuthorityDelete = true;
+        }
+        ZLinkSpotActivation? activation = null;
+        host.State.OnInstanceInitializing = context => activation = (ZLinkSpotActivation)context;
+        host.State.OnInstanceClosing = _ =>
+        {
+            // The owner retains its transaction while it stops the old activation.
+            activation!.StopToken.Register(() =>
+            {
+                host.State.JoinedContextCloseTask = catalog
+                    .CloseFromContextAsync(activation, cancellation.Token)
+                    .AsTask();
+                if (cancelJoined)
+                    cancellation.Cancel();
+            });
+        };
+
+        await host.RequestInstanceAsync(spotId);
+        await activation!._serial.ExecuteAsync(
+            (_, _) =>
+            {
+                host.State.ContextCloseTask = ((IZLinkInstanceSpotContext)activation)
+                    .CloseAsync()
+                    .AsTask();
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+        Exception? ownerFailure = null;
+        if (failOwner)
+        {
+            ownerFailure = await Record.ExceptionAsync(() =>
+                host.State.ContextCloseTask!.WaitAsync(Wait)
+            );
+            Assert.NotNull(ownerFailure);
+            Assert.Contains("Injected authority mutation failure", ownerFailure.ToString());
+        }
+        else
+            Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
+        var joined = host.State.JoinedContextCloseTask!;
+        if (cancelJoined)
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                joined.WaitAsync(Wait)
+            );
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+        }
+        else if (failOwner)
+        {
+            var joinedFailure = await Record.ExceptionAsync(() => joined.WaitAsync(Wait));
+            Assert.Same(ownerFailure, joinedFailure);
+        }
+        else
+            Assert.True(await joined.WaitAsync(Wait));
+        Assert.Equal(1, host.State.OnClosingCalls);
+        Assert.Equal(0, host.Runtime.SnapshotOperationAdmissions().ActiveCount);
+        Assert.Equal(0, await catalog.CloseTransactionCountAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Context_Close_join_preserves_cancellation_without_canceling_the_owner(
+        bool cancelJoined
+    )
+    {
+        var flowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"initialization-close-cancellation-{Guid.NewGuid():N}.flow"
+        );
+        using var listener = new TestHostMessageFlowListener(flowPath);
+        output.WriteLine($"Message flow file: {flowPath}");
+        using var cancellation = new CancellationTokenSource();
+        await using var host = await SpotCloseHost.StartAsync();
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        IZLinkInstanceSpotContext? context = null;
+        host.State.OnInstanceInitializing = current => context = current;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.State.StoredMarker = "initial";
+        host.State.OnReinitialize = _ =>
+        {
+            entered.SetResult();
+            return release.Task;
+        };
+        var initializing = host.RequestInstanceAsync(
+            $"context-close-cancellation-{Guid.NewGuid():N}"
+        );
+        await entered.Task.WaitAsync(Wait);
+        Task<bool> owner;
+        Task<bool> joined;
+        try
+        {
+            owner = context!.CloseAsync(cancellation.Token).AsTask();
+            joined = context.CloseAsync(cancellation.Token).AsTask();
+            if (cancelJoined)
+            {
+                Assert.Equal(1, await catalog.CloseTransactionCountAsync());
+                cancellation.Cancel();
+                var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    joined.WaitAsync(Wait)
+                );
+                Assert.Equal(cancellation.Token, error.CancellationToken);
+                Assert.False(owner.IsCompleted);
+            }
+        }
+        finally
+        {
+            release.SetResult();
+        }
+        await initializing;
+        Assert.True(await owner.WaitAsync(Wait));
+        if (!cancelJoined)
+            Assert.True(await joined.WaitAsync(Wait));
+        Assert.Equal(1, host.State.OnClosingCalls);
+        Assert.Equal(0, host.Runtime.SnapshotOperationAdmissions().ActiveCount);
+        Assert.Equal(0, await catalog.CloseTransactionCountAsync());
+    }
+
+#if DEBUG
+    [Fact]
+    public async Task Context_Close_join_preserves_cancellation_after_the_incarnation_stops()
+    {
+        using var flow = ClosingFlow(
+            nameof(Context_Close_join_preserves_cancellation_after_the_incarnation_stops),
+            false,
+            0
+        );
+        using var cancellation = new CancellationTokenSource();
+        await using var host = await SpotCloseHost.StartAsync();
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        var spotId = $"close-join-after-stop-{Guid.NewGuid():N}";
+        ZLinkSpotActivation? activation = null;
+        ZLinkSerialExecutionQueue? gate = null;
+        host.State.OnInstanceInitializing = context => activation = (ZLinkSpotActivation)context;
+        host.State.OnInstanceClosing = _ => gate = ZLinkSerialTurn.Current!.ExecutionGate;
+        await host.RequestInstanceAsync(spotId);
+        Assert.NotNull(activation);
+
+        ZLinkStateLane? catalogLane = null;
+        ZLinkStateLane.WorkObserver.Value = (_, lane) => catalogLane = lane;
+        try
+        {
+            await catalog.CloseTransactionCountAsync();
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        Assert.NotNull(catalogLane);
+
+        host.Store.HoldAuthorityDeleteFor = spotId;
+        host.Store.HoldAfterAuthorityDelete = true;
+        var finalizing = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFinalization = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseCatalog = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var joinSubmitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var stopped = new TaskCompletionSource<ZLinkObjectExecutionStatus>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseStopCallbacks = new ManualResetEventSlim();
+        Task<bool> owner;
+        ZLinkStateLane.WorkObserver.Value = (_, lane) =>
+        {
+            if (ReferenceEquals(lane, activation._lane))
+                finalizing.TrySetResult();
+        };
+        try
+        {
+            owner = catalog.CloseFromContextAsync(activation, CancellationToken.None).AsTask();
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+
+        Task? heldActivation = null;
+        Task? heldCatalog = null;
+        CancellationTokenRegistration stopRegistration = default;
+        try
+        {
+            await host.Store.AuthorityDeleteHeld.Task.WaitAsync(Wait);
+            // Allow the owner to publish the end of the lifecycle work, then hold its stop.
+            heldActivation = activation
+                ._lane.RunAsync(async () => await releaseFinalization.Task)
+                .AsTask();
+            host.Store.ReleaseAuthorityDelete.TrySetResult();
+            await finalizing.Task.WaitAsync(Wait);
+            Assert.NotNull(gate);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, activation.ExecutionStatus);
+
+            heldCatalog = catalogLane.RunAsync(async () => await releaseCatalog.Task).AsTask();
+            var joined = catalog.CloseFromContextAsync(activation, cancellation.Token).AsTask();
+            gate.GateOperation = operation =>
+            {
+                // A posted lifecycle record must reach the catalog yield. A direct join
+                // owns no lifecycle record and can already be waiting for the result.
+                if (
+                    operation == ZLinkSerialGateOperation.Release
+                    && (gate.LifecyclePendingCount == 0 || catalogLane.QueuedWorkCount != 0)
+                )
+                    joinSubmitted.TrySetResult();
+            };
+            await gate.RunOnSharedGateAsync(static () => true).AsTask().WaitAsync(Wait);
+            await joinSubmitted.Task.WaitAsync(Wait);
+            Assert.False(joined.IsCompleted);
+            output.WriteLine(
+                $"Before stop: lifecycle pending={gate.LifecyclePendingCount}, catalog queued={catalogLane.QueuedWorkCount}"
+            );
+
+            // Run before the suspended record's stop callbacks so its resume can report
+            // the stopped incarnation while the owner still holds the shared transaction.
+            stopRegistration = activation.StopToken.Register(() =>
+            {
+                stopped.TrySetResult(activation.ExecutionStatus);
+                if (!releaseStopCallbacks.Wait(Wait))
+                    throw new TimeoutException(
+                        "The Close test did not release the stop callbacks."
+                    );
+            });
+            releaseFinalization.TrySetResult();
+            Assert.Equal(ZLinkObjectExecutionStatus.Stopped, await stopped.Task.WaitAsync(Wait));
+            cancellation.Cancel();
+            releaseCatalog.TrySetResult();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                joined.WaitAsync(Wait)
+            );
+            Assert.Equal(cancellation.Token, error.CancellationToken);
+        }
+        finally
+        {
+            if (gate is not null)
+                gate.GateOperation = null;
+            host.Store.ReleaseAuthorityDelete.TrySetResult();
+            releaseFinalization.TrySetResult();
+            releaseCatalog.TrySetResult();
+            releaseStopCallbacks.Set();
+            await stopRegistration.DisposeAsync();
+            if (heldActivation is not null)
+                await heldActivation.WaitAsync(Wait);
+            if (heldCatalog is not null)
+                await heldCatalog.WaitAsync(Wait);
+            Assert.True(await owner.WaitAsync(Wait));
+        }
+        Assert.Equal(1, host.State.OnClosingCalls);
+        Assert.Equal(0, await catalog.CloseTransactionCountAsync());
+    }
+#endif
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Context_Close_calls_in_one_handler_join_one_transaction(bool hasMembers)
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var spot = await host.CreateSpotAsync();
+        if (hasMembers)
+        {
+            await host.JoinActorAsync(spot.SpotId);
+            await host.State.Joined.Task.WaitAsync(Wait);
+        }
+        host.State.HoldOnClosing = true;
+        host.State.HandlerMode = "closeTwiceAndReturn";
+        await host.RequestAsync(spot.SpotId);
+        if (!hasMembers)
+            await host.State.OnClosingEntered.Task.WaitAsync(Wait);
+        var first = host.State.ContextCloseTask!;
+        var joined = host.State.JoinedContextCloseTask!;
+        host.State.ReleaseOnClosing.TrySetResult();
+        Assert.Equal(!hasMembers, await first.WaitAsync(Wait));
+        Assert.Equal(!hasMembers, await joined.WaitAsync(Wait));
+        Assert.Equal(hasMembers ? 0 : 1, host.State.OnClosingCalls);
+        Assert.Equal(0, host.Runtime.SnapshotOperationAdmissions().ActiveCount);
+        if (hasMembers)
+        {
+            host.State.HandlerMode = null;
+            Assert.Equal("Ready", await host.AuthorityAsync(spot.SpotId));
+            Assert.Equal("handlerReply", await host.RequestAsync(spot.SpotId));
+        }
+        Assert.Equal(
+            0,
+            await host
+                .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+                .Catalog.CloseTransactionCountAsync()
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Context_Close_join_cannot_run_while_the_owner_yields_before_commit(
+        bool joinAfterOwnerYields
+    )
+    {
+        var flowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"close-join-before-commit-{Guid.NewGuid():N}.flow"
+        );
+        using var listener = new TestHostMessageFlowListener(flowPath);
+        output.WriteLine($"Message flow file: {flowPath}");
+        await using var host = await SpotCloseHost.StartAsync();
+        IZLinkInstanceSpotContext? context = null;
+        host.State.OnInstanceInitializing = current => context = current;
+        var spotId = $"close-join-before-commit-{Guid.NewGuid():N}";
+        var initial = await host.RequestInstanceAsync(spotId);
+        var activation = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(
+                spotId,
+                SpotCloseHost.InstanceType,
+                initial.Generation
+            );
+        Assert.NotNull(activation);
+        Assert.NotNull(context);
+        var ownerYielded = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ZLinkSerialExecutionQueue? gate = null;
+        host.Store.HoldNextPutFor = spotId;
+        host.State.OnInstanceHandler = async _ =>
+        {
+            gate = ZLinkSerialTurn.Current!.ExecutionGate!;
+            gate.GateOperation = operation =>
+            {
+                // The owner has yielded at Closing CAS; the second call may not have arrived yet.
+                if (
+                    operation == ZLinkSerialGateOperation.Release
+                    && host.Store.PutHeld.Task.IsCompleted
+                )
+                    ownerYielded.TrySetResult();
+            };
+            host.State.ContextCloseTask = context.CloseAsync().AsTask();
+            if (joinAfterOwnerYields)
+                await ownerYielded.Task;
+            host.State.JoinedContextCloseTask = context.CloseAsync().AsTask();
+        };
+        try
+        {
+            await host.RequestInstanceAsync(spotId, "close-twice");
+            await ownerYielded.Task.WaitAsync(Wait);
+            // The request reply confirms both Close submissions while the owner is still in the lane.
+            // Put remains held, so the owner cannot commit before this observation.
+            var observed = (
+                Pending: gate!.LifecyclePendingCount,
+                Sealed: activation.HasClosingSeal,
+                Committed: activation.HasCommittedClose
+            );
+            output.WriteLine(
+                $"Before commit after both Close submissions: pending={observed.Pending}, sealed={observed.Sealed}, committed={observed.Committed}"
+            );
+            Assert.Equal(1, observed.Pending);
+            Assert.True(observed.Sealed);
+            Assert.False(observed.Committed);
+            Assert.False(host.State.JoinedContextCloseTask!.IsCompleted);
+        }
+        finally
+        {
+            host.Store.ReleasePut.TrySetResult();
+            if (gate is not null)
+                gate.GateOperation = null;
+        }
+        Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
+        Assert.True(await host.State.JoinedContextCloseTask!.WaitAsync(Wait));
+        Assert.Equal(1, host.State.OnClosingCalls);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Close_retires_local_activation_before_authority_release(bool explicitClose)
@@ -155,7 +553,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GetOrCreate_releases_expired_Ready_or_ended_Creating_before_capacity_selection(
+    public async Task GetOrCreate_retains_expired_Ready_and_releases_ended_Creating_without_target(
         bool ready
     )
     {
@@ -237,8 +635,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                                 SpotCloseHost.SpotType,
                                 1
                             )
-                        ),
-                        ZLinkObjectRelocationRegistration.DisabledPolicy
+                        )
                     )
                 )
             )
@@ -297,17 +694,21 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, afterWait.Kind);
         }
-        Assert.IsType<ZLinkAuthorityReadResult.Missing>(await repository.ReadAuthorityAsync(key));
+        var authority = await repository.ReadAuthorityAsync(key);
         var expired = (
             await repository.ListMeshNodesAsync(SpotCloseHost.MeshName, default)
         ).Items.SingleOrDefault(item => item.Rid == expiredDescriptor.Rid);
         if (ready)
         {
+            Assert.IsType<ZLinkAuthorityReadResult.Found>(authority);
             Assert.NotNull(expired);
-            Assert.Equal(0, expired.Capacity.Spots.Active);
+            Assert.Equal(1, expired.Capacity.Spots.Active);
         }
         else
+        {
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
             Assert.Null(expired);
+        }
         Assert.Equal(1, host.State.FactoryCalls);
     }
 
@@ -528,11 +929,37 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             ),
             "messages.flow"
         );
+        var timeline = new FailureTimeline(
+            "warmReply",
+            "dropRecorded",
+            "listenerReceived",
+            "waitStarted",
+            "waitEnded"
+        );
+        string? observedSpotId = null;
+        // Observe the completed drop before the existing file listener handles it.
+        using var dropObserver = new ActivityListener
+        {
+            ShouldListenTo = activitySource =>
+                activitySource.Name == ZLinkTelemetry.ActivitySourceName,
+            ActivityStopped = activity =>
+            {
+                if (
+                    Volatile.Read(ref observedSpotId) is { } id
+                    && IsDrop(activity)
+                    && Equals(activity.GetTagItem("spot_id"), id)
+                )
+                    timeline.Mark("dropRecorded");
+            },
+        };
+        ActivitySource.AddActivityListener(dropObserver);
         using var flow = new TestHostMessageFlowListener(flowPath);
         await using var host = await SpotCloseHost.StartAsync();
         await host.RequestInstanceAsync($"factory-warm-{Guid.NewGuid():N}");
+        timeline.Mark("warmReply");
         await using var source = await StartPeerAsync(host, registerInstanceFactory: false);
         var spotId = $"factory-failed-{Guid.NewGuid():N}";
+        Volatile.Write(ref observedSpotId, spotId);
         var activities = new ConcurrentBag<Activity>();
         var diagnostic = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -546,15 +973,11 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             ActivityStopped = activity =>
             {
                 if (
-                    (
-                        activity.OperationName == "zlink.dispatch_error"
-                        || (
-                            activity.OperationName == "zlink.message_flow"
-                            && Equals(activity.GetTagItem("phase"), "dropped")
-                        )
-                    ) && Equals(activity.GetTagItem("spot_id"), spotId)
+                    (activity.OperationName == "zlink.dispatch_error" || IsDrop(activity))
+                    && Equals(activity.GetTagItem("spot_id"), spotId)
                 )
                 {
+                    timeline.Mark("listenerReceived");
                     activities.Add(activity);
                     diagnostic.TrySetResult();
                 }
@@ -564,35 +987,57 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         host.State.OnReinitialize = _ =>
             throw new ZLinkFrameworkException(kind, "Instance factory failed.");
         var flowId = Systems.Zlink.Stream.Connector.Runtime.Protocol.ZlinkStreamFlowId.Create();
-        if (request)
+        try
         {
-            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                source.RequestInstanceAsync(spotId)
+            if (request)
+            {
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    source.RequestInstanceAsync(spotId)
+                );
+                Assert.Equal(kind, failure.Kind);
+            }
+            else
+            {
+                using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Inbound))
+                    await source.SendInstanceAsync(spotId, "factory-failed");
+            }
+            timeline.Mark("waitStarted");
+            try
+            {
+                await diagnostic.Task.WaitAsync(Wait);
+            }
+            finally
+            {
+                timeline.Mark("waitEnded");
+            }
+            var record = Assert.Single(activities);
+            Assert.Equal(
+                request ? "zlink.dispatch_error" : "zlink.message_flow",
+                record.OperationName
             );
-            Assert.Equal(kind, failure.Kind);
+            Assert.Equal("instance_spot", record.GetTagItem("surface"));
+            Assert.Equal(request ? reason : "activation_rejected", record.GetTagItem("reason"));
+            if (request)
+                Assert.Equal("reply_error", record.GetTagItem("action"));
+            else
+            {
+                Assert.Equal("dropped", record.GetTagItem("phase"));
+                Assert.Equal("dropped", record.GetTagItem("outcome"));
+                Assert.Equal(flowId, record.GetTagItem("flow_id"));
+                Assert.Equal("inbound", record.GetTagItem("flow_origin"));
+            }
+            Assert.Equal(request ? "request" : "send", record.GetTagItem("message_kind"));
+            Assert.Equal(nameof(ZLinkFrameworkException), record.GetTagItem("error_type"));
+            Assert.Equal("Instance factory failed.", record.GetTagItem("error_message"));
         }
-        else
+        catch (Exception error) when (FailureTimeline.IsTimingFailure(error))
         {
-            using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Inbound))
-                await source.SendInstanceAsync(spotId, "factory-failed");
+            throw timeline.Rethrow(error);
         }
-        await diagnostic.Task.WaitAsync(Wait);
-        var record = Assert.Single(activities);
-        Assert.Equal(request ? "zlink.dispatch_error" : "zlink.message_flow", record.OperationName);
-        Assert.Equal("instance_spot", record.GetTagItem("surface"));
-        Assert.Equal(request ? reason : "activation_rejected", record.GetTagItem("reason"));
-        if (request)
-            Assert.Equal("reply_error", record.GetTagItem("action"));
-        else
-        {
-            Assert.Equal("dropped", record.GetTagItem("phase"));
-            Assert.Equal("dropped", record.GetTagItem("outcome"));
-            Assert.Equal(flowId, record.GetTagItem("flow_id"));
-            Assert.Equal("inbound", record.GetTagItem("flow_origin"));
-        }
-        Assert.Equal(request ? "request" : "send", record.GetTagItem("message_kind"));
-        Assert.Equal(nameof(ZLinkFrameworkException), record.GetTagItem("error_type"));
-        Assert.Equal("Instance factory failed.", record.GetTagItem("error_message"));
+
+        static bool IsDrop(Activity activity) =>
+            activity.OperationName == "zlink.message_flow"
+            && Equals(activity.GetTagItem("phase"), "dropped");
     }
 
     [Theory]
@@ -891,8 +1336,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await initialized.Task.WaitAsync(Wait);
-            host.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
-                .InvalidateSpotRoute(new ZLinkSpotLocationKey(spotId));
+            await host
+                .Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
+                .InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(spotId));
             var before = GetIngressPermits();
             var arrivedDuringInitialization = host.RequestInstanceAsync(spotId, "after-pending");
             await ObserveMappedIngressAsync().WaitAsync(Wait);
@@ -944,9 +1390,31 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
     }
 
-    [Fact]
-    public async Task A_second_Close_preserves_the_retained_intent_on_the_next_incarnation()
+    [Theory]
+    [InlineData(false)]
+#if DEBUG
+    [InlineData(true)]
+#endif
+    public async Task A_second_Close_preserves_the_retained_intent_on_the_next_incarnation(
+        bool holdCatalog
+    )
     {
+        using var fixture = JsonDocument.Parse(
+            await File.ReadAllTextAsync(
+                Path.Combine(
+                    Common.FrameworkTestEnvironment.GetRepoRoot(),
+                    "framework/runtime/conformance/spot-close-v1.json"
+                )
+            )
+        );
+        var scenario = Assert.Single(
+            fixture.RootElement.GetProperty("successorCloseCases").EnumerateArray()
+        );
+        Assert.Equal(
+            "successor-context-close-retains-next-intent",
+            scenario.GetProperty("name").GetString()
+        );
+        var expected = scenario.GetProperty("expect");
         var flowPath = Path.Combine(
             Path.GetTempPath(),
             "zlink-close-dotnet",
@@ -992,20 +1460,88 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             spotId,
             "pending-second"
         );
-        host.State.ReleaseOnClosing.TrySetResult();
-        Assert.Equal(RequestResult.Ok, (await first.WaitAsync(Wait)).Result);
-        Assert.Equal(RequestResult.Ok, (await second.WaitAsync(Wait)).Result);
-        Assert.True(await firstClose.WaitAsync(Wait));
-        Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
-        Assert.Equal(
-            new[] { "pending-close", "pending-second" },
-            host.State.InstanceHandlerMarkers.Where(static marker => marker != "initial")
+        var releaseCatalog = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var executed = host.State.PendingHandlerGenerations.ToArray();
-        Assert.Equal(2, executed.Length);
-        Assert.NotEqual(initial.Generation, executed[0]);
-        Assert.NotEqual(executed[0], executed[1]);
-        Assert.Equal(3, host.State.InitializedGenerations.Count);
+        Task? heldCatalog = null;
+#if DEBUG
+        if (holdCatalog)
+        {
+            var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+            ZLinkStateLane? catalogLane = null;
+            ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+            {
+                if (stage == "lane-entry")
+                    catalogLane = lane;
+            };
+            await catalog.CloseTransactionCountAsync();
+            ZLinkStateLane.WorkObserver.Value = null;
+            Assert.NotNull(catalogLane);
+            var pendingCalls = 0;
+            host.State.OnInstanceHandler = _ =>
+            {
+                if (++pendingCalls == 1)
+                {
+                    // Contend with the catalog without delaying either handler.
+                    heldCatalog = catalogLane
+                        .RunAsync(async () => await releaseCatalog.Task)
+                        .AsTask();
+                    var gate = ZLinkSerialTurn.Current!.ExecutionGate!;
+                    gate.GateOperation = _ =>
+                    {
+                        // Release when Close is registered, or when the defect
+                        // lets the next handler run first. Neither handler waits.
+                        if (gate.LifecyclePendingCount != 0)
+                            releaseCatalog.TrySetResult();
+                    };
+                }
+                else
+                    releaseCatalog.TrySetResult();
+                return Task.CompletedTask;
+            };
+        }
+#endif
+        try
+        {
+            host.State.ReleaseOnClosing.TrySetResult();
+            Assert.Equal(RequestResult.Ok, (await first.WaitAsync(Wait)).Result);
+            Assert.Equal(RequestResult.Ok, (await second.WaitAsync(Wait)).Result);
+            Assert.Equal(
+                expected
+                    .GetProperty("closeResults")
+                    .EnumerateArray()
+                    .Select(value => value.GetBoolean()),
+                new[]
+                {
+                    await firstClose.WaitAsync(Wait),
+                    await host.State.ContextCloseTask!.WaitAsync(Wait),
+                }
+            );
+            Assert.Equal(
+                new[] { "pending-close", "pending-second" },
+                host.State.InstanceHandlerMarkers.Where(static marker => marker != "initial")
+            );
+            var executed = host.State.PendingHandlerGenerations.ToArray();
+            output.WriteLine($"holdCatalog={holdCatalog}; pending=[{string.Join(",", executed)}]");
+            Assert.Equal(2, executed.Length);
+            Assert.NotEqual(initial.Generation, executed[0]);
+            Assert.NotEqual(executed[0], executed[1]);
+            Assert.Equal(3, host.State.InitializedGenerations.Count);
+            var initialized = host.State.InitializedGenerations.ToList();
+            Assert.Equal(
+                expected
+                    .GetProperty("handlerIncarnations")
+                    .EnumerateArray()
+                    .Select(value => value.GetInt32()),
+                executed.Select(generation => initialized.IndexOf(generation) + 1)
+            );
+        }
+        finally
+        {
+            releaseCatalog.TrySetResult();
+            if (heldCatalog is not null)
+                await heldCatalog.WaitAsync(Wait);
+        }
     }
 
     [Fact]
@@ -1213,7 +1749,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         try
         {
             await activation.BeginCloseBoundaryAsync(CancellationToken.None);
-            activation.BeginCommittedClose();
+            activation.BeginCommittedClose("Spot context");
             var entered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
@@ -1297,6 +1833,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         );
         var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
             ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
                 ZLinkMessageKind.Request,
                 SpotCloseHost.MeshName,
                 nameof(SpotCloseProbeRequest),
@@ -1744,10 +2281,15 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
 
     private static async Task<SpotCloseHost> StartPeerAsync(
         SpotCloseHost host,
-        bool registerInstanceFactory = true
+        bool registerInstanceFactory = true,
+        bool actorRelocationEnabled = false
     )
     {
-        var source = await SpotCloseHost.StartAsync(host.Store, registerInstanceFactory);
+        var source = await SpotCloseHost.StartAsync(
+            host.Store,
+            registerInstanceFactory,
+            actorRelocationEnabled: actorRelocationEnabled
+        );
         try
         {
             using var peerDeadline = new CancellationTokenSource(Wait);
@@ -2095,8 +2637,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             await ObserveOwnerAcceptanceAsync(closing).WaitAsync(Wait);
             host.State.ReleaseOnClosing.TrySetResult();
             Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
-            host.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
-                .InvalidateSpotRoute(new ZLinkSpotLocationKey(spotId));
+            await host
+                .Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>()
+                .InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(spotId));
             var after = await host.RequestInstanceAsync(spotId, "after-ready-send").WaitAsync(Wait);
             Assert.NotEqual(first.Generation, after.Generation);
             Assert.Contains("ready-send", host.State.InstanceHandlerMarkers);
@@ -2519,7 +3062,13 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         bool registerInstanceFactory = true,
         bool registerUserSpotFactory = true,
         int spotLimit = 100,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        bool clientOnly = false,
+        Action<IServiceCollection, IZLinkMeshObjectServerBuilder>? configureServer = null,
+        int actorLimit = 100,
+        bool actorRelocationEnabled = false,
+        IZLinkRelocationStore? relocationStore = null,
+        bool relocateInstances = false
     )
     {
         var store =
@@ -2530,6 +3079,9 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         services.AddTransient<SpotCloseProbeHandler>();
         services.AddScoped<SpotCloseScopedResource>();
         services.AddTransient<SpotCloseJoinHandler>();
+        services.AddTransient<SpotCloseEntryIdHandler>();
+        services.AddTransient<SpotCloseActorGenerationHandler>();
+        services.AddTransient<SpotCloseActorGenerationSendHandler>();
         services.AddTransient<SpotCloseInstanceHandler>();
         services.AddTransient<SpotCloseInstanceSignalHandler>();
         services.AddZLinkFramework(options =>
@@ -2537,21 +3089,38 @@ internal sealed class SpotCloseHost : IAsyncDisposable
             if (timeProvider is not null)
                 options.UseTestTimeProvider(timeProvider);
             options.AddLocationStore(store);
-            options.AddRelocationStore(new InMemoryRelocationStore());
+            options.AddRelocationStore(relocationStore ?? new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            if (clientOnly)
+            {
+                options
+                    .AddRouteMesh(MeshName)
+                    .Listen("tcp://127.0.0.1:0")
+                    .SetRoutingIdPrefix("actor-client")
+                    .Objects()
+                    .Client();
+                return;
+            }
             var server = options
                 .AddRouteMesh(MeshName)
                 .Listen("tcp://127.0.0.1:0")
                 .SetRoutingIdPrefix("spot-close")
-                .SetActorLimit(100)
+                .SetActorLimit(actorLimit)
                 .SetSpotLimit(spotLimit)
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()
                 .AddActorFactory<SpotCloseActor, SpotCloseActorFactory>(
                     ActorType,
-                    static factory => factory.DisableRelocation()
+                    factory =>
+                    {
+                        if (actorRelocationEnabled)
+                            factory.RecreateOnRelocation();
+                        else
+                            factory.DisableRelocation();
+                    }
                 );
+            configureServer?.Invoke(services, server);
             if (registerUserSpotFactory)
                 server
                     .AddSpotFactory<SpotCloseProbeSpot>(
@@ -2565,7 +3134,13 @@ internal sealed class SpotCloseHost : IAsyncDisposable
             if (registerInstanceFactory)
                 server.AddInstanceSpotFactory<SpotCloseInstance>(
                     InstanceType,
-                    static factory => factory.DisableRelocation()
+                    factory =>
+                    {
+                        if (relocateInstances)
+                            factory.RecreateOnRelocation();
+                        else
+                            factory.DisableRelocation();
+                    }
                 );
         });
         services.Replace(
@@ -2600,14 +3175,15 @@ internal sealed class SpotCloseHost : IAsyncDisposable
 
     internal async Task<SpotCloseInstanceReply> RequestInstanceAsync(
         string spotId,
-        string marker = "initial"
+        string marker = "initial",
+        TimeSpan? timeout = null
     ) =>
         await _provider
             .GetRequiredService<IZLinkSpotClient>()
             .RequestToSpot(spotId, new SpotCloseProbeRequest(marker))
             .InstanceSpot(InstanceType)
             .InMesh(MeshName)
-            .Timeout(TimeSpan.FromSeconds(10))
+            .Timeout(timeout ?? TimeSpan.FromSeconds(10))
             .Async<SpotCloseInstanceReply>();
 
     internal ValueTask SendInstanceAsync(string spotId, string marker) =>
@@ -2656,19 +3232,37 @@ internal sealed class SpotCloseHost : IAsyncDisposable
     internal async Task<string> AdmissionAsync(string spotId) =>
         await RequestAsync(spotId) is "handlerReply" ? "open" : "sealed";
 
-    internal async Task<string> CreateActorAsync()
+    internal async Task<string> CreateActorAsync(string actorType = ActorType)
     {
         var actorId = $"spot-close-actor-{Guid.NewGuid():N}";
         _ = Assert.IsType<ZLinkActorCreateResult.Created>(
             await _provider
                 .GetRequiredService<IZLinkActorManager>()
-                .GetOrCreate(actorId, ActorType)
+                .GetOrCreate(actorId, actorType)
                 .InMesh(MeshName)
                 .Request(ZLinkMessage.Empty)
                 .Timeout(TimeSpan.FromSeconds(10))
                 .Async()
         );
         return actorId;
+    }
+
+    internal ValueTask<ZLinkActorCreateResult> GetExistingActorAsync(string actorId) =>
+        _provider
+            .GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, ActorType)
+            .InMesh(MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Async();
+
+    internal async Task<string> GetEntrySpotIdAsync(string actorId)
+    {
+        var reply = await _provider
+            .GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new SpotCloseEntryId())
+            .Timeout(TimeSpan.FromSeconds(10))
+            .Async<SpotCloseProbeReply>();
+        return reply.Marker;
     }
 
     internal async Task JoinActorAsync(string spotId, string? actorId = null)
@@ -2715,6 +3309,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
 
 internal sealed class SpotCloseProbeState
 {
+    internal TaskCompletionSource<ulong> SentActorGeneration { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal int FactoryCalls;
     private int _handlerCalls;
     private int _onClosingCalls;
@@ -2727,18 +3323,22 @@ internal sealed class SpotCloseProbeState
     internal TaskCompletionSource<ZLinkActorJoinCompletion> JoinCompletion { get; set; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task<bool>? ContextCloseTask { get; set; }
+    internal Task<bool>? JoinedContextCloseTask { get; set; }
     internal bool ThrowOnClosing { get; set; }
     internal bool HoldOnClosing { get; set; }
     internal bool HoldJoin { get; set; }
+    internal Func<string, ZLinkSpotActorJoinResult>? OnJoin { get; set; }
     internal bool ThrowOnInitialize { get; set; }
     internal ConcurrentQueue<ulong> InitializedGenerations { get; } = new();
     internal Func<ulong, Task>? OnReinitialize { get; set; }
     internal Action<IZLinkInstanceSpotContext>? OnInstanceInitializing { get; set; }
+    internal Action<ulong>? OnInstanceClosing { get; set; }
     internal Func<CancellationToken, Task>? OnInstanceHandler { get; set; }
     internal ConcurrentQueue<string>? BranchOrder { get; set; }
     internal string? StoredMarker { get; set; }
     internal ConcurrentQueue<ulong> PendingHandlerGenerations { get; } = new();
     internal ConcurrentQueue<string> InstanceHandlerMarkers { get; } = new();
+    internal Action<IZLinkInstanceSpotContext>? OnInstanceConstructed { get; set; }
 
     internal TaskCompletionSource OnClosingEntered { get; } = Signal();
     internal TaskCompletionSource ReleaseOnClosing { get; } = Signal();
@@ -2764,13 +3364,17 @@ internal sealed record SpotCloseProbeReply(string Marker);
 
 internal sealed record SpotCloseInstanceReply(string Marker, ulong Generation);
 
-internal sealed class SpotCloseInstance(
-    IZLinkInstanceSpotContext context,
-    SpotCloseProbeState state
-) : IZLinkInstanceSpot
+internal sealed class SpotCloseInstance : IZLinkInstanceSpot
 {
-    public IZLinkInstanceSpotContext Context { get; } = context;
-    internal SpotCloseProbeState State { get; } = state;
+    public SpotCloseInstance(IZLinkInstanceSpotContext context, SpotCloseProbeState state)
+    {
+        Context = context;
+        State = state;
+        state.OnInstanceConstructed?.Invoke(context);
+    }
+
+    public IZLinkInstanceSpotContext Context { get; }
+    internal SpotCloseProbeState State { get; }
 
     internal string? RestoredMarker { get; private set; }
 
@@ -2795,6 +3399,7 @@ internal sealed class SpotCloseInstance(
         CancellationToken cleanupCancellationToken
     )
     {
+        State.OnInstanceClosing?.Invoke(Context.ObjectGeneration);
         State.RecordOnClosing();
         State.OnClosingEntered.TrySetResult();
         if (State.HoldOnClosing)
@@ -2807,6 +3412,7 @@ internal sealed class SpotCloseInstanceHandler
 {
     public async ValueTask<SpotCloseInstanceReply> HandleAsync(
         SpotCloseInstance spot,
+        IZLinkMessageContext context,
         SpotCloseProbeRequest request,
         CancellationToken cancellationToken
     )
@@ -2836,6 +3442,7 @@ internal sealed class SpotCloseInstanceSignalHandler
 {
     public ValueTask HandleAsync(
         SpotCloseInstance spot,
+        IZLinkMessageContext context,
         SpotCloseProbeSignal message,
         CancellationToken cancellationToken
     )
@@ -2878,10 +3485,21 @@ internal sealed class SpotCloseEntrySpot(IZLinkEntrySpotContext context)
 {
     public IZLinkEntrySpotContext Context { get; } = context;
 
-    public void Configure() =>
+    public void Configure()
+    {
         Context.Handlers.AddActorPacket<SpotCloseJoinHandler, SpotCloseActor>(
             nameof(SpotCloseJoin)
         );
+        Context.Handlers.AddActorPacket<SpotCloseEntryIdHandler, SpotCloseActor>(
+            nameof(SpotCloseEntryId)
+        );
+        Context.Handlers.AddActorPacket<SpotCloseActorGenerationHandler, SpotCloseActor>(
+            nameof(SpotCloseActorGeneration)
+        );
+        Context.Handlers.AddActorPacket<SpotCloseActorGenerationSendHandler, SpotCloseActor>(
+            nameof(SpotCloseActorGenerationSend)
+        );
+    }
 
     public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
         SpotCloseActor actor,
@@ -2925,6 +3543,66 @@ internal sealed class SpotCloseJoinHandler
     }
 }
 
+internal sealed record SpotCloseActorGeneration;
+
+internal sealed record SpotCloseActorGenerationSend;
+
+internal sealed class SpotCloseActorGenerationSendHandler(SpotCloseProbeState state)
+    : IZLinkEntrySpotActorSendHandler<
+        SpotCloseEntrySpot,
+        SpotCloseActor,
+        SpotCloseActorGenerationSend
+    >
+{
+    public ValueTask HandleAsync(
+        SpotCloseEntrySpot spot,
+        SpotCloseActor actor,
+        IZLinkMessageContext context,
+        SpotCloseActorGenerationSend message,
+        CancellationToken cancellationToken
+    )
+    {
+        state.SentActorGeneration.TrySetResult(actor.Context.ObjectGeneration);
+        return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class SpotCloseActorGenerationHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        SpotCloseEntrySpot,
+        SpotCloseActor,
+        SpotCloseActorGeneration,
+        SpotCloseProbeReply
+    >
+{
+    public ValueTask<SpotCloseProbeReply> HandleAsync(
+        SpotCloseEntrySpot spot,
+        SpotCloseActor actor,
+        IZLinkMessageContext context,
+        SpotCloseActorGeneration request,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new SpotCloseProbeReply(actor.Context.ObjectGeneration.ToString()));
+}
+
+internal sealed record SpotCloseEntryId;
+
+internal sealed class SpotCloseEntryIdHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        SpotCloseEntrySpot,
+        SpotCloseActor,
+        SpotCloseEntryId,
+        SpotCloseProbeReply
+    >
+{
+    public ValueTask<SpotCloseProbeReply> HandleAsync(
+        SpotCloseEntrySpot spot,
+        SpotCloseActor actor,
+        IZLinkMessageContext context,
+        SpotCloseEntryId request,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new SpotCloseProbeReply(spot.Context.SpotId));
+}
+
 internal sealed class SpotCloseProbeSpot : IZLinkSpot<SpotCloseActor>
 {
     public SpotCloseProbeSpot(
@@ -2956,7 +3634,7 @@ internal sealed class SpotCloseProbeSpot : IZLinkSpot<SpotCloseActor>
             State.JoinEntered.TrySetResult();
             await State.ReleaseJoin.Task.WaitAsync(cancellationToken);
         }
-        return ZLinkSpotActorJoinResult.Accept(request);
+        return State.OnJoin?.Invoke(actorId) ?? ZLinkSpotActorJoinResult.Accept(request);
     }
 
     public ValueTask OnJoinedActorAsync(SpotCloseActor actor, CancellationToken cancellationToken)
@@ -3011,6 +3689,7 @@ internal sealed class SpotCloseProbeHandler
 {
     public ValueTask<SpotCloseProbeReply> HandleAsync(
         SpotCloseProbeSpot spot,
+        IZLinkMessageContext context,
         SpotCloseProbeRequest request,
         CancellationToken cancellationToken
     )
@@ -3021,6 +3700,10 @@ internal sealed class SpotCloseProbeHandler
             case "closeAndReturn":
                 spot.State.ContextCloseTask = spot.Context.CloseAsync().AsTask();
                 break;
+            case "closeTwiceAndReturn":
+                spot.State.ContextCloseTask = spot.Context.CloseAsync().AsTask();
+                spot.State.JoinedContextCloseTask = spot.Context.CloseAsync().AsTask();
+                break;
         }
         return ValueTask.FromResult(new SpotCloseProbeReply(request.Marker));
     }
@@ -3030,6 +3713,8 @@ internal sealed class SpotCloseProbeHandler
 internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLocationStore
 {
     internal string? HoldNextPutFor { get; set; }
+    internal bool HoldAfterPut { get; set; }
+    internal RoutingId? HoldAfterAggregateCommitForOwner { get; set; }
     internal TaskCompletionSource PutHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleasePut { get; } =
@@ -3060,6 +3745,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
+    internal Func<ZLinkStoreScanPage, ZLinkStoreScanPage>? FilterScanPage { get; set; }
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -3098,7 +3784,8 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             throw new InvalidOperationException("Injected authority mutation failure.");
         }
         if (
-            HoldNextPutFor is { } target
+            !HoldAfterPut
+            && HoldNextPutFor is { } target
             && request.Mutations.Any(mutation =>
                 mutation is ZLinkStoreMutation.Put put
                 && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
@@ -3176,6 +3863,31 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             );
         }
         var written = await inner.WriteAsync(request, cancellationToken);
+        if (
+            HoldAfterPut
+            && HoldNextPutFor is { } appliedSpot
+            && written is ZLinkStoreWriteResult.Applied
+            && (
+                HoldAfterAggregateCommitForOwner is { } owner
+                    ? await CommitsAggregateForOwnerAsync(
+                        request,
+                        appliedSpot,
+                        owner,
+                        cancellationToken
+                    )
+                    : request.Mutations.Any(mutation =>
+                        mutation is ZLinkStoreMutation.Put put
+                        && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                        && put.Key.Value.EndsWith("\0" + appliedSpot, StringComparison.Ordinal)
+                    )
+            )
+        )
+        {
+            HoldNextPutFor = null;
+            PutHeld.TrySetResult();
+            await ReleasePut.Task.WaitAsync(cancellationToken);
+        }
+
         if (holdDelete && HoldAfterAuthorityDelete && written is ZLinkStoreWriteResult.Applied)
         {
             AuthorityDeleteHeld.TrySetResult();
@@ -3196,6 +3908,30 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
 
     // The provider authority record is JSON whose payload field is base64;
     // any string field that decodes as an Instance authority payload is it.
+    private async ValueTask<bool> CommitsAggregateForOwnerAsync(
+        ZLinkStoreWriteRequest request,
+        string spotId,
+        RoutingId owner,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !request.Mutations.Any(mutation =>
+                mutation is ZLinkStoreMutation.Put put
+                && put.Key.Value.StartsWith("zlink:v11:aggregate:", StringComparison.Ordinal)
+            )
+        )
+            return false;
+
+        var read = await new ZLinkProviderLocationRepository(inner).ReadAuthorityAsync(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId),
+            cancellationToken
+        );
+        return read is ZLinkAuthorityReadResult.Found found
+            && found.Snapshot.Allocation.Descriptor.Rid == owner
+            && found.Snapshot.Relocation is not null;
+    }
+
     private static bool WritesCompletedReplayCursor(ReadOnlySpan<byte> record)
     {
         JsonDocument document;
@@ -3223,10 +3959,16 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
                 );
     }
 
-    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+    public async ValueTask<ZLinkStoreScanResult> ScanAsync(
         ZLinkStoreScanRequest request,
         CancellationToken cancellationToken = default
-    ) => inner.ScanAsync(request, cancellationToken);
+    )
+    {
+        var result = await inner.ScanAsync(request, cancellationToken);
+        return result is ZLinkStoreScanResult.Page page && FilterScanPage is { } filter
+            ? new ZLinkStoreScanResult.Page(filter(page.Value))
+            : result;
+    }
 }
 
 // A scoped resource of the Spot activation scope.

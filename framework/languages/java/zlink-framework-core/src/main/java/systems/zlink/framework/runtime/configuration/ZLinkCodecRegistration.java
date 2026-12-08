@@ -24,7 +24,7 @@ public final class ZLinkCodecRegistration
         implements ZLinkCodecRegistryBuilder, ZLinkCodecRegistrar {
     private static final String DEFAULT_JSON_CONTENT_TYPE =
             systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile.CONTENT_TYPE;
-    private static final String LEGACY_JSON_CONTENT_TYPE = "application/zlink-framework-json-v1";
+    public static final String LEGACY_JSON_CONTENT_TYPE = "application/zlink-framework-json-v1";
     private static final PreparedNames DEFAULT_JSON_NAMES =
             new PreparedNames(null, null, DEFAULT_JSON_CONTENT_TYPE);
     private static final PreparedNames LEGACY_JSON_NAMES =

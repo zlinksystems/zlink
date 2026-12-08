@@ -32,7 +32,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
     private final ZLinkActor actor;
     private final ZLinkStreamCodec defaultCodec;
     private final ZLinkRelayMetadataPolicy metadataPolicy;
-    private int actorSlot;
+    private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
     private Consumer<ZLinkBackendActorRef> rebindListener = ignored -> {};
 
     ZLinkBoundSessionRuntime(
@@ -43,6 +43,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkMessageSerializer serializer,
             ZLinkActorRuntime actorRuntime,
             ZLinkActor actor,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             ZLinkStreamCodec defaultCodec,
             ZLinkRelayMetadataPolicy metadataPolicy) {
         this.stream = stream;
@@ -52,6 +53,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         this.serializer = serializer;
         this.actorRuntime = actorRuntime;
         this.actor = actor;
+        this.actorSlot = actorSlot;
         this.defaultCodec = defaultCodec == null ? ZLinkStreamCodec.JSON : defaultCodec;
         this.metadataPolicy =
                 metadataPolicy == null ? ZLinkRelayMetadataPolicy.EMPTY : metadataPolicy;
@@ -64,10 +66,6 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
     @Override
     public RoutingId sessionRid() {
         return sessionRid;
-    }
-
-    void setActorSlot(int actorSlot) {
-        this.actorSlot = actorSlot;
     }
 
     void setRebindListener(Consumer<ZLinkBackendActorRef> rebindListener) {
@@ -111,9 +109,10 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkBackendStreamSocket stream,
             RoutingId sessionRid,
             ZLinkBackendActorRef targetActor,
-            int actorSlot,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             Duration timeout) {
-        return stream.bindActor(sessionRid, targetActor, actorSlot).submit(timeout);
+        return stream.bindActor(sessionRid, targetActor, actorSlot.number(), actorSlot.udpGeneration())
+                .submit(timeout);
     }
 
     static CompletionStage<Void> ignoreMissingBinding(CompletionStage<Void> stage) {
@@ -153,6 +152,11 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         return actorRuntime.closeNativeSessionBinding(actor, spotNode, DEFAULT_TIMEOUT);
     }
 
+    @Override
+    public CompletionStage<Void> disconnectForDestroy() {
+        return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode, DEFAULT_TIMEOUT);
+    }
+
     private record SendCall(
             ZLinkBackendStreamSocket stream,
             RoutingId sessionRid,
@@ -160,7 +164,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkActorRuntime actorRuntime,
             Message payload,
             ZLinkBoundSessionSendOptions options,
-            int actorSlot,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             ZLinkRelayMetadataPolicy metadataPolicy,
             AtomicBoolean submitGate)
             implements ZLinkBoundSessionSendCall {
@@ -171,7 +175,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 ZLinkActorRuntime actorRuntime,
                 Message payload,
                 ZLinkBoundSessionSendOptions options,
-                int actorSlot,
+                ZLinkSessionActorsRuntime.ActorSlot actorSlot,
                 ZLinkRelayMetadataPolicy metadataPolicy) {
             this(
                     stream,
@@ -213,6 +217,13 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
 
         @Override
+        public ZLinkBoundSessionSendCall unreliable(int channel) {
+            return new SendCall(
+                    stream, sessionRid, actorId, actorRuntime, payload,
+                    options.withUnreliableChannel(channel), actorSlot, metadataPolicy, submitGate);
+        }
+
+        @Override
         public CompletionStage<Void> submit() {
             CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
             if (duplicate != null) {
@@ -221,8 +232,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
-                if (actorSlot != 0) {
-                    header = header.withActorSlot(actorSlot);
+                if (actorSlot.number() != 0) {
+                    header = header.withActorSlot(actorSlot.number());
                 }
                 Message payloadPart;
                 try {
@@ -232,7 +243,11 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 }
                 CompletionStage<Void> submission;
                 try {
-                    submission = stream.sendAsync(sessionRid, header, List.of(payloadPart));
+                    int channel = options.unreliableChannel();
+                    submission = channel < 0
+                            ? stream.sendAsync(sessionRid, header, List.of(payloadPart))
+                            : stream.sendUnreliableAsync(sessionRid, header, List.of(payloadPart),
+                                    channel, actorSlot.udpGeneration());
                 } catch (RuntimeException failure) {
                     payloadPart.close();
                     return CompletableFuture.failedFuture(failure);

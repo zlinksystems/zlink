@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Runs one target owner's Close against one object generation. */
@@ -74,19 +75,62 @@ final class ZLinkSpotCloseCoordinator {
         return next == steps.size();
     }
 
+    record CloseAttempt(
+            ZLinkSpotCloseCoordinator coordinator,
+            CompletableFuture<Boolean> result,
+            boolean owner) {
+        CompletableFuture<Boolean> execute(
+                Function<Supplier<CompletionStage<Boolean>>, CompletionStage<Boolean>> run) {
+            if (owner) coordinator.execute(result, run);
+            return result;
+        }
+    }
+
     /** Starts this Close and shares its final result with callers of the same generation. */
     CompletionStage<Boolean> close() {
-        CompletableFuture<Boolean> started;
-        synchronized (this) {
-            if (attempt != null) {
-                return attempt;
-            }
-            attempt = started = new CompletableFuture<>();
-            assert (debugProbe = new AsyncDrainProbe()) != null;
-            assert registerDebugObligations();
+        return reserve().execute(Supplier::get);
+    }
+
+    synchronized CompletableFuture<Boolean> joinRunningClose() {
+        return attempt == null ? null : attempt.copy();
+    }
+
+    synchronized CloseAttempt reserve() {
+        if (attempt != null) return new CloseAttempt(this, attempt, false);
+        if (finished())
+            return new CloseAttempt(this, CompletableFuture.completedFuture(true), false);
+        attempt = new CompletableFuture<>();
+        assert (debugProbe = new AsyncDrainProbe()) != null;
+        assert registerDebugObligations();
+        return new CloseAttempt(this, attempt, true);
+    }
+
+    private void execute(
+            CompletableFuture<Boolean> started,
+            Function<Supplier<CompletionStage<Boolean>>, CompletionStage<Boolean>> execute) {
+        CompletionStage<Boolean> execution;
+        try {
+            execution =
+                    execute.apply(
+                            () -> {
+                                var result = new CompletableFuture<Boolean>();
+                                advance(result);
+                                return result;
+                            });
+        } catch (RuntimeException failure) {
+            execution = CompletableFuture.failedFuture(failure);
         }
-        advance(started);
-        return started;
+        execution.whenComplete(
+                (value, failure) -> {
+                    synchronized (this) {
+                        attempt = null;
+                    }
+                    if (failure != null) {
+                        started.completeExceptionally(failure);
+                    } else {
+                        started.complete(value);
+                    }
+                });
     }
 
     private boolean registerDebugObligations() {
@@ -165,13 +209,6 @@ final class ZLinkSpotCloseCoordinator {
 
     void end(CompletableFuture<Boolean> result, Boolean value, Throwable failure) {
         assert failure != null || !Boolean.TRUE.equals(value) || debugProbe.assertDrainedResult();
-        if (failure != null) {
-            synchronized (this) {
-                if (attempt == result) {
-                    attempt = null;
-                }
-            }
-        }
         if (failure == null) {
             result.complete(value);
         } else {

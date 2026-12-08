@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
@@ -40,7 +42,7 @@ public sealed class JoinCallbackSendTests
             },
         };
         System.Diagnostics.ActivitySource.AddActivityListener(listener);
-        var trace = new RelocationBehaviorTrace { ExpectedJoinAccepted = false };
+        var trace = new RelocationBehaviorTrace();
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -85,7 +87,7 @@ public sealed class JoinCallbackSendTests
         if (diagnosticsLevel == ZLinkDiagnosticsLevel.Off)
         {
             await publicJoinCompleted;
-            Assert.IsType<ZLinkActorJoinCompletion.Failed>(
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
                 Assert.Single(trace.JoinCompletions).Completion
             );
             global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
@@ -94,7 +96,7 @@ public sealed class JoinCallbackSendTests
         }
         await Task.WhenAll(publicJoinCompleted, reportedError.Task)
             .WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.IsType<ZLinkActorJoinCompletion.Failed>(
+        Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
             Assert.Single(trace.JoinCompletions).Completion
         );
         var error = await reportedError.Task;
@@ -244,8 +246,10 @@ public sealed class JoinCallbackSendTests
         await trace.WaitAsync("publicJoinCompleted");
         await trace.WaitAsync("targetLifecycleCompleted");
         Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
-        await targetState
-            .Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None)
+        await Task.WhenAll(
+                targetState.Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None),
+                targetState.Handoff.TargetActivation
+            )
             .WaitAsync(TimeSpan.FromSeconds(5));
         _ = await target.Runtime.JoinActorEntrySpotAsync(
             Assert.IsType<BehaviorActor>(targetState.Actor),
@@ -326,12 +330,14 @@ public sealed class JoinCallbackSendTests
                             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
                         )
                 );
-                Assert.False(
-                    ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                        authority.Snapshot.Payload.Span,
-                        out _
-                    )
+                var publication = Assert.IsType<ZLinkAuthorityRelocation>(
+                    authority.Snapshot.Relocation
                 );
+                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.True(
+                    ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(authority.Snapshot, out _)
+                );
+                Assert.Equal(target.LocalNodeRid, authority.Snapshot.Allocation.Descriptor.Rid);
                 Assert.True(target.Runtime.TryGetActorState(actor.ActorId, out var state));
                 Assert.False(state.Handoff.TargetActivation.IsCompleted);
                 Assert.Empty(trace.DeliveredMarkers);
@@ -366,6 +372,7 @@ public sealed class JoinCallbackSendTests
         Assert.True(ownershipUpdate.Task.IsCompleted);
         Assert.Null(await ownershipUpdate.Task);
         Assert.Null(await completionObserved.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        await locationStore.AssertNoAggregateInventoryAsync();
     }
 
     [Fact]

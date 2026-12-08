@@ -138,6 +138,16 @@ result through a per-call `CompletableFuture` view; cancellation affects only th
 defines target, deadline, commit, and shutdown.
 Java maps an invalid mode/version combination to `IllegalArgumentException`.
 
+`close()` starts the same termination as `shutdown()` and **returns only after that termination has finished** —
+the return is the completion signal the caller waits on, and records the termination produces reach the instrument
+before it ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)).
+Calling `close()` from a runtime context (a Framework runtime's handler turn, completion callback, or lane thread —
+the same context in which synchronous `submit_sync()` is `InvalidOperation`, [channel messaging](channel-messaging.en.md))
+would block the lane and may wait for its own termination, so it fails immediately with `IllegalStateException`
+without waiting and does not close the runtime
+(the same rule as the completion-turn rule for C++ `close()`,
+[C++ common runtime](../../cpp/interfaces/01-common-runtime.en.md)). Use the `CompletionStage` from `shutdown()` there.
+
 `ZLinkFrameworkRuntime` owns one monitoring view each for RouteMesh,
 ClientServer, and automatic fanout. The three accessors return the same
 object for the runtime's lifetime and don't create a new adapter per
@@ -315,8 +325,8 @@ Java record components are required by default; mark an optional component with 
 annotation `@ZLinkJsonOptional`. A Jackson `@JsonProperty` used to name a wire property does not
 change requiredness. An omitted optional component receives its Java primitive
 default or `null` for a reference. A Kotlin primary-constructor property is required without a
-default and may be omitted when it declares a default. A required nullable property accepts
-explicit `null` and rejects omission.
+default and may be omitted when it declares a default. Nullability is declared as in the
+[§5 table](../../../00-foundation/05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile).
 
 | JVM DTO declaration | Requiredness |
 |---|---|

@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.internal.execution;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -34,6 +36,8 @@ import java.util.function.Supplier;
 public final class ZLinkStateLane {
     private static final int DRAIN_BATCH_LIMIT = 100;
     private static final int CLOSED = Integer.MIN_VALUE;
+    private static final boolean TRACE_TURNS =
+            "1".equals(System.getenv("ZLINK_DEBUG_FRAMEWORK_RELOCATION"));
     // A private mailbox signal, never returned as an operation's completion result.
     private static final CompletableFuture<Void> TURN_FINISHED =
             CompletableFuture.completedFuture(null);
@@ -69,6 +73,7 @@ public final class ZLinkStateLane {
     // The sign bit seals admission; the remaining bits count submissions still publishing a turn.
     private volatile int admission;
     private volatile CompletableFuture<Void> completed;
+    private volatile ActiveTurn activeTurn;
     final Executor executor;
 
     public ZLinkStateLane() {
@@ -77,6 +82,11 @@ public final class ZLinkStateLane {
 
     public ZLinkStateLane(Executor executor) {
         this(executor, null);
+    }
+
+    /** Creates an independent FIFO that uses this lane's executor. */
+    public ZLinkStateLane newSiblingLane() {
+        return new ZLinkStateLane(executor);
     }
 
     ZLinkStateLane(ConcurrentLinkedQueue<WorkItem> mailbox) {
@@ -91,6 +101,10 @@ public final class ZLinkStateLane {
     int queuedTurnCountForTest() {
         var queue = mailbox;
         return queue == null ? 0 : queue.size();
+    }
+
+    ActiveTurn activeTurnForTest() {
+        return activeTurn;
     }
 
     boolean sharesExecutorWith(ZLinkStateLane other) {
@@ -137,9 +151,27 @@ public final class ZLinkStateLane {
         return runSynchronousTurn(work);
     }
 
+    /**
+     * Returns after the owner finishes the work. A busy owner uses its existing result drain; the
+     * caller waits for the private result before observing the registration boundary.
+     */
+    public <T> T awaitResult(Supplier<T> work) {
+        Objects.requireNonNull(work, "work");
+        throwIfReentrant();
+        if (!tryAdmit()) throw new IllegalStateException("state lane is closed");
+        CompletableFuture<T> result;
+        try {
+            if (tryClaimInlineTurn()) return runSynchronousTurn(work);
+            result = enqueueResult(work);
+        } finally {
+            releaseAdmission();
+        }
+        return ZLinkCompletionBridge.await(result);
+    }
+
     private <T> T runSynchronousTurn(Supplier<T> work) {
         try {
-            return callWithCurrent(this, work);
+            return runTurn(work);
         } catch (CompletionException failure) {
             // Preserve the synchronous boundary's existing failure unwrapping.
             return ZLinkCompletionBridge.await(CompletableFuture.failedFuture(failure));
@@ -157,14 +189,18 @@ public final class ZLinkStateLane {
             if (runIdleTurnNow && (result = tryRunInline(work)) != null) {
                 return result;
             }
-            var queued = new ResultWork<>(work);
-            result = queued;
-            mailbox().add(queued);
-            scheduleDrain();
+            result = enqueueResult(work);
         } finally {
             releaseAdmission();
         }
         return result;
+    }
+
+    private <T> CompletableFuture<T> enqueueResult(Supplier<T> work) {
+        var queued = new ResultWork<>(work);
+        mailbox().add(queued);
+        scheduleDrain();
+        return queued;
     }
 
     private static <T> CompletionStage<T> publishOutsideLane(CompletableFuture<T> result) {
@@ -218,7 +254,7 @@ public final class ZLinkStateLane {
     private static <T> void completeWork(
             ZLinkStateLane owner, Supplier<T> work, CompletableFuture<T> result) {
         try {
-            result.complete(callWithCurrent(owner, work));
+            result.complete(owner.runTurn(work));
         } catch (RuntimeException | Error error) {
             result.completeExceptionally(
                     error instanceof CompletionException ? error : new CompletionException(error));
@@ -255,6 +291,7 @@ public final class ZLinkStateLane {
     }
 
     private void releaseInlineTurn() {
+        clearTurnObservation();
         scheduled = 0;
         if (!mailboxEmpty()) {
             scheduleDrain();
@@ -271,8 +308,7 @@ public final class ZLinkStateLane {
                     .add(
                             owner -> {
                                 try {
-                                    return callWithCurrent(
-                                            owner,
+                                    return owner.runTurn(
                                             () ->
                                                     Objects.requireNonNull(
                                                             work.get(), "work result"));
@@ -371,6 +407,7 @@ public final class ZLinkStateLane {
     private boolean grantWaitingTurn(WorkItem work) {
         if (work instanceof WaitingTurn turn) {
             mailbox().poll();
+            clearTurnObservation();
             turn.complete(null);
             return true;
         }
@@ -378,6 +415,8 @@ public final class ZLinkStateLane {
     }
 
     private void runNext(int processed) {
+        // Keep a suspended turn visible until the scheduled drain begins to run.
+        clearTurnObservation();
         while (processed < DRAIN_BATCH_LIMIT) {
             WorkItem work = mailbox().peek();
             if (work == null) break;
@@ -395,6 +434,7 @@ public final class ZLinkStateLane {
                 execution.whenComplete((ignored, error) -> resumeDrain(next));
                 return;
             }
+            clearTurnObservation();
         }
         releaseInlineTurn();
     }
@@ -403,9 +443,26 @@ public final class ZLinkStateLane {
         try {
             dispatchNext(processed);
         } catch (RuntimeException rejected) {
+            clearTurnObservation();
             scheduled = 0;
             if (admission < 0) completed.completeExceptionally(rejected);
         }
+    }
+
+    private <T> T runTurn(Supplier<T> command) {
+        if (TRACE_TURNS) {
+            long startedNanos = System.nanoTime();
+            boolean application =
+                    ZLinkSuspendInvocationContext.currentApplicationExecution() != null
+                            || ZLinkSuspendInvocationContext.currentSerialExecutionTurn() != null
+                            || ZLinkApplicationJobContext.current().isPresent();
+            activeTurn = new ActiveTurn(application, startedNanos);
+        }
+        return callWithCurrent(this, command);
+    }
+
+    private void clearTurnObservation() {
+        if (TRACE_TURNS) activeTurn = null;
     }
 
     private static void runWithCurrent(ZLinkStateLane lane, Runnable command) {
@@ -435,6 +492,8 @@ public final class ZLinkStateLane {
             return this;
         }
     }
+
+    record ActiveTurn(boolean application, long startedNanos) {}
 
     @FunctionalInterface
     interface WorkItem {

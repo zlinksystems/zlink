@@ -21,7 +21,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +41,7 @@ final class ZLinkChannelCallRuntime {
                 RoutingId targetNode,
                 String targetSpot,
                 long targetSpotGeneration,
+                long targetNodeGeneration,
                 long authorityOwnerGeneration,
                 long ownerLeaseGeneration,
                 List<Message> parts);
@@ -54,12 +54,12 @@ final class ZLinkChannelCallRuntime {
                 RoutingId targetNode,
                 String targetSpot,
                 long targetSpotGeneration,
+                long targetNodeGeneration,
                 long authorityOwnerGeneration,
                 long ownerLeaseGeneration,
                 List<Message> parts,
-                Duration timeout,
                 ZLinkServiceOperationRegistry operations,
-                UUID operationId,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission);
     }
 
@@ -281,6 +281,7 @@ final class ZLinkChannelCallRuntime {
             RoutingId targetNode,
             String targetSpot,
             long targetSpotGeneration,
+            long targetNodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> parts) {
@@ -289,6 +290,7 @@ final class ZLinkChannelCallRuntime {
                 targetNode,
                 targetSpot,
                 targetSpotGeneration,
+                targetNodeGeneration,
                 authorityOwnerGeneration,
                 ownerLeaseGeneration,
                 parts);
@@ -299,22 +301,49 @@ final class ZLinkChannelCallRuntime {
             RoutingId targetNode,
             String targetSpot,
             long targetSpotGeneration,
+            long targetNodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
-        return requestToSpot(
-                channelName,
-                targetNode,
-                targetSpot,
-                targetSpotGeneration,
-                authorityOwnerGeneration,
-                ownerLeaseGeneration,
-                parts,
-                timeout,
-                ZLinkServiceOperationIds.next(),
-                requestAdmission);
+        List<Message> ownedParts = ZLinkChannelRuntime.copyMessages(parts);
+        try {
+            var operation =
+                    ZLinkServiceOperationRegistry.<List<Message>>prepareOperation(
+                            ZLinkServiceOperationIds.next());
+            operations
+                    .<List<Message>>submitTerminal(
+                            operation.id(),
+                            timeout,
+                            terminal ->
+                                    requestToSpot(
+                                                    channelName,
+                                                    targetNode,
+                                                    targetSpot,
+                                                    targetSpotGeneration,
+                                                    targetNodeGeneration,
+                                                    authorityOwnerGeneration,
+                                                    ownerLeaseGeneration,
+                                                    ownedParts,
+                                                    operation,
+                                                    requestAdmission)
+                                            .whenComplete(
+                                                    (reply, failure) -> {
+                                                        Message.closeAll(ownedParts);
+                                                        terminal.accept(reply, failure);
+                                                    }),
+                            Message::closeAll,
+                            operation)
+                    .whenComplete(
+                            (admitted, failure) -> {
+                                if (failure != null || !admitted) Message.closeAll(ownedParts);
+                            });
+            return operation;
+        } catch (RuntimeException failure) {
+            Message.closeAll(ownedParts);
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     CompletionStage<List<Message>> requestToSpot(
@@ -322,11 +351,11 @@ final class ZLinkChannelCallRuntime {
             RoutingId targetNode,
             String targetSpot,
             long targetSpotGeneration,
+            long targetNodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             List<Message> parts,
-            Duration timeout,
-            UUID operationId,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission) {
         if (operations.isClosed()) {
             return CompletableFuture.failedFuture(closedFailure());
@@ -337,12 +366,12 @@ final class ZLinkChannelCallRuntime {
                     targetNode,
                     targetSpot,
                     targetSpotGeneration,
+                    targetNodeGeneration,
                     authorityOwnerGeneration,
                     ownerLeaseGeneration,
                     parts,
-                    timeout,
                     operations,
-                    operationId,
+                    operation,
                     requestAdmission);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
@@ -361,23 +390,22 @@ final class ZLinkChannelCallRuntime {
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "channel runtime is closed");
     }
 
-    static List<Message> parts(Optional<String> packetName, Message payload) {
-        return parts(packetName, payload, ZLinkChannelContentTypeFrame.DEFAULT_CONTENT_TYPE);
-    }
-
-    static List<Message> parts(Optional<String> packetName, Message payload, String contentType) {
-        if (packetName.isEmpty()) {
-            return List.of(payload);
-        }
-        Message flow = ZLinkChannelFlowFrame.current();
-        Message packet = Message.from(packetName.get().getBytes(StandardCharsets.UTF_8));
-        if (ZLinkChannelContentTypeFrame.DEFAULT_CONTENT_TYPE.equalsIgnoreCase(contentType)) {
-            return flow == null ? List.of(packet, payload) : List.of(packet, payload, flow);
-        }
-        Message contentTypeFrame = ZLinkChannelContentTypeFrame.encode(contentType);
-        return flow == null
-                ? List.of(packet, payload, contentTypeFrame)
-                : List.of(packet, payload, contentTypeFrame, flow);
+    static List<Message> parts(
+            String channelName,
+            int kind,
+            Optional<String> packetName,
+            Message payload,
+            String contentType) {
+        return ZLinkChannelEnvelope.encode(
+                ZLinkChannelEnvelope.create(
+                        kind,
+                        channelName,
+                        packetName.orElse(""),
+                        contentType,
+                        null,
+                        Map.of(),
+                        ZLinkFlowContext.current()),
+                payload);
     }
 
     /**

@@ -10,7 +10,7 @@ title: "12. Operations — Runtime Metrics · Graceful Drain · Readiness · Kot
 # 12. Operations — Runtime Metrics · Graceful Drain · Readiness
 
 <!-- framework-adapter-nav:start -->
-[Guide Home](README.en.md) | [Previous: How Session Binding Works](39-session-binding.en.md) | [Next: Options and Defaults](16-options.en.md)
+[Guide Home](README.en.md) | [Previous: How Session Binding Works](39-session-binding.en.md) | [Next: Choosing Login Admission Limits for Bursts](40-login-admission.en.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->
@@ -414,6 +414,19 @@ Observe the host lifecycle states as-is (preparing, serving, relocating, relocat
 draining, stopped, error). The notation follows the language. The status's relocation/
 termination results must match that operation's terminal result. To view it as numbers, use
 the `zlink.host.*` instruments in [Runtime Metrics](#2-runtime-metrics).
+
+#### 8.1.1 Waiting for Serving before accepting requests {#wait-for-serving}
+
+Subscribe to runtime status and confirm `Serving` before accepting application requests. The first
+status reflects the state at subscription time, so a runtime already in `Serving` requires no further
+transition. A newer snapshot can supersede that first status. Check the readiness of any components
+your application requires as described in [Wiring Operational Calls and Readiness](#5-wiring-operational-calls-and-readiness).
+
+Finish the startup wait and end the observation once you confirm `Serving`. Keep request intake
+disabled if you first see `Error` or `Stopped`, or if observation fails, is canceled, or ends before
+you confirm readiness. Canceling observation leaves the runtime and other subscriptions running.
+
+From `observe().asFlow()`, compare `status().state()` with `ZLinkFrameworkRuntimeState.SERVING`. End collection when confirmed or when canceling the wait. Treat an exception during collection as a failed startup wait.
 
 ### 8.2 Restarting with the same RoutingId
 

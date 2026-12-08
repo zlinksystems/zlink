@@ -5,6 +5,8 @@ namespace Zlink.Framework.Runtime.Spots;
 internal sealed class ZLinkActorMessageFollower
 {
     private const int DirectReplyCapacity = 4096;
+    internal static readonly TimeSpan DirectReplyRouteRetention =
+        ZLinkRelocationReplyRow.ActiveRetention;
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
         MessageFollowKey,
@@ -13,10 +15,7 @@ internal sealed class ZLinkActorMessageFollower
     private readonly ZLinkDirectReplyCompletionRegistry<
         DirectReplyKey,
         PendingDirectReply
-    > _directReplyCompletions = new(
-        DirectReplyCapacity,
-        ZLinkRelocationReplyLifetime.TerminalRetention
-    );
+    > _directReplyCompletions = new(DirectReplyCapacity, DirectReplyRouteRetention);
 
     public ZLinkActorMessageFollower(ZLinkFrameworkRuntime runtime)
     {
@@ -69,6 +68,7 @@ internal sealed class ZLinkActorMessageFollower
         ReadOnlyMemory<byte> applicationMetadata = default
     )
     {
+        ZLinkMessageParts.ThrowIfClosedApplicationMessage(body, nameof(body));
         _runtime.ShutdownToken.ThrowIfCancellationRequested();
         MessageFollowFrame? frame = null;
         DirectReplyKey? directReplyKey = null;
@@ -316,6 +316,8 @@ internal sealed class ZLinkActorMessageFollower
         CancellationToken cancellationToken
     )
     {
+        for (var index = 0; index < parts.Count; index++)
+            ZLinkMessageParts.ThrowIfClosedApplicationMessage(parts[index], nameof(parts));
         if (flags != ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind)
             return false;
         var key = new DirectReplyKey(actorId, requestId, replyCapability);
@@ -410,8 +412,7 @@ internal sealed class ZLinkActorMessageFollower
             // Keep the expired route claimable during terminal retention. The
             // first late reply observes IsExpired and completes it without
             // invoking the callback; a route with no reply is retired below.
-            await Task.Delay(ZLinkRelocationReplyLifetime.TerminalRetention, cancellationToken)
-                .ConfigureAwait(false);
+            await Task.Delay(DirectReplyRouteRetention, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -429,10 +430,11 @@ internal sealed class ZLinkActorMessageFollower
         cancellationToken.ThrowIfCancellationRequested();
         if (pending.IsExpired)
             return ValueTask.FromResult(DirectReplyDeliveryResult.DeadlineExpired);
-        var messages = new Message[frames.Count];
+        var messages = ZLinkRawRouterServicePort.CreateMessages(
+            frames,
+            static frame => Message.From(frame)
+        );
         SubmitResult result;
-        for (var index = 0; index < frames.Count; index++)
-            messages[index] = Message.From(frames[index]);
         try
         {
             result = pending.Reply(messages);

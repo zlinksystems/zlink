@@ -1,14 +1,19 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES;
+import static systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS;
+
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreLimits;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,10 +27,8 @@ import java.util.concurrent.CompletionStage;
 
 /** Atomic opaque Store used by the built-in in-memory configuration. */
 public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
-    private static final int MAXIMUM_SCAN_ITEMS = 1000;
     private static final int MAXIMUM_KEY_BYTES = 1024;
     private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
-    private static final long MAXIMUM_ENCODED_BATCH_BYTES = 4L * 1024 * 1024;
     private static final int MAXIMUM_ACTIVE_SCANS = 4096;
     private static final long MAXIMUM_ENCODED_PAGE_BYTES = 4L * 1024 * 1024;
     private static final Duration SCAN_RETENTION = Duration.ofMinutes(1);
@@ -64,19 +67,41 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
         requireActive(cancellation);
         Objects.requireNonNull(request, "request");
-        List<ZLinkStoreCondition> conditions = List.copyOf(request.conditions());
-        List<ZLinkStoreMutation> mutations = List.copyOf(request.mutations());
+        List<ZLinkStoreCondition> conditions = request.conditions();
+        List<ZLinkStoreMutation> mutations = request.mutations();
         validateUniqueKeys(conditions, mutations);
+        switch (ZLinkLocationStoreLimits.batchLimit(request)) {
+            case TOO_MANY_KEYS ->
+                    throw new IllegalArgumentException(
+                            "write exceeds " + MAXIMUM_BATCH_KEYS + " keys");
+            case TOO_MANY_BYTES ->
+                    throw new IllegalArgumentException(
+                            "write exceeds "
+                                    + (MAXIMUM_ENCODED_BATCH_BYTES / (1024L * 1024L))
+                                    + " MiB");
+            case WITHIN_LIMITS -> {}
+        }
         return stateLane.runNowOrQueue(
                 () -> {
                     Instant now = clock.instant();
-                    for (ZLinkStoreCondition condition : conditions) {
-                        if (!matches(condition, now)) {
-                            return new ZLinkStoreWriteConflict(now);
+                    var resolved = new ArrayList<ZLinkStoreMutation>(mutations.size());
+                    try {
+                        for (var condition : conditions) {
+                            if (!matches(condition, now)) {
+                                return new ZLinkStoreWriteConflict(now);
+                            }
                         }
+                        for (var mutation : mutations) {
+                            resolved.add(
+                                    mutation instanceof ZLinkStoreAdd add
+                                            ? add.resolve(counterBytes(add.key(), now))
+                                            : mutation);
+                        }
+                    } catch (ArithmeticException corrupt) {
+                        return new ZLinkStoreWriteCorrupt(now);
                     }
                     Map<ZLinkStoreKey, ZLinkStoreVersion> putVersions = new LinkedHashMap<>();
-                    for (ZLinkStoreMutation mutation : mutations) {
+                    for (ZLinkStoreMutation mutation : resolved) {
                         if (mutation instanceof ZLinkStoreDelete delete) {
                             rows.remove(requireKey(delete.key()));
                         } else if (mutation instanceof ZLinkStorePut put) {
@@ -198,7 +223,15 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
         snapshots.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
     }
 
+    private byte[] counterBytes(ZLinkStoreKey key, Instant now) {
+        Entry entry = live(requireKey(key), now);
+        return entry == null ? null : entry.bytes();
+    }
+
     private boolean matches(ZLinkStoreCondition condition, Instant now) {
+        if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
+            return sum.matches(key -> counterBytes(key, now));
+        }
         if (condition instanceof ZLinkStoreMissingCondition missing) {
             return live(requireKey(missing.key()), now) == null;
         }
@@ -225,52 +258,30 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
             List<ZLinkStoreCondition> conditions, List<ZLinkStoreMutation> mutations) {
         var conditionKeys = new HashSet<String>();
         var mutationKeys = new HashSet<String>();
-        long encodedBytes = 0;
         for (var condition : conditions) {
-            String key =
-                    requireKey(
-                            condition instanceof ZLinkStoreMissingCondition value
-                                    ? value.key()
-                                    : condition instanceof ZLinkStoreValueCondition value
-                                            ? value.key()
-                                            : ((ZLinkStoreVersionCondition) condition).key());
-            if (!conditionKeys.add(key)) {
-                throw new IllegalArgumentException("duplicate condition key");
+            for (var conditionKey : condition.keys()) {
+                String key = requireKey(conditionKey);
+                if (!conditionKeys.add(key)) {
+                    throw new IllegalArgumentException("duplicate condition key");
+                }
             }
-            encodedBytes += key.getBytes(StandardCharsets.UTF_8).length;
             if (condition instanceof ZLinkStoreValueCondition value) {
-                encodedBytes += requireBytes(value.expected()).length;
+                requireValueSize(value.expected());
             }
         }
         for (var mutation : mutations) {
-            String key =
-                    requireKey(
-                            mutation instanceof ZLinkStorePut value
-                                    ? value.key()
-                                    : ((ZLinkStoreDelete) mutation).key());
+            String key = requireKey(mutation.key());
             if (!mutationKeys.add(key)) {
                 throw new IllegalArgumentException("duplicate mutation key");
             }
-            encodedBytes += key.getBytes(StandardCharsets.UTF_8).length;
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
                 requireValueSize(bytes);
-                encodedBytes += bytes.length;
                 if (put.retention() != null
                         && (put.retention().isZero() || put.retention().isNegative())) {
                     throw new IllegalArgumentException("retention must be positive");
                 }
             }
-        }
-        var all = new HashSet<>(conditionKeys);
-        all.addAll(mutationKeys);
-        if (all.size() > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
-            throw new IllegalArgumentException(
-                    "write exceeds " + ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS + " keys");
-        }
-        if (encodedBytes > MAXIMUM_ENCODED_BATCH_BYTES) {
-            throw new IllegalArgumentException(
-                    "write exceeds " + (MAXIMUM_ENCODED_BATCH_BYTES / (1024L * 1024L)) + " MiB");
         }
     }
 

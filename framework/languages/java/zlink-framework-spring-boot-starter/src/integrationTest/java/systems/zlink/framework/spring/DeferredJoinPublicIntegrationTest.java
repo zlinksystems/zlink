@@ -1,7 +1,6 @@
 package systems.zlink.framework.spring;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,6 +18,8 @@ import systems.zlink.framework.locations.redis.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkHostServing;
+import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -29,10 +30,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * Two real hosts, Redis stores, typed nonempty request, empty admission reply. Public APIs only.
  */
 public class DeferredJoinPublicIntegrationTest {
-    static final AtomicReference<ZLinkActorJoinCompletion> completion = new AtomicReference<>();
-    static CountDownLatch completed;
+    static CompletableFuture<ZLinkActorJoinCompletion> completion;
     static CountDownLatch joined;
-    static CountDownLatch restoreEntered;
+    static CompletableFuture<Void> restoreEntered;
     static CompletableFuture<Void> restoreRelease;
 
     public record Join(String spotId) {}
@@ -42,18 +42,20 @@ public class DeferredJoinPublicIntegrationTest {
     @ParameterizedTest
     @ValueSource(longs = {0, 1500})
     void typedDeferredJoinAcrossHosts(long restoreDelayMs) throws Exception {
-        String redis = System.getenv("ZLINK_REDIS_LOCATION_ENDPOINT");
-        assumeTrue(redis != null && !redis.isBlank(), "Redis integration endpoint is required");
-        completion.set(null);
-        completed = new CountDownLatch(1);
+        ZLinkTestRedis.endpoint();
+        completion = new CompletableFuture<>();
         joined = new CountDownLatch(1);
-        restoreEntered = new CountDownLatch(1);
+        restoreEntered = new CompletableFuture<>();
         restoreRelease = new CompletableFuture<>();
         String prefix = "deferred-join:" + UUID.randomUUID() + ":";
         try (var source = host("source", prefix);
                 var target = host("target", prefix)) {
             var s = source.getBean(ZLinkFrameworkRuntime.class);
             var t = target.getBean(ZLinkFrameworkRuntime.class);
+            ZLinkHostServing.await(s);
+            ZLinkHostServing.await(t);
+            // Serving and peer readiness are separate conditions. This three-second cap is
+            // the fixture's observation bound for peer readiness, not the Join deadline.
             awaitPeer(s, "target");
             awaitPeer(t, "source");
             var room =
@@ -66,6 +68,7 @@ public class DeferredJoinPublicIntegrationTest {
             var result =
                     s.actorManager()
                             .create("player", "player")
+                            .timeout(Duration.ofSeconds(3))
                             .submit()
                             .toCompletableFuture()
                             .get(3, TimeUnit.SECONDS);
@@ -79,16 +82,21 @@ public class DeferredJoinPublicIntegrationTest {
                             .submit(String.class)
                             .toCompletableFuture()
                             .get(3, TimeUnit.SECONDS));
-            assertTrue(restoreEntered.await(3, TimeUnit.SECONDS), "target restore started");
+            CompletableFuture.anyOf(restoreEntered, completion).get(3, TimeUnit.SECONDS);
+            if (completion.isDone() && !restoreEntered.isDone())
+                throw new AssertionError(
+                        "Join reached typed terminal before target Restore: " + completion.join());
+            assertTrue(restoreEntered.isDone(), "target restore started");
             // Application restore remains within the explicit five-second Join budget.
             // The target's configured one-second preparation window expires during Restore.
             Thread.sleep(restoreDelayMs);
             restoreRelease.complete(null);
-            assertTrue(completed.await(3, TimeUnit.SECONDS), "completion callback");
             var accepted =
-                    assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, completion.get());
+                    assertInstanceOf(
+                            ZLinkActorJoinCompletion.Accepted.class,
+                            completion.get(3, TimeUnit.SECONDS));
             assertTrue(accepted.reply().isEmpty());
-            assertTrue(joined.await(3, TimeUnit.SECONDS), "target joined callback");
+            assertEquals(0, joined.getCount(), "target OnJoinedActor signal precedes Accepted");
             assertEquals(
                     "room",
                     t.actorClient()
@@ -166,7 +174,7 @@ public class DeferredJoinPublicIntegrationTest {
         ZLinkRedisLocationStore locations(Environment e) {
             return new ZLinkRedisLocationStore(
                     new ZLinkRedisLocationOptions()
-                            .setConnectionString(System.getenv("ZLINK_REDIS_LOCATION_ENDPOINT"))
+                            .setConnectionString(ZLinkTestRedis.endpoint())
                             .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "locations:"));
         }
 
@@ -174,7 +182,7 @@ public class DeferredJoinPublicIntegrationTest {
         ZLinkRedisRelocationStore relocations(Environment e) {
             return new ZLinkRedisRelocationStore(
                     new ZLinkRedisRelocationOptions()
-                            .setConnectionString(System.getenv("ZLINK_REDIS_LOCATION_ENDPOINT"))
+                            .setConnectionString(ZLinkTestRedis.endpoint())
                             .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "relocation:"));
         }
 
@@ -182,7 +190,9 @@ public class DeferredJoinPublicIntegrationTest {
         ZLinkFrameworkConfigurer framework(
                 Environment e, ZLinkRedisLocationStore l, ZLinkRedisRelocationStore r) {
             return o -> {
-                o.setDefaultRequestTimeout(Duration.ofSeconds(1));
+                // Fixed-RID hosts wait 3·margin before the first claim (MeshNode §3.3). This
+                // case checks Deferred Join, not that wait, as core RuntimeTestSupport does.
+                o.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
                 o.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 o.addLocationStore(l);
                 o.addRelocationStore(r);
@@ -193,12 +203,12 @@ public class DeferredJoinPublicIntegrationTest {
                                 .setRoutingId(RoutingId.from(role))
                                 .objects()
                                 .server();
-                server.addEntrySpot(Entry.class)
-                        .addActorFactory(
-                                "player",
-                                Player.class,
-                                Factory.class,
-                                f -> f.preserveStateWith(Transfer.class));
+                if (role.equals("source")) server.addEntrySpot(Entry.class);
+                server.addActorFactory(
+                        "player",
+                        Player.class,
+                        Factory.class,
+                        f -> f.preserveStateWith(Transfer.class));
                 if (role.equals("target"))
                     server.addSpotFactory("room", Room.class, f -> f.disableRelocation());
             };
@@ -217,8 +227,7 @@ public class DeferredJoinPublicIntegrationTest {
         }
 
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion c) {
-            completion.set(c);
-            completed.countDown();
+            completion.complete(c);
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -235,7 +244,7 @@ public class DeferredJoinPublicIntegrationTest {
         }
 
         public CompletionStage<Void> restore(Player p, byte[] b, ZLinkRelocationCancellation c) {
-            restoreEntered.countDown();
+            restoreEntered.complete(null);
             return restoreRelease;
         }
     }

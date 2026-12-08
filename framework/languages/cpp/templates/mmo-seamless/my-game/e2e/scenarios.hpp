@@ -23,30 +23,23 @@ inline void cross (const std::string &endpoint)
     const auto before = client.join (294);
     const auto identity = client.info ();
     require (before.zoneId == "zone-3" && before.nodeId == "zoneA",
-             "Cross must start on Zone node A");
+             "Cross must start on play node A (zone)");
     const auto oversized = client.move_rejected (ZonePositionDomain::MaxStep + 1, 1);
     require (oversized.reason == "step-too-large" && oversized.retryAfterMs == 0,
              "MaxStep rejection did not return step-too-large");
     same_state (before, client.state (), "step-too-large rejection");
 
-    auto first_response = client.observe<WorldState> ([] (const auto &state) { return state.sequence == 1; });
-    auto budget_response = client.observe<ActionRejected> ([] (const auto &rejection) {
-        return rejection.reason == "move-budget";
-    });
-    client.send_move (2, 1);
-    client.send_move (ZonePositionDomain::MaxStep, 2);
-    const auto first = first_response.wait ();
+    const auto first = client.move (2, 1);
     require (first.x == 296 && first.sequence == 1, "The first server-calculated move was incorrect");
-    const auto budget = budget_response.wait ();
-    require (budget.reason == "move-budget" && budget.retryAfterMs > 0,
-             "Move budget rejection did not include a positive server retry delay");
-    same_state (first, client.state (), "move-budget rejection");
-    std::this_thread::sleep_for (std::chrono::milliseconds (budget.retryAfterMs));
     const auto after = client.move (ZonePositionDomain::MaxStep, 2);
+    const auto stale = client.move_rejected (ZonePositionDomain::MaxStep, 2);
+    require (stale.reason == "stale-sequence" && stale.retryAfterMs == 0,
+             "Accepted movement sequence was not rejected as stale");
+    same_state (after, client.state (), "stale-sequence rejection");
     same_actor (identity, client.info ());
     require (after.zoneId == "zone-4" && after.nodeId == "zoneB" && after.x == 306
                && after.sequence == 2,
-             "Cross did not relocate to Zone node B after multiple accepted moves");
+             "Cross did not relocate to play node B (zone) after multiple accepted moves");
     require (client.connected (), "Cross disconnected the Session");
 
     const auto continued = client.move (1, 3);
@@ -66,7 +59,7 @@ inline void cross (const std::string &endpoint)
     same_state (at_edge, edge.state (), "outside-world rejection");
 
     require (client.dungeon ("dungeon-" + unique_id ()).nodeId == "instance",
-             "Dungeon placed outside Instance node");
+             "Dungeon placed outside play node (dungeon)");
     edge.close ();
     client.close ();
 }
@@ -178,7 +171,7 @@ inline void update (const std::string &endpoint, World &world)
     Client client (endpoint, "update-" + unique_id ());
     const auto before = client.join (299);
     const auto identity = client.info ();
-    require (before.nodeId == "zoneA", "Update must start on Zone node A");
+    require (before.nodeId == "zoneA", "Update must start on play node A (zone)");
     auto state = client.move (-1, 1);
     world.zone_a ().command (Control::vacate_zone);
     world.zone_a ().wait_line (Control::zone_vacated, Limits::packet);

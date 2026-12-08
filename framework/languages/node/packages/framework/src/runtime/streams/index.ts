@@ -1,3 +1,5 @@
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
+import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
   type ActorRef,
   type Type,
@@ -57,6 +59,23 @@ import {
   type ZLinkBoundSessionResponseTarget
 } from './bound-session-response-target';
 import { ZLinkBoundSessionService, type ZLinkBoundSessionTransport } from './bound-session-service';
+import { normalizeStreamAuthenticationAdmission } from '../../contracts/Configuration/RegistrationNormalizers';
+import { ZLinkAuthenticationAdmission } from './authentication-admission';
+import { ConnectTokenRecord, ConnectTokenVerification } from './connect-token-verification';
+import type { AdmissionTickets } from './admission-tickets';
+import { AdmissionQueueNode } from './admission-queue-node';
+import {
+  AdmissionEnqueue,
+  AdmissionNodeReport,
+  AdmissionAdmitPermit,
+  AdmissionReleasePermit,
+  admissionUpdate,
+  type AdmissionNodeIdentity,
+  type AdmissionOwner
+} from './admission-queue-messages';
+import { admissionQueueSpotType } from '../../contracts/Configuration/RegistrationNormalizers';
+import type { ZLinkSpotAddressTransport } from '../spots/spot-outbound';
+import { requireOneWayCompletion } from '../messaging/submission-result';
 import { ZLinkManagedStream } from './managed-stream';
 import {
   messageToBytes,
@@ -93,6 +112,7 @@ import {
   type ZLinkStreamSessionRuntimeOptions as ZLinkStreamSessionRuntimeCoreOptions
 } from './stream-session-runtime';
 const DEFAULT_STREAM_SERVICE_SHUTDOWN_TIMEOUT_MS = 1000;
+const reportPeriodMs = 1_000;
 export { ZLinkActorSessionLifecycleCoordinator } from './actor-session-lifecycle-coordinator';
 export { ZLinkActorSessionBindingRegistry } from './actor-session-binding-registry';
 export { zlinkStreamLz4CompressionCodec } from './stream-frame-factory';
@@ -111,6 +131,7 @@ export type {
 } from './bound-session-service';
 
 export interface ZLinkStreamBindingRuntimeOptions {
+  readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
   readonly transport?: ZLinkBoundSessionTransport;
   readonly messageFactory?: ZLinkStreamMessageFactory;
@@ -123,7 +144,8 @@ export interface ZLinkStreamBindingRuntimeOptions {
   readonly actorRefResolver?: (actor: ZLinkActor) => ActorRef;
   readonly actorAuthorityFenceResolver?: (
     actorId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    bindTarget?: ActorRef
   ) => Promise<ZLinkActorSessionAuthorityFence | undefined>;
   readonly nativeActorNodeProvider?: () =>
     | {
@@ -180,6 +202,7 @@ export interface ZLinkStreamSessionNodeRuntimeOptions extends Omit<
 }
 
 export interface ZLinkStreamRuntimeManagerOptions {
+  readonly diagnosticLease?: ZLinkTelemetryLease;
   readonly listenerRecords?: ZLinkListenerRecords;
   readonly registration: ZLinkFrameworkRegistration;
   readonly backendAdapterFactory: ZLinkBackendAdapterFactory;
@@ -195,6 +218,13 @@ export interface ZLinkStreamRuntimeManagerOptions {
   readonly nativeMeshNodeForName?: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly meshCompletionsForName?: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly applicationJobQueue?: ApplicationJobQueue;
+  readonly admissionQueueRuntime?: {
+    readonly transport: ZLinkSpotAddressTransport;
+    readonly tickets: AdmissionTickets;
+    readonly local: (meshName: string) => AdmissionNodeIdentity | undefined;
+    readonly owner: () => AdmissionOwner | undefined;
+    readonly error: (error: unknown) => void;
+  };
 }
 
 // A STREAM node's native resources, recorded as each one is created. The
@@ -210,6 +240,9 @@ interface ZLinkStartedStreamNode {
 }
 
 export class ZLinkStreamRuntimeManager {
+  private authenticationAdmission: ZLinkAuthenticationAdmission | undefined;
+  private admissionReportTimer?: ReturnType<typeof setInterval>;
+  private readonly admissionQueueStop = new AbortController();
   private readonly nodes = new Map<string, ZLinkStartedStreamNode>();
   private readonly applicationJobQueue: ApplicationJobQueue;
 
@@ -220,12 +253,83 @@ export class ZLinkStreamRuntimeManager {
   }
 
   start(): void {
-    if (this.options.registration.streamNodes.size === 0) {
-      return;
+    const streamNodes = this.options.registration.streamNodes;
+    const first = streamNodes.values().next().value;
+    if (first === undefined) return;
+    if (first.authenticationPacketName !== undefined) {
+      this.authenticationAdmission = new ZLinkAuthenticationAdmission(
+        normalizeStreamAuthenticationAdmission(first),
+        this.options.metrics,
+        this.options.dispatchErrors
+      );
     }
+    const route = this.options.registration.admissionQueueRoute;
+    const runtime = this.options.admissionQueueRuntime;
+    if (route !== undefined && runtime === undefined) {
+      throw new ZLinkConfigurationException('STREAM admission queue runtime is required.');
+    }
+    const call =
+      route === undefined
+        ? undefined
+        : {
+            instanceSpot: true,
+            instanceSpotType: admissionQueueSpotType,
+            initialMeshName: route.meshName
+          };
+    const queue =
+      route === undefined || runtime === undefined
+        ? undefined
+        : new AdmissionQueueNode(runtime.tickets, first.admissionGlobalLimit !== undefined, {
+            local: () => runtime.local(route.meshName),
+            owner: runtime.owner,
+            limit: () => first.maxConcurrentAuthentications!,
+            inFlight: () => this.authenticationAdmission!.activeCount,
+            report: (report) =>
+              runtime.transport.requestToSpotAddress(
+                route.spotId,
+                new AdmissionNodeReport(report),
+                { ...call!, signal: this.admissionQueueStop.signal }
+              ),
+            acquire: (request) =>
+              runtime.transport.requestToSpotAddress(
+                route.spotId,
+                new AdmissionAdmitPermit(request),
+                call!
+              ),
+            release: (release) => {
+              void runtime.transport
+                .sendToSpotAddress(route.spotId, new AdmissionReleasePermit(release), call!)
+                .then((result) => requireOneWayCompletion(result, 'Admission permit release'))
+                .catch(runtime.error);
+            },
+            error: runtime.error
+          });
     const streamAdapter = this.options.backendAdapterFactory.createStreamAdapter();
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
-    for (const [nodeName, streamNode] of this.options.registration.streamNodes.entries()) {
+    // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+    // nodes with the same Spot address, key and protocol share it.
+    const connectTokenRecords = new Map<string, ConnectTokenRecord>();
+    for (const [nodeName, streamNode] of streamNodes) {
+      const tokenOptions = streamNode.connectTokenVerification;
+      let connectTokenVerification: ConnectTokenVerification | undefined;
+      if (tokenOptions?.enabled === true) {
+        const recordKey = [
+          tokenOptions.spotAddress!,
+          Buffer.from(tokenOptions.key!).toString('hex'),
+          tokenOptions.protocolId!.toString()
+        ].join('/');
+        let record = connectTokenRecords.get(recordKey);
+        if (record === undefined) {
+          record = new ConnectTokenRecord(Date.now());
+          connectTokenRecords.set(recordKey, record);
+        }
+        connectTokenVerification = new ConnectTokenVerification(
+          tokenOptions,
+          record,
+          nodeName,
+          this.options.metrics
+        );
+      }
       const actorDispatchEnabled = streamNode.actorDispatchEnabled === true;
       const applicationMeshName = actorDispatchEnabled ? this.options.primaryMeshName : undefined;
       const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;
@@ -308,8 +412,10 @@ export class ZLinkStreamRuntimeManager {
       // The runtime disposes the poller, so the poller is created where nothing
       // can fail before the runtime owns it.
       const readablePoller = streamAdapter.createReadablePoller(socket);
-      const runtime = new ZLinkStreamSessionNodeRuntimeCore({
+      const sessionRuntime = new ZLinkStreamSessionNodeRuntimeCore({
+        diagnosticLease: this.options.diagnosticLease,
         nodeName,
+        sessionTypeName: sessionType.name,
         heartbeatIntervalMs: streamNode.heartbeatIntervalMs,
         heartbeatTimeoutMs: streamNode.heartbeatTimeoutMs,
         idleTimeoutMs: streamNode.idleTimeoutMs,
@@ -317,6 +423,23 @@ export class ZLinkStreamRuntimeManager {
         createPacket: () => streamAdapter.createStreamPacket(),
         readablePoller,
         applicationJobQueue: this.applicationJobQueue,
+        authenticationAdmission: this.authenticationAdmission,
+        tokenVerification: connectTokenVerification,
+        admissionQueue: queue,
+        enqueueAdmission:
+          queue === undefined
+            ? undefined
+            : async (connection) => {
+                const { delivery } = await queue.enqueue(() =>
+                  runtime!.transport.requestToSpotAddress(
+                    route!.spotId,
+                    new AdmissionEnqueue({ connection }),
+                    { ...call!, signal: this.admissionQueueStop.signal }
+                  )
+                );
+                return admissionUpdate(delivery);
+              },
+        onError: queue === undefined ? undefined : runtime!.error,
         nativeSessionService,
         meshCompletions,
         nativeSessionRouteForMesh: (meshName) => nativeSessionRoutes.get(meshName),
@@ -336,24 +459,66 @@ export class ZLinkStreamRuntimeManager {
             sessionHandlerTypes
           )
       });
-      node.runtime = runtime;
-      runtime.start();
+      node.runtime = sessionRuntime;
+      sessionRuntime.start();
       this.options.listenerRecords?.record('stream', nodeName, advertisedEndpoint);
+    }
+    if (queue !== undefined) {
+      this.admissionReportTimer = setInterval(() => {
+        void queue
+          .report()
+          .then(async (reply) => {
+            if (reply === undefined) return;
+            for (const delivery of reply.deliveries) {
+              await this.nodes
+                .get(delivery.streamName)
+                ?.runtime?.deliverAdmission(delivery)
+                .catch(runtime!.error);
+            }
+          })
+          .catch((error) => {
+            if (!this.admissionQueueStop.signal.aborted) runtime!.error(error);
+          });
+      }, reportPeriodMs);
+      this.admissionReportTimer.unref();
     }
   }
 
-  async dispose(): Promise<void> {
+  async dispose(shutdownSignal?: AbortSignal): Promise<void> {
+    clearInterval(this.admissionReportTimer);
+    this.admissionQueueStop.abort();
     const nodes = [...this.nodes.values()];
-    for (const node of nodes.reverse()) {
-      await node.runtime?.dispose();
-      for (const service of node.nativeSessionServices) {
-        service.shutdown(DEFAULT_STREAM_SERVICE_SHUTDOWN_TIMEOUT_MS);
-        service.close();
+    try {
+      for (const node of nodes.reverse()) {
+        await node.runtime?.dispose(node.meshName === undefined ? shutdownSignal : undefined);
+        for (const service of node.nativeSessionServices) {
+          service.shutdown(DEFAULT_STREAM_SERVICE_SHUTDOWN_TIMEOUT_MS);
+          service.close();
+        }
+        await node.monitor?.dispose();
+        await node.socket.dispose();
       }
-      await node.monitor?.dispose();
-      await node.socket.dispose();
+      this.nodes.clear();
+    } finally {
+      this.authenticationAdmission?.dispose();
     }
-    this.nodes.clear();
+  }
+
+  resetAuthenticationAdmissionMetrics(): void {
+    this.authenticationAdmission?.resetMetrics();
+  }
+
+  /** Attaches an already-built node without native listeners, for runtime tests. */
+  attachNodeForTesting(nodeName: string, node: ZLinkStartedStreamNode): void {
+    this.nodes.set(nodeName, node);
+  }
+
+  shutdownSnapshot() {
+    return [...this.nodes.entries()].map(([nodeName, node]) => ({
+      nodeName,
+      meshName: node.meshName,
+      sessions: node.runtime?.shutdownSnapshot() ?? []
+    }));
   }
 
   async notifyServerDrain(meshName: string): Promise<void> {
@@ -364,11 +529,11 @@ export class ZLinkStreamRuntimeManager {
     );
   }
 
-  async notifyUnscopedServerDrain(): Promise<void> {
+  async notifyUnscopedServerDrain(shutdownSignal: AbortSignal): Promise<void> {
     await Promise.all(
       [...this.nodes.values()]
         .filter((node) => node.meshName === undefined)
-        .map((node) => node.runtime?.drainCloseSessions())
+        .map((node) => node.runtime?.drainCloseSessions(shutdownSignal))
     );
   }
 }
@@ -442,7 +607,8 @@ export class ZLinkStreamBindingRuntime {
       DEFAULT_TERMINAL_RELOCATION_CAPACITY,
       runtimeOptions.sessionRelocationSealTimeoutMs ??
         zlinkDefaultLocationOptions.sessionRelocationSealTimeoutMs,
-      runtimeOptions.errorSink
+      runtimeOptions.errorSink,
+      runtimeOptions.diagnosticLease
     );
     this.compressionCodec = resolveStreamCompressionCodec(runtimeOptions.streamCompression);
     this.frameMessages = new ZLinkStreamFrameMessageFactory(runtimeOptions);
@@ -487,13 +653,16 @@ export class ZLinkStreamBindingRuntime {
   createSessionContext(
     stream: ZLinkManagedStream,
     close?: (signal?: AbortSignal) => Promise<void>,
-    providerResolver?: ZLinkProviderResolver
+    providerResolver?: ZLinkProviderResolver,
+    connectTokenVerification?: ConnectTokenVerification
   ): DefaultZLinkSessionContext {
     return new DefaultZLinkSessionContext(
       this,
       stream,
       close ?? ((signal) => stream.close(signal)),
-      providerResolver
+      providerResolver,
+      stream.diagnosticLease,
+      connectTokenVerification
     );
   }
 
@@ -785,9 +954,9 @@ export class ZLinkStreamBindingRuntime {
     return this.frameMessages.createBinaryMessage(payload);
   }
 
-  decompressPayload(payload: Message): Message {
+  decompressPayload(payload: Message, maxMessageSize: number): Message {
     return simpleMessage(
-      decompressStreamPayload(messageToBytes(payload), this.compressionCodec)
+      decompressStreamPayload(messageToBytes(payload), this.compressionCodec, maxMessageSize)
     ) as Message;
   }
 

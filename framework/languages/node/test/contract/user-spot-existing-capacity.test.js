@@ -11,6 +11,9 @@ const {
   ZLinkSpotCreateState
 } = require('../../packages/framework/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+const {
+  ZLinkRequestSourceResolver
+} = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 
 async function capacityOne(run, t) {
   const hostClock = fixedRidHostClock(t);
@@ -63,9 +66,23 @@ test('GetOrCreate returns the same Ready SpotRef when its target capacity is ful
 });
 
 test('GetOrCreate still rejects another Spot ID when its target capacity is full', async (t) => {
+  const publish = ZLinkRequestSourceResolver.prototype.observeLiveDescriptors;
+  t.mock.method(
+    ZLinkRequestSourceResolver.prototype,
+    'observeLiveDescriptors',
+    async function (meshName, descriptors, signal) {
+      // Keep the last discovery snapshot with room while the Store fills the slot.
+      if (
+        descriptors.some(({ populationCapacity: { spots } }) => spots.active + spots.reserved > 0)
+      ) {
+        return;
+      }
+      await publish.call(this, meshName, descriptors, signal);
+    }
+  );
   await capacityOne(async (spots) => {
     await assert.rejects(
-      spots.getOrCreate('room-2', 'room').inMesh('existing-capacity').submit(),
+      spots.getOrCreate('room-2', 'room').inMesh('existing-capacity').timeout(200).submit(),
       (error) =>
         error.kind === ZLinkFrameworkErrorKind.Unavailable &&
         error.message.includes('No eligible User Spot placement target is ready.')
@@ -128,15 +145,20 @@ async function creationFixture(policy = 'disabled') {
       if (conflictRelease && request.mutations.some((item) => item.kind === 'delete')) {
         conflictRelease = false;
         const mutation = request.mutations.find(
-          (item) => item.kind === 'put' && item.key.value.startsWith('zlink:v11:capacity:')
+          (item) => item.kind === 'add' && item.key.value.startsWith('zlink:v12:capacity\0')
         );
         assert.ok(mutation);
-        const current = await super.read(mutation.key, signal);
+        const fence = request.conditions.find(
+          (condition) =>
+            condition.kind === 'version' && condition.key.value.startsWith('mesh-node\0')
+        );
+        assert.ok(fence);
+        const current = await super.read(fence.key, signal);
         assert.equal(current.kind, 'found');
         const changed = await super.write(
           {
-            conditions: [{ kind: 'version', key: mutation.key, expected: current.value.version }],
-            mutations: [{ kind: 'put', key: mutation.key, bytes: current.value.bytes }]
+            conditions: [{ kind: 'version', key: fence.key, expected: current.value.version }],
+            mutations: [{ kind: 'put', key: fence.key, bytes: current.value.bytes }]
           },
           signal
         );
@@ -211,7 +233,6 @@ async function creationFixture(policy = 'disabled') {
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker: new ZLinkOwnerLeaseTracker({ store, monotonicNowMs: () => now.getTime() }),
-    relocationPolicy: () => policy,
     target: async (_request, signal, excluded) => {
       const live = await store.readOwnerLease(owner.ownerId, signal);
       if (
@@ -228,6 +249,7 @@ async function creationFixture(policy = 'disabled') {
   });
   return {
     store,
+    descriptor,
     outcomes,
     observer: new ZLinkLocationStoreRepository(provider, () => now),
     get factoryCalls() {
@@ -279,7 +301,7 @@ async function creationFixture(policy = 'disabled') {
   };
 }
 for (const conflict of [false, true]) {
-  test(`expired Ready owner is released before capacity selection (conflict=${conflict})`, async (t) => {
+  test(`expired Ready waits for a factory target before release (conflict=${conflict})`, async (t) => {
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
     const f = await creationFixture();
@@ -295,10 +317,39 @@ for (const conflict of [false, true]) {
       f.create('expired-room'),
       (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
     );
+    const key = encodeAuthorityKey('user_spot', 'expired-room');
+    const retained = await f.store.readAuthority(key);
+    assert.equal(retained.kind, 'snapshot');
+    assert.equal(retained.allocation.state, 'active');
     assert.equal(
-      (await f.store.readAuthority(encodeAuthorityKey('user_spot', 'expired-room'))).kind,
-      'missing'
+      (await f.observer.listMeshNodes('mesh')).items[0].populationCapacity.spots.active,
+      1
     );
+
+    const lease = await f.store.claimOwnerLease('target-owner', 30000);
+    assert.equal(lease.kind, 'claimed');
+    const { ownerId, leaseGeneration } = lease.token;
+    assert.equal(
+      (await f.store.updateMeshNode(
+        { ...f.descriptor, rid: 'target', ownerId, leaseGeneration },
+        ZLinkLocationWriteIntent.NewClaim
+      )).status,
+      internal.ZLinkLocationWriteStatus.Stored
+    );
+    const release = () => f.store.releaseEndedReservation(
+      key,
+      retained.storeVersion.value,
+      undefined,
+      {
+        key: { kind: 'user_spot', globalId: 'expired-room' },
+        intent: { stableType: 'room' },
+        target: { meshName: 'mesh', nodeRid: 'target', nodeLifecycleGeneration: 1n }
+      }
+    );
+    await assert.rejects(release(), (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable);
+    monotonicMs = 30_000;
+    assert.equal(await release(), true);
+    assert.equal((await f.store.readAuthority(key)).kind, 'missing');
     assert.equal(
       (await f.observer.listMeshNodes('mesh')).items[0].populationCapacity.spots.active,
       0
@@ -320,7 +371,7 @@ test('expired Ready owner with relocation policy remains unavailable without uns
   assert.equal(current.allocation.state, 'active');
   assert.equal(f.factoryCalls, 1);
 });
-test('capacity race follows the same ID winner after a capacity-exhausted reservation', async () => {
+test('capacity race follows the same ID winner after reservation qualification changes', async () => {
   const f = await creationFixture(),
     entered = f.blockReserveDescriptor();
   const observed = f.create('racing-room').then(
@@ -336,7 +387,7 @@ test('capacity race follows the same ID winner after a capacity-exhausted reserv
     if (result.error) throw result.error;
     assert.equal(result.value.result.state, ZLinkSpotCreateState.Existing);
     assert.deepEqual(result.value.spot, winner.spot);
-    assert.ok(f.outcomes.includes('placementCapacityExhausted'));
+    assert.ok(f.outcomes.includes('alreadyExists'));
     assert.equal(f.factoryCalls, 1);
   } finally {
     f.releaseDescriptor();
@@ -368,7 +419,7 @@ test('provider descriptors project reserved, active and released capacity across
     const releaseAuthority = () => f.store.releaseEndedReservation(key, authority.storeVersion.value, undefined, {
         key: { kind: 'user_spot', globalId: 'view-room' },
         intent: { stableType: 'room' },
-        actorRelocationPolicy: 'disabled'
+        target: { meshName: 'mesh', nodeRid: 'node', nodeLifecycleGeneration: 1n }
       });
     await assert.rejects(
       releaseAuthority(),
@@ -423,10 +474,9 @@ test('expired Ready authority protected by an aggregate never bypasses lease val
         expectedStoreVersion: snapshot.storeVersion,
         ownerTransition: 'preserve',
         authorityPayload: snapshot.payload,
-        membershipMutation: Buffer.alloc(0)
+        membershipMutation: Buffer.from('[]')
       }
     ],
-    inventoryDigest: Buffer.alloc(32, 9),
     targetDescriptor: snapshot.allocation.descriptor,
     targetDescriptorLifecycleGeneration: snapshot.allocation.descriptorLifecycleGeneration,
     targetOwner: { ownerId: snapshot.ownerId, leaseGeneration: snapshot.ownerLeaseGeneration },
@@ -444,7 +494,7 @@ test('expired Ready authority protected by an aggregate never bypasses lease val
   assert.equal(f.factoryCalls, 1);
 });
 
-test('capacity race forgets stale capacity exclusion after another Creating attempt is rejected', async () => {
+test('capacity race retries after the competing Creating attempt is rejected', async () => {
   const f = await creationFixture();
   const descriptorEntered = f.blockReserveDescriptor();
   const source = f.create('retry-room').then(
@@ -465,7 +515,7 @@ test('capacity race forgets stale capacity exclusion after another Creating atte
     const observed = f.observePending();
     f.releaseDescriptor();
     await observed;
-    assert.ok(f.outcomes.includes('placementCapacityExhausted'));
+    assert.ok(f.outcomes.includes('conflict'));
     reject.resolve();
     const rejected = await winner;
     assert.equal(rejected.result.state, ZLinkSpotCreateState.Rejected);

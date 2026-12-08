@@ -1,3 +1,5 @@
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
+import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import type { ZLinkExecutionDecision } from '../admission';
 import {
   createInternalFrameworkException,
@@ -15,8 +17,6 @@ import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
 } from './domain-store-contract';
-import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
-import type { ZLinkAuthorityEntry, ZLinkAuthorityScanCursor } from './internal-location-contracts';
 import { MILLISECONDS_PER_SECOND } from '../diagnostics/runtime-metrics';
 import {
   zlinkRuntimeDefaultLocationOptions,
@@ -81,13 +81,15 @@ import type { ZLinkDomainLocationStore } from './domain-store-contract';
 import { zlinkLocationAutoConnectTypeName, zlinkLocationRoleName } from './canonical-codec';
 import { ZLinkLocationKeyCodec } from './key-codec';
 import { ZLinkLiveRowFilter, ZLinkOwnerLeaseTracker } from './lease-tracker';
-import { isAbortError } from '../abort';
-import type {
-  ZLinkExecutionRecovery,
-  ZLinkOwnershipLostEvent,
-  ZLinkPreservedAuthority,
-  ZLinkAuthorityConfirmation
-} from './lifecycle-runtime';
+import { createDeadlineExceededError, isAbortError } from '../abort';
+import { DEFAULT_HOST_CONTROL_TIMEOUT_MS } from '../../contracts/Configuration/InternalDefaults';
+import type { ZLinkExecutionRecovery, ZLinkOwnershipLostEvent } from './lifecycle-runtime';
+
+type ZLinkOwnerLeaseRenewedHandler = (
+  renewal: ZLinkOwnerLeaseRenewed,
+  wasOwnerLeaseUsable: boolean,
+  previousStoreNow?: Date
+) => void;
 
 export interface ZLinkLocationRuntimeStores {
   readonly locationStore: ZLinkDomainLocationStore;
@@ -117,10 +119,6 @@ export interface ZLinkLocationRuntimeOptions {
     readonly kind: 'mesh' | 'channel';
     readonly name: string;
   }[];
-  readonly rewriteAuthorityPayloadForOwner?: (
-    payload: Uint8Array,
-    owner: ZLinkLocationOwnerToken
-  ) => Uint8Array;
 }
 
 export interface ZLinkLocationEventSink {
@@ -173,12 +171,15 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private readonly liveRows: ZLinkLiveRowFilter;
   private readonly leaseTracker: ZLinkOwnerLeaseTracker;
   private readonly ownershipLostHandlers = new Set<(event: ZLinkOwnershipLostEvent) => void>();
-  private readonly ownerLeaseRenewedHandlers = new Set<
-    (renewal: ZLinkOwnerLeaseRenewed, wasOwnerLeaseUsable: boolean) => void
-  >();
+  private ownerLeaseRecoveryPublication?: (
+    renewal: ZLinkOwnerLeaseRenewed,
+    wasOwnerLeaseUsable: boolean
+  ) => void;
+  private readonly ownerLeaseRenewedHandlers = new Set<ZLinkOwnerLeaseRenewedHandler>();
   private readonly ownerLeaseRenewalFailedHandlers = new Set<() => void>();
   private heartbeatTimer: unknown;
   private heartbeatRenewal?: Promise<unknown>;
+  private startupStop?: AbortController;
   private nodeRidValue?: RoutingId;
   private started = false;
   private ownerCleanupComplete = true;
@@ -188,7 +189,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     readonly kind: 'mesh' | 'channel';
     readonly name: string;
   }[];
-  private readonly rewriteAuthorityPayloadForOwner?: ZLinkLocationRuntimeOptions['rewriteAuthorityPayloadForOwner'];
   private leaseOperationStartedAtMs = 0;
   private ownerToken?: ZLinkLocationOwnerToken;
   private lastOwnerToken?: ZLinkLocationOwnerToken;
@@ -207,11 +207,18 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     readonly retainedByOwner: WeakMap<object, ZLinkRetainedExecution>;
   };
   private readonly discardedExecutions = new WeakSet<object>();
+  private readonly discardedAuthorities = new Map<
+    ZLinkExecutionRecovery,
+    {
+      settled?: Promise<void> | 'failed';
+      pending?: Promise<void>;
+    }
+  >();
   private readonly executions = new Map<
     object,
     {
       readonly steadyReady: () => boolean;
-      readonly discard: (error: unknown) => void;
+      readonly discard: (error: unknown) => void | Promise<void>;
       readonly captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined;
     }
   >();
@@ -222,7 +229,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   trackExecution(
     owner: object,
     steadyReady: () => boolean,
-    discard: (error: unknown) => void,
+    discard: (error: unknown) => void | Promise<void>,
     captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined
   ): void {
     if (!this.discardedExecutions.has(owner) && !this.executions.has(owner))
@@ -235,11 +242,34 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   discardExecution(owner: object): void {
     if (!this.started) return;
+    if (this.discardedExecutions.has(owner)) return;
     const execution = this.executions.get(owner);
+    const recovery = execution?.captureRecovery?.(new WeakRef(owner));
     this.discardedExecutions.add(owner);
     this.wakeExecution();
     this.forgetExecution(owner);
-    execution?.discard(this.executionFailure());
+    if (execution === undefined) return;
+    const record: { settled?: Promise<void> | 'failed'; pending?: Promise<void> } = {};
+    if (recovery !== undefined) this.discardedAuthorities.set(recovery, record);
+    try {
+      const settled = execution.discard(this.executionFailure());
+      if (settled !== undefined) {
+        record.settled = settled;
+        void settled.then(
+          () => {
+            record.settled = undefined;
+          },
+          (error: unknown) => {
+            record.settled = 'failed';
+            this.lastError = errorMessage(error);
+          }
+        );
+      }
+    } catch (error) {
+      this.lastError = errorMessage(error);
+      // A failed local disposal never qualifies as settled authority cleanup.
+      record.settled = 'failed';
+    }
   }
 
   discardSteadyExecution(owner: object): boolean {
@@ -293,7 +323,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.ownerLeaseDeadlineMs !== undefined &&
           !this.ownerAdmissionClosed
         : !recovering &&
-          (this.ownerLeaseUsable ||
+          (this.ownerAdmissionOpen ||
+            (record?.phase === 'recovered' && this.ownerLeaseUsable) ||
             (retained !== undefined &&
               (record?.phase === 'retained' || (owner === undefined && retained.size > 0))));
     if (allowed) return 'allowed';
@@ -331,6 +362,18 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     );
   }
 
+  get ownerAdmissionOpen(): boolean {
+    return !this.ownerAdmissionClosed && this.ownerLeaseUsable;
+  }
+
+  confirmOwnerPublication(owner: ZLinkLocationOwnerToken): void {
+    if (owner !== this.ownerToken || this.lastOwnerToken === undefined) return;
+    this.lastOwnerToken = undefined;
+    this.ownerAdmissionClosed = !this.ownerLeaseUsable;
+    this.scheduleOwnerDeadlines();
+    this.wakeExecution();
+  }
+
   constructor(runtimeOptions: ZLinkLocationRuntimeOptions) {
     this.stores = runtimeOptions.stores;
     this.options = { ...zlinkRuntimeDefaultLocationOptions, ...runtimeOptions.options };
@@ -340,7 +383,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.meshNames = [...new Set(runtimeOptions.meshNames ?? [])];
     this.leaseScopes =
       runtimeOptions.leaseScopes ?? this.meshNames.map((name) => ({ kind: 'mesh', name }));
-    this.rewriteAuthorityPayloadForOwner = runtimeOptions.rewriteAuthorityPayloadForOwner;
     this.monotonicNowMs = runtimeOptions.monotonicNowMs ?? (() => performance.now());
     this.setTimer =
       runtimeOptions.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
@@ -384,10 +426,14 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   closeOwnerLeaseAdmission(error: unknown): void {
     this.ownerLeaseDeadlineMs = undefined;
+    this.ownerAdmissionClosed = true;
     this.recordFailure(errorMessage(error));
   }
 
   get ownerLeaseRecoveryRequired(): boolean {
+    // A failed local disposal can never progress, so it must not keep recovery running.
+    for (const record of this.discardedAuthorities.values())
+      if (record.settled !== 'failed') return true;
     if (this.storeOutage !== undefined)
       for (const record of this.storeOutage.retained.values())
         if (record.phase !== 'recovered') return true;
@@ -396,34 +442,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   async reclaimOwnerAuthorities(
     publication: Promise<void> = Promise.resolve(),
-    signal?: AbortSignal,
-    onConfirmed?: ZLinkAuthorityConfirmation
-  ): Promise<ZLinkPreservedAuthority> {
+    signal?: AbortSignal
+  ): Promise<void> {
     const outage = this.storeOutage;
     const owner = this.ownerToken;
-    const retainedIncarnations = new Map<string, Map<bigint, Set<bigint>>>();
-    if (outage !== undefined)
-      for (const record of outage.retained.values()) {
-        const recovery = record.recover;
-        if (recovery === undefined) continue;
-        let generations = retainedIncarnations.get(recovery.key.value);
-        if (generations === undefined) {
-          generations = new Map();
-          retainedIncarnations.set(recovery.key.value, generations);
-        }
-        let authorityGenerations = generations.get(recovery.incarnation.objectGeneration);
-        if (authorityGenerations === undefined) {
-          authorityGenerations = new Set();
-          generations.set(recovery.incarnation.objectGeneration, authorityGenerations);
-        }
-        authorityGenerations.add(recovery.incarnation.authorityOwnerGeneration);
-      }
-    const excluded: ZLinkPreservedAuthority = (key, incarnation) =>
-      incarnation !== undefined &&
-      retainedIncarnations
-        .get(key.value)
-        ?.get(incarnation.objectGeneration)
-        ?.has(incarnation.authorityOwnerGeneration) === true;
     // Observe rejection immediately, including when every object is already terminal.
     const confirmedPublication = publication.then(
       () => undefined,
@@ -455,7 +477,43 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
             );
           });
     await Promise.all([confirmedPublication, ...recoveries]);
-    await this.reclaimUnpreservedOwnerAuthorities(excluded, signal, onConfirmed);
+    if (owner !== undefined && this.ownerLeaseUsable) {
+      // Start Actor operations first; each Spot waits only for its own member incarnations.
+      const discarded = [...this.discardedAuthorities].sort(
+        ([left], [right]) =>
+          Number(decodeAuthorityKey(left.key).kind !== 'actor') -
+          Number(decodeAuthorityKey(right.key).kind !== 'actor')
+      );
+      const operations: Promise<void>[] = [];
+      for (const [recovery, record] of discarded) {
+        if (record.pending !== undefined) {
+          operations.push(record.pending);
+          continue;
+        }
+        if (record.settled !== undefined) continue;
+        const pending = (async () => {
+          const identity = decodeAuthorityKey(recovery.key);
+          if (identity.kind !== 'actor') {
+            const members = [...this.discardedAuthorities].filter(
+              ([member]) =>
+                member.memberOf?.spotId === identity.globalId &&
+                member.memberOf.objectGeneration === recovery.incarnation.objectGeneration
+            );
+            await Promise.all(members.map(([, member]) => member.pending));
+            if (members.some(([member]) => this.discardedAuthorities.has(member))) return;
+          }
+          if (!this.ownerLeaseUsable || this.ownerToken !== owner) return;
+          if (await recovery.cleanup(owner, signal)) this.discardedAuthorities.delete(recovery);
+        })();
+        record.pending = pending;
+        operations.push(
+          pending.finally(() => {
+            record.pending = undefined;
+          })
+        );
+      }
+      await Promise.all(operations);
+    }
     if (
       outage !== undefined &&
       !outage.discarded &&
@@ -464,7 +522,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       this.storeOutage = undefined;
       this.scheduleOwnerDeadlines();
     }
-    return excluded;
   }
 
   private recoverExecution(
@@ -554,94 +611,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
   }
 
-  private async reclaimUnpreservedOwnerAuthorities(
-    excluded: ZLinkPreservedAuthority,
-    signal?: AbortSignal,
-    onConfirmed?: ZLinkAuthorityConfirmation
-  ): Promise<void> {
-    const owner = this.ownerToken;
-    if (owner === undefined) {
-      throw new Error('Authority recovery requires a claimed owner token.');
-    }
-    const entries = await this.readAllAuthorityEntries(signal);
-    const failures: unknown[] = [];
-    for (const entry of entries) {
-      const snapshot = entry.snapshot;
-      if (
-        excluded(entry.key, snapshot) ||
-        snapshot.ownerId !== owner.ownerId ||
-        snapshot.ownerLeaseGeneration === owner.leaseGeneration
-      ) {
-        continue;
-      }
-      try {
-        const result = await this.stores.authorityStore.compareExchangeAuthority(
-          entry.key,
-          snapshot.storeVersion,
-          {
-            kind: 'rebindOwnerLease',
-            expectedOwner: {
-              ownerId: snapshot.ownerId,
-              leaseGeneration: snapshot.ownerLeaseGeneration
-            },
-            targetOwner: owner,
-            payload: Buffer.from(
-              this.rewriteAuthorityPayloadForOwner?.(snapshot.payload, owner) ?? snapshot.payload
-            )
-          },
-          signal
-        );
-        if (result.kind === 'stored') {
-          onConfirmed?.(entry.key, snapshot, { ...result, kind: 'snapshot' });
-          continue;
-        }
-        if (result.kind === 'conflict') {
-          const current = result.current;
-          if (
-            current.kind === 'snapshot' &&
-            current.ownerId === owner.ownerId &&
-            current.ownerLeaseGeneration === owner.leaseGeneration
-          ) {
-            onConfirmed?.(entry.key, snapshot, current);
-            continue;
-          }
-          continue;
-        }
-        failures.push(
-          new Error(`Authority '${entry.key.value}' recovery returned '${result.kind}'.`)
-        );
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) {
-      throw new AggregateError(failures, 'One or more authority records failed lease recovery.');
-    }
-  }
-
-  private async readAllAuthorityEntries(signal?: AbortSignal): Promise<ZLinkAuthorityEntry[]> {
-    for (;;) {
-      const entries: ZLinkAuthorityEntry[] = [];
-      let cursor: ZLinkAuthorityScanCursor | undefined;
-      let expired = false;
-      do {
-        const page = await this.stores.authorityStore.listAuthorities(
-          '',
-          cursor,
-          ZLINK_PROVIDER_MAX_PAGE_SIZE,
-          signal
-        );
-        if (page.kind === 'scanExpired') {
-          expired = true;
-          break;
-        }
-        entries.push(...page.items);
-        cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      if (!expired) return entries;
-    }
-  }
-
   addOwnershipLostHandler(handler: (event: ZLinkOwnershipLostEvent) => void): void {
     this.ownershipLostHandlers.add(handler);
   }
@@ -650,15 +619,27 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.ownershipLostHandlers.delete(handler);
   }
 
-  addOwnerLeaseRenewedHandler(
-    handler: (renewal: ZLinkOwnerLeaseRenewed, wasOwnerLeaseUsable: boolean) => void
+  setOwnerLeaseRecoveryPublication(
+    handler?: (renewal: ZLinkOwnerLeaseRenewed, wasOwnerLeaseUsable: boolean) => void
   ): void {
+    this.ownerLeaseRecoveryPublication = handler;
+  }
+
+  addOwnerLeaseRenewedHandler(handler: ZLinkOwnerLeaseRenewedHandler): void {
     this.ownerLeaseRenewedHandlers.add(handler);
   }
 
-  removeOwnerLeaseRenewedHandler(
-    handler: (renewal: ZLinkOwnerLeaseRenewed, wasOwnerLeaseUsable: boolean) => void
+  private notifyOwnerLeaseRenewed(
+    renewal: ZLinkOwnerLeaseRenewed,
+    wasOwnerLeaseUsable: boolean,
+    previousStoreNow?: Date
   ): void {
+    this.ownerLeaseRecoveryPublication?.(renewal, wasOwnerLeaseUsable);
+    for (const handler of this.ownerLeaseRenewedHandlers)
+      handler(renewal, wasOwnerLeaseUsable, previousStoreNow);
+  }
+
+  removeOwnerLeaseRenewedHandler(handler: ZLinkOwnerLeaseRenewedHandler): void {
     this.ownerLeaseRenewedHandlers.delete(handler);
   }
 
@@ -685,15 +666,26 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.started = true;
     this.ownerCleanupComplete = false;
     this.nodeRidValue = nodeRid;
-    const claim = this.renewOwnerLeaseOnce(signal, shutdownSignal);
+    const startupStop =
+      signal !== undefined && shutdownSignal === undefined ? new AbortController() : undefined;
+    this.startupStop = startupStop;
+    const claim = this.renewOwnerLeaseOnce(
+      signal,
+      startupStop === undefined ? shutdownSignal : () => startupStop.signal
+    );
     this.heartbeatRenewal = claim;
     try {
-      await claim;
+      if (!(await claim)) signal?.throwIfAborted();
       this.scheduleHeartbeat();
     } catch (error) {
+      if (error instanceof ZLinkConfigurationException && this.heartbeatRenewal === claim) {
+        this.heartbeatRenewal = undefined;
+      }
       this.started = false;
       this.ownerCleanupComplete = true;
       throw signal?.aborted === true ? signal.reason : error;
+    } finally {
+      if (this.startupStop === startupStop) this.startupStop = undefined;
     }
   }
 
@@ -704,6 +696,46 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
+    const defaultDeadline = signal === undefined ? new AbortController() : undefined;
+    const stopSignal = signal ?? defaultDeadline?.signal;
+    const deadlineTimer =
+      defaultDeadline === undefined
+        ? undefined
+        : this.setTimer(
+            () => defaultDeadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
+            DEFAULT_HOST_CONTROL_TIMEOUT_MS
+          );
+    const startupStop = this.startupStop;
+    const forwardStopDeadline = () => startupStop?.abort(stopSignal?.reason);
+    if (startupStop !== undefined && stopSignal !== undefined) {
+      stopSignal.addEventListener('abort', forwardStopDeadline, { once: true });
+      if (stopSignal.aborted) forwardStopDeadline();
+    }
+    this.endLeaseLifecycle();
+    try {
+      const pending = await Promise.allSettled(
+        [...this.discardedAuthorities.values()].map((record) => record.pending)
+      );
+      await this.cleanupOwner(stopSignal);
+      const failures = pending.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : []
+      );
+      if (failures.length > 0)
+        throw new AggregateError(failures, 'Discarded authority cleanup failed during shutdown.');
+    } finally {
+      stopSignal?.removeEventListener('abort', forwardStopDeadline);
+      if (deadlineTimer !== undefined) this.clearTimer(deadlineTimer);
+      this.discardedAuthorities.clear();
+      this.executions.clear();
+      this.storeOutage = undefined;
+    }
+  }
+
+  /**
+   * Ends this lifecycle's owner lease use: no renewal or fresh claim starts after this point, so
+   * owner cleanup releases the last token this lifecycle holds (Location runtime §11).
+   */
+  private endLeaseLifecycle(): void {
     this.started = false;
     this.wakeExecution();
     if (this.heartbeatTimer !== undefined) {
@@ -716,10 +748,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
     this.leaseOperationStartedAtMs = 0;
     this.ownerLeaseDeadlineMs = undefined;
-    await this.cleanupOwner(signal);
   }
 
   async cleanupOwner(signal?: AbortSignal): Promise<void> {
+    this.endLeaseLifecycle();
     const pending = this.heartbeatRenewal;
     try {
       await (pending ?? Promise.resolve());
@@ -820,10 +852,14 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         }
       }
       if (result.kind !== 'renewed') {
+        this.ownerAdmissionClosed = true;
+        this.ownerLeaseDeadlineMs = undefined;
+        if (outage === undefined) {
+          for (const execution of this.executions.keys()) this.discardExecution(execution);
+        }
         this.lastOwnerToken = this.ownerToken;
         this.ownerToken = undefined;
         this.ownerLeaseHealthy = false;
-        this.ownerLeaseDeadlineMs = undefined;
         this.recordFailure('Owner lease token is stale.');
         for (const handler of this.ownerLeaseRenewalFailedHandlers) handler();
         // Claim after the outage eligibility check, or immediately outside an episode.
@@ -833,8 +869,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.retainedExecutions();
         return false;
       }
-      const wasOwnerLeaseUsable = this.ownerLeaseUsable;
+      const wasOwnerLeaseUsable = this.ownerAdmissionOpen;
       this.ownerLeaseHealthy = true;
+      const previousStoreNow = this.ownerLeaseRenewedAt;
       this.ownerLeaseRenewedAt = result.storeNow;
       this.setOwnerLeaseDeadline(
         renewStartedAtMs,
@@ -844,9 +881,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       );
       this.recordSuccessfulLease(renewStartedAtMs, renewingOwner, true);
       this.lastError = undefined;
-      for (const handler of this.ownerLeaseRenewedHandlers) {
-        handler(result, wasOwnerLeaseUsable);
-      }
+      this.notifyOwnerLeaseRenewed(result, wasOwnerLeaseUsable, previousStoreNow);
       return true;
     } catch (error) {
       if (signal?.aborted === true) throw error;
@@ -861,19 +896,34 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     signal?: AbortSignal,
     shutdownSignal?: () => AbortSignal
   ): Promise<boolean> {
-    const claimStartedAtMs = this.monotonicNowMs();
-    this.leaseOperationStartedAtMs = claimStartedAtMs;
-    const timeoutStartedAtMs = performance.now();
+    if (!this.isStarted) return false;
+    this.leaseOperationStartedAtMs = this.monotonicNowMs();
+    let claimStartedAtMs: number | undefined;
     let claim: Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>;
     try {
-      claim = await this.claimOwnerLeaseWithConfirmation(
-        timeoutStartedAtMs,
-        signal,
-        shutdownSignal
-      );
+      const conversion = this.stores.locationStore.ensureStoreFormat?.(signal);
+      if (conversion !== undefined) {
+        await conversion;
+        signal?.throwIfAborted();
+        if (!this.started) return false;
+        this.leaseOperationStartedAtMs = this.monotonicNowMs();
+      }
+      claimStartedAtMs = this.leaseOperationStartedAtMs;
+      claim = await this.claimOwnerLeaseWithConfirmation(performance.now(), signal, shutdownSignal);
     } catch (error) {
-      if (signal?.aborted === true) throw error;
-      if (error instanceof ZLinkOwnerLeaseClaimError) throw error;
+      if (signal?.aborted === true) {
+        if (claimStartedAtMs === undefined) return false;
+        throw error;
+      }
+      if (
+        error instanceof ZLinkOwnerLeaseClaimError ||
+        (claimStartedAtMs === undefined &&
+          !(
+            error instanceof ZLinkFrameworkException &&
+            error.kind === ZLinkFrameworkErrorKind.Unavailable
+          ))
+      )
+        throw error;
       this.recordOwnerLeaseRenewFailure();
       this.recordFailure(errorMessage(error));
       return false;
@@ -889,7 +939,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.lastOwnerToken = claim.token;
         return false;
       }
-      this.lastOwnerToken = this.ownerToken;
+      // While the previous token is retained, the replacement lease can only publish.
+      if (this.ownerLeaseRecoveryPublication === undefined) {
+        this.lastOwnerToken = undefined;
+      }
       this.ownerToken = claim.token;
       this.ownerLeaseHealthy = true;
       this.ownerLeaseRenewedAt = claim.storeNow;
@@ -901,16 +954,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       );
       this.recordSuccessfulLease(claimStartedAtMs, claim.token, false);
       this.lastError = undefined;
-      for (const handler of this.ownerLeaseRenewedHandlers) {
-        handler(
-          {
-            kind: 'renewed',
-            leaseExpiresAt: claim.leaseExpiresAt,
-            storeNow: claim.storeNow
-          },
-          false
-        );
-      }
+      this.notifyOwnerLeaseRenewed(
+        { kind: 'renewed', leaseExpiresAt: claim.leaseExpiresAt, storeNow: claim.storeNow },
+        false
+      );
       return true;
     } catch (error) {
       if (signal?.aborted === true) throw error;
@@ -925,10 +972,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     shutdownSignal?: () => AbortSignal
   ): Promise<Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>> {
     signal?.throwIfAborted();
-    let claim: Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>;
     let request: ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']> | undefined;
     try {
-      claim = await withTimeout(
+      const claim = await withTimeout(
         (claimSignal) =>
           (request = this.stores.ownerLeaseStore.claimOwnerLease(
             this.ownerId,
@@ -937,93 +983,50 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           )),
         remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs),
         signal
-      );
-    } catch (error) {
-      if (error instanceof OwnerLeaseRenewTimeoutError) throw error;
-      if (signal?.aborted === true && request !== undefined) {
-        const cleanupSignal = shutdownSignal?.();
-        try {
-          await withTimeout(
-            () => request!,
-            cleanupSignal === undefined
-              ? remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs)
-              : undefined,
-            cleanupSignal
-          );
-        } catch (completionError) {
-          if (
-            cleanupSignal?.aborted === true ||
-            completionError instanceof OwnerLeaseRenewTimeoutError
-          ) {
-            throw new ZLinkOwnerCleanupError(completionError);
-          }
-          if (!isAbortError(completionError)) {
-            this.recordFailure(errorMessage(completionError));
-          }
-        }
-      }
+      ).catch((error: unknown) => {
+        if (signal?.aborted === true || error instanceof OwnerLeaseRenewTimeoutError) throw error;
+        return this.confirmOwnerLease(error, timeoutStartedAtMs, signal);
+      });
+      signal?.throwIfAborted();
+      if (claim.kind !== 'conflict') return claim;
       const confirmed = await this.confirmOwnerLease(
-        error,
+        new ZLinkOwnerLeaseClaimError(claim.kind),
         timeoutStartedAtMs,
-        signal,
-        shutdownSignal
+        signal
       );
-      if (confirmed !== undefined) return confirmed;
+      signal?.throwIfAborted();
+      return confirmed;
+    } catch (error) {
+      if (signal?.aborted === true && request !== undefined) {
+        await this.cleanupCancelledStartupClaim(request, shutdownSignal?.());
+      }
       throw error;
     }
-    if (claim.kind !== 'conflict') return claim;
-    const conflict = new ZLinkOwnerLeaseClaimError(claim.kind);
-    return (
-      (await this.confirmOwnerLease(conflict, timeoutStartedAtMs, signal, shutdownSignal)) ?? claim
-    );
   }
 
   private async confirmOwnerLease(
     originalError: unknown,
     timeoutStartedAtMs: number,
-    signal?: AbortSignal,
-    shutdownSignal?: () => AbortSignal
+    signal?: AbortSignal
   ): Promise<
-    | Extract<Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>, { kind: 'claimed' }>
-    | undefined
+    Extract<Awaited<ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>>, { kind: 'claimed' }>
   > {
-    const cancelled = signal?.aborted === true;
-    const cleanupSignal = cancelled ? shutdownSignal?.() : undefined;
-    const confirmationTimeoutMs =
-      cleanupSignal === undefined
-        ? remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs)
-        : undefined;
-    if (confirmationTimeoutMs !== undefined && confirmationTimeoutMs <= 0) throw originalError;
-    let confirmed: Awaited<ReturnType<ZLinkOwnerLeaseStore['readOwnerLease']>>;
+    const timeoutMs = remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs);
+    if (timeoutMs <= 0) throw originalError;
+    let confirmed: Awaited<ReturnType<ZLinkLocationRuntime['readClaimedOwnerLease']>>;
     try {
       confirmed = await withTimeout(
-        (readSignal) => this.stores.ownerLeaseStore.readOwnerLease(this.ownerId, readSignal),
-        confirmationTimeoutMs,
-        cleanupSignal
+        (readSignal) => this.readClaimedOwnerLease(readSignal),
+        timeoutMs,
+        signal
       );
     } catch (confirmationError) {
-      if (!cancelled) this.observeStoreOutage(confirmationError, cleanupSignal);
+      if (signal?.aborted === true) throw confirmationError;
+      this.observeStoreOutage(confirmationError);
       this.recordFailure(errorMessage(confirmationError));
-      if (cancelled) throw new ZLinkOwnerCleanupError(confirmationError);
       throw originalError instanceof ZLinkOwnerLeaseClaimError ? originalError : confirmationError;
     }
-    if (confirmed.kind !== 'found' || confirmed.token.ownerId !== this.ownerId) {
-      throw originalError;
-    }
-    if (signal?.aborted === true) {
-      try {
-        await withTimeout(
-          (releaseSignal) =>
-            this.stores.ownerLeaseStore.releaseOwnerLease(confirmed.token, releaseSignal),
-          cleanupSignal === undefined
-            ? remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs)
-            : undefined,
-          cleanupSignal
-        );
-      } catch (releaseError) {
-        this.recordFailure(errorMessage(releaseError));
-        throw new ZLinkOwnerCleanupError(releaseError);
-      }
+    if (confirmed === undefined) {
       throw originalError;
     }
     return {
@@ -1032,6 +1035,42 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       leaseExpiresAt: confirmed.leaseExpiresAt,
       storeNow: confirmed.storeNow
     };
+  }
+
+  private async cleanupCancelledStartupClaim(
+    request: ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']>,
+    stopSignal: AbortSignal | undefined
+  ): Promise<void> {
+    try {
+      try {
+        await withTimeout(() => request, undefined, stopSignal);
+      } catch (error) {
+        stopSignal?.throwIfAborted();
+        if (!isAbortError(error)) this.recordFailure(errorMessage(error));
+      }
+      const confirmed = await withTimeout(
+        (readSignal) => this.readClaimedOwnerLease(readSignal),
+        undefined,
+        stopSignal
+      );
+      if (confirmed !== undefined) {
+        await withTimeout(
+          (releaseSignal) =>
+            this.stores.ownerLeaseStore.releaseOwnerLease(confirmed.token, releaseSignal),
+          undefined,
+          stopSignal
+        );
+      }
+    } catch (error) {
+      // #5996: when stopSignal is aborted, emit location.startup_claim_cleanup_abandoned here
+      this.recordFailure(errorMessage(error));
+      throw new ZLinkOwnerCleanupError(error);
+    }
+  }
+
+  private async readClaimedOwnerLease(signal?: AbortSignal) {
+    const lease = await this.stores.ownerLeaseStore.readOwnerLease(this.ownerId, signal);
+    return lease.kind === 'found' && lease.token.ownerId === this.ownerId ? lease : undefined;
   }
 
   private observeStoreOutage(error: unknown, signal?: AbortSignal): void {
@@ -1155,7 +1194,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.ownerLeaseDeadlineMs =
       requestCompletedAtMs +
       Math.max(0, remainingTtlMs - roundTripMs - this.options.ownerLeaseFencingMarginMs);
-    this.ownerAdmissionClosed = requestCompletedAtMs >= this.ownerLeaseDeadlineMs;
+    this.ownerAdmissionClosed =
+      this.lastOwnerToken !== undefined || requestCompletedAtMs >= this.ownerLeaseDeadlineMs;
     this.scheduleOwnerDeadlines();
     this.wakeExecution();
   }
@@ -1198,40 +1238,31 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       // in-process result after the write completes.
       updatedAt: new Date()
     };
-    const submit = (writeIntent: ZLinkMeshNodeWriteIntent) => {
-      const request = this.guardWrite(() =>
+    const submit = (writeIntent: ZLinkMeshNodeWriteIntent) =>
+      this.guardWrite(() =>
         this.writeDescriptor(
           (writeSignal) =>
             this.stores.locationStore.updateMeshNode(stamped, writeIntent, writeSignal),
           signal
         )
       );
-      const outage = this.storeOutage;
+    const publication = submit(intent).then((result) => {
       if (
-        outage !== undefined &&
-        (owner.leaseGeneration === outage.owner.leaseGeneration ||
-          writeIntent === ZLinkInternalMeshNodeWriteIntent.RecoveryClaim ||
-          writeIntent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim)
-      )
-        this.recoverPublishedExecutions(stamped.meshName, owner, request, signal);
-      return request;
-    };
-    let result = await submit(intent);
-    if (
-      (intent === ZLinkLocationWriteIntent.Renew ||
-        intent === ZLinkInternalMeshNodeWriteIntent.FixedRidRenew) &&
-      (result.status === ZLinkLocationWriteStatus.RejectedConflict ||
-        result.status === ZLinkLocationWriteStatus.IgnoredStale)
-    ) {
-      // Recovery preserves the existing descriptor publication contract.
-      result = await submit(
-        intent === ZLinkInternalMeshNodeWriteIntent.FixedRidRenew
-          ? ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-          : ZLinkInternalMeshNodeWriteIntent.RecoveryClaim
-      );
-    }
-    if (result.status === ZLinkLocationWriteStatus.Stored)
-      this.recoverPublishedExecutions(stamped.meshName, owner, Promise.resolve(result), signal);
+        (intent === ZLinkLocationWriteIntent.Renew ||
+          intent === ZLinkInternalMeshNodeWriteIntent.FixedRidRenew) &&
+        (result.status === ZLinkLocationWriteStatus.RejectedConflict ||
+          result.status === ZLinkLocationWriteStatus.IgnoredStale)
+      ) {
+        return submit(
+          intent === ZLinkInternalMeshNodeWriteIntent.FixedRidRenew
+            ? ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
+            : ZLinkInternalMeshNodeWriteIntent.RecoveryClaim
+        );
+      }
+      return result;
+    });
+    this.recoverPublishedExecutions(stamped.meshName, owner, publication, signal);
+    const result = await publication;
     this.notifyIfStale(
       result,
       ZLinkLocationKind.Peer,
@@ -1558,14 +1589,23 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     let cursor =
       requestedCursor === undefined ? undefined : PublicAuthorityScanCursor.from(requestedCursor);
     const items: ZLinkLocationObjectEntry[] = [];
+    const itemRows: { start: PublicAuthorityScanCursor | undefined; rows: number }[] = [];
+    let encodedItemsBytes = 0;
+    const prefix = filter.objectKind === 'actor' ? 'zla1:a:' : 'zla1:s:';
     for (;;) {
-      // Keep the Store cursor at the public page boundary. Scanning 1000 rows
-      // and returning only a smaller page would discard the unreturned rows.
-      const result = await this.stores.authorityStore.listAuthorities('', cursor, pageSize, signal);
+      const batchCursor = cursor;
+      const result = await this.stores.authorityStore.listAuthorities(
+        prefix,
+        batchCursor,
+        pageSize - items.length,
+        signal
+      );
       if (result.kind === 'scanExpired') {
         throw new Error('The authority query snapshot expired.');
       }
-      for (const entry of result.items) {
+      let index = 0;
+      for (; index < result.items.length && items.length < pageSize; index++) {
+        const entry = result.items[index]!;
         const identity = decodeAuthorityKey(entry.key);
         const allocation = entry.snapshot.allocation;
         if (
@@ -1587,18 +1627,85 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
               ),
             signal
           )) !== undefined;
-        items.push(this.objectLocationEntry(identity.globalId, entry.snapshot, live));
-        if (items.length >= pageSize) break;
+        const projected = this.objectLocationEntry(identity.globalId, entry.snapshot, live);
+        const entryBytes = this.encodedObjectSize(projected);
+        const candidateItemsBytes = encodedItemsBytes + entryBytes;
+        const continuation = result.nextCursor?.encoded;
+        if (!this.encodedObjectPageFits(candidateItemsBytes, items.length + 1, continuation)) {
+          if (items.length === 0)
+            throw new Error('The encoded object location entry exceeds 4 MiB.');
+          break;
+        }
+        items.push(projected);
+        itemRows.push({ start: batchCursor, rows: index + 1 });
+        encodedItemsBytes = candidateItemsBytes;
       }
-      const nextCursor = result.nextCursor;
-      if (items.length >= pageSize || nextCursor === undefined) {
-        return {
-          items,
-          continuationToken: nextCursor?.encoded
-        };
+      cursor = result.nextCursor;
+      if (index < result.items.length) {
+        if (index === 0) cursor = batchCursor;
+        else {
+          const consumed = await this.stores.authorityStore.listAuthorities(
+            prefix,
+            batchCursor,
+            index,
+            signal
+          );
+          if (consumed.kind === 'scanExpired')
+            throw new Error('The authority query snapshot expired.');
+          cursor = consumed.nextCursor;
+        }
+        while (!this.encodedObjectPageFits(encodedItemsBytes, items.length, cursor?.encoded)) {
+          encodedItemsBytes -= this.encodedObjectSize(items.pop()!);
+          const position = itemRows.pop()!;
+          if (items.length === 0)
+            throw new Error('The encoded object location entry exceeds 4 MiB.');
+          if (position.rows === 1) {
+            cursor = position.start;
+            continue;
+          }
+          const prior = await this.stores.authorityStore.listAuthorities(
+            prefix,
+            position.start,
+            position.rows - 1,
+            signal
+          );
+          if (prior.kind === 'scanExpired') {
+            throw new Error('The authority query snapshot expired.');
+          }
+          cursor = prior.nextCursor;
+        }
+        return { items, continuationToken: cursor?.encoded };
       }
-      cursor = nextCursor;
+      if (items.length >= pageSize || cursor === undefined) {
+        return { items, continuationToken: cursor?.encoded };
+      }
     }
+  }
+
+  private encodedObjectPageFits(
+    encodedItemsBytes: number,
+    itemCount: number,
+    continuationToken: string | undefined
+  ): boolean {
+    return (
+      Buffer.byteLength('{"items":[') +
+        encodedItemsBytes +
+        Math.max(0, itemCount - 1) +
+        Buffer.byteLength(']') +
+        (continuationToken === undefined
+          ? 0
+          : Buffer.byteLength(`,"continuationToken":${JSON.stringify(continuationToken)}`)) +
+        1 <=
+      4 * 1024 * 1024
+    );
+  }
+
+  private encodedObjectSize(entry: ZLinkLocationObjectEntry): number {
+    return Buffer.byteLength(
+      `{"globalId":${JSON.stringify(entry.globalId)},"objectGeneration":${entry.objectGeneration.toString()},` +
+        `"meshName":${JSON.stringify(entry.meshName)},"nodeRid":${JSON.stringify(entry.nodeRid.toString())},` +
+        `"state":${JSON.stringify(entry.state)},"stableType":${JSON.stringify(entry.stableType)}}`
+    );
   }
 
   async findActorLocation(

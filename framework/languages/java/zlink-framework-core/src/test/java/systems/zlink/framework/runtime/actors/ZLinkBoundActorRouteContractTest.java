@@ -99,26 +99,26 @@ final class ZLinkBoundActorRouteContractTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         (ignoredActor,
                                 sourceNode,
                                 sourceSession,
                                 generation,
                                 sequence,
                                 ignoredHeader,
-                                ignoredPayload) -> {
+                                ignoredPayload,
+                                submitReply) -> {
                             assertEquals(RoutingId.from("actor-node-a"), sourceNode);
                             assertEquals(RoutingId.from("session"), sourceSession);
                             assertEquals(1L, generation);
                             assertEquals(1L, sequence);
-                            return CompletableFuture.completedFuture(
-                                    Optional.of(
-                                            new ZLinkSessionActorsRuntime.LocalActorReply(
-                                                    Message.from(
-                                                            "custom-reply"
-                                                                    .getBytes(
-                                                                            StandardCharsets
-                                                                                    .UTF_8)),
-                                                    ZLinkStreamCodec.PROTOBUF)));
+                            submitReply.accept(
+                                    new ZLinkSessionActorsRuntime.LocalActorReply(
+                                            Message.from(
+                                                    "custom-reply"
+                                                            .getBytes(StandardCharsets.UTF_8)),
+                                            ZLinkStreamCodec.PROTOBUF));
+                            return CompletableFuture.completedFuture(null);
                         },
                         true,
                         ZLinkStreamCodec.JSON,
@@ -187,6 +187,7 @@ final class ZLinkBoundActorRouteContractTest {
                         serializer,
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.PROTOBUF,
@@ -291,6 +292,7 @@ final class ZLinkBoundActorRouteContractTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -387,6 +389,7 @@ final class ZLinkBoundActorRouteContractTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -480,6 +483,7 @@ final class ZLinkBoundActorRouteContractTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -542,6 +546,7 @@ final class ZLinkBoundActorRouteContractTest {
                         new UnsupportedSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -560,6 +565,7 @@ final class ZLinkBoundActorRouteContractTest {
                                                         RoutingId.from("actor-node-b"),
                                                         "actor-1",
                                                         7),
+                                                0L,
                                                 12,
                                                 13,
                                                 Duration.ZERO)
@@ -608,6 +614,7 @@ final class ZLinkBoundActorRouteContractTest {
                         new UnsupportedSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -620,6 +627,7 @@ final class ZLinkBoundActorRouteContractTest {
         CompletionStage<Void> preparation =
                 actor.prepareNativeActorRoute(
                         new ZLinkBackendActorRef(RoutingId.from("actor-node-b"), "actor-1", 7),
+                        0L,
                         12,
                         13,
                         Duration.ofSeconds(1));
@@ -642,6 +650,7 @@ final class ZLinkBoundActorRouteContractTest {
                 new UnsupportedSerializer(),
                 0,
                 new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                 null,
                 true,
                 ZLinkStreamCodec.JSON,

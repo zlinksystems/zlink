@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -20,9 +20,11 @@ using namespace std::chrono_literals;
 
 #ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
 std::atomic_bool suppress_notify_one{false};
+std::atomic_int notify_one_calls{0};
 extern "C" void __real__ZNSt18condition_variable10notify_oneEv (std::condition_variable *);
 extern "C" void __wrap__ZNSt18condition_variable10notify_oneEv (std::condition_variable *condition)
 {
+    notify_one_calls.fetch_add (1);
     if (!suppress_notify_one.load ())
         __real__ZNSt18condition_variable10notify_oneEv (condition);
 }
@@ -105,6 +107,55 @@ void queued_work_reserves_independent_workers (bool internal_first)
     assert (workers == 2 && progressed);
 }
 #endif
+
+using wake_scope_t = rt::offload_executor_t::deferred_wake_scope_t;
+
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+// #1644: a receive batch publishes many jobs; no worker is woken while the scope is alive and
+// the wake is performed when it ends.
+void deferred_wake_scope_defers_worker_wakes_until_it_ends ()
+{
+    rt::offload_executor_t executor (4, 4, 0ms);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 4; });
+    std::atomic_int ran{0};
+    const auto before = notify_one_calls.load ();
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 4; ++index)
+            assert (executor.try_submit_internal ([&ran] { ++ran; }));
+        const auto woken_inside = notify_one_calls.load () - before;
+        std::this_thread::sleep_for (50ms);
+        std::fprintf (stderr, "deferred scope wakes_inside=%d ran_inside=%d\n", woken_inside,
+                      ran.load ());
+        assert (woken_inside == 0 && ran.load () == 0);
+    }
+    await ([&] { return ran.load () == 4; });
+    // The scope leaves no residue: a later submission wakes a worker by itself.
+    std::promise<void> after;
+    assert (executor.try_submit_internal ([&after] { after.set_value (); }));
+    auto done = after.get_future ();
+    await (done);
+    executor.drain ();
+}
+#endif
+
+// The wake happens at scope exit on every path, including exceptions, so queued work always runs.
+void deferred_wake_scope_wakes_on_exception_unwind ()
+{
+    rt::offload_executor_t executor (2, 2, 0ms);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 2; });
+    std::promise<void> ran;
+    auto ran_future = ran.get_future ();
+    try {
+        wake_scope_t scope (executor);
+        assert (executor.try_submit_internal ([&ran] { ran.set_value (); }));
+        throw std::runtime_error ("batch aborted");
+    }
+    catch (const std::runtime_error &) {
+    }
+    await (ran_future);
+    executor.drain ();
+}
 
 void internal_submission_does_not_allocate_a_callable_wrapper ()
 {
@@ -288,7 +339,9 @@ int main ()
 #ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
     queued_work_reserves_independent_workers (true);
     queued_work_reserves_independent_workers (false);
+    deferred_wake_scope_defers_worker_wakes_until_it_ends ();
 #endif
+    deferred_wake_scope_wakes_on_exception_unwind ();
     internal_submission_does_not_allocate_a_callable_wrapper ();
     cancellable_work_preserves_stop_and_exception_isolation ();
     application_drain_waits_for_work_capture_destruction ();

@@ -69,7 +69,9 @@ sha256_file() {
 }
 
 if ((update_lock)); then
+  # A fresh runner has no cache directory yet; mktemp below needs it.
   output_dir="${HOME}/.cache/zlink"
+  mkdir -p "$output_dir"
 else
   mkdir -p "$output_arg"
   output_dir="$(normalize_path "$output_arg")"
@@ -115,6 +117,24 @@ if (( ! update_lock )); then
   cpp_input="$(normalize_path "$ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX")"
   [[ -d "$core_input" ]] || { echo "Core prefix not found: $core_input" >&2; exit 1; }
   [[ -d "$cpp_input" ]] || { echo "zlink-cpp prefix not found: $cpp_input" >&2; exit 1; }
+  # Core does not ship zlink_udp_issuer, so these platforms take it from an
+  # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, or sodium on macOS).
+  case "$platform" in
+    linux-x64|linux-arm64) issuer_file=lib/libzlink_udp_issuer.so ;;
+    macos-arm64) issuer_file=lib/libzlink_udp_issuer.dylib ;;
+    windows-x64) issuer_file=bin/zlink_udp_issuer.dll ;;
+    *) issuer_file="" ;;
+  esac
+  issuer_args=()
+  if [[ -n "$issuer_file" ]]; then
+    : "${ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX:?set the zlink_udp_issuer install prefix for $platform}"
+    issuer_input="$(normalize_path "$ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX")"
+    [[ -f "$issuer_input/$issuer_file" ]] || {
+      echo "zlink_udp_issuer prefix has no $issuer_file: $issuer_input" >&2; exit 1;
+    }
+    issuer_args=(-DZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX="$issuer_input"
+                 -DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=ON)
+  fi
 fi
 
 work_dir="$(mktemp -d "$output_dir/.zlink-framework-cpp-package.XXXXXXXX")"
@@ -139,21 +159,27 @@ import sys
 
 recipe = pathlib.Path(sys.argv[1]).resolve()
 pathlib.Path(sys.argv[2]).write_text(f'''from conan import ConanFile
+from conan.tools.cmake import CMakeToolchain
 import sys
 
 sys.path.insert(0, {str(recipe.parent)!r})
-from conanfile import ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS, ZlinkFrameworkConan
+from conanfile import (
+    ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS, ZlinkFrameworkConan,
+    generate_framework_cmake,
+)
 
 class ZlinkBootstrap(ConanFile):
     name = "zlink-bootstrap"
     version = "0"
     settings = "os", "arch", "compiler", "build_type"
     default_options = {{key: value for key, value in ZlinkFrameworkConan.default_options.items() if "/" in key}}
-    generators = "CMakeDeps", "CMakeToolchain"
 
     def requirements(self):
         for requirement in ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS:
             self.requires(requirement, transitive_headers=True, transitive_libs=True)
+
+    def generate(self):
+        generate_framework_cmake(self, CMakeToolchain(self))
 ''', encoding='utf-8', newline='\n')
 # The archive ships these packages for consumers' own direct use (the Framework
 # configs' nlohmann_json and OpenTelemetry API, the samples' Boost.Asio and
@@ -386,9 +412,7 @@ conan install "$conan_dir/consumer" \
   --deployer=full_deploy \
   --output-folder "$prefix/cmake"
 find "$prefix/cmake" -maxdepth 1 -type f \( -name '*.sh' -o -name '*.bat' -o -name '*.ps1' \) -delete
-# The recipe's protobuf::protoc searches PATH first, which suits a Conan build
-# environment but not a shipped prefix: the archive's protoc is the one that
-# matches its libprotobuf.
+# The deployed CONFIG resolves protoc relative to the consumer archive.
 for protoc_target in "$prefix"/cmake/full_deploy/host/protobuf/*/*/*/lib/cmake/protobuf/protobuf-conan-protoc-target.cmake; do
   [[ -f "$protoc_target" ]] || { echo "missing deployed protobuf protoc target" >&2; exit 1; }
   cat >"$protoc_target" <<'CMAKE'
@@ -417,6 +441,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON \
   -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX="$staged_core_prefix" \
   -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX="$staged_cpp_prefix" \
+  ${issuer_args[@]+"${issuer_args[@]}"} \
   -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF \
   -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF \
   -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
@@ -425,6 +450,8 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
   -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF \
   -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF \
   -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF
+"$python_command" "$script_dir/verify-conan-protoc.py" \
+  "$build_dir" "$conan_generators/zlink-conan-protobuf.json"
 cmake --build "$build_dir" --parallel "$build_jobs"
 cmake --install "$build_dir"
 
@@ -462,6 +489,12 @@ case "$platform" in
       echo "unresolved dependency in clean prefix: libzlink_framework.so -> $core_needed" >&2
       exit 1
     }
+    if [[ -n "${issuer_file:-}" ]]; then
+      readelf -d "$prefix/lib/libzlink_framework.so" |
+        grep -Fq 'Shared library: [libzlink_udp_issuer.so]' || {
+        echo "libzlink_framework.so does not link libzlink_udp_issuer.so" >&2; exit 1;
+      }
+    fi
     ;;
   macos-arm64)
     verify_macos_relative_reference() {
@@ -525,6 +558,12 @@ case "$platform" in
         esac
       done < <(otool -L "$binary" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d ' ' -f1)
     done < <(find "$prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
+    if [[ -n "${issuer_file:-}" ]]; then
+      otool -L "$(find "$prefix/lib" -maxdepth 1 -type f -name 'libzlink_framework.*dylib' | head -n1)" |
+        grep -Fq 'libzlink_udp_issuer.dylib' || {
+        echo "libzlink_framework.dylib does not link libzlink_udp_issuer.dylib" >&2; exit 1;
+      }
+    fi
     ;;
   windows-x64)
     for library in "${libraries[@]}"; do
@@ -538,7 +577,7 @@ case "$platform" in
       while IFS= read -r dependency; do
         dependency_lower="$(tr '[:upper:]' '[:lower:]' <<<"$dependency")"
         case "$dependency_lower" in
-          api-ms-win-*|ext-ms-win-*|kernel32.dll|user32.dll|advapi32.dll|ws2_32.dll|mswsock.dll|bcrypt.dll|crypt32.dll|secur32.dll|shell32.dll|ole32.dll|oleaut32.dll|gdi32.dll|ntdll.dll|rpcrt4.dll|shlwapi.dll|normaliz.dll|comdlg32.dll|winmm.dll|version.dll|iphlpapi.dll|psapi.dll|userenv.dll|wintrust.dll|ncrypt.dll|dnsapi.dll|combase.dll|cfgmgr32.dll|setupapi.dll|msvcp*.dll|vcruntime*.dll|ucrtbase.dll) ;;
+          api-ms-win-*|ext-ms-win-*|kernel32.dll|user32.dll|advapi32.dll|ws2_32.dll|mswsock.dll|bcrypt.dll|crypt32.dll|secur32.dll|shell32.dll|ole32.dll|oleaut32.dll|gdi32.dll|ntdll.dll|rpcrt4.dll|shlwapi.dll|normaliz.dll|comdlg32.dll|winmm.dll|dbghelp.dll|version.dll|iphlpapi.dll|psapi.dll|userenv.dll|wintrust.dll|ncrypt.dll|dnsapi.dll|combase.dll|cfgmgr32.dll|setupapi.dll|msvcp*.dll|vcruntime*.dll|ucrtbase.dll) ;;
           *)
             resolved=0
             while IFS= read -r packaged_dll; do
@@ -587,6 +626,17 @@ while IFS= read -r target; do
   }
 done < <(grep -Eoh 'opentelemetry-cpp::[[:alnum:]_.:+-]+' "$prefix"/lib/cmake/zlink_*/*Targets*.cmake)
 
+# Exercise consumer-instantiated JSON headers against each installed shared engine.
+# The consumer keeps default visibility so TLS ownership is tested across the DSO.
+for engine in framework connector; do
+  CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs" cmake \
+    "-DZLINK_TYPED_JSON_PREFIX_PATH=$prefix" \
+    "-DZLINK_TYPED_JSON_BUILD_DIR=$work_dir/typed-json-$engine" \
+    "-DZLINK_TYPED_JSON_ENGINE=$engine" \
+    "-DZLINK_TYPED_JSON_CXX_COMPILER=$cxx_compiler" \
+    -P "$source_dir/tests/Zlink.Framework.PackageTests/typed_json_consumer.cmake"
+done
+
 archive="$output_dir/zlink-framework-cpp-$version-$platform.tar.gz"
 source_date_epoch="${SOURCE_DATE_EPOCH:-0}"
 [[ "$source_date_epoch" =~ ^[0-9]+$ ]] || { echo "SOURCE_DATE_EPOCH must be a non-negative integer" >&2; exit 1; }
@@ -597,6 +647,14 @@ if [[ "$platform" == macos-arm64 ]]; then
 fi
 "$tar_command" --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owner \
   -C "$work_dir" -cf - "$(basename "$prefix")" | gzip -n >"$archive"
+# The archive must carry exactly one issuer, next to the Core runtime it loads with.
+if [[ -n "${issuer_file:-}" ]]; then
+  issuer_entries="$("$tar_command" -tzf "$archive" | grep -E '(^|/)(lib)?zlink_udp_issuer[.](so|dll|dylib)$' || true)"
+  [[ "$issuer_entries" == "$(basename "$prefix")/$issuer_file" ]] || {
+    echo "archive must hold exactly $(basename "$prefix")/$issuer_file, found: ${issuer_entries:-nothing}" >&2
+    exit 1
+  }
+fi
 if [[ "$platform" == macos-arm64 ]]; then
   archive_verify_dir="$work_dir/archive-verify"
   archive_prefix="$archive_verify_dir/$(basename "$prefix")"

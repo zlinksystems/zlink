@@ -1,5 +1,8 @@
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
-const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
+const {
+  prepareZLinkRequestReply,
+  identityRequestReply
+} = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -20,6 +23,9 @@ const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
 const {
+  ZLinkActorPacketRelay
+} = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
+const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
@@ -31,6 +37,140 @@ const {
 function frame(value) {
   return [zlink.Message.from(`header:${value}`), zlink.Message.from(value)];
 }
+
+test('an empty transferred prefix retains arrivals from target restore until dispatch opens', async () => {
+  const { coordinator } = harness();
+  const executed = [];
+  let open;
+  const start = new Promise((resolve) => {
+    open = resolve;
+  });
+  const requestParts = frame('direct');
+  const sendParts = frame('followed');
+  coordinator.beginProvisional('actor-1', 1n);
+  const request = coordinator.capture(
+    'remote',
+    'actor-1',
+    requestParts,
+    true,
+    undefined,
+    actorRef(),
+    undefined,
+    {
+      sourceNodeRid: 'caller',
+      originalOperation: { high: 7n, low: 13n },
+      originalReplyRouteId: 1n,
+      target: {
+        actor: { actorId: 'actor-1', nodeRid: 'source-node', generation: 1n },
+        targetNodeGeneration: 1n,
+        authorityOwnerGeneration: 2n,
+        ownerLeaseGeneration: 1n
+      }
+    }
+  );
+  assert.notEqual(request, undefined);
+  const requestResult = request.then(
+    (response) => ({ response }),
+    (error) => ({ error })
+  );
+  try {
+    const [pending] = coordinator.snapshot('actor-1');
+    assert.equal(pending.messageFollowContext.targetOwner.authorityOwnerGeneration, '2');
+    const admission = coordinator.admitTransferredPrefix(
+      'actor-1',
+      1n,
+      [],
+      (records) => ({
+        terminal: (async () => {
+          for (const record of records) {
+            record.onWithdrawable(() => false);
+            await record.preparation.prepare(new AbortController().signal);
+            await record.drain(async (parts) => {
+              const value = parts[1].data().toString();
+              executed.push(value);
+              return value;
+            });
+          }
+        })()
+      }),
+      undefined,
+      start,
+      () => assert.fail('live arrivals retain their own terminal')
+    );
+    await coordinator.capture('remote', 'actor-1', sendParts, false, undefined, actorRef());
+    assert.deepEqual(executed, []);
+    assert.equal(coordinator.snapshot('actor-1').length, 2);
+    open();
+    assert.deepEqual(await requestResult, { response: 'direct' });
+    await admission.terminal;
+    assert.deepEqual(executed, ['direct', 'followed']);
+    assert.equal(coordinator.isActive('actor-1'), false);
+  } finally {
+    open();
+    coordinator.cancel('actor-1');
+    requestParts.forEach((part) => part.close());
+    sendParts.forEach((part) => part.close());
+  }
+});
+
+test('transferred prefix terminal waits for the original requester delivery', async () => {
+  const source = harness().coordinator;
+  source.beginProvisional('actor-1', 1n);
+  const parts = frame('completion');
+  const pending = source.capture('remote', 'actor-1', parts, true, undefined, actorRef());
+  const ended = assert.rejects(pending);
+  const nextParts = frame('next');
+  await source.capture('remote', 'actor-1', nextParts, false, undefined, actorRef());
+  const packets = source.snapshot('actor-1');
+  let drained = 0;
+  const target = harness().coordinator;
+  let deliver;
+  const delivery = new Promise((resolve) => {
+    deliver = resolve;
+  });
+  let observed = false;
+  const admission = target.admitTransferredPrefix(
+    'actor-1',
+    1n,
+    packets,
+    (records) => ({
+      terminal: (async () => {
+        for (const record of records) {
+          await record.preparation.prepare(new AbortController().signal);
+          await record.drain(async () => {
+            drained++;
+            return 'result';
+          });
+        }
+      })()
+    }),
+    undefined,
+    Promise.resolve(),
+    async () => {
+      observed = true;
+      await delivery;
+    }
+  );
+  let terminal = false;
+  void admission.terminal.then(() => {
+    terminal = true;
+  });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(observed, true);
+    assert.equal(drained, 2, 'request delivery must not hold the next FIFO handler');
+    assert.equal(terminal, false, 'handler completion alone cannot end delivery ownership');
+    deliver();
+    await admission.terminal;
+    assert.equal(terminal, true);
+  } finally {
+    deliver();
+    source.cancel('actor-1');
+    await ended;
+    parts.forEach((part) => part.close());
+    nextParts.forEach((part) => part.close());
+  }
+});
 
 test('relocation captures the original requester fence and reply route', async () => {
   const { coordinator } = harness();
@@ -405,10 +545,16 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
       messageFollowPayloads.push(payload);
       followed.push(Buffer.from(payload.payload, 'base64').toString());
     },
-    requestToSpot(target, payload, options, destination) { return forwardFixtureReply((async () => {
-      if (requestReply !== undefined) return requestReply(target, payload, options);
-      return { ok: true };
-    })(), options, destination); }
+    requestToSpot(target, payload, options, destination) {
+      return forwardFixtureReply(
+        (async () => {
+          if (requestReply !== undefined) return requestReply(target, payload, options);
+          return { ok: true };
+        })(),
+        options,
+        destination
+      );
+    }
   };
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: transport,
@@ -523,7 +669,10 @@ test('Actor ingress lookup does not inspect unrelated actors or departed tenures
       []
     );
     reads.clear();
-    assert.equal(h.coordinator[inspectRuntime]().hasMessageFollowRoute('missing-actor', ref), false);
+    assert.equal(
+      h.coordinator[inspectRuntime]().hasMessageFollowRoute('missing-actor', ref),
+      false
+    );
     assert.equal(h.coordinator[inspectRuntime]().hasMessageFollowRoute('actor-1', ref), true);
     assert.deepEqual(
       [...reads.keys()].filter((index) => index < 64),
@@ -715,7 +864,12 @@ test('native ingress for a departed tenure follows that route while a successor 
 test('handoff admission requires committed source and target owner fences', () => {
   let sourceLookupCount = 0;
   const invalidGeneration = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: { async sendToSpot() {}, requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {})(), options, destination); } },
+    routedTransport: {
+      async sendToSpot() {},
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply((async () => {})(), options, destination);
+      }
+    },
     requestSource() {
       sourceLookupCount += 1;
       return {
@@ -735,7 +889,12 @@ test('handoff admission requires committed source and target owner fences', () =
   assert.equal(invalidGeneration.isActive('actor-1'), false);
 
   const replacedSource = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: { async sendToSpot() {}, requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {})(), options, destination); } },
+    routedTransport: {
+      async sendToSpot() {},
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply((async () => {})(), options, destination);
+      }
+    },
     requestSource: () => ({
       meshName: 'mesh',
       objectGeneration: 2n,
@@ -754,7 +913,12 @@ test('handoff admission requires committed source and target owner fences', () =
   assert.equal(replacedSource.isActive('actor-1'), false);
 
   const missingSource = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: { async sendToSpot() {}, requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {})(), options, destination); } },
+    routedTransport: {
+      async sendToSpot() {},
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply((async () => {})(), options, destination);
+      }
+    },
     requestSource() {
       throw new Error('source fence unavailable');
     },
@@ -1116,6 +1280,7 @@ for (const firstJoin of ['accepted', 'rejected', 'transferred']) {
     const transfer = new ZLinkActorTransferRuntime({
       actorHandoff: coordinator,
       spotManager: () => ({
+        captureSourceActorPacketPrefix() {},
         admitSourceActorPacketPrefix(actorId, records) {
           return this.admitRoutedActorPacketPrefix(undefined, actorId, records);
         },
@@ -1448,9 +1613,10 @@ test('durable request handoff returns its initial permit before capacity-one rep
   assert.equal(coordinator.isActive('actor-1'), false);
 });
 
-test('a chained relocation closes the handoff without Follow and rejects pending requests', async () => {
+test('a chained relocation closes the handoff without Follow and rejects the post-boundary request', async () => {
   const { coordinator, followed } = harness();
   coordinator.begin('actor-1', 1n);
+  coordinator.snapshot('actor-1');
   const held = frame('held-request');
   const pending = coordinator.capture('remote', 'actor-1', held, true, undefined, actorRef());
   const rejected = assert.rejects(
@@ -1458,7 +1624,6 @@ test('a chained relocation closes the handoff without Follow and rejects pending
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
   held.forEach((part) => part.close());
-  coordinator.snapshot('actor-1');
   coordinator.complete('actor-1', target(), targetActorRef(), [], null);
   await rejected;
   assert.equal(coordinator.isActive('actor-1'), false);
@@ -1575,16 +1740,19 @@ for (const configured of [false, true]) {
     const coordinator = new framework.ZLinkActorHandoffCoordinator({
       routedTransport: {
         async sendToSpot() {},
-        requestToSpot(_target, payload, options, destination) { const pending = (async () => {
-          requests.push({
-            payload,
-            options
-          });
-          return await new Promise((resolve) => {
-            completeRelay = resolve;
-            entered();
-          });
-        })(); return forwardFixtureReply(pending, options, destination); }
+        requestToSpot(_target, payload, options, destination) {
+          const pending = (async () => {
+            requests.push({
+              payload,
+              options
+            });
+            return await new Promise((resolve) => {
+              completeRelay = resolve;
+              entered();
+            });
+          })();
+          return forwardFixtureReply(pending, options, destination);
+        }
       },
       messageFollowDurationMs: 1_000,
       requestTimeoutMs,
@@ -1678,10 +1846,16 @@ test('Message Follow admits a request whose client deadline has already expired'
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
       async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {
-        requests += 1;
-        return { ok: true, response: 'reply' };
-      })(), options, destination); }
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply(
+          (async () => {
+            requests += 1;
+            return { ok: true, response: 'reply' };
+          })(),
+          options,
+          destination
+        );
+      }
     },
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
@@ -2027,9 +2201,15 @@ test('Message Follow notification suppression retries rejection and marks only a
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
       async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {
-        return { ok: true };
-      })(), options, destination); }
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply(
+          (async () => {
+            return { ok: true };
+          })(),
+          options,
+          destination
+        );
+      }
     },
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
@@ -2390,10 +2570,16 @@ test('positive Message Follow request returns one correlated reply and preserves
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
     routedTransport: {
       async sendToSpot() {},
-      requestToSpot(_target, payload, options, destination) { return forwardFixtureReply((async () => {
-        relays.push(payload);
-        return response;
-      })(), options, destination); }
+      requestToSpot(_target, payload, options, destination) {
+        return forwardFixtureReply(
+          (async () => {
+            relays.push(payload);
+            return response;
+          })(),
+          options,
+          destination
+        );
+      }
     },
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
@@ -2445,6 +2631,88 @@ test('positive Message Follow request returns one correlated reply and preserves
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
   failed.forEach((part) => part.close());
+});
+
+test('Message Follow preserves an Unavailable reply from the remote Actor executor', async () => {
+  const targetRelay = new ZLinkActorPacketRelay({
+    meshRouters: {},
+    spotNodeRuntime: () => ({
+      async dispatchEntryActorPacket() {
+        throw new framework.ZLinkFrameworkException(
+          framework.ZLinkFrameworkErrorKind.Unavailable,
+          'Actor Join completion did not release application dispatch.'
+        );
+      }
+    })
+  });
+  const { coordinator } = harness(1_000, (_target, payload) =>
+    targetRelay.receiveRemoteActorPacketRelay(payload, {
+      meshName: 'mesh',
+      sourceNodeRid: 'source-node'
+    })
+  );
+  coordinator.begin('actor-1', 1n);
+  coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+  const header = streamProtocol.encodeStreamHeader({
+    kind: streamProtocol.ZLinkStreamMessageKind.Request,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+    requestSeq: 1n,
+    name: 'Probe',
+    metadata: new Map()
+  });
+  const parts = [zlink.Message.from(Buffer.from(header)), zlink.Message.from('{}')];
+  try {
+    const ref = contextRef(parts, { request: true });
+    await assert.rejects(
+      coordinator.capture('remote', 'actor-1', parts, true, undefined, ref),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+    );
+  } finally {
+    parts.forEach((part) => part.close());
+  }
+});
+
+test('operationless relocated reply route expires after the reply retention period', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { coordinator } = harness();
+  const requestHeader = streamProtocol.encodeStreamHeader({
+    kind: streamProtocol.ZLinkStreamMessageKind.Request,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+    requestSeq: 732n,
+    name: 'HandoffRequest',
+    metadata: new Map()
+  });
+  const parts = [
+    zlink.Message.from(Buffer.from(requestHeader)),
+    zlink.Message.from(Buffer.from('{}'))
+  ];
+
+  coordinator.begin('actor-1', 1n);
+  const pendingReply = coordinator.capture('remote', 'actor-1', parts, true, undefined, actorRef());
+  parts.forEach((part) => part.close());
+  const [packet] = coordinator.snapshot('actor-1');
+  coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+  assert.equal(coordinator[inspectRuntime]().replyRouteCount, 1);
+
+  let result;
+  const outcome = pendingReply.then(
+    () => {
+      result = { status: 'resolved' };
+    },
+    (error) => {
+      result = { status: 'rejected', error };
+    }
+  );
+  assert.equal(packet.returnResponse, true);
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  await Promise.resolve();
+
+  assert.equal(coordinator[inspectRuntime]().replyRouteCount, 0);
+  await Promise.race([outcome, Promise.resolve()]);
+  assert.equal(result?.status, 'rejected');
+  assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
 });
 
 test('in-flight request preserves framing, reply correlation, and the caller timeout', async () => {
@@ -2767,9 +3035,15 @@ test('Message Follow keeps opaque node identities that share the same display te
       async sendToSpot(targetRoute, payload) {
         relays.push({ targetNodeRid: String(targetRoute.targetNodeRid), payload });
       },
-      requestToSpot(_target, _payload, options, destination) { return forwardFixtureReply((async () => {
-        return { ok: true };
-      })(), options, destination); }
+      requestToSpot(_target, _payload, options, destination) {
+        return forwardFixtureReply(
+          (async () => {
+            return { ok: true };
+          })(),
+          options,
+          destination
+        );
+      }
     },
     requestSource: () => source,
     validateReplySource: () => true
@@ -2866,18 +3140,19 @@ test('Message Follow keeps opaque node identities that share the same display te
     'terminalReceived'
   );
   assert.equal(await terminalReply, 'opaque-target');
-  const duplicate = coordinator.acceptRelocatedTerminalRelay(
-    terminalPacket.messageFollowContext.operationId,
-    terminalPacket.source.replyRouteId,
-    undefined,
-    terminal,
-    sourceA,
-    2n,
-    'actor-1'
+  assert.equal(coordinator[inspectRuntime]().replyRouteCount, 0);
+  assert.equal(
+    coordinator.acceptRelocatedTerminalRelay(
+      terminalPacket.messageFollowContext.operationId,
+      terminalPacket.source.replyRouteId,
+      undefined,
+      () => assert.fail('a duplicate terminal must not be read'),
+      sourceA,
+      2n,
+      'actor-1'
+    ),
+    'alreadyTerminal'
   );
-  assert.equal(duplicate.status, 'alreadyTerminal');
-  assert.equal(routingIds.routingIdsEqual(duplicate.source.nodeRid, sourceB), true);
-  assert.equal(routingIds.routingIdsEqual(duplicate.source.nodeRid, sourceA), false);
 });
 
 test('Message Follow accepts legacy visited owner keys without weakening opaque RID fences', () => {
@@ -3135,21 +3410,26 @@ for (const phase of ['captured', 'relay']) {
   });
 }
 
-
 for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
   for (const withOperation of [false, true]) {
     for (const terminal of ['reply', 'cancel', 'error']) {
       test(`handoff request reference: ${path}, entry=${withOperation}, ${terminal}`, async () => {
-        const { RequestRuntime } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
+        const {
+          RequestRuntime
+        } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
         const runtime = new RequestRuntime();
         const controller = new AbortController();
         const cancelReason = new Error('reference cancellation');
         const operation = runtime.begin(undefined, controller.signal);
         const expected = { accepted: true };
         let submitted;
-        const submission = new Promise((resolve) => { submitted = resolve; });
+        const submission = new Promise((resolve) => {
+          submitted = resolve;
+        });
         let finish;
-        const source = new Promise((resolve) => { finish = resolve; });
+        const source = new Promise((resolve) => {
+          finish = resolve;
+        });
         let observed;
         const h = harness(undefined, (_target, payload, options) => {
           observed = { payload, operation: options.requestOperation };
@@ -3159,7 +3439,13 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
         h.coordinator.begin('actor-1', 1n, 'source-node', 1n, 1n);
         if (path !== 'active backlog') {
           h.coordinator.snapshot('actor-1');
-          h.coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
+          h.coordinator.complete(
+            'actor-1',
+            target(),
+            targetActorRef(),
+            [],
+            ownerFence('target', 2n)
+          );
         }
         if (path === 'departed fence') {
           h.setCurrentGeneration(1n);
@@ -3169,16 +3455,38 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
         const parts = frame(`reference-${path}-${terminal}`);
         const ref = contextRef(parts, { request: true, deadlineUnixMs: Date.now() + 10_000 });
         let captured;
-        const result = runtime.run(operation, (receiver) => {
-          captured = h.coordinator.capture('remote', 'actor-1', parts, true, undefined, ref,
-            undefined, undefined, undefined, undefined, withOperation ? operation : undefined);
-          void captured.then(
-            value => receiver.operationCompleted(operation.id, value, undefined),
-            error => receiver.operationFailed(operation.id, error, undefined)
-          );
-        }, value => value, error => error);
-        const captureOutcome = captured.then(value => ({ value }), error => ({ error }));
-        const outcome = result.then(value => ({ value }), error => ({ error }));
+        const result = runtime.run(
+          operation,
+          (receiver) => {
+            captured = h.coordinator.capture(
+              'remote',
+              'actor-1',
+              parts,
+              true,
+              undefined,
+              ref,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              withOperation ? operation : undefined
+            );
+            void captured.then(
+              (value) => receiver.operationCompleted(operation.id, value, undefined),
+              (error) => receiver.operationFailed(operation.id, error, undefined)
+            );
+          },
+          (value) => value,
+          (error) => error
+        );
+        const captureOutcome = captured.then(
+          (value) => ({ value }),
+          (error) => ({ error })
+        );
+        const outcome = result.then(
+          (value) => ({ value }),
+          (error) => ({ error })
+        );
         try {
           if (path === 'active backlog') {
             const [packet] = h.coordinator.snapshot('actor-1');
@@ -3188,22 +3496,44 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
             if (terminal === 'cancel') {
               h.coordinator.cancel('actor-1');
             } else {
-              const reply = { index: packet.index, ok: terminal === 'reply', response: expected,
-                error: 'reference remote error', errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving };
-              h.coordinator.complete('actor-1', target(), targetActorRef(), [reply], ownerFence('target', 2n));
-              assert.equal(h.coordinator.acceptRelocatedTerminal('actor-1', packet, reply, 'target-node', 2n), 'terminalReceived');
+              const reply = {
+                index: packet.index,
+                ok: terminal === 'reply',
+                response: expected,
+                error: 'reference remote error',
+                errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving
+              };
+              h.coordinator.complete(
+                'actor-1',
+                target(),
+                targetActorRef(),
+                [reply],
+                ownerFence('target', 2n)
+              );
+              assert.equal(
+                h.coordinator.acceptRelocatedTerminal('actor-1', packet, reply, 'target-node', 2n),
+                'terminalReceived'
+              );
             }
           } else {
             await submission;
             assert.equal(JSON.stringify(observed.payload).includes('requestOperation'), false);
-            const context = actorRelayWire.decodeRemoteActorPacketRelayPayload(observed.payload).messageFollowContext;
+            const context = actorRelayWire.decodeRemoteActorPacketRelayPayload(
+              observed.payload
+            ).messageFollowContext;
             assert.equal(context.operationId, '11111111111111111111111111111111');
             assert.equal(context.replyRouteId, '33333333333333333333333333333333');
             if (withOperation) assert.strictEqual(observed.operation, operation);
             if (terminal === 'cancel') controller.abort(cancelReason);
-            finish(terminal === 'error'
-              ? { ok: false, error: 'reference remote error', errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving }
-              : { ok: true, response: expected });
+            finish(
+              terminal === 'error'
+                ? {
+                    ok: false,
+                    error: 'reference remote error',
+                    errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving
+                  }
+                : { ok: true, response: expected }
+            );
           }
           const actual = await outcome;
           const capture = await captureOutcome;
@@ -3214,11 +3544,13 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
             assert.ok(actual.error);
             assert.notEqual(actual.error.name, 'TypeError');
             if (terminal === 'cancel') {
-              if (path === 'active backlog') assert.equal(actual.error.message, "Actor 'actor-1' transfer was canceled.");
+              if (path === 'active backlog')
+                assert.equal(actual.error.message, "Actor 'actor-1' transfer was canceled.");
               else assert.strictEqual(actual.error, cancelReason);
             }
             if (terminal === 'error') {
-              if (path === 'active backlog') assert.equal(actual.error.message, 'reference remote error');
+              if (path === 'active backlog')
+                assert.equal(actual.error.message, 'reference remote error');
               else {
                 assert.equal(actual.error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
                 assert.equal(actual.error.message, 'reference remote error');
@@ -3238,7 +3570,7 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
         } finally {
           finish({ ok: true, response: expected });
           h.coordinator.cancel('actor-1');
-          parts.forEach(part => part.close());
+          parts.forEach((part) => part.close());
           runtime.close();
           await outcome;
           await captureOutcome;
@@ -3251,108 +3583,232 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
 function forwardFixtureReply(work, options, destination) {
   if (destination !== undefined) {
     void work.then(
-      value => destination.operationCompleted(options.requestOperation.id, value, undefined),
-      error => destination.operationFailed(options.requestOperation.id, error, undefined)
+      (value) => destination.operationCompleted(options.requestOperation.id, value, undefined),
+      (error) => destination.operationFailed(options.requestOperation.id, error, undefined)
     );
   }
   return prepareZLinkRequestReply(work, identityRequestReply);
 }
 
-
 for (const outcome of ['accepted', 'rejected', 'throws', 'cancel-notification']) {
   test(`Message Follow typed destination awaits notification submit/${outcome}`, async () => {
-    const { RequestRuntime } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
+    const {
+      RequestRuntime
+    } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
     const runtime = new RequestRuntime();
     const controller = new AbortController();
     const operation = runtime.begin(1000, controller.signal);
-    let release, submissions = 0;
+    let release,
+      submissions = 0;
     const snapshots = [];
-    const notification = new Promise(resolve => { release = resolve; });
+    const notification = new Promise((resolve) => {
+      release = resolve;
+    });
     const expected = { ok: 'application property', response: 'application property', value: 42 };
-    const h = harness(30_000, async () => { submissions++; return { ok: true, response: expected }; },
+    const h = harness(
+      30_000,
+      async () => {
+        submissions++;
+        return { ok: true, response: expected };
+      },
       async (_actor, _target, _context, _origin, messages, bytes) => {
         snapshots.push({ messages, bytes });
         await notification;
         if (outcome === 'throws') throw new Error('notification submission failed');
         return outcome !== 'rejected';
-      });
-    h.coordinator.begin('actor-1', 1n); h.coordinator.snapshot('actor-1');
+      }
+    );
+    h.coordinator.begin('actor-1', 1n);
+    h.coordinator.snapshot('actor-1');
     h.coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
     const parts = frame('held notification');
     const nextParts = frame('next notification');
     const ref = contextRef(parts, { request: true });
-    const origin = { sourceNodeRid: zlink.RoutingId.from('ingress-source'), originalOperation: { high: 7n, low: 11n }, originalReplyRouteId: 13n };
-    const captured = h.coordinator.capture('remote', 'actor-1', parts, true, undefined, ref, undefined, origin, undefined, undefined, operation);
-    const duplicate = h.coordinator.capture('remote', 'actor-1', parts, true, undefined, ref, undefined, origin, undefined, undefined, operation);
+    const origin = {
+      sourceNodeRid: zlink.RoutingId.from('ingress-source'),
+      originalOperation: { high: 7n, low: 11n },
+      originalReplyRouteId: 13n
+    };
+    const captured = h.coordinator.capture(
+      'remote',
+      'actor-1',
+      parts,
+      true,
+      undefined,
+      ref,
+      undefined,
+      origin,
+      undefined,
+      undefined,
+      operation
+    );
+    const duplicate = h.coordinator.capture(
+      'remote',
+      'actor-1',
+      parts,
+      true,
+      undefined,
+      ref,
+      undefined,
+      origin,
+      undefined,
+      undefined,
+      operation
+    );
     let businessDone = false;
-    void captured.then(() => { businessDone = true; }, () => { businessDone = true; });
-    const caller = runtime.run(operation, receiver => {
-      void captured.then(value => receiver.operationCompleted(operation.id, value, undefined), error => receiver.operationFailed(operation.id, error, undefined));
-    }, value => value, error => error).then(value => ({ value }), error => ({ error }));
+    void captured.then(
+      () => {
+        businessDone = true;
+      },
+      () => {
+        businessDone = true;
+      }
+    );
+    const caller = runtime
+      .run(
+        operation,
+        (receiver) => {
+          void captured.then(
+            (value) => receiver.operationCompleted(operation.id, value, undefined),
+            (error) => receiver.operationFailed(operation.id, error, undefined)
+          );
+        },
+        (value) => value,
+        (error) => error
+      )
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
     const reason = new Error('cancel while notification submit is pending');
     try {
       await new Promise(setImmediate);
-      assert.equal(submissions, 1); assert.equal(snapshots.length, 1);
+      assert.equal(submissions, 1);
+      assert.equal(snapshots.length, 1);
       assert.strictEqual(duplicate, captured);
-      assert.deepEqual(snapshots[0], { messages: 1, bytes: parts.reduce((sum, part) => sum + part.data().byteLength, 0) });
+      assert.deepEqual(snapshots[0], {
+        messages: 1,
+        bytes: parts.reduce((sum, part) => sum + part.data().byteLength, 0)
+      });
       assert.ok(snapshots[0].bytes > 0);
       assert.equal(businessDone, false);
       if (outcome === 'cancel-notification') {
         controller.abort(reason);
         assert.equal((await caller).error, reason);
         await new Promise(setImmediate);
-        assert.equal(businessDone, false); assert.equal(snapshots.length, 1);
+        assert.equal(businessDone, false);
+        assert.equal(snapshots.length, 1);
       }
       release();
-      assert.deepEqual(await captured, expected); assert.deepEqual(await duplicate, expected);
+      assert.deepEqual(await captured, expected);
+      assert.deepEqual(await duplicate, expected);
       assert.equal(businessDone, true);
       if (outcome === 'cancel-notification') assert.equal((await caller).error, reason);
       else assert.deepEqual((await caller).value, expected);
-      const next = h.coordinator.capture('remote', 'actor-1', nextParts, true, undefined,
-        contextRef(nextParts, { request: true, operationId: '44444444444444444444444444444444' }), undefined, origin);
+      const next = h.coordinator.capture(
+        'remote',
+        'actor-1',
+        nextParts,
+        true,
+        undefined,
+        contextRef(nextParts, { request: true, operationId: '44444444444444444444444444444444' }),
+        undefined,
+        origin
+      );
       assert.deepEqual(await next, expected);
       assert.equal(submissions, 2);
       const retryNotification = outcome === 'rejected' || outcome === 'throws';
       assert.equal(snapshots.length, retryNotification ? 2 : 1);
       if (retryNotification) {
-        assert.deepEqual(snapshots[1], { messages: 1, bytes: nextParts.reduce((sum, part) => sum + part.data().byteLength, 0) });
+        assert.deepEqual(snapshots[1], {
+          messages: 1,
+          bytes: nextParts.reduce((sum, part) => sum + part.data().byteLength, 0)
+        });
       }
       if (outcome === 'cancel-notification') assert.equal((await caller).error, reason);
       else assert.deepEqual((await caller).value, expected);
       assert.equal(runtime.registry.size, 0);
-    } finally { release(); h.coordinator.cancel('actor-1'); runtime.close(); [...parts, ...nextParts].forEach(part => part.close()); }
+    } finally {
+      release();
+      h.coordinator.cancel('actor-1');
+      runtime.close();
+      [...parts, ...nextParts].forEach((part) => part.close());
+    }
   });
 }
 
 for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
   test(`Message Follow typed destination cancellation/${stage}`, async () => {
-    const { RequestRuntime } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
+    const {
+      RequestRuntime
+    } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
     const runtime = new RequestRuntime();
     const controller = new AbortController();
     const operation = runtime.begin(1000, controller.signal);
     const reason = new Error(stage);
-    const publicOutcome = operation.promise.then(value => ({ value }), error => ({ error }));
-    let finish, submissions = 0;
+    const publicOutcome = operation.promise.then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    );
+    let finish,
+      submissions = 0;
     const snapshots = [];
-    const physical = new Promise(resolve => { finish = resolve; });
-    const h = harness(30_000, async () => { submissions++; return await physical; }, async (_actor, _target, _context, _origin, messages, bytes) => {
-      snapshots.push({ messages, bytes }); return true;
+    const physical = new Promise((resolve) => {
+      finish = resolve;
     });
-    h.coordinator.begin('actor-1', 1n); h.coordinator.snapshot('actor-1');
+    const h = harness(
+      30_000,
+      async () => {
+        submissions++;
+        return await physical;
+      },
+      async (_actor, _target, _context, _origin, messages, bytes) => {
+        snapshots.push({ messages, bytes });
+        return true;
+      }
+    );
+    h.coordinator.begin('actor-1', 1n);
+    h.coordinator.snapshot('actor-1');
     h.coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
-    const firstParts = frame('first'); const parts = frame('cancelled'); const barrierParts = frame('business barrier');
+    const firstParts = frame('first');
+    const parts = frame('cancelled');
+    const barrierParts = frame('business barrier');
     const ref = contextRef(parts, { request: true });
-    const origin = { sourceNodeRid: zlink.RoutingId.from('ingress-source'), originalOperation: { high: 7n, low: 11n }, originalReplyRouteId: 13n };
+    const origin = {
+      sourceNodeRid: zlink.RoutingId.from('ingress-source'),
+      originalOperation: { high: 7n, low: 11n },
+      originalReplyRouteId: 13n
+    };
     let blocker;
     if (stage === 'queued') {
-      blocker = h.coordinator.capture('remote', 'actor-1', firstParts, true, undefined,
-        contextRef(firstParts, { request: true, operationId: '22222222222222222222222222222222' }));
+      blocker = h.coordinator.capture(
+        'remote',
+        'actor-1',
+        firstParts,
+        true,
+        undefined,
+        contextRef(firstParts, { request: true, operationId: '22222222222222222222222222222222' })
+      );
       await new Promise(setImmediate);
     }
     if (stage === 'already-terminal') controller.abort(reason);
-    const capture = h.coordinator.capture('remote', 'actor-1', parts, true, undefined, ref, undefined,
-      origin, undefined, undefined, operation);
-    const outcome = capture.then(value => ({ value }), error => ({ error }));
+    const capture = h.coordinator.capture(
+      'remote',
+      'actor-1',
+      parts,
+      true,
+      undefined,
+      ref,
+      undefined,
+      origin,
+      undefined,
+      undefined,
+      operation
+    );
+    const outcome = capture.then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    );
     try {
       if (stage === 'awaiting-physical') await new Promise(setImmediate);
       if (stage !== 'already-terminal') controller.abort(reason);
@@ -3364,15 +3820,33 @@ for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
       const originalSubmissions = stage === 'already-terminal' ? 0 : 1;
       assert.equal(submissions, originalSubmissions);
       assert.equal(snapshots.length, 0);
-      const barrier = h.coordinator.capture('remote', 'actor-1', barrierParts, true, undefined,
-        contextRef(barrierParts, { request: true, operationId: '55555555555555555555555555555555' }), undefined, origin);
+      const barrier = h.coordinator.capture(
+        'remote',
+        'actor-1',
+        barrierParts,
+        true,
+        undefined,
+        contextRef(barrierParts, {
+          request: true,
+          operationId: '55555555555555555555555555555555'
+        }),
+        undefined,
+        origin
+      );
       assert.equal(await barrier, 'late');
       assert.equal(submissions, originalSubmissions + 1);
-      assert.deepEqual(snapshots, [{ messages: 1, bytes: barrierParts.reduce((sum, part) => sum + part.data().byteLength, 0) }]);
+      assert.deepEqual(snapshots, [
+        { messages: 1, bytes: barrierParts.reduce((sum, part) => sum + part.data().byteLength, 0) }
+      ]);
       assert.ok(snapshots[0].bytes > 0);
       assert.equal((await publicOutcome).error, reason);
       assert.equal((await outcome).error, reason);
       assert.equal(runtime.registry.size, 0);
-    } finally { finish({ ok: true }); h.coordinator.cancel('actor-1'); runtime.close(); [...parts, ...firstParts, ...barrierParts].forEach(part => part.close()); }
+    } finally {
+      finish({ ok: true });
+      h.coordinator.cancel('actor-1');
+      runtime.close();
+      [...parts, ...firstParts, ...barrierParts].forEach((part) => part.close());
+    }
   });
 }

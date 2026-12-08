@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 // The Channel role of §11.2 (source and target) and §10.3-§10.6. Which scenario runs is the role config's `scenario`; each
 // scenario header states its own measured operation.
@@ -44,7 +44,10 @@ template <typename TConfigure> int run_target (std::unique_ptr<role_t> role, TCo
 // §11.2: manual RouteMesh or ClientServer topology, no Store and no objects.
 void configure_channel_echo_only (fw::zlink_framework_options_t &options, const role_config_t &config)
 {
-    options.handlers ().group ("perf").add<channel_echo_handler_t> ();
+    if (config.mode == "send")
+        options.handlers ().group ("perf").add_send<channel_send_handler_t> ();
+    else
+        options.handlers ().group ("perf").add<channel_echo_handler_t> ();
     if (config.topology == "routemesh") {
         auto mesh = options.add_route_mesh (*config.mesh_name);
         mesh.set_routing_id (zlink::routing_id_t::from (config.source ? "perf-channel-source" : "perf-channel-target"));
@@ -77,10 +80,10 @@ int main (int argc, char **argv)
     const bool source = config.source;
     // Sources report objectsReady after preparation; targets have no applicable objects readiness.
     auto role = std::make_unique<perf::role_t> (std::move (config), source);
-    if (source && scenario == "channel-echo-only")
+    if (source && (scenario == "channel-echo-only" || scenario == "stream-clientserver-comparison"))
         role->objects->set (false, "The Channel target probe has not completed.", nlohmann::json::array ());
 
-    if (scenario == "channel-echo-only")
+    if (scenario == "channel-echo-only" || scenario == "stream-clientserver-comparison")
         return source ? run_source<channel_echo_only_scenario_t> (std::move (role), configure_channel_echo_only)
                       : run_target (std::move (role), configure_channel_echo_only);
     if (scenario == "s2s-channel-to-spot-request-echo" && source)

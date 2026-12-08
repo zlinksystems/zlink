@@ -1,6 +1,7 @@
 package systems.zlink.stream.connector;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -20,7 +21,6 @@ import systems.zlink.contracts.messaging.Message;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,7 +32,12 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,6 +47,95 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLHandshakeException;
 
 final class ZLinkStreamConnectorTest {
+    @Test
+    void concurrentRequestsEachCompleteOnceWithTheirOwnResponse() throws Exception {
+        int senders = 8;
+        int requestsPerSender = 8;
+        int requestCount = senders * requestsPerSender;
+        var completions = new ConcurrentHashMap<String, Integer>();
+        var ready = new CyclicBarrier(senders + 1);
+        try (var server = new TcpStreamConnectorTestServer();
+                var executor = Executors.newFixedThreadPool(senders)) {
+            var connector = createConnector(server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+            ConnectorTestAwait.await(connector.connect());
+            connector.onReplyReceived(
+                    context -> {
+                        completions.merge(context.requestPacketName(), 1, Integer::sum);
+                        if (context.reply() != null) {
+                            context.reply().payload().payload().close();
+                        }
+                    });
+
+            List<Future<Void>> workers = new ArrayList<>();
+            for (int sender = 0; sender < senders; sender++) {
+                int first = sender * requestsPerSender;
+                workers.add(
+                        executor.submit(
+                                () -> {
+                                    ready.await(5, TimeUnit.SECONDS);
+                                    List<CompletableFuture<Void>> replies = new ArrayList<>();
+                                    for (int i = first; i < first + requestsPerSender; i++) {
+                                        String name = "Echo" + i;
+                                        try (Message body = Message.from(name)) {
+                                            replies.add(
+                                                    connector
+                                                            .request(
+                                                                    new ZLinkStreamEncodedPayload(
+                                                                            name, body, Map.of()))
+                                                            .timeout(Duration.ofSeconds(10))
+                                                            .submit()
+                                                            .thenAccept(
+                                                                    reply -> {
+                                                                        try (Message result =
+                                                                                reply.payload()) {
+                                                                            assertEquals(
+                                                                                    name,
+                                                                                    reply
+                                                                                            .packetName());
+                                                                            assertArrayEquals(
+                                                                                    TcpStreamConnectorTestServer
+                                                                                            .bytes(
+                                                                                                    name),
+                                                                                    result
+                                                                                            .toByteArray());
+                                                                        }
+                                                                    })
+                                                            .toCompletableFuture());
+                                        }
+                                    }
+                                    CompletableFuture.allOf(
+                                                    replies.toArray(CompletableFuture[]::new))
+                                            .get(10, TimeUnit.SECONDS);
+                                    return null;
+                                }));
+            }
+
+            ready.await(5, TimeUnit.SECONDS);
+            List<TcpStreamConnectorTestServer.ReceivedFrame> frames = new ArrayList<>();
+            for (int i = 0; i < requestCount; i++) {
+                frames.add(server.readApplicationFrameAsync().get(5, TimeUnit.SECONDS));
+            }
+            for (int i = frames.size() - 1; i >= 0; i--) {
+                var frame = frames.get(i);
+                assertEquals(ZLinkStreamWireProtocol.KIND_REQUEST, frame.header().kind());
+                var header = TcpStreamConnectorTestServer.responseTo(frame, "", Map.of());
+                server.sendAsync(header, frame.payload()).get(5, TimeUnit.SECONDS);
+                if (i > 0) {
+                    server.sendAsync(header, TcpStreamConnectorTestServer.bytes("duplicate"))
+                            .get(5, TimeUnit.SECONDS);
+                }
+            }
+
+            for (var worker : workers) {
+                worker.get(10, TimeUnit.SECONDS);
+            }
+            TcpStreamConnectorTestServer.awaitCondition(
+                    () -> completions.containsKey(frames.getFirst().header().name()));
+            assertEquals(requestCount, completions.size());
+            assertTrue(completions.values().stream().allMatch(count -> count == 1));
+        }
+    }
+
     @Test
     void transportSurfaceMatchesContract() throws Exception {
         Class<?> transport = Class.forName("systems.zlink.stream.connector.ZLinkStreamTransport");
@@ -74,21 +168,34 @@ final class ZLinkStreamConnectorTest {
     void packetNameOverrideWinsForRawAndTypedSendAndRequest() throws Exception {
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
-                    createConnector(server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+                    createConnector(
+                            new ZLinkStreamConnectorOptions(
+                                    server.endpoint(),
+                                    ZLinkStreamDispatchMode.IMMEDIATE,
+                                    Duration.ofSeconds(1),
+                                    1,
+                                    Duration.ofSeconds(5),
+                                    false,
+                                    Duration.ofSeconds(1),
+                                    Duration.ofSeconds(5),
+                                    true,
+                                    Duration.ofMillis(250),
+                                    Duration.ofSeconds(5),
+                                    2.0));
             ConnectorTestAwait.await(connector.connect());
 
             CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> rawSend =
-                    server.readFrameAsync();
+                    server.readApplicationFrameAsync();
             connector.send(payload("RawDefault", "send")).packetName("RawOverride").submit();
             assertEquals("RawOverride", rawSend.join().header().name());
 
             CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> typedSend =
-                    server.readFrameAsync();
+                    server.readApplicationFrameAsync();
             connector.send(new NamedPayload("send")).packetName("TypedOverride").submit();
             assertEquals("TypedOverride", typedSend.join().header().name());
 
             CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> rawRequestFrame =
-                    server.readFrameAsync();
+                    server.readApplicationFrameAsync();
             CompletableFuture<ZLinkStreamEncodedPayload> rawReply =
                     connector
                             .request(payload("RawRequestDefault", "request"))
@@ -105,7 +212,7 @@ final class ZLinkStreamConnectorTest {
             rawReply.join().payload().close();
 
             CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> typedRequestFrame =
-                    server.readFrameAsync();
+                    server.readApplicationFrameAsync();
             CompletableFuture<NamedPayload> typedReply =
                     connector
                             .request(new NamedPayload("request"))
@@ -239,7 +346,7 @@ final class ZLinkStreamConnectorTest {
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("Echo", "hello"))
@@ -385,8 +492,6 @@ final class ZLinkStreamConnectorTest {
                         options(
                                 URI.create("tcp://127.0.0.1:1"),
                                 ZLinkStreamDispatchMode.IMMEDIATE,
-                                64 * 1024,
-                                64 * 1024,
                                 true,
                                 false,
                                 ZLinkStreamCompression.NONE));
@@ -578,8 +683,6 @@ final class ZLinkStreamConnectorTest {
                         options(
                                 URI.create("tcp://127.0.0.1:1"),
                                 ZLinkStreamDispatchMode.IMMEDIATE,
-                                64 * 1024,
-                                64 * 1024,
                                 false,
                                 false,
                                 ZLinkStreamCompression.LZ4));
@@ -606,6 +709,14 @@ final class ZLinkStreamConnectorTest {
         lifecycle.state = ZLinkStreamConnectionState.CONNECTED;
         CompletableFuture<ZLinkStreamReplyReceivedContext> replyContext = new CompletableFuture<>();
         connector.onReplyReceived(replyContext::complete);
+        List<ZLinkStreamError> errors = new CopyOnWriteArrayList<>();
+        List<Boolean> connectedInHandler = new CopyOnWriteArrayList<>();
+        connector.onErrorReceived(
+                error -> {
+                    connectedInHandler.add(connector.isConnected());
+                    errors.add(error);
+                    return CompletableFuture.completedFuture(null);
+                });
 
         CompletableFuture<ZLinkStreamEncodedPayload> pending =
                 connector.request(payload("Pending", "a")).submit().toCompletableFuture();
@@ -631,6 +742,10 @@ final class ZLinkStreamConnectorTest {
                 replyContext.get(5, TimeUnit.SECONDS).error().code());
         assertEquals(Optional.of(ZLinkStreamCloseReason.TRANSPORT_ERROR), connector.closeReason());
         assertEquals(ZLinkStreamConnectionState.DISCONNECTED, connector.state());
+        assertEquals(1, errors.size());
+        assertEquals(List.of(false), connectedInHandler);
+        assertEquals(ZLinkStreamErrorCode.SEND_FAILED, errors.get(0).code());
+        assertEquals("broken pipe", errors.get(0).exception().getMessage());
         ConnectorTestAwait.await(connector.close());
     }
 
@@ -763,7 +878,7 @@ final class ZLinkStreamConnectorTest {
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var frame = server.readFrameAsync();
+            var frame = server.readApplicationFrameAsync();
             connector
                     .send(payload("Meta", "hello"))
                     .metadata("old", "ignored")
@@ -784,7 +899,7 @@ final class ZLinkStreamConnectorTest {
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var frame = server.readFrameAsync();
+            var frame = server.readApplicationFrameAsync();
             connector
                     .send(
                             new ZLinkStreamEncodedPayload(
@@ -824,7 +939,7 @@ final class ZLinkStreamConnectorTest {
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("MetaRequest", "hello"))
@@ -875,7 +990,7 @@ final class ZLinkStreamConnectorTest {
                             compressedOptions(server.endpoint(), ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var plainFrame = server.readFrameAsync();
+            var plainFrame = server.readApplicationFrameAsync();
             connector.send(payload("Plain", "A".repeat(1024))).submit();
 
             TcpStreamConnectorTestServer.ReceivedFrame plain = plainFrame.join();
@@ -883,7 +998,7 @@ final class ZLinkStreamConnectorTest {
                     0, plain.header().flags() & ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED);
             assertEquals("A".repeat(1024), new String(plain.payload(), StandardCharsets.UTF_8));
 
-            var compressedFrame = server.readFrameAsync();
+            var compressedFrame = server.readApplicationFrameAsync();
             connector.send(payload("Compressed", "A".repeat(1024))).compress().submit();
 
             TcpStreamConnectorTestServer.ReceivedFrame compressed = compressedFrame.join();
@@ -899,28 +1014,6 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void compressedSendUsesOriginalPayloadForMaxSizeValidation() throws Exception {
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            compressedOptions(
-                                    server.endpoint(), ZLinkStreamDispatchMode.MANUAL, 8));
-            ConnectorTestAwait.await(connector.connect());
-
-            CompletableFuture<Void> send =
-                    connector
-                            .send(payload("Compressed", "A".repeat(1024)))
-                            .compress()
-                            .submit()
-                            .toCompletableFuture();
-            CompletionException failure = assertThrows(CompletionException.class, send::join);
-            assertEquals(
-                    ZLinkStreamErrorCode.VALIDATION_FAILED,
-                    ((ZLinkStreamException) failure.getCause()).errorCode());
-        }
-    }
-
-    @Test
     void compressedResponseIsDecompressedBeforeCompletingRequest() throws Exception {
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
@@ -928,7 +1021,8 @@ final class ZLinkStreamConnectorTest {
                             compressedOptions(server.endpoint(), ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
+            String body = "a".repeat(256 * 1024);
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("Echo", "hello"))
@@ -948,13 +1042,13 @@ final class ZLinkStreamConnectorTest {
                                     Map.of(),
                                     null),
                             ZLinkStreamLz4Pickler.pickle(
-                                    TcpStreamConnectorTestServer.bytes("compressed-reply")))
+                                    TcpStreamConnectorTestServer.bytes(body)))
                     .join();
 
             ZLinkStreamEncodedPayload reply = replyFuture.join();
             try {
                 assertEquals(
-                        "compressed-reply",
+                        body,
                         new String(reply.payload().toByteArray(), StandardCharsets.UTF_8));
             } finally {
                 reply.payload().close();
@@ -963,54 +1057,41 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void compressedResponseRejectsDecodedPayloadAboveReceiveLimit() throws Exception {
+    void compressedSendWritesCustomCodecOutputUnchanged() throws Exception {
+        byte[] compressedPayload = {0x00, (byte) 0xFF, 0x02};
+        ZLinkStreamCompressionCodec codec =
+                new ZLinkStreamCompressionCodec() {
+                    @Override
+                    public byte[] compress(byte[] payload) {
+                        return compressedPayload.clone();
+                    }
+
+                    @Override
+                    public byte[] decompress(byte[] payload) {
+                        return payload;
+                    }
+                };
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
                     createConnector(
                             options(
                                     server.endpoint(),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    2,
+                                    ZLinkStreamDispatchMode.IMMEDIATE,
                                     false,
                                     false,
-                                    ZLinkStreamCompression.LZ4));
+                                    ZLinkStreamCompression.LZ4,
+                                    codec));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
-            var replyFuture =
-                    connector
-                            .request(payload("Echo", "hello"))
-                            .timeout(Duration.ofMillis(500))
-                            .submit()
-                            .toCompletableFuture();
+            var sentFrame = server.readApplicationFrameAsync();
+            connector.send(payload("CustomCompressed", "larger-before-compression"))
+                    .compress()
+                    .submit();
 
-            TcpStreamConnectorTestServer.ReceivedFrame request = requestFrame.join();
-            server.sendAsync(
-                            new ZLinkStreamWireProtocol.Header(
-                                    ZLinkStreamWireProtocol.KIND_RESPONSE,
-                                    ZLinkStreamWireProtocol.CODEC_RAW,
-                                    ZLinkStreamWireProtocol.FLAG_HAS_REQUEST_SEQ
-                                            | ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED,
-                                    request.header().requestSeq(),
-                                    "Echo",
-                                    Map.of(),
-                                    null),
-                            new byte[] {0x40, 0x03})
-                    .join();
-
-            CompletionException ex = assertThrows(CompletionException.class, replyFuture::join);
-            //  Common connector spec 32 4.7/9: a compressed inbound payload
-            //  that decompresses over the receive limit is FrameTooLarge. It
-            //  ends the connection as a protocol error and the pending
-            //  request fails with Disconnected.
-            assertTrue(ex.getCause() instanceof ZLinkStreamException);
-            assertEquals(
-                    ZLinkStreamErrorCode.DISCONNECTED,
-                    ((ZLinkStreamException) ex.getCause()).errorCode());
-            TcpStreamConnectorTestServer.awaitCondition(() -> connector.closeReason().isPresent());
-            assertEquals(
-                    Optional.of(ZLinkStreamCloseReason.PROTOCOL_ERROR), connector.closeReason());
+            var sent = sentFrame.join();
+            assertArrayEquals(compressedPayload, sent.payload());
+            assertTrue(
+                    (sent.header().flags() & ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED) != 0);
         }
     }
 
@@ -1023,8 +1104,6 @@ final class ZLinkStreamConnectorTest {
                             options(
                                     server.endpoint(),
                                     ZLinkStreamDispatchMode.IMMEDIATE,
-                                    64 * 1024,
-                                    64 * 1024,
                                     false,
                                     false,
                                     ZLinkStreamCompression.LZ4,
@@ -1042,7 +1121,7 @@ final class ZLinkStreamConnectorTest {
                     });
             ConnectorTestAwait.await(connector.connect());
 
-            var sentFrame = server.readFrameAsync();
+            var sentFrame = server.readApplicationFrameAsync();
             connector.send(payload("CustomOutbound", "outbound")).compress().submit();
 
             TcpStreamConnectorTestServer.ReceivedFrame sent = sentFrame.join();
@@ -1068,124 +1147,13 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void compressedSendLimitUsesCompressedPayloadSize() throws Exception {
-        ZLinkStreamCompressionCodec codec =
-                new ZLinkStreamCompressionCodec() {
-                    @Override
-                    public byte[] compress(byte[] payload) {
-                        return new byte[] {1, 2};
-                    }
-
-                    @Override
-                    public byte[] decompress(byte[] payload, int maxDecompressedSize) {
-                        return payload;
-                    }
-                };
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            options(
-                                    server.endpoint(),
-                                    ZLinkStreamDispatchMode.IMMEDIATE,
-                                    2,
-                                    64 * 1024,
-                                    false,
-                                    false,
-                                    ZLinkStreamCompression.LZ4,
-                                    codec));
-            ConnectorTestAwait.await(connector.connect());
-
-            var sentFrame = server.readFrameAsync();
-            connector
-                    .send(payload("CompressedLimit", "larger-before-compression"))
-                    .compress()
-                    .submit();
-
-            assertArrayEquals(new byte[] {1, 2}, sentFrame.join().payload());
-        }
-    }
-
-    @Test
-    void customDecompressionResultIsCheckedAgainstReceiveLimit() throws Exception {
-        ZLinkStreamCompressionCodec codec =
-                new ZLinkStreamCompressionCodec() {
-                    @Override
-                    public byte[] compress(byte[] payload) {
-                        return payload;
-                    }
-
-                    @Override
-                    public byte[] decompress(byte[] payload, int maxDecompressedSize) {
-                        return new byte[maxDecompressedSize + 1];
-                    }
-                };
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            options(
-                                    server.endpoint(),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    2,
-                                    false,
-                                    false,
-                                    ZLinkStreamCompression.LZ4,
-                                    codec));
-            ConnectorTestAwait.await(connector.connect());
-
-            var requestFrame = server.readFrameAsync();
-            var replyFuture =
-                    connector
-                            .request(payload("Echo", "hello"))
-                            .timeout(Duration.ofMillis(500))
-                            .submit()
-                            .toCompletableFuture();
-
-            TcpStreamConnectorTestServer.ReceivedFrame request = requestFrame.join();
-            server.sendAsync(
-                            new ZLinkStreamWireProtocol.Header(
-                                    ZLinkStreamWireProtocol.KIND_RESPONSE,
-                                    ZLinkStreamWireProtocol.CODEC_RAW,
-                                    ZLinkStreamWireProtocol.FLAG_HAS_REQUEST_SEQ
-                                            | ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED,
-                                    request.header().requestSeq(),
-                                    "Echo",
-                                    Map.of(),
-                                    null),
-                            new byte[] {1})
-                    .join();
-
-            CompletionException failedReply =
-                    assertThrows(CompletionException.class, replyFuture::join);
-            //  Spec 32 4.7/9: over the receive limit after decompression is
-            //  FrameTooLarge, which ends the connection.
-            assertEquals(
-                    ZLinkStreamErrorCode.DISCONNECTED,
-                    ((ZLinkStreamException) failedReply.getCause()).errorCode());
-            TcpStreamConnectorTestServer.awaitCondition(() -> connector.closeReason().isPresent());
-            assertEquals(
-                    Optional.of(ZLinkStreamCloseReason.PROTOCOL_ERROR), connector.closeReason());
-        }
-    }
-
-    @Test
-    void lz4PicklerRejectsDecodedPayloadAboveReceiveLimit() {
-        assertEquals(
-                ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                assertThrows(
-                                ZLinkStreamException.class,
-                                () -> ZLinkStreamLz4Pickler.unpickle(new byte[] {0x40, 0x03}, 2))
-                        .errorCode());
-    }
-
-    @Test
     void webSocketRequestUsesBinaryFrameAndCorrelatesResponse() throws Exception {
         try (WebSocketStreamConnectorTestServer server = new WebSocketStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("Echo", "hello"))
@@ -1215,35 +1183,13 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
-    void tcpTransportRejectsOversizedInboundPayloadPrefix() throws Exception {
-        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            options(
-                                    server.endpoint(),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
-                                    false,
-                                    false,
-                                    ZLinkStreamCompression.NONE));
-            ConnectorTestAwait.await(connector.connect());
-
-            server.sendBytesAsync(framePrefix(0, 2)).join();
-
-            TcpStreamConnectorTestServer.awaitCondition(
-                    () -> connector.state() == ZLinkStreamConnectionState.DISCONNECTED);
-        }
-    }
-
-    @Test
     void tlsRequestUsesEncryptedFrameAndSkippedCertificateValidation() throws Exception {
         try (TlsStreamConnectorTestServer server = new TlsStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
             ConnectorTestAwait.await(connector.connect());
 
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("Echo", "hello"))
@@ -1282,7 +1228,6 @@ final class ZLinkStreamConnectorTest {
                             Duration.ofSeconds(1),
                             1,
                             Duration.ofSeconds(1),
-                            64 * 1024,
                             false,
                             Duration.ofMillis(25),
                             Duration.ofMillis(500),
@@ -1315,8 +1260,6 @@ final class ZLinkStreamConnectorTest {
                             options(
                                     URI.create(scheme + "://127.0.0.1:" + port),
                                     ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
                                     false,
                                     false,
                                     ZLinkStreamCompression.NONE));
@@ -1339,17 +1282,24 @@ final class ZLinkStreamConnectorTest {
                             options(
                                     server.endpoint(),
                                     ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
                                     false,
                                     false,
                                     ZLinkStreamCompression.NONE));
+            long startedAt = System.nanoTime();
             var failure =
                     assertThrows(
                             ZLinkStreamException.class,
-                            () -> ConnectorTestAwait.await(connector.connect()));
-            assertEquals(ZLinkStreamErrorCode.TLS_VALIDATION_FAILED, failure.errorCode());
-            assertInstanceOf(SSLHandshakeException.class, failure.getCause());
+                            () -> ConnectorTestAwait.await(connector.connect()),
+                            () -> server.connectTiming(startedAt, System.nanoTime()));
+            long finishedAt = System.nanoTime();
+            assertEquals(
+                    ZLinkStreamErrorCode.TLS_VALIDATION_FAILED,
+                    failure.errorCode(),
+                    () -> server.connectTiming(startedAt, finishedAt));
+            assertInstanceOf(
+                    SSLHandshakeException.class,
+                    failure.getCause(),
+                    () -> server.connectTiming(startedAt, finishedAt));
             assertEquals(ZLinkStreamConnectionState.DISCONNECTED, connector.state());
         }
     }
@@ -1370,8 +1320,6 @@ final class ZLinkStreamConnectorTest {
                                         Duration.ofSeconds(5),
                                         1,
                                         Duration.ofMillis(100),
-                                        64 * 1024,
-                                        64 * 1024,
                                         false,
                                         Duration.ofMillis(25),
                                         Duration.ofMillis(500),
@@ -1405,8 +1353,6 @@ final class ZLinkStreamConnectorTest {
                                     URI.create(
                                             server.endpoint().toString().replace("tcp:", "tls:")),
                                     ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
                                     false,
                                     false,
                                     ZLinkStreamCompression.NONE));
@@ -1421,28 +1367,6 @@ final class ZLinkStreamConnectorTest {
             var coded = assertInstanceOf(ZLinkStreamException.class, failure.getCause());
             assertEquals(ZLinkStreamErrorCode.DISCONNECTED, coded.errorCode());
             assertTrue(coded.getCause() != null);
-        }
-    }
-
-    @Test
-    void tlsTransportRejectsOversizedInboundPayloadPrefix() throws Exception {
-        try (TlsStreamConnectorTestServer server = new TlsStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            options(
-                                    server.endpoint(),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
-                                    false,
-                                    true,
-                                    ZLinkStreamCompression.NONE));
-            ConnectorTestAwait.await(connector.connect());
-
-            server.sendBytesAsync(framePrefix(0, 2)).join();
-
-            TcpStreamConnectorTestServer.awaitCondition(
-                    () -> connector.state() == ZLinkStreamConnectionState.DISCONNECTED);
         }
     }
 
@@ -1480,9 +1404,12 @@ final class ZLinkStreamConnectorTest {
                 new SecureWebSocketStreamConnectorTestServer()) {
             ZLinkStreamConnector connector =
                     createConnector(server.options(ZLinkStreamDispatchMode.MANUAL));
-            ConnectorTestAwait.await(connector.connect());
+            long startedAt = System.nanoTime();
+            assertDoesNotThrow(
+                    () -> ConnectorTestAwait.await(connector.connect()),
+                    () -> server.connectTiming(startedAt, System.nanoTime()));
 
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             var replyFuture =
                     connector
                             .request(payload("Echo", "hello"))
@@ -1508,28 +1435,6 @@ final class ZLinkStreamConnectorTest {
             } finally {
                 reply.payload().close();
             }
-        }
-    }
-
-    @Test
-    void webSocketTransportRejectsOversizedInboundPayloadPrefix() throws Exception {
-        try (WebSocketStreamConnectorTestServer server = new WebSocketStreamConnectorTestServer()) {
-            ZLinkStreamConnector connector =
-                    createConnector(
-                            options(
-                                    server.endpoint(),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    1,
-                                    false,
-                                    false,
-                                    ZLinkStreamCompression.NONE));
-            ConnectorTestAwait.await(connector.connect());
-
-            server.sendRawAsync(framePrefix(0, 2)).join();
-
-            TcpStreamConnectorTestServer.awaitCondition(
-                    () -> connector.state() == ZLinkStreamConnectionState.DISCONNECTED);
         }
     }
 
@@ -1761,7 +1666,7 @@ final class ZLinkStreamConnectorTest {
                     });
 
             ConnectorTestAwait.await(connector.connect());
-            var requestFrame = server.readFrameAsync();
+            var requestFrame = server.readApplicationFrameAsync();
             CompletableFuture<ZLinkStreamEncodedPayload> reply =
                     connector
                             .request(payload("RemoteFailure", "request"))
@@ -1980,7 +1885,6 @@ final class ZLinkStreamConnectorTest {
                                 Duration.ofSeconds(1),
                                 1,
                                 Duration.ofSeconds(1),
-                                64 * 1024,
                                 false,
                                 Duration.ofMillis(25),
                                 Duration.ofMillis(500),
@@ -2002,8 +1906,6 @@ final class ZLinkStreamConnectorTest {
         assertEquals(Duration.ofSeconds(30), options.requestTimeout());
         assertEquals(3, options.maxReconnectAttempts());
         assertEquals(Duration.ofSeconds(5), options.connectTimeout());
-        assertEquals(64 * 1024, options.maxSendPayloadSize());
-        assertEquals(64 * 1024, options.maxReceivePayloadSize());
         assertTrue(options.heartbeatEnabled());
         assertEquals(Duration.ofSeconds(1), options.heartbeatInterval());
         assertEquals(Duration.ofSeconds(5), options.heartbeatTimeout());
@@ -2046,7 +1948,6 @@ final class ZLinkStreamConnectorTest {
                         Duration.ofSeconds(1),
                         1,
                         Duration.ofSeconds(1),
-                        64 * 1024,
                         false,
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
@@ -2064,7 +1965,6 @@ final class ZLinkStreamConnectorTest {
                             Duration.ofSeconds(1),
                             1,
                             Duration.ofSeconds(1),
-                            64 * 1024,
                             false,
                             Duration.ofSeconds(1),
                             Duration.ofSeconds(5),
@@ -2087,7 +1987,6 @@ final class ZLinkStreamConnectorTest {
                         Duration.ofSeconds(1),
                         0,
                         Duration.ofSeconds(1),
-                        64 * 1024,
                         false,
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
@@ -2112,7 +2011,6 @@ final class ZLinkStreamConnectorTest {
                         Duration.ofSeconds(1),
                         1,
                         Duration.ofSeconds(1),
-                        64 * 1024,
                         true,
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
@@ -2135,7 +2033,7 @@ final class ZLinkStreamConnectorTest {
             connector.nextRequestSeq.set(-2L);
 
             var first = connector.request(payload("Echo", "first")).submit();
-            assertEquals(-1L, server.readFrameAsync().join().header().requestSeq());
+            assertEquals(-1L, server.readApplicationFrameAsync().join().header().requestSeq());
             CompletionException exhausted =
                     assertThrows(
                             CompletionException.class,
@@ -2181,7 +2079,7 @@ final class ZLinkStreamConnectorTest {
                     }
 
                     @Override
-                    public byte[] decompress(byte[] payload, int maxDecompressedSize) {
+                    public byte[] decompress(byte[] payload) {
                         return payload;
                     }
                 };
@@ -2191,8 +2089,6 @@ final class ZLinkStreamConnectorTest {
                             options(
                                     server.endpoint(),
                                     ZLinkStreamDispatchMode.MANUAL,
-                                    64 * 1024,
-                                    64 * 1024,
                                     false,
                                     false,
                                     ZLinkStreamCompression.LZ4,
@@ -2210,7 +2106,7 @@ final class ZLinkStreamConnectorTest {
                             .toCompletableFuture();
 
             assertFalse(pending.isDone(), "the timeout must not start before acceptance");
-            assertEquals("SlowEncode", server.readFrameAsync().join().header().name());
+            assertEquals("SlowEncode", server.readApplicationFrameAsync().join().header().name());
             CompletionException timedOut = assertThrows(CompletionException.class, pending::join);
             assertEquals(
                     ZLinkStreamErrorCode.REQUEST_TIMEOUT,
@@ -2229,7 +2125,7 @@ final class ZLinkStreamConnectorTest {
                     }
 
                     @Override
-                    public byte[] decompress(byte[] payload, int maxDecompressedSize) {
+                    public byte[] decompress(byte[] payload) {
                         decompressions.incrementAndGet();
                         return payload;
                     }
@@ -2240,8 +2136,6 @@ final class ZLinkStreamConnectorTest {
                             options(
                                     server.endpoint(),
                                     ZLinkStreamDispatchMode.IMMEDIATE,
-                                    64 * 1024,
-                                    64 * 1024,
                                     false,
                                     false,
                                     ZLinkStreamCompression.LZ4,
@@ -2253,7 +2147,8 @@ final class ZLinkStreamConnectorTest {
                             .timeout(Duration.ofMillis(30))
                             .submit()
                             .toCompletableFuture();
-            TcpStreamConnectorTestServer.ReceivedFrame request = server.readFrameAsync().join();
+            TcpStreamConnectorTestServer.ReceivedFrame request =
+                    ConnectorTestAwait.awaitCompletion(server.readApplicationFrameAsync());
             assertThrows(CompletionException.class, pending::join);
             CountDownLatch afterLate = new CountDownLatch(1);
             connector.on(
@@ -2293,22 +2188,6 @@ final class ZLinkStreamConnectorTest {
         }
     }
 
-    @Test
-    void receivePayloadLimitMustBePositive() {
-        assertThrows(
-                ZLinkStreamException.class,
-                () ->
-                        createConnector(
-                                options(
-                                        URI.create("tcp://127.0.0.1:1"),
-                                        ZLinkStreamDispatchMode.MANUAL,
-                                        64 * 1024,
-                                        0,
-                                        false,
-                                        false,
-                                        ZLinkStreamCompression.NONE)));
-    }
-
     private static ZLinkStreamEncodedPayload payload(String packetName, String body) {
         return new ZLinkStreamEncodedPayload(packetName, Message.from(body), Map.of());
     }
@@ -2320,34 +2199,18 @@ final class ZLinkStreamConnectorTest {
 
     private static ZLinkStreamConnectorOptions compressedOptions(
             URI endpoint, ZLinkStreamDispatchMode dispatchMode) {
-        return compressedOptions(endpoint, dispatchMode, 64 * 1024);
-    }
-
-    private static ZLinkStreamConnectorOptions compressedOptions(
-            URI endpoint, ZLinkStreamDispatchMode dispatchMode, int maxSendPayloadSize) {
-        return options(
-                endpoint,
-                dispatchMode,
-                maxSendPayloadSize,
-                64 * 1024,
-                true,
-                false,
-                ZLinkStreamCompression.LZ4);
+        return options(endpoint, dispatchMode, true, false, ZLinkStreamCompression.LZ4);
     }
 
     private static ZLinkStreamConnectorOptions options(
             URI endpoint,
             ZLinkStreamDispatchMode dispatchMode,
-            int maxSendPayloadSize,
-            int maxReceivePayloadSize,
             boolean reconnectEnabled,
             boolean skipServerCertificateValidation,
             ZLinkStreamCompression compression) {
         return options(
                 endpoint,
                 dispatchMode,
-                maxSendPayloadSize,
-                maxReceivePayloadSize,
                 reconnectEnabled,
                 skipServerCertificateValidation,
                 compression,
@@ -2357,8 +2220,6 @@ final class ZLinkStreamConnectorTest {
     private static ZLinkStreamConnectorOptions options(
             URI endpoint,
             ZLinkStreamDispatchMode dispatchMode,
-            int maxSendPayloadSize,
-            int maxReceivePayloadSize,
             boolean reconnectEnabled,
             boolean skipServerCertificateValidation,
             ZLinkStreamCompression compression,
@@ -2370,8 +2231,6 @@ final class ZLinkStreamConnectorTest {
                 Duration.ofSeconds(5),
                 1,
                 Duration.ofSeconds(1),
-                maxSendPayloadSize,
-                maxReceivePayloadSize,
                 false,
                 Duration.ofMillis(25),
                 Duration.ofMillis(500),
@@ -2394,7 +2253,7 @@ final class ZLinkStreamConnectorTest {
         }
 
         @Override
-        public byte[] decompress(byte[] payload, int maxDecompressedSize) {
+        public byte[] decompress(byte[] payload) {
             String value = new String(payload, StandardCharsets.UTF_8);
             String marker = prefix + ":";
             if (!value.startsWith(marker)) {
@@ -2402,10 +2261,6 @@ final class ZLinkStreamConnectorTest {
             }
             return value.substring(marker.length()).getBytes(StandardCharsets.UTF_8);
         }
-    }
-
-    private static byte[] framePrefix(int headerLength, int payloadLength) {
-        return ByteBuffer.allocate(6).putShort((short) headerLength).putInt(payloadLength).array();
     }
 
     private static byte[] hex(String value) {

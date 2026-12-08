@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorClient;
@@ -31,6 +30,7 @@ import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkActorIngressProbe;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -103,6 +103,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
                                         source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game")
                                                 .endpoint(),
                                         true))) {
+            awaitServing(source, target);
             source.spotManager()
                     .getOrCreate("table-2", "table")
                     .submit()
@@ -210,6 +211,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
                                             executionMode))
                             : source;
             try {
+                awaitServing(source, target);
                 TABLE_CLIENT.set(sendFromSource ? source.actorClient() : target.actorClient());
                 target.spotManager()
                         .getOrCreate("table-1", "table")
@@ -289,6 +291,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
                                                 .endpoint(),
                                         true,
                                         executionMode))) {
+            awaitServing(source, target);
             TABLE_CLIENT.set(source.actorClient());
             target.spotManager()
                     .getOrCreate("table-1", "table")
@@ -334,7 +337,6 @@ final class ZLinkJoinedActorSendAdmissionTest {
     @Test
     void sendWithoutHandlerIsAdmittedAndReportedWithoutPoisoningActor() throws Exception {
         var options = options("send-missing-handler", null, null, null, true);
-        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var dropped = new CompletableFuture<String>();
         var logger =
                 Logger.getLogger(
@@ -362,7 +364,8 @@ final class ZLinkJoinedActorSendAdmissionTest {
         observer.setLevel(Level.ALL);
         logger.addHandler(observer);
         logger.setLevel(Level.ALL);
-        try (var runtime = start(options)) {
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.startHost(options, probe.provider())) {
+            assertTrue(runtime.isReady());
             TABLE_CLIENT.set(runtime.actorClient());
             completionRelease.complete(null);
             runtime.spotManager()
@@ -411,7 +414,11 @@ final class ZLinkJoinedActorSendAdmissionTest {
 
     @Test
     void requestWithoutHandlerEndsWithoutHanging() throws Exception {
-        try (var runtime = start(options("request-missing-handler", null, null, null, true))) {
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHost(
+                        options("request-missing-handler", null, null, null, true),
+                        probe.provider())) {
+            assertTrue(runtime.isReady());
             runtime.actorManager()
                     .create(PLAYER, "player")
                     .submit()
@@ -442,14 +449,28 @@ final class ZLinkJoinedActorSendAdmissionTest {
         return ZLinkFrameworkRuntimeTestAccess.start(options, probe.provider());
     }
 
+    // Startup can return before descriptor publication. Wait for both hosts to serve before
+    // starting cross-node work.
+    private static void awaitServing(ZLinkFrameworkRuntime... runtimes) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        for (var runtime : runtimes) {
+            while (runtime.status().state() != ZLinkFrameworkRuntimeState.SERVING) {
+                assertTrue(
+                        System.nanoTime() < deadline,
+                        "runtime did not reach Serving: " + runtime.status().state());
+                Thread.sleep(10);
+            }
+        }
+    }
+
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
+            String routingIdPrefix,
             ZLinkInMemoryLocationStore locations,
             InMemoryRelocationStore relocations,
             String sourceEndpoint,
             boolean hostsTable) {
         return options(
-                rid,
+                routingIdPrefix,
                 locations,
                 relocations,
                 sourceEndpoint,
@@ -458,21 +479,20 @@ final class ZLinkJoinedActorSendAdmissionTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
+            String routingIdPrefix,
             ZLinkInMemoryLocationStore locations,
             InMemoryRelocationStore relocations,
             String sourceEndpoint,
             boolean hostsTable,
             ZLinkUserSpotExecutionMode executionMode) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
-        options.configureDispatch()
-                .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
+        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(locations == null ? new ZLinkInMemoryLocationStore() : locations);
         options.addRelocationStore(
                 relocations == null ? new InMemoryRelocationStore() : relocations);
         var node = options.addRouteMesh("game");
-        node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
+        // These scenarios use fresh MeshNodes. Keep the names as diagnostic prefixes.
+        node.listen("tcp://127.0.0.1:0").setRoutingIdPrefix(routingIdPrefix);
         if (sourceEndpoint != null) node.peerConnections().connect(sourceEndpoint);
         var objects = node.objects().server();
         objects.addEntrySpot(Lobby.class);

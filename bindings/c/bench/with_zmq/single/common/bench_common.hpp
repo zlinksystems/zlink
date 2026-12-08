@@ -1194,7 +1194,8 @@ bind_and_resolve_endpoint (void *socket_, const std::string &transport, const st
     if (transport != "inproc") {
         char last_endpoint[MAX_SOCKET_STRING] = "";
         size_t size = sizeof (last_endpoint);
-        if (!zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, last_endpoint, &size)) {
+        if (zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, last_endpoint, &size)
+            != 0) {
             std::cerr << "get_option(ZLINK_OPT_LAST_ENDPOINT) failed: "
                       << zlink_strerror (zlink_errno ()) << std::endl;
             return std::string ();
@@ -1288,8 +1289,7 @@ template <typename RunFn> inline int run_standard_bench_main (int argc_, char **
     std::string lib_name = argv_[1];
     std::string transport = argv_[2];
     size_t size = std::stoul (argv_[3]);
-    run_ (transport, size, lib_name);
-    return 0;
+    return run_ (transport, size, lib_name) ? 0 : 1;
 }
 
 #endif

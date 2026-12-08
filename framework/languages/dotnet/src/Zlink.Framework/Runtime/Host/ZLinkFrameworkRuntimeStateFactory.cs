@@ -52,7 +52,8 @@ internal sealed class ZLinkFrameworkComponentStateFactory(
                 frameworkRuntime.ExecutionOwner,
                 applicationJobQueueCapacity,
                 listenerRecords,
-                frameworkRuntime.DrainAcceptedTargetAttemptsAsync
+                frameworkRuntime.DrainAcceptedTargetAttemptsAsync,
+                frameworkRuntime.TelemetrySubmission
             );
             await channels.InitializeInboundChannelsAsync(state).ConfigureAwait(false);
             await channels.InitializePublisherChannelsAsync(state).ConfigureAwait(false);

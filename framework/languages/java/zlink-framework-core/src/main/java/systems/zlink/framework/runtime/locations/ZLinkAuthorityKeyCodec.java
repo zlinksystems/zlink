@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOpaqueRecordKey;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -52,14 +55,23 @@ public final class ZLinkAuthorityKeyCodec {
      */
     public record AuthorityIdentity(String kind, String id) {}
 
+    public static ZLinkStoreKey storeKey(String key) {
+        var identity = decode(key);
+        return ZLinkOpaqueRecordKey.of("authority", identity.kind(), identity.id());
+    }
+
     public static AuthorityIdentity decode(String key) {
         if (key != null && key.startsWith(actorPrefix())) {
             return new AuthorityIdentity("actor", actorId(key));
         }
-        if (key != null && key.startsWith(spotPrefix())) {
+        if (isSpot(key)) {
             return new AuthorityIdentity("spot", spotId(key));
         }
         throw new IllegalArgumentException("invalid authority key");
+    }
+
+    public static boolean isSpot(String key) {
+        return key != null && key.startsWith(spotPrefix());
     }
 
     static String spotPrefix() {

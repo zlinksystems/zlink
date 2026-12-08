@@ -1,9 +1,14 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,7 +16,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -94,20 +99,26 @@ final class ZLinkActorJoinPrewarmRegistry {
     private final Map<ObjectKey, UUID> byObject = new HashMap<>();
 
     private <T> T inStateLane(Supplier<T> work) {
-        try {
-            return stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) throw runtimeFailure;
-            if (cause instanceof Error error) throw error;
-            throw failure;
-        }
+        return stateLane.awaitResult(work);
     }
 
     Attempt register(
             UUID relocationId, String actorId, long objectGeneration, Consumer<Attempt> evicted) {
+        return register(relocationId, actorId, objectGeneration, () -> {}, evicted);
+    }
+
+    Attempt register(
+            UUID relocationId,
+            String actorId,
+            long objectGeneration,
+            Runnable requireAdmission,
+            Consumer<Attempt> evicted) {
         RegistrationState registration =
-                inStateLane(() -> registerOnLane(relocationId, actorId, objectGeneration));
+                inStateLane(
+                        () -> {
+                            requireAdmission.run();
+                            return registerOnLane(relocationId, actorId, objectGeneration);
+                        });
         if (registration.displaced() != null
                 && !registration.displaced().attempt().hasTargetOwner()) {
             released.accept(registration.displaced().attempt().relocationId());
@@ -197,32 +208,121 @@ final class ZLinkActorJoinPrewarmRegistry {
         return drainParkedOnLane(expected);
     }
 
-    CompletionStage<Void> begin(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return stateLane.runAsync(
-                () -> {
-                    Attempt current = byRelocation.get(relocationId);
-                    if (current != null) {
-                        current.terminal = terminal;
-                        current.liveAbort = superseded;
-                    }
-                    return (Void) null;
-                });
+    ZLinkStateLane stateLane() {
+        return stateLane;
+    }
+
+    CompletionStage<Boolean> begin(
+            UUID relocationId,
+            Instant arrivedAt,
+            Supplier<Instant> preparationDeadline,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        Supplier<Boolean> takeover =
+                () -> beginOnLane(relocationId, arrivedAt, preparationDeadline, terminal, superseded);
+        return stateLane.isOnLane()
+                ? CompletableFuture.completedFuture(takeover.get())
+                : stateLane.runAsync(takeover);
+    }
+
+    private boolean beginOnLane(
+            UUID relocationId,
+            Instant arrivedAt,
+            Supplier<Instant> preparationDeadline,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        Attempt current = byRelocation.get(relocationId);
+        if (current != null && current.terminal == terminal) return true;
+        Instant deadline = preparationDeadline.get();
+        // Ordinary Actor relocation shares PREPARE (relocation flow §4.3)
+        // and has no command-28 preparation. After assembly, claimRecovery
+        // requires an approval for any Join identified by ZLJR.
+        if (current == null && deadline == null) return false;
+        if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Actor Join preparation is unavailable at PREPARE arrival");
+        }
+        current.terminal = terminal;
+        current.liveAbort = superseded;
+        return true;
     }
 
     CompletionStage<Void> expire(UUID relocationId) {
+        CompletionStage<List<ParkedMessage>> expiry;
+        synchronized (stateLane) {
+            expiry = stateLane.runAsync(() -> releaseUnclaimedOnLane(relocationId));
+        }
+        return expiry.thenAccept(
+                parked -> {
+                    if (parked != null) finishRelease(relocationId, parked);
+                });
+    }
+
+    CompletionStage<Void> discardUnclaimedForShutdown() {
         return stateLane
                 .runAsync(
                         () -> {
-                            Attempt attempt = byRelocation.get(relocationId);
-                            return attempt == null || attempt.hasTargetOwner()
-                                    ? null
-                                    : releaseOnLane(relocationId);
+                            var releases = new ArrayList<Release>();
+                            for (UUID relocationId : List.copyOf(byRelocation.keySet())) {
+                                var parked = releaseUnclaimedOnLane(relocationId);
+                                if (parked != null) releases.add(new Release(relocationId, parked));
+                            }
+                            return releases;
                         })
-                .thenAccept(
-                        parked -> {
-                            if (parked != null) finishRelease(relocationId, parked);
-                        });
+                .thenCompose(
+                        releases ->
+                                releases.isEmpty()
+                                        ? CompletableFuture.completedFuture(null)
+                                        : ZLinkTeardownExecutor.submit(
+                                                () -> releases.forEach(this::finishRelease)));
+    }
+
+    private List<ParkedMessage> releaseUnclaimedOnLane(UUID relocationId) {
+        Attempt attempt = byRelocation.get(relocationId);
+        return attempt == null || attempt.hasTargetOwner() ? null : releaseOnLane(relocationId);
+    }
+
+    CompletionStage<Void> discard(UUID relocationId) {
+        var prepared =
+                stateLane.isOnLane()
+                        ? CompletableFuture.completedFuture(prepareDiscardOnLane(relocationId))
+                        : stateLane
+                                .runAsync(() -> prepareDiscardOnLane(relocationId))
+                                .toCompletableFuture();
+        var result = new CompletableFuture<Void>();
+        ZLinkStateLane.publishOutsideLane(
+                prepared,
+                (action, failure) -> {
+                    if (failure != null) result.completeExceptionally(failure);
+                    else
+                        systems.zlink.framework.runtime.handlers.ZLinkHandlerStages
+                                .fromStageSupplier(action)
+                                .whenComplete(
+                                        (ignored, terminal) -> {
+                                            if (terminal == null) result.complete(null);
+                                            else result.completeExceptionally(terminal);
+                                        });
+                });
+        return result;
+    }
+
+    private Supplier<CompletionStage<Void>> prepareDiscardOnLane(UUID relocationId) {
+        Attempt attempt = byRelocation.get(relocationId);
+        if (attempt == null) return () -> CompletableFuture.completedFuture(null);
+        if (!attempt.hasTargetOwner()) {
+            var parked = releaseOnLane(relocationId);
+            return () -> {
+                finishRelease(relocationId, parked);
+                return CompletableFuture.completedFuture(null);
+            };
+        }
+        var terminal = attempt.terminal;
+        var abort = attempt.liveAbort;
+        return () -> {
+            if (abort != null) abort.run();
+            return terminal;
+        };
     }
 
     void detachIngress(UUID relocationId) {
@@ -239,10 +339,25 @@ final class ZLinkActorJoinPrewarmRegistry {
         failParkedOutsideLane(parked);
     }
 
-    CompletionStage<Void> releaseAsync(UUID relocationId) {
+    CompletionStage<Void> releaseAsync(UUID relocationId, CompletionStage<Void> terminal) {
         return stateLane
-                .runAsync(() -> releaseOnLane(relocationId))
-                .thenAccept(parked -> finishRelease(relocationId, parked));
+                .runAsync(
+                        () -> {
+                            Attempt current = byRelocation.get(relocationId);
+                            if (current == null) {
+                                // Supersession can remove the queue before its owner ends.
+                                return List.<ParkedMessage>of();
+                            }
+                            return current.terminal == terminal ? releaseOnLane(relocationId) : null;
+                        })
+                .thenAccept(
+                        parked -> {
+                            if (parked != null) finishRelease(relocationId, parked);
+                        });
+    }
+
+    private void finishRelease(Release release) {
+        finishRelease(release.relocationId(), release.parked());
     }
 
     private void finishRelease(UUID relocationId, List<ParkedMessage> parked) {
@@ -288,6 +403,8 @@ final class ZLinkActorJoinPrewarmRegistry {
             if (message.failure() != null) message.failure().accept(aborted);
         }
     }
+
+    private record Release(UUID relocationId, List<ParkedMessage> parked) {}
 
     private record RegistrationState(Attempt attempt, EvictionState displaced) {}
 

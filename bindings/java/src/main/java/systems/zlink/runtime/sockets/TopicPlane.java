@@ -4,18 +4,15 @@ package systems.zlink.runtime.sockets;
 
 import systems.zlink.internal.ContractAccess;
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.messaging.SubscriptionEntry;
 import systems.zlink.contracts.messaging.SubscriptionEvent;
 import systems.zlink.contracts.messaging.TopicMessage;
 import systems.zlink.contracts.sockets.RecvResult;
@@ -104,127 +101,149 @@ final class TopicPlane {
 
     SubscriptionEvent subscriptionEvent(ReceiveFlag flags) {
         Objects.requireNonNull(flags, "flags");
-        socket.ensureOpen();
-        socket.prepareRecvLikeOperation();
-        RecvScratch scratch = socket.recvScratch();
-        resetSubscriptionScratch(scratch);
-        int rc = Native.subscriptionEvent(socket.handle(), scratch,
-            flags.getValue());
-        if (rc != RecvResult.OK.value())
-            throw new ZlinkRecvException(RecvResult.fromValue(rc), Native.errno());
-        return subscriptionEventFromNative(scratch);
+        MemorySegment handle = socket.socketCore().ensureOpen();
+        socket.socketCore().reserveNativeCall();
+        try {
+            socket.prepareRecvLikeOperation();
+            RecvScratch scratch = socket.recvScratch();
+            resetSubscriptionScratch(scratch);
+            int rc = Native.subscriptionEvent(handle, scratch,
+                flags.getValue());
+            if (rc != RecvResult.OK.value())
+                throw new ZlinkRecvException(RecvResult.fromValue(rc), Native.errno());
+            return subscriptionEventFromNative(scratch);
+        } finally {
+            socket.socketCore().releaseNativeCall();
+        }
     }
 
     Optional<SubscriptionEvent> trySubscriptionEvent() {
-        socket.ensureOpen();
-        socket.prepareRecvLikeOperation();
-        RecvScratch scratch = socket.recvScratch();
-        resetSubscriptionScratch(scratch);
-        int rc = Native.subscriptionEvent(socket.handle(), scratch,
-            ReceiveFlag.DONTWAIT.getValue());
-        if (rc == 0) {
-            return Optional.of(subscriptionEventFromNative(scratch));
+        MemorySegment handle = socket.socketCore().ensureOpen();
+        socket.socketCore().reserveNativeCall();
+        try {
+            socket.prepareRecvLikeOperation();
+            RecvScratch scratch = socket.recvScratch();
+            resetSubscriptionScratch(scratch);
+            int rc = Native.subscriptionEvent(handle, scratch,
+                ReceiveFlag.DONTWAIT.getValue());
+            if (rc == 0) {
+                return Optional.of(subscriptionEventFromNative(scratch));
+            }
+            int errno = Native.errno();
+            RecvResult result = RecvResult.fromValue(rc);
+            if (result == RecvResult.NO_DATA) {
+                return Optional.empty();
+            }
+            throw new ZlinkRecvException(result, errno);
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
-        int errno = Native.errno();
-        RecvResult result = RecvResult.fromValue(rc);
-        if (result == RecvResult.NO_DATA) {
-            return Optional.empty();
-        }
-        throw new ZlinkRecvException(result, errno);
     }
 
     private TopicMessage subscribeInternal(ReceiveFlag flags,
                                            boolean allowNoData) {
-        socket.ensureOpen();
-        socket.prepareRecvLikeOperation();
-        RecvScratch scratch = socket.recvScratch();
-        int rc = Native.subscribe(socket.handle(), scratch, flags.getValue());
-        if (rc == RecvResult.OK.value()) {
-            Message[] parts =
-                InternalAccess.messageFromOwnedMessageVector(
-                    scratch.partsOut.get(ValueLayout.ADDRESS, 0),
-                    scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
-            boolean adopted = false;
-            try {
-                RoutingId routingId = NativeRoutingIds.readOut(
-                    scratch.sourceRidOut);
-                int topicLength =
-                    NativeSocketRuntime.normalizeTopicLength(
-                        scratch.topicOut,
-                        scratch.topicLenOut.get(ValueLayout.JAVA_LONG, 0));
-                TopicMessage result = ContractAccess.topicMessage(
-                    routingId, decodeReceivedTopicString(
-                        scratch.topicOut, topicLength), parts);
-                adopted = true;
-                return result;
-            } finally {
-                if (!adopted) {
-                    Message.closeAll(parts);
+        MemorySegment handle = socket.socketCore().ensureOpen();
+
+        socket.socketCore().reserveNativeCall();
+        try {
+            socket.prepareRecvLikeOperation();
+            RecvScratch scratch = socket.recvScratch();
+            int rc = Native.subscribe(handle, scratch, flags.getValue());
+            if (rc == RecvResult.OK.value()) {
+                Message[] parts =
+                    InternalAccess.messageFromOwnedMessageVector(
+                        scratch.partsOut.get(ValueLayout.ADDRESS, 0),
+                        scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
+                boolean adopted = false;
+                try {
+                    RoutingId routingId = NativeRoutingIds.readOut(
+                        scratch.sourceRidOut);
+                    int topicLength =
+                        NativeSocketRuntime.normalizeTopicLength(
+                            scratch.topicOut,
+                            scratch.topicLenOut.get(ValueLayout.JAVA_LONG, 0));
+                    TopicMessage result = ContractAccess.topicMessage(
+                        routingId, decodeReceivedTopicString(
+                            scratch.topicOut, topicLength), parts);
+                    adopted = true;
+                    return result;
+                } finally {
+                    if (!adopted) {
+                        Message.closeAll(parts);
+                    }
                 }
             }
+            int errno = Native.errno();
+            RecvResult result = RecvResult.fromValue(rc);
+            if (allowNoData && result == RecvResult.NO_DATA) {
+                return null;
+            }
+            throw new ZlinkRecvException(result, errno);
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
-        int errno = Native.errno();
-        RecvResult result = RecvResult.fromValue(rc);
-        if (allowNoData && result == RecvResult.NO_DATA) {
-            return null;
-        }
-        throw new ZlinkRecvException(result, errno);
     }
 
     // Non-allocating subscribe hot path for the DONT_WAIT single-part case
     // (the perf/streaming common path). Multipart payloads fall back to the
     // general allocating reader to preserve exact semantics.
     private boolean subscribeIntoFastNoWait(TopicMessage result) {
-        socket.ensureOpen();
-        socket.prepareRecvLikeOperation();
-        ContractAccess.TopicMessageAccess access = topicMessageAccess;
-        if (access == null) {
-            // HOT PATH: TopicMessage has registered its contract bridge before
-            // a caller can supply it here. Cache that bridge per socket so the
-            // single-part receive path does not perform two volatile bridge
-            // lookups for every delivered frame.
-            access = ContractAccess.topicMessageAccessForRuntime();
-            topicMessageAccess = access;
-        }
-        RecvScratch scratch = socket.recvScratch();
-        int rc = Native.subscribe(socket.handle(), scratch,
-            ReceiveFlag.DONTWAIT.getValue());
-        int errno = rc == RecvResult.OK.value() ? 0 : Native.errno();
-        if (rc == RecvResult.OK.value()) {
-            Message[] parts =
-                InternalAccess.messageFromOwnedMessageVector(
-                    scratch.partsOut.get(ValueLayout.ADDRESS, 0),
-                    scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
-            boolean adopted = false;
-            try {
-                RoutingId routingId = NativeRoutingIds.readOut(
-                    scratch.sourceRidOut);
-                int topicLength = NativeSocketRuntime.normalizeTopicLength(
-                    scratch.topicOut,
-                    scratch.topicLenOut.get(ValueLayout.JAVA_LONG, 0));
-                String topicId = decodeReceivedTopicString(
-                    scratch.topicOut, topicLength);
-                if (parts.length == 1) {
-                    access.adoptSingle(result, routingId, topicId,
-                        parts[0]);
-                } else {
-                    TopicMessage fresh = ContractAccess.topicMessage(
-                        routingId, topicId, parts);
-                    ContractAccess.topicMessageAdoptFrom(result, fresh);
-                }
-                adopted = true;
-                return true;
-            } finally {
-                if (!adopted) {
-                    Message.closeAll(parts);
+        MemorySegment handle = socket.socketCore().ensureOpen();
+
+        socket.socketCore().reserveNativeCall();
+        try {
+            socket.prepareRecvLikeOperation();
+            ContractAccess.TopicMessageAccess access = topicMessageAccess;
+            if (access == null) {
+                // HOT PATH: TopicMessage has registered its contract bridge before
+                // a caller can supply it here. Cache that bridge per socket so the
+                // single-part receive path does not perform two volatile bridge
+                // lookups for every delivered frame.
+                access = ContractAccess.topicMessageAccessForRuntime();
+                topicMessageAccess = access;
+            }
+            RecvScratch scratch = socket.recvScratch();
+            int rc = Native.subscribe(handle, scratch,
+                ReceiveFlag.DONTWAIT.getValue());
+            int errno = rc == RecvResult.OK.value() ? 0 : Native.errno();
+            if (rc == RecvResult.OK.value()) {
+                Message[] parts =
+                    InternalAccess.messageFromOwnedMessageVector(
+                        scratch.partsOut.get(ValueLayout.ADDRESS, 0),
+                        scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
+                boolean adopted = false;
+                try {
+                    RoutingId routingId = NativeRoutingIds.readOut(
+                        scratch.sourceRidOut);
+                    int topicLength = NativeSocketRuntime.normalizeTopicLength(
+                        scratch.topicOut,
+                        scratch.topicLenOut.get(ValueLayout.JAVA_LONG, 0));
+                    String topicId = decodeReceivedTopicString(
+                        scratch.topicOut, topicLength);
+                    if (parts.length == 1) {
+                        access.adoptSingle(result, routingId, topicId,
+                            parts[0]);
+                    } else {
+                        TopicMessage fresh = ContractAccess.topicMessage(
+                            routingId, topicId, parts);
+                        ContractAccess.topicMessageAdoptFrom(result, fresh);
+                    }
+                    adopted = true;
+                    return true;
+                } finally {
+                    if (!adopted) {
+                        Message.closeAll(parts);
+                    }
                 }
             }
+            RecvResult failure = RecvResult.fromValue(rc);
+            if (failure == RecvResult.NO_DATA) {
+                return false;
+            }
+            throw new ZlinkRecvException(failure, errno);
+        } finally {
+            socket.socketCore().releaseNativeCall();
         }
-        RecvResult failure = RecvResult.fromValue(rc);
-        if (failure == RecvResult.NO_DATA) {
-            return false;
-        }
-        throw new ZlinkRecvException(failure, errno);
     }
 
     private static String decodeTopicString(MemorySegment topicOut,
@@ -284,28 +303,6 @@ final class TopicPlane {
     void unsetSubscription(byte[] filter) {
         Objects.requireNonNull(filter, "filter");
         socket.setSubscriptionBytes(filter, 0, filter.length, false);
-    }
-
-    List<SubscriptionEntry> subscriptions() {
-        socket.ensureOpen();
-        ArrayList<SubscriptionEntry> out = new ArrayList<>();
-        int capacity = 64;
-        try (Arena arena = Arena.ofConfined()) {
-            for (long index = 0;; index++) {
-                MemorySegment lenInOut = arena.allocate(ValueLayout.JAVA_LONG);
-                MemorySegment isPatternOut = arena.allocate(
-                    ValueLayout.JAVA_INT);
-                byte[] filter = socket.subscriptionAt(index, lenInOut,
-                    isPatternOut, capacity);
-                if (filter == null) {
-                    break;
-                }
-                capacity = Math.max(capacity, filter.length);
-                out.add(SubscriptionEntry.fromBytes(filter,
-                    isPatternOut.get(ValueLayout.JAVA_INT, 0) != 0));
-            }
-        }
-        return List.copyOf(out);
     }
 
     private static SubscriptionEvent subscriptionEventFromNative(

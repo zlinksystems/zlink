@@ -271,8 +271,10 @@ Actor Join은 [01. Submit과 완료](01-submit-and-completion.ko.md)의 terminat
 있다. 언어에 맞는 쪽을 사용한다. 다만 구현 방식에 따라오는 제약이 있다.
 
 **가져오기는 배타권 획득을 겸한다.** Gate가 있는 owner당 처리 권한은 동시에 하나만 존재한다.
-처리 권한마다 재사용 없는 번호를 붙여 늦은 완료가 자기 것인지 판단한다 — 이 fencing
-번호는 내부 확인 조건이다.
+처리 권한마다 재사용되지 않는 identity를 붙여 늦은 완료가 자기 것인지 판단한다. 단조 증가 번호일
+수도, 처리 권한이 끝날 때까지 보존되는 객체 자체의 identity일 수도 있다. 어느 쪽이든 같은 owner에서 이미 끝난
+처리 권한의 identity와 같아질 수 없어야 한다(객체 identity면 그 객체를 늦은 완료가 확인을 마칠 때까지 보존해 주소가
+재사용되지 않게 한다). 이 fencing identity는 내부 확인 조건이다.
 
 **작업을 thread에 넘겨가며 실행하면 thread에 매인 저장소를 사용할 수 없다.** 실행 권한을
 "한 번에 하나"로만 보장하고 어느 thread에서 실행할지는 고정하지 않을 수 있다. 이때
@@ -309,6 +311,7 @@ local·remote bounded resource의 오류 선택은 [Framework 오류 모델 §5]
 | 허용된 `SpotWide`·Instance 문맥에서 request 또는 Actor·Spot create/get-or-create를 `Yield`로 기다린다 | 허용. Shared gate를 반납하고 완료 뒤 queue 뒤의 새 turn에서 재개한다 |
 | runtime이 handler를 실행하려고 내부적으로 실행 문맥을 합성한다 | 허용. 새 작업의 제출이 아니다 |
 | handler가 결과를 기다리지 않고 자기 대상에 작업을 제출한다 | 허용. 대기열 뒤에 추가한다 |
+| Spot의 lifecycle callback(Join·Leave 등, [§7](#7-lane-분리와-우선순위-구현)) 안에서 그 Spot 자신의 close를 호출한다 | 금지. 결과를 기다리는지와 관계없이 호출 시점에 `InvalidOperation`. Close는 호출과 동시에 terminal을 돌려주어 대기 여부로 나눌 수 없고, 그 Close는 현재 callback이 끝나야 진행한다 |
 
 "제출 전"이 중요하다. 요청이 나간 뒤에 실패하면 원격에 부작용만 남기고 caller는 실패를
 받는다.
@@ -544,8 +547,9 @@ Instance cold activation의 순서는 다음과 같다.
 
 ## 15. 오류 처리
 
-Handler가 예외를 반환하면 send handler는 application logger·telemetry provider와
-metric에 기록한다. Request handler는 같은 request의 framework 오류 reply를 생성한다.
+Handler가 예외를 반환하면 send handler는 그 실패를 `reason=handler_exception`인 `zlink.dispatch_error`로
+기록한다. 기록 여부는 [Message flow tracing §4](../06-observability/03-message-flow-tracing.ko.md#4-기록-범위-설정--level과-sampling)의
+diagnostics level을 따르며 `Off`에서는 기록하지 않는다. 이 실패를 위한 별도 metric은 없다. Request handler는 같은 request의 framework 오류 reply를 생성한다.
 Provider failure는 원래 dispatch 결과를 바꾸지 않으며 별도 public error observer를
 제공하지 않는다.
 
@@ -554,7 +558,7 @@ Provider failure는 원래 dispatch 결과를 바꾸지 않으며 별도 public 
 다음은 `Yield`·`Defer()` operation과 그 오류(`InvalidOperation`), Actor Join completion
 callback, handler 실행 순서를 관찰할 수 있는 side effect, application/infrastructure
 진행을 관찰할 수 있는 timeout·종료·peer 수락 이벤트만으로 확인한다. 내부 구조로만
-확인할 수 있는 조건(fencing 번호, 양보 부채 표시, FIFO wakeup 방식, thread-local 미사용,
+확인할 수 있는 조건(fencing identity, 양보 부채 표시, FIFO wakeup 방식, thread-local 미사용,
 잠금 횟수, 실행 자원과 Spot 수의 독립)은 각 규칙 문단이 "내부 확인 조건"으로 소유하며
 여기 적지 않는다.
 

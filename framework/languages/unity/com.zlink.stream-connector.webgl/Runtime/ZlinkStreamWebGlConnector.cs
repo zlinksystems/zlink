@@ -92,7 +92,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
         private readonly int _handle;
         private int _nextCallId = 1;
         private Task _advance;
-        private ZlinkStreamConnectionState _state = ZlinkStreamConnectionState.Created;
         private ZlinkStreamCloseReason? _closeReason;
         private bool _disposed;
 
@@ -141,7 +140,9 @@ namespace Systems.Zlink.Stream.Connector.Runtime
         public bool IsConnected => !_disposed && ZlinkStreamInterop.IsConnected(_handle) != 0;
 
         public ZlinkStreamConnectionState State =>
-            _disposed ? ZlinkStreamConnectionState.Closed : _state;
+            _disposed
+                ? ZlinkStreamConnectionState.Closed
+                : (ZlinkStreamConnectionState)ZlinkStreamInterop.GetState(_handle);
 
         public ZlinkStreamConnectorOptions Options { get; }
 
@@ -704,7 +705,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
                     break;
                 case ZlinkStreamInterop.EventStateChanged:
                     var change = ParseStateChange(inbound.Text);
-                    _state = change.Current;
                     DispatchOrQueue(DispatchItem.ForStateChange(change));
                     break;
                 case ZlinkStreamInterop.EventActorBound:
@@ -1203,8 +1203,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
                     return ZlinkStreamErrorCode.ConnectTimeout;
                 case "frameDecodeFailed":
                     return ZlinkStreamErrorCode.FrameDecodeFailed;
-                case "frameTooLarge":
-                    return ZlinkStreamErrorCode.FrameTooLarge;
                 case "compressionFailed":
                     return ZlinkStreamErrorCode.CompressionFailed;
                 case "decompressionFailed":
@@ -1327,8 +1325,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
             writer.Number("backoffFactor", options.Reconnect.BackoffFactor);
             writer.Number("maxAttempts", options.Reconnect.MaxAttempts ?? 3);
             writer.EndObject();
-            writer.Number("maxSendPayloadSize", options.MaxSendPayloadSize);
-            writer.Number("maxReceivePayloadSize", options.MaxReceivePayloadSize);
             writer.String(
                 "dispatchMode",
                 options.DispatchMode == ZlinkStreamDispatchMode.Immediate ? "immediate" : "manual"

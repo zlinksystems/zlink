@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 
-import java.time.Duration;
+import java.time.InstantSource;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -104,6 +104,7 @@ final class ZLinkActorSpotAdmission {
                     canonicalJoin,
             String requestContentType,
             byte[] rawRequest,
+            InstantSource preparationClock,
             Function<ZLinkActor, CompletionStage<Void>> joinedCallback,
             Function<String, CompletionStage<ZLinkSpotActorJoinResult>> callback) {
         if (!request.admission()) {
@@ -114,8 +115,8 @@ final class ZLinkActorSpotAdmission {
         if (draining.getAsBoolean()) {
             return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.reject());
         }
-        return requireActors()
-                .readActorJoinAuthority(request.actorId())
+        return systems.zlink.framework.execution.ZLinkSerialExecutionQueue.yieldCurrent(
+                        requireActors().readActorJoinAuthority(request.actorId()))
                 .thenCompose(
                         authority -> {
                             validateAuthorityFence(request, authority);
@@ -134,6 +135,9 @@ final class ZLinkActorSpotAdmission {
                                                 if (response.accepted() && canonicalJoin != null) {
                                                     var actor = canonicalJoin.actor();
                                                     var target = canonicalJoin.targetSpot();
+                                                    var preparationDeadline =
+                                                            preparationClock.instant().plusMillis(
+                                                                    Math.max(1L, request.timeoutMillis()));
                                                     requireActors()
                                                             .admitCanonicalActorJoin(
                                                                     new ZLinkActorJoinRelocationPort
@@ -170,11 +174,7 @@ final class ZLinkActorSpotAdmission {
                                                                             joinedCallback,
                                                                             requestContentType,
                                                                             rawRequest,
-                                                                            Duration.ofMillis(
-                                                                                    Math.max(
-                                                                                            1L,
-                                                                                            request
-                                                                                                    .timeoutMillis()))));
+                                                                            preparationDeadline));
                                                 }
                                                 return response;
                                             });
@@ -206,7 +206,8 @@ final class ZLinkActorSpotAdmission {
     private static CompletionStage<ZLinkSpotActorJoinResult> invokeAdmissionCallback(
             Function<String, CompletionStage<ZLinkSpotActorJoinResult>> callback, String actorId) {
         try {
-            return callback.apply(actorId);
+            return systems.zlink.framework.execution.ZLinkSerialExecutionQueue.manageCurrent(
+                    callback.apply(actorId));
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
@@ -224,8 +225,16 @@ final class ZLinkActorSpotAdmission {
         return actors;
     }
 
-    void discardLocalMembers(systems.zlink.framework.spots.ZLinkSpot<?> spot) {
-        if (actors != null) actors.discardLocalMembers(spot);
+    CompletionStage<Void> discardLocalMembers(systems.zlink.framework.spots.ZLinkSpot<?> spot) {
+        return actors == null
+                ? CompletableFuture.completedFuture(null)
+                : actors.discardLocalMembers(spot);
+    }
+
+    CompletionStage<Void> discardTargetJoins(systems.zlink.framework.spots.ZLinkSpot<?> spot) {
+        return actors == null
+                ? CompletableFuture.completedFuture(null)
+                : actors.discardTargetJoins(spot);
     }
 
     ZLinkActorRuntime runtime() {

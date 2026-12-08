@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -5,6 +7,25 @@ namespace Zlink.Framework.Runtime.Host;
 internal sealed partial class ZLinkFrameworkRuntime
 {
     internal ZLinkSpotNodeRuntime ResolveActorCreationSource(string? meshName)
+    {
+        var source = FindActorCreationSource(meshName, out var candidateCount);
+        if (source is not null)
+            return source;
+        throw new ZLinkFrameworkException(
+            candidateCount == 0
+                ? meshName is null
+                    ? ZLinkFrameworkErrorKind.NotConfigured
+                    : ZLinkFrameworkErrorKind.NotFound
+                : ZLinkFrameworkErrorKind.InvalidOperation,
+            candidateCount == 0
+                ? meshName is null
+                    ? "No object client MeshNode is registered."
+                    : $"Object MeshNode '{meshName}' is not registered."
+                : "More than one object client MeshNode is registered; InMesh is required."
+        );
+    }
+
+    internal ZLinkSpotNodeRuntime? FindActorCreationSource(string? meshName, out int candidateCount)
     {
         var state = GetOrStartState();
         var candidates = AwaitStateLane(
@@ -25,20 +46,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .ToArray()
             )
         );
-        if (candidates.Length == 1)
-            return candidates[0];
-        throw new ZLinkFrameworkException(
-            candidates.Length == 0
-                ? meshName is null
-                    ? ZLinkFrameworkErrorKind.NotConfigured
-                    : ZLinkFrameworkErrorKind.NotFound
-                : ZLinkFrameworkErrorKind.InvalidOperation,
-            candidates.Length == 0
-                ? meshName is null
-                    ? "No object client MeshNode is registered."
-                    : $"Object MeshNode '{meshName}' is not registered."
-                : "More than one object client MeshNode is registered; InMesh is required."
-        );
+        candidateCount = candidates.Length;
+        return candidateCount == 1 ? candidates[0] : null;
     }
 
     public IZLinkSpotCreateCall Create(string spotType)
@@ -147,7 +156,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         return GetOrCreateAsync<TSpot>(spotId, ZLinkMessage.Empty, cancellationToken);
     }
 
-    public async ValueTask<SpotRef?> FindAsync(
+    ValueTask<SpotRef?> IZLinkSpotManager.FindAsync(
+        string spotId,
+        CancellationToken cancellationToken
+    ) => ZLinkCompletionDispatcher.DeliverLifecycle(FindAsync(spotId, cancellationToken));
+
+    internal async ValueTask<SpotRef?> FindAsync(
         string spotId,
         CancellationToken cancellationToken = default
     )
@@ -164,7 +178,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         return await _spots.ListAsync(GetOrStartState(), cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask<bool> CloseAsync(
+    ValueTask<bool> IZLinkSpotManager.CloseAsync(
+        SpotRef spot,
+        CancellationToken cancellationToken
+    ) => ZLinkCompletionDispatcher.DeliverLifecycle(CloseAsync(spot, cancellationToken));
+
+    internal async ValueTask<bool> CloseAsync(
         SpotRef spot,
         CancellationToken cancellationToken = default
     )
@@ -175,15 +194,18 @@ internal sealed partial class ZLinkFrameworkRuntime
             .ConfigureAwait(false);
     }
 
-    internal async ValueTask<bool> CloseCurrentSpotAsync(
+    internal ValueTask<bool> CloseCurrentSpotAsync(
         ZLinkSpotActivation activation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkSerialTurn? callerTurn = null
     )
     {
-        using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
-        return await _spots
-            .CloseFromContextAsync(GetOrStartState(), activation, cancellationToken)
-            .ConfigureAwait(false);
+        return _spots.CloseFromContextAsync(
+            GetOrStartState(),
+            activation,
+            cancellationToken,
+            callerTurn
+        );
     }
 
     private static string RequireSpotType(string value)
@@ -254,6 +276,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
     }
 
+    internal ZLinkSpotNodeRuntime? MonitoringMeshNodeRuntime(string meshName) =>
+        _state?.SpotNodes.GetValueOrDefault(
+            ZLinkSpotNodeName.FromBoundary(meshName, nameof(meshName))
+        );
+
     /// <summary>The registered MeshNode for a physical mesh. ChannelName
     /// select-one calls (IZLinkRouteClient) submit through this node's entry
     /// spot so weight, ready and drain admission stay Core-owned (spec 11 §3).</summary>
@@ -264,6 +291,28 @@ internal sealed partial class ZLinkFrameworkRuntime
         GetOrStartState().SpotNodes.TryGetValue(meshName, out var nodeRuntime)
             ? nodeRuntime
             : throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
+
+    internal ZLinkRelocationReplyCompletion CompleteRelocationReply(
+        ZLinkSpotNodeRuntime physicalSource,
+        ZLinkServiceWireCodec.ReplyRelayRecord relay,
+        IReadOnlyList<Message> payload
+    )
+    {
+        if (physicalSource.LocalSessionOwner is not { } source)
+            return default;
+        foreach (var node in GetOrStartState().SpotNodes.Values)
+        {
+            var completion = node.Node.RequestOperations.TryCompleteRelocationReply(
+                relay,
+                payload,
+                source
+            );
+            if (completion.State != ZLinkRelocationReplyCompletionState.NotFound)
+                return completion;
+        }
+        // The receiving MeshNode supplies its current fence when no registry owns the operation.
+        return physicalSource.Node.RequestOperations.TryCompleteRelocationReply(relay, payload);
+    }
 
     internal ValueTask<ZLinkSpotNodeRuntime> GetMeshNodeRuntimeAsync(string meshName)
     {

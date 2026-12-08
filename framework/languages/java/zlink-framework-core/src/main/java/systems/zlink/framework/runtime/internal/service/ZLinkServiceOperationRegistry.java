@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -27,6 +30,8 @@ import java.util.function.Supplier;
 
 /** Owns operation correlation, request deadlines, and terminal-once completion. */
 public final class ZLinkServiceOperationRegistry implements AutoCloseable {
+    private static final boolean REQUEST_DEADLINE_DIAGNOSTICS =
+            "1".equals(System.getenv("ZLINK_DEBUG_FRAMEWORK_RELOCATION"));
     private final ThreadFactory maintenanceFactory;
     Thread maintenance;
     // The worker's reserved wheel visit survives removal of the last pending request.
@@ -38,6 +43,9 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     private final ZLinkStateLane owner;
     private final ConcurrentHashMap<UUID, Entry<?>> pending;
     private final Throwable closeFailure;
+    // SPOT requests submitted with a caller registry still settle in that registry.
+    private final ConcurrentHashMap<UUID, ZLinkServiceOperationRegistry> externalRelocationOwners =
+            new ConcurrentHashMap<>();
     private static final long DEADLINE_TICK_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
     private static final int DEADLINE_SLOTS = 256;
     private static final int BITMAP_WORD_BITS = Long.SIZE;
@@ -276,10 +284,10 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             }
         }
         var flow = ZLinkFlowContext.current();
-        if (submission && !ZLinkBlockingCalls.isRuntimeExecutionContext()) {
+        if (submission && ZLinkBlockingCalls.mayWaitForLaneTurn()) {
             try {
                 return CompletableFuture.completedFuture(
-                        owner.awaitTurn(() -> ZLinkFlowContext.call(flow, work)));
+                        owner.awaitResult(() -> ZLinkFlowContext.call(flow, work)));
             } catch (RuntimeException | Error failure) {
                 return CompletableFuture.failedStage(failure);
             }
@@ -292,17 +300,46 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             Duration timeout,
             Supplier<? extends CompletionStage<T>> submission,
             Consumer<? super T> discardValue) {
+        return submitUntil(
+                id, nanoTime.getAsLong() + timeoutNanos(timeout), submission, discardValue);
+    }
+
+    public <T> CompletableFuture<T> submit(
+            Operation<T> operation,
+            Duration timeout,
+            Supplier<? extends CompletionStage<T>> submission,
+            Consumer<? super T> discardValue) {
+        return submitUntil(
+                operation, nanoTime.getAsLong() + timeoutNanos(timeout), submission, discardValue);
+    }
+
+    /** Uses the absolute deadline already established before asynchronous preparation. */
+    public <T> CompletableFuture<T> submitUntil(
+            UUID id,
+            long deadline,
+            Supplier<? extends CompletionStage<T>> submission,
+            Consumer<? super T> discardValue) {
+        return submitUntil(prepareOperation(id), deadline, submission, discardValue);
+    }
+
+    private <T> CompletableFuture<T> submitUntil(
+            Operation<T> completion,
+            long deadline,
+            Supplier<? extends CompletionStage<T>> submission,
+            Consumer<? super T> discardValue) {
         Objects.requireNonNull(submission, "submission");
-        return submitTerminal(
-                id,
-                timeout,
+        submitTerminal(
+                completion.id(),
+                deadline,
                 terminal -> {
                     CompletionStage<T> submitted =
                             Objects.requireNonNull(submission.get(), "submission result");
                     submitted.whenComplete(terminal);
                     return submitted;
                 },
-                discardValue);
+                discardValue,
+                completion);
+        return completion;
     }
 
     /**
@@ -332,14 +369,26 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             Function<BiConsumer<T, Throwable>, CompletionStage<?>> submission,
             Consumer<? super T> discardValue,
             Operation<?> completion) {
+        return submitTerminal(
+                id,
+                nanoTime.getAsLong() + timeoutNanos(timeout),
+                submission,
+                discardValue,
+                completion);
+    }
+
+    public <T> CompletionStage<Boolean> submitTerminal(
+            UUID id,
+            long deadline,
+            Function<BiConsumer<T, Throwable>, CompletionStage<?>> submission,
+            Consumer<? super T> discardValue,
+            Operation<?> completion) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(submission, "submission");
         Objects.requireNonNull(discardValue, "discardValue");
         Objects.requireNonNull(completion, "completion");
         if (!completion.id().equals(id))
             throw new IllegalArgumentException("receiver and operation identities differ");
-        long nanos = timeoutNanos(timeout);
-        long deadline = nanoTime.getAsLong() + nanos;
         var registration =
                 submitOwnerTurn(
                         () -> {
@@ -356,8 +405,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                                 return false;
                             }
                             Entry<T> entry =
-                                    this.<T>registerEntry(
-                                            deadline, id, Kind.REQUEST, completion, discardValue);
+                                    registerEntry(deadline, Kind.REQUEST, completion, discardValue);
                             if (!completion.finishRegistration(this)) {
                                 abandonRegistration(entry);
                                 return false;
@@ -376,10 +424,36 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     }
 
     private void postRegistrationFailure(Operation<?> completion, Throwable failure) {
-        Entry<Object> entry = new Entry<>(completion.id(), completion, null);
+        Entry<Object> entry = completion.newEntry(null);
         completions.register(entry);
         entry.completeWithFailure(failure);
         completions.post(entry);
+    }
+
+    /** Continues physical work under the original logical registration and deadline. */
+    public <T> CompletionStage<Boolean> submitRegistered(
+            UUID id,
+            Function<BiConsumer<T, Throwable>, CompletionStage<?>> submission,
+            Consumer<? super T> discardValue) {
+        var continued =
+                submitOwnerTurn(
+                        () -> {
+                            @SuppressWarnings("unchecked")
+                            Entry<T> entry = (Entry<T>) pending.get(id);
+                            if (entry == null) return false;
+                            if (entry.deadlineNanos <= nanoTime.getAsLong()) {
+                                completeExceptionally(entry, timeoutFailure.get());
+                                return false;
+                            }
+                            submitOnOwner(entry, submission, discardValue);
+                            return true;
+                        },
+                        true);
+        continued.whenComplete(
+                (accepted, failure) -> {
+                    if (failure != null) completeExceptionally(id, failure);
+                });
+        return continued;
     }
 
     private <T> void submitOnOwner(
@@ -396,6 +470,86 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         } catch (RuntimeException | Error failure) {
             completeExceptionally(entry, failure);
         }
+    }
+
+    /** Associates a wire reply route with the already registered requester operation. */
+    public <T> void registerRelocationReply(
+            ZLinkServiceOperationRegistry operationOwner,
+            Operation<T> operation,
+            long replyRoute,
+            Function<ZLinkServiceRelocationWireCodec.StoredReply, T> decode) {
+        UUID id = operation.id();
+        @SuppressWarnings("unchecked")
+        Entry<T> entry = (Entry<T>) operationOwner.pending.get(id);
+        if (closed || entry == null) return;
+        if (entry.relocationReplyDecoder != null) {
+            throw new IllegalStateException("relocation reply route is already registered");
+        }
+        if (operationOwner != this) entry.relocationRequester = this;
+        entry.relocationReplyRoute = replyRoute;
+        entry.relocationReplyDecoder = decode;
+        if (operationOwner != this) {
+            if (externalRelocationOwners.putIfAbsent(id, operationOwner) != null) {
+                throw new IllegalStateException("relocation reply route is already registered");
+            }
+            // Completion or requester shutdown can race with index insertion.
+            if (closed || operationOwner.pending.get(id) != entry) {
+                externalRelocationOwners.remove(id, operationOwner);
+            }
+        }
+    }
+
+    /** Removes the reply route of an attempt refused before target admission. */
+    public void releaseRelocationReplyAfterRefusal(Operation<?> operation) {
+        var entry = pending.get(operation.id());
+        if (entry == null) return;
+        removeRelocationRequester(entry);
+        entry.relocationReplyDecoder = null;
+    }
+
+    public CompletionStage<ZLinkServiceRelocationWireCodec.ReplyRelayAck> acceptRelocationReply(
+            ZLinkServiceRelocationWireCodec.StoredReply reply,
+            ZLinkServiceRelocationWireCodec.RequestSourceFence localSource) {
+        var relay = reply.relay();
+        UUID id = new UUID(relay.operation().high(), relay.operation().low());
+        var operationOwner = this;
+        var entry = pending.get(id);
+        if (entry == null) {
+            var externalOwner = externalRelocationOwners.get(id);
+            if (externalOwner != null) {
+                operationOwner = externalOwner;
+                entry = externalOwner.pending.get(id);
+            }
+        }
+        if (entry != null) {
+            if (entry.relocationReplyDecoder == null
+                    || entry.relocationReplyRoute != relay.replyRouteId()) {
+                if (operationOwner.pending.get(id) == entry) {
+                    return CompletableFuture.completedFuture(null);
+                }
+            } else if (operationOwner.take(entry) != null) {
+                var ack =
+                        new ReplyRelayAck(
+                                relay.relocation(),
+                                relay.coordinator(),
+                                relay.operation(),
+                                relay.replyRouteId(),
+                                localSource,
+                                ReplyRelayAck.TERMINAL_RECEIVED);
+                var received = entry.completion.handle((value, failure) -> ack);
+                entry.completeWithRelocationReply(reply);
+                completions.post(entry);
+                return received;
+            }
+        }
+        return CompletableFuture.completedFuture(
+                new ReplyRelayAck(
+                        relay.relocation(),
+                        relay.coordinator(),
+                        relay.operation(),
+                        relay.replyRouteId(),
+                        localSource,
+                        ReplyRelayAck.ALREADY_TERMINAL));
     }
 
     public <T> boolean complete(UUID id, T value) {
@@ -488,6 +642,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         if (closed) return null;
         closed = true;
         LockSupport.unpark(maintenance);
+        externalRelocationOwners.clear();
         cancelPendingOnOwner();
         Arrays.fill(deadlineHeads, null);
         Arrays.fill(deadlineTails, null);
@@ -516,7 +671,16 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     private Entry<?> take(Entry<?> entry) {
         if (entry.completion instanceof Operation<?> operation
                 && !operation.finishRegistration(this)) return null;
-        return pending.remove(entry.id, entry) ? entry : null;
+        if (!pending.remove(entry.id, entry)) return null;
+        removeRelocationRequester(entry);
+        return entry;
+    }
+
+    private void removeRelocationRequester(Entry<?> entry) {
+        var requester = entry.relocationRequester;
+        if (requester == null) return;
+        requester.externalRelocationOwners.remove(entry.id, this);
+        entry.relocationRequester = null;
     }
 
     private void abandonRegistration(Entry<?> entry) {
@@ -624,8 +788,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             unindexDeadline(current);
             // E5 already removed completed entries; wheel cleanup does not claim them again.
             if (take(current) == null) continue;
-            current.completeWithFailure(
-                    Objects.requireNonNull(timeoutFailure.get(), "timeout failure"));
+            current.completeExpired(timeoutFailure, deadlineOrigin, nowNanos);
             current.dispatchNext(null);
             if (expiredTail == null) expiredHead = current;
             else expiredTail.dispatchNext(current);
@@ -688,11 +851,20 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
     private <T> Operation<T> registerOnOwner(long deadlineNanos, UUID suppliedId, Kind kind) {
         UUID id = suppliedId == null ? ZLinkServiceOperationIds.next() : suppliedId;
-        Operation<T> operation = new Operation<>(kind == Kind.REQUEST, id);
+        return registerOnOwner(deadlineNanos, kind, new Operation<>(kind == Kind.REQUEST, id));
+    }
+
+    private <T> Operation<T> registerOnOwner(
+            long deadlineNanos, Kind kind, Operation<T> operation) {
         operation.beginRegistration();
-        Entry<T> entry = registerEntry(deadlineNanos, id, kind, operation, null);
+        Entry<T> entry = registerEntry(deadlineNanos, kind, operation, null);
         if (!operation.finishRegistration(this)) abandonRegistration(entry);
         return operation;
+    }
+
+    private <T> Entry<T> registerEntry(
+            long deadline, Kind kind, Operation<?> completion, Consumer<? super T> discardValue) {
+        return registerEntry(deadline, completion.id(), kind, completion.newEntry(discardValue));
     }
 
     private <T> Entry<T> registerEntry(
@@ -701,6 +873,10 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             Kind kind,
             CompletableFuture<?> completion,
             Consumer<? super T> discardValue) {
+        return registerEntry(deadlineNanos, id, kind, new Entry<>(id, completion, discardValue));
+    }
+
+    private <T> Entry<T> registerEntry(long deadlineNanos, UUID id, Kind kind, Entry<T> entry) {
         if (closed) {
             throw new IllegalStateException("operation registry is closed");
         }
@@ -730,7 +906,6 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                                     / DEADLINE_TICK_NANOS;
         }
         // Each registration keeps its identity while a stale deadline still references it.
-        Entry<T> entry = new Entry<>(id, completion, discardValue);
         entry.deadlineNanos = deadlineNanos;
         completions.register(entry);
         pending.put(id, entry);
@@ -746,15 +921,58 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         return new Operation<>(true, Objects.requireNonNull(id, "id"));
     }
 
+    /** Preserves the caller's failure boundary on a request whose values are already decoded. */
+    public static <T> Operation<T> prepareOperation(
+            UUID id, Function<Throwable, Throwable> failureMapper) {
+        Operation<T> operation = prepareOperation(id);
+        operation.failureMapper = Objects.requireNonNull(failureMapper, "failureMapper");
+        return operation;
+    }
+
+    private static <T> Operation<T> prepareOperation(
+            UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
+        return new Operation<>(true, Objects.requireNonNull(id, "id"), observer);
+    }
+
+    /** Selects the request receiver used by both direct and asynchronous owner registration. */
+    public static <T> Operation<T> prepareRequestOperation(UUID id) {
+        return prepareRequestOperation(id, null);
+    }
+
+    private static <T> Operation<T> prepareRequestOperation(
+            UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
+        return REQUEST_DEADLINE_DIAGNOSTICS
+                ? new ObservedOperation<>(Objects.requireNonNull(id, "id"), observer)
+                : prepareOperation(id, observer);
+    }
+
     /** Prepares the public receiver and its value conversion before transport submission. */
-    @SuppressWarnings("unchecked")
     public static <V, R> Operation<R> prepareOperation(
             UUID id,
             Function<V, R> receiver,
             Consumer<? super R> discardResult,
             Function<Throwable, Throwable> failureMapper,
             BiConsumer<CompletableFuture<R>, Throwable> observer) {
-        Operation<R> result = new Operation<>(true, Objects.requireNonNull(id, "id"), observer);
+        return prepareReceiver(
+                prepareOperation(id, observer), receiver, discardResult, failureMapper);
+    }
+
+    public static <V, R> Operation<R> prepareRequestOperation(
+            UUID id,
+            Function<V, R> receiver,
+            Consumer<? super R> discardResult,
+            Function<Throwable, Throwable> failureMapper,
+            BiConsumer<CompletableFuture<R>, Throwable> observer) {
+        return prepareReceiver(
+                prepareRequestOperation(id, observer), receiver, discardResult, failureMapper);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <V, R> Operation<R> prepareReceiver(
+            Operation<R> result,
+            Function<V, R> receiver,
+            Consumer<? super R> discardResult,
+            Function<Throwable, Throwable> failureMapper) {
         Objects.requireNonNull(receiver, "receiver");
         result.flow = ZLinkFlowContext.current();
         result.receiver = (Function<Object, R>) receiver;
@@ -775,7 +993,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         }
     }
 
-    public static final class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
+    public static class Operation<T> extends ZLinkCompletionBridge.CancellationFuture<T> {
         private static final Object UNREGISTERED = new Object();
         private static final Object REGISTERING = new Object();
         private static final VarHandle OWNER;
@@ -814,6 +1032,14 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         @Override
         protected void beforeCompletion(Throwable failure) {
             observeTerminal(failure);
+        }
+
+        <V> Entry<V> newEntry(Consumer<? super V> discardValue) {
+            return new Entry<>(id, this, discardValue);
+        }
+
+        public ZLinkServiceRequestProgress requestProgress() {
+            return ZLinkServiceRequestProgress.NONE;
         }
 
         public UUID id() {
@@ -901,20 +1127,44 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         }
     }
 
+    private static final class ObservedOperation<T> extends Operation<T> {
+        private final ZLinkServiceRequestProgress.Recording progress =
+                new ZLinkServiceRequestProgress.Recording();
+
+        private ObservedOperation(UUID id, BiConsumer<CompletableFuture<T>, Throwable> observer) {
+            super(true, id, observer);
+        }
+
+        @Override
+        <V> Entry<V> newEntry(Consumer<? super V> discardValue) {
+            return new ObservedEntry<>(id(), this, discardValue, progress);
+        }
+
+        @Override
+        public ZLinkServiceRequestProgress requestProgress() {
+            return progress;
+        }
+    }
+
     private enum Kind {
         REQUEST,
         SEND
     }
 
-    static final class Entry<T> extends ZLinkServiceCompletionDispatcher.WorkItem {
+    static class Entry<T> extends ZLinkServiceCompletionDispatcher.WorkItem {
         private static final int NONE = 0;
         private static final int VALUE = 1;
         private static final int FAILURE = 2;
         private static final int CANCELLATION = 3;
+        private static final int RELOCATION_REPLY = 4;
 
         private CompletableFuture<?> completion;
         private Consumer<? super T> discardValue;
         private final UUID id;
+        private long relocationReplyRoute;
+        private volatile Function<ZLinkServiceRelocationWireCodec.StoredReply, T>
+                relocationReplyDecoder;
+        private volatile ZLinkServiceOperationRegistry relocationRequester;
         private long deadlineTick;
         private long deadlineNanos;
         private int deadlineSlot;
@@ -938,6 +1188,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         void released() {
             completion = null;
             discardValue = null;
+            relocationReplyDecoder = null;
+            relocationRequester = null;
         }
 
         void completeWithValue(Object value) {
@@ -945,13 +1197,31 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             terminalValue = value;
         }
 
+        void completeWithRelocationReply(ZLinkServiceRelocationWireCodec.StoredReply reply) {
+            terminalKind = RELOCATION_REPLY;
+            terminalValue = reply;
+        }
+
         void completeWithFailure(Throwable failure) {
-            terminalKind = FAILURE;
-            terminalFailure = failure;
+            completeWithoutValue(FAILURE, failure);
+        }
+
+        void completeExpired(
+                Supplier<? extends Throwable> timeoutFailure,
+                long deadlineOrigin,
+                long ownerVisitNanos) {
+            completeWithoutValue(
+                    FAILURE, Objects.requireNonNull(timeoutFailure.get(), "timeout failure"));
         }
 
         void completeWithCancellation() {
-            terminalKind = CANCELLATION;
+            completeWithoutValue(CANCELLATION, null);
+        }
+
+        private void completeWithoutValue(int kind, Throwable failure) {
+            if (completion instanceof Operation<?> operation) operation.cancelForwardedWaiter();
+            terminalKind = kind;
+            terminalFailure = failure;
         }
 
         @SuppressWarnings("unchecked")
@@ -966,13 +1236,27 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
                             ? null
                             : ZLinkFlowContext.enter(flow)) {
                 switch (terminalKind) {
-                    case VALUE -> {
+                    case VALUE, RELOCATION_REPLY -> {
+                        T value;
+                        try {
+                            value =
+                                    terminalKind == VALUE
+                                            ? (T) terminalValue
+                                            : relocationReplyDecoder.apply(
+                                                    (ZLinkServiceRelocationWireCodec.StoredReply)
+                                                            terminalValue);
+                        } catch (RuntimeException | Error failure) {
+                            ((Operation<?>) completion).receiveFailure(failure);
+                            return;
+                        }
                         if (completion instanceof Operation<?> operation
                                 && operation.receiver != null) {
-                            operation.receiveValue((T) terminalValue, discardValue);
-                        } else if (!((CompletableFuture<T>) completion).complete((T) terminalValue)
-                                && terminalValue != null
-                                && discardValue != null) discardValue.accept((T) terminalValue);
+                            operation.receiveValue(value, discardValue);
+                        } else if (!((CompletableFuture<T>) completion).complete(value)
+                                && value != null
+                                && discardValue != null) {
+                            discardValue.accept(value);
+                        }
                     }
                     case FAILURE -> {
                         if (completion instanceof Operation<?> operation)
@@ -997,6 +1281,61 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         void dispatchNext(Entry<?> value) {
             setDispatchNext(value);
+        }
+    }
+
+    private static final class ObservedEntry<T> extends Entry<T> {
+        private final ZLinkServiceRequestProgress.Recording progress;
+        private long expired;
+        private long scheduledDeadlineNanos;
+        private long ownerVisitNanos;
+
+        private ObservedEntry(
+                UUID id,
+                Operation<?> operation,
+                Consumer<? super T> discardValue,
+                ZLinkServiceRequestProgress.Recording progress) {
+            super(id, operation, discardValue);
+            this.progress = progress;
+        }
+
+        @Override
+        void completeWithFailure(Throwable failure) {
+            if (isDeadlineFailure(failure)) expired = progress.elapsed();
+            super.completeWithFailure(failure);
+        }
+
+        @Override
+        void completeExpired(
+                Supplier<? extends Throwable> timeoutFailure,
+                long deadlineOrigin,
+                long ownerVisitNanos) {
+            long terminal = progress.elapsed();
+            Throwable failure = Objects.requireNonNull(timeoutFailure.get(), "timeout failure");
+            if (isDeadlineFailure(failure)) {
+                expired = terminal;
+                scheduledDeadlineNanos = deadlineOrigin + super.deadlineTick * DEADLINE_TICK_NANOS;
+                this.ownerVisitNanos = ownerVisitNanos;
+            }
+            super.completeWithFailure(failure);
+        }
+
+        private static boolean isDeadlineFailure(Throwable failure) {
+            return failure instanceof TimeoutException
+                    || failure instanceof ZLinkFrameworkException typed
+                            && typed.kind() == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED;
+        }
+
+        @Override
+        void dispatch() {
+            try {
+                if (expired != 0) {
+                    progress.report(
+                            expired, scheduledDeadlineNanos, ownerVisitNanos, System.nanoTime());
+                }
+            } finally {
+                super.dispatch();
+            }
         }
     }
 }

@@ -1,11 +1,22 @@
+require('reflect-metadata');
+
 const { createRelayHost, createRelayMeshHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
+const { Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
 const test = require('node:test');
 
 const zlink = require('@zlink-systems/zlink');
+const nestjs = require('../../packages/nestjs/dist');
+const publicFramework = require('../../packages/framework/dist');
+const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 const framework = require('../../packages/framework/dist/internal');
 const spots = require('../../packages/framework/dist/runtime/spots');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
+const {
+  ZLinkInMemoryProviderLocationStore
+} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkRuntimeTaskErrorSink,
   ZLinkRuntimeTaskRunner
@@ -32,9 +43,6 @@ function entryActorRuntime(resolveActor) {
     resolveActor,
     async commitActorTransaction(_actor, onJoined) { await onJoined(); },
     async destroyActor() {},
-    routePacket() {
-      return { handled: false };
-    }
   };
 }
 
@@ -316,35 +324,11 @@ test('Entry Spot routed actor packet replies with its current actor packet targe
   relay.close();
 });
 
-test('Entry Spot materializes a remotely returning actor with its original Entry node', async () => {
+test('Entry Spot accepts routed admission for a remotely returning actor', async () => {
   let dispatchHandler;
   const replies = [];
-  const events = [];
   const originalEntryNodeRid = zlink.RoutingId.from('play-node-b');
-  const actorRef = {
-    nodeRid: originalEntryNodeRid,
-    actorId: 'player-2',
-    generation: 2n
-  };
-  const actor = {
-    context: {
-      actorId: 'player-2',
-      [framework.ZLINK_ACTOR_LIFECYCLE_SNAPSHOT]() {
-        return {
-          actorRef,
-          actorType: 'PlayerActor',
-          membershipEpoch: 1n
-        };
-      }
-    }
-  };
-
-  class EntrySpot {
-    async onJoinedActor(joinedActor) {
-      events.push(`joined:${joinedActor.context.actorId}`);
-    }
-  }
-
+  class EntrySpot {}
   const activation = new spots.ZLinkEntrySpotActivation({
     detachedTaskRunner: detachedTaskRunner,
     entrySpotType: EntrySpot,
@@ -360,33 +344,7 @@ test('Entry Spot materializes a remotely returning actor with its original Entry
     },
     nativeNode: { routingId: originalEntryNodeRid, bindRemoteActorSession() {} },
     nodeRid: originalEntryNodeRid,
-    spotNodeName: 'play-b',
-    entryActorRuntime: {
-      resolveActor() { return undefined; },
-      async commitActorTransaction(_actor, onJoined) {
-        events.push('commit');
-        try {
-          await onJoined();
-        } catch (error) {
-          events.push(`commit-error:${error.message}`);
-          throw error;
-        }
-      },
-      async destroyActor() {},
-      routePacket() { return { handled: false }; }
-    },
-    actorTransferRuntime: {
-      async materializeRoutedActor(actorId, actorType, adapterKey, state, actorEntryNodeRid) {
-        events.push(
-          `materialize:${actorId}:${actorType}:${adapterKey}:${state.data().toString()}:${String(actorEntryNodeRid)}`
-        );
-        assert.equal(String(actorEntryNodeRid), String(originalEntryNodeRid));
-        return {
-          actor,
-          actorRef
-        };
-      }
-    }
+    spotNodeName: 'play-b'
   });
 
   await activation.create();
@@ -399,8 +357,6 @@ test('Entry Spot materializes a remotely returning actor with its original Entry
     actorType: 'PlayerActor',
     actorNodeRid: 'play-node-a',
     actorGeneration: '1',
-    actorEntryNodeRid: String(originalEntryNodeRid),
-    actorEntryNodeRidHex: originalEntryNodeRid.toHex(),
     request: Buffer.from(JSON.stringify({ returnHome: true })).toString('base64'),
     transferId: 'return-player-2'
   };
@@ -432,20 +388,6 @@ test('Entry Spot materializes a remotely returning actor with its original Entry
   route({ ...common, phase: 'admission' });
   await waitFor(() => replies.length === 1, 'Entry Spot remote admission reply');
   assert.equal(replies[0].accepted, true);
-
-  route({
-    ...common,
-    phase: 'commit',
-    transferAdapterKey: 'PlayerActor',
-    transferState: Buffer.from('player-state').toString('base64')
-  });
-  await waitFor(() => replies.length === 2, 'Entry Spot remote commit reply');
-  assert.equal(replies[1].accepted, true, JSON.stringify({ reply: replies[1], events }));
-  assert.deepEqual(events, [
-    'materialize:player-2:PlayerActor:PlayerActor:player-state:play-node-b',
-    'commit',
-    'joined:player-2'
-  ]);
 
   await activation.dispose();
 });
@@ -497,8 +439,7 @@ test('Entry Spot routed bound session command decodes registered channel seriali
   await activation.configure();
   await activation.initialize();
 
-  const header = zlink.Message.from(Buffer.from(JSON.stringify({
-    formatMarker: 0xf2,
+  const header = zlink.Message.from(encodeChannelHeader({
     flowId: '018f2b63-9d4a-7abc-8def-0123456789ab',
     flowOrigin: 1,
     kind: 3,
@@ -510,7 +451,7 @@ test('Entry Spot routed bound session command decodes registered channel seriali
     topic: null,
     errorCode: null,
     errorMessage: null
-  })));
+  }));
   const payload = zlink.Message.from(Buffer.from('encoded-bound-session'));
 
   dispatchHandler({
@@ -537,6 +478,150 @@ test('Entry Spot routed bound session command decodes registered channel seriali
   header.close();
   payload.close();
 });
+
+test(
+  'Entry Spot handler sends and requests a User Spot by string ID through address outbound',
+  { timeout: 30000 },
+  async (t) => {
+    const hostClock = fixedRidHostClock(t);
+    const meshName = `entry-address-${process.pid}-${Date.now()}`;
+    const notices = [];
+
+    class ForwardToRoom {
+      constructor(spotId, value) {
+        this.spotId = spotId;
+        this.value = value;
+      }
+    }
+    class RoomQuery {
+      constructor(value) {
+        this.value = value;
+      }
+    }
+    class RoomNotice {
+      constructor(value) {
+        this.value = value;
+      }
+    }
+    publicFramework.ZLinkPacket('entry.forward-to-room')(ForwardToRoom);
+    publicFramework.ZLinkPacket('room.query')(RoomQuery);
+    publicFramework.ZLinkPacket('room.notice')(RoomNotice);
+
+    class Player {
+      constructor(context) {
+        this.actorId = context.actorId;
+        this.context = context;
+      }
+    }
+    class PlayerFactory {
+      async create(context) {
+        return new Player(context);
+      }
+    }
+    class EntryOutboundHandler {
+      async handle(entrySpot, _actor, _context, request) {
+        const reply = await entrySpot.context.outbound
+          .requestToSpot(request.spotId, new RoomQuery(request.value))
+          .timeout(5000)
+          .submit();
+        await entrySpot.context.outbound
+          .sendToSpot(request.spotId, new RoomNotice(request.value))
+          .submit();
+        return reply;
+      }
+    }
+    class EntrySpot {
+      async onCreateActor() {
+        return { accepted: true };
+      }
+    }
+    class RoomQueryHandler {
+      handle(_spot, request) {
+        return { value: `reply:${request.value}` };
+      }
+    }
+    class RoomNoticeHandler {
+      handle(_spot, message) {
+        notices.push(message.value);
+      }
+    }
+    class RoomSpot {
+      async onActorJoin() {
+        return { accepted: true };
+      }
+    }
+
+    nestjs.zlinkEntrySpotActorRequestHandler({
+      entrySpot: EntrySpot,
+      actor: Player,
+      packetName: 'entry.forward-to-room'
+    })(EntryOutboundHandler);
+    nestjs.zlinkSpotPacketHandler({ spot: RoomSpot, packetName: 'room.query' })(RoomQueryHandler);
+    nestjs.zlinkSpotPacketHandler({ spot: RoomSpot, packetName: 'room.notice' })(RoomNoticeHandler);
+
+    const builder = nestjs
+      .zlinkFramework()
+      .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder
+      .addRouteMesh(meshName)
+      .listen('tcp://127.0.0.1:0')
+      .objects()
+      .server()
+      .addEntrySpot(EntrySpot, 'Player')
+      .addSpotFactory('Room', RoomSpot, (factory) => factory.disableRelocation())
+      .addActorFactory('Player', PlayerFactory, (factory) => factory.disableRelocation());
+
+    class App {}
+    Module({
+      imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+      providers: [
+        EntrySpot,
+        EntryOutboundHandler,
+        RoomSpot,
+        RoomQueryHandler,
+        RoomNoticeHandler,
+        PlayerFactory
+      ]
+    })(App);
+
+    let app;
+    try {
+      app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      await finishFixedRidHostStartup(
+        app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME),
+        hostClock,
+        publicFramework.ZLinkFrameworkRuntimeState.Preparing
+      );
+
+      await app
+        .get(nestjs.ZLINK_SPOT_MANAGER)
+        .getOrCreate('target-room', 'Room')
+        .inMesh(meshName)
+        .timeout(5000)
+        .submit();
+      await app
+        .get(nestjs.ZLINK_ACTOR_MANAGER)
+        .getOrCreate('entry-actor', 'Player')
+        .inMesh(meshName)
+        .timeout(5000)
+        .submit();
+
+      const reply = await app
+        .get(nestjs.ZLINK_ACTOR_CLIENT)
+        .requestToActor('entry-actor', new ForwardToRoom('target-room', 'ping'))
+        .submit();
+      assert.deepEqual(reply, { value: 'reply:ping' });
+      await waitFor(() => notices.length === 1, 'Entry Spot User Spot send delivery', 5000);
+      assert.deepEqual(notices, ['ping']);
+    } finally {
+      if (app !== undefined) await app.close();
+    }
+  }
+);
 
 test('runtime host reports joined Spot route before stale remote actor packet target', () => {
   const { host: runtime, relay: runtimeRelay } = createRelayHost({

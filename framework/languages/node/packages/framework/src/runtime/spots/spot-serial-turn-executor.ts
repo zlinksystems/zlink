@@ -1,4 +1,8 @@
+import { awaitWithAbort } from '../abort';
+import type { ApplicationJobPermitPort } from '../application-jobs/contracts';
+import type { ServiceSpotTargetAdmission } from '../foundation/service-stateful-runtime';
 import {
+  bindLifecycleCallerSpotTurn,
   captureZLinkSpotSerialTurn,
   isCurrentZLinkSpotSerialTurn,
   runZLinkSpotSerialTurn,
@@ -19,6 +23,7 @@ import {
   type ZLinkSerialWorkRecord
 } from '../execution/serial-execution-queue';
 import type { ZLinkSerialLifecycleContext } from '../execution/serial-execution-queue';
+import { bindZLinkActorExecution } from '../actors/actor-execution-context';
 import { ZLinkActorSerialExecutor } from '../actors/actor-mailbox';
 
 export type ZLinkSpotApplicationTurnContext = ZLinkExecutionBarrierClaim & {
@@ -26,18 +31,24 @@ export type ZLinkSpotApplicationTurnContext = ZLinkExecutionBarrierClaim & {
 };
 import {
   bindApplicationJobPermit,
+  currentApplicationJobPermit,
   hasApplicationJobPermit
 } from '../application-jobs/application-job-queue-scope';
 
 export class ZLinkSpotSerialTurnExecutor {
+  static closingAdmissionError(): ZLinkFrameworkException {
+    return createInternalFrameworkException(
+      ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
+      'SPOT is closing.'
+    );
+  }
   private readonly scheduler: ZLinkSerialExecutionQueue;
   private depth = 0;
-  private turnSequence = 0;
   private executionBarrier: ZLinkExecutionBarrier | undefined;
-  private resumedOwnerTurn: ZLinkSpotSerialTurn | undefined;
+  // Undefined before the first segment and null when idle after execution starts.
+  private activeSegment: { readonly turn: ZLinkSpotSerialTurn } | null | undefined;
   private lastActivityAtMs = performance.now();
   private lifecycleAdmissionClosed = false;
-  activeTurnId = 0;
 
   constructor(
     private readonly yieldAllowed = true,
@@ -46,7 +57,9 @@ export class ZLinkSpotSerialTurnExecutor {
   ) {
     this.scheduler = new ZLinkSerialExecutionQueue(
       (record) => this.runQueuedRecord(record),
-      schedulerOptions
+      schedulerOptions,
+      undefined,
+      bindZLinkActorExecution
     );
   }
 
@@ -64,7 +77,7 @@ export class ZLinkSpotSerialTurnExecutor {
   }
 
   get isCurrentTurn(): boolean {
-    return this.depth > 0 && isCurrentZLinkSpotSerialTurn(this);
+    return isCurrentZLinkSpotSerialTurn(this);
   }
 
   get hasPendingWork(): boolean {
@@ -77,6 +90,10 @@ export class ZLinkSpotSerialTurnExecutor {
 
   get currentTurn(): ZLinkSpotSerialTurn | undefined {
     return captureZLinkSpotSerialTurn(this);
+  }
+
+  get currentSegment(): object | undefined {
+    return this.isCurrentTurn ? (this.activeSegment ?? undefined) : undefined;
   }
 
   /** Waits for turns admitted through the execution barrier to complete. */
@@ -102,12 +119,9 @@ export class ZLinkSpotSerialTurnExecutor {
     return instanceIntent
       ? createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotMoving,
-          'The Spot incarnation released its authority before admitting this Instance intent message.'
+          'The Instance Spot incarnation released its authority.'
         )
-      : createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
-          'The Spot incarnation is closed.'
-        );
+      : ZLinkSpotSerialTurnExecutor.closingAdmissionError();
   }
 
   /**
@@ -119,18 +133,15 @@ export class ZLinkSpotSerialTurnExecutor {
   }
 
   /** Distinguishes a gate-owning turn from a suspended AsyncLocalStorage tail. */
-  isActiveTurn(turn: ZLinkSpotSerialTurn, turnId: number): boolean {
-    return (
-      this.depth > 0 &&
-      (this.resumedOwnerTurn === turn || (turnId === this.activeTurnId && !turn.isSuspended))
-    );
+  isActiveTurn(turn: ZLinkSpotSerialTurn): boolean {
+    return this.activeSegment?.turn === turn && !turn.isSuspended;
   }
 
   setExecutionBarrier(barrier: ZLinkExecutionBarrier): void {
     if (this.executionBarrier !== undefined && this.executionBarrier !== barrier) {
       throw new Error('ZLink Spot serial executor already belongs to another execution barrier.');
     }
-    if (this.turnSequence !== 0 && this.executionBarrier === undefined) {
+    if (this.activeSegment !== undefined && this.executionBarrier === undefined) {
       throw new Error('ZLink execution barrier must be attached before the first serial turn.');
     }
     this.executionBarrier = barrier;
@@ -149,6 +160,15 @@ export class ZLinkSpotSerialTurnExecutor {
       );
     }
     return this.enqueueApplicationTurn(operation, workOptions, replay);
+  }
+
+  /** Reserves the ordinary Spot FIFO while target preparation still holds its gate. */
+  executeRelocationRequest<T>(
+    operation: () => Promise<T> | T,
+    workOptions: ZLinkSerialWorkOptions | undefined,
+    admission: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
+  ): Promise<T> {
+    return this.enqueueApplicationTurn(operation, workOptions, undefined, true, admission);
   }
 
   /**
@@ -186,10 +206,9 @@ export class ZLinkSpotSerialTurnExecutor {
       if (admission?.signal?.aborted === true) {
         throw new DOMException('The operation was aborted.', 'AbortError');
       }
-      const boundOperation = bindApplicationJobPermit(operation);
       const submitted = hasApplicationJobPermit()
-        ? this.scheduler.submitPreAdmitted(boundOperation, workOptions, barrierClaim)
-        : this.scheduler.submit(boundOperation, workOptions, barrierClaim);
+        ? this.scheduler.submitPreAdmitted(operation, workOptions, barrierClaim)
+        : this.scheduler.submit(bindApplicationJobPermit(operation), workOptions, barrierClaim);
       void submitted.catch((error) => {
         barrierClaim?.release();
         onError(error);
@@ -212,17 +231,20 @@ export class ZLinkSpotSerialTurnExecutor {
     operation: () => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions
   ): Promise<T> {
-    return this.enqueueFrameworkTurn(operation, workOptions);
+    const scheduler = this.scheduler;
+    return this.enqueueFrameworkTurn(operation, {
+      ...workOptions,
+      get lifecycleOwner() {
+        return scheduler.activeLifecycle;
+      }
+    });
   }
 
   /** Admits membership work and holds the lifecycle FIFO until its result settles. */
   executeLifecycleOperation<T>(operation: () => Promise<T> | T): Promise<T> {
     const requireAdmission = (): void => {
       if (this.lifecycleAdmissionClosed) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
-          'Spot incarnation is closing (committed Close).'
-        );
+        throw ZLinkSpotSerialTurnExecutor.closingAdmissionError();
       }
     };
     let entry: ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim> | undefined;
@@ -234,10 +256,12 @@ export class ZLinkSpotSerialTurnExecutor {
     }
     const submit = (claim?: ZLinkExecutionBarrierClaim): Promise<T> => {
       try {
-        return this.scheduler.submitLifecycleOperation(() => {
-          requireAdmission();
-          return operation();
-        });
+        return this.scheduler.submitLifecycleOperation(
+          bindLifecycleCallerSpotTurn(() => {
+            requireAdmission();
+            return operation();
+          })
+        );
       } catch (error) {
         return Promise.reject(error);
       } finally {
@@ -284,7 +308,8 @@ export class ZLinkSpotSerialTurnExecutor {
     operation: () => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions,
     replay?: (failure?: unknown) => Promise<T>,
-    retainWhilePreparing = false
+    retainWhilePreparing = false,
+    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
   ): Promise<T> {
     this.lastActivityAtMs = performance.now();
     let barrierClaim: ZLinkExecutionBarrierClaim | undefined;
@@ -296,7 +321,7 @@ export class ZLinkSpotSerialTurnExecutor {
         this.scheduler.retainsApplicationForLifecycle
       ) {
         try {
-          return await this.submitQueuedTurn(operation, workOptions, entry);
+          return await this.submitQueuedTurn(operation, workOptions, entry, admission);
         } catch (error) {
           (await entry).release();
           throw error;
@@ -308,7 +333,7 @@ export class ZLinkSpotSerialTurnExecutor {
       if (barrierClaim !== undefined && replay !== undefined) {
         Object.assign(barrierClaim, { replay: bindApplicationJobPermit(replay) });
       }
-      return await this.submitQueuedTurn(operation, workOptions, barrierClaim);
+      return await this.submitQueuedTurn(operation, workOptions, barrierClaim, admission);
     } catch (error) {
       barrierClaim?.release();
       throw error;
@@ -329,54 +354,92 @@ export class ZLinkSpotSerialTurnExecutor {
 
   private async enqueueContinuationTurn<T>(
     operation: () => Promise<T> | T,
-    claim?: ZLinkExecutionBarrierClaim
+    context?: ZLinkExecutionBarrierClaim | ZLinkSpotSerialTurn
   ): Promise<T> {
     this.lastActivityAtMs = performance.now();
     await Promise.resolve();
-    return await this.scheduler.submitContinuation(operation, claim);
+    return await this.scheduler.submitContinuation(operation, context);
   }
 
   private submitQueuedTurn<T>(
     operation: () => Promise<T> | T,
     workOptions: ZLinkSerialWorkOptions | undefined,
-    barrierClaim?: ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim>
+    barrierClaim?: ZLinkExecutionBarrierClaim | Promise<ZLinkExecutionBarrierClaim>,
+    admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>
   ): Promise<T> {
-    const boundOperation = bindApplicationJobPermit(operation);
-    if (barrierClaim instanceof Promise) {
+    if (barrierClaim instanceof Promise || admission !== undefined) {
       const context: Partial<ZLinkExecutionBarrierClaim> = {};
-      return this.scheduler.admitDurablePrefix(boundOperation, workOptions, context, {
-        prepare: async (signal) => {
-          const claim = await barrierClaim;
-          if (signal.aborted) {
-            claim.release();
-            throw signal.reason;
+      const permit = admission === undefined ? undefined : currentApplicationJobPermit();
+      const acquire = admission?.preparePermit ?? permit?.reacquire?.bind(permit);
+      let prepared: ApplicationJobPermitPort | undefined;
+      const queued = this.scheduler.admitDurablePrefix(
+        bindApplicationJobPermit(
+          operation,
+          acquire === undefined ? undefined : () => prepared ?? permit
+        ),
+        workOptions,
+        context,
+        {
+          prepare: async (signal) => {
+            const claim = await barrierClaim;
+            try {
+              if (admission !== undefined && !(await awaitWithAbort(admission.confirmed, signal))) {
+                throw createInternalFrameworkException(
+                  ZLinkFrameworkInternalErrorKind.SpotGenerationStale,
+                  'The relocation target rejected the Spot request.'
+                );
+              }
+              if (acquire !== undefined) {
+                prepared = await acquire(signal);
+                prepared.markApplicationQueued();
+              }
+              signal.throwIfAborted();
+              if (claim !== undefined)
+                Object.defineProperties(context, Object.getOwnPropertyDescriptors(claim));
+            } catch (error) {
+              claim?.release();
+              throw error;
+            }
+          },
+          cancel: () => {
+            prepared?.releaseAfterInternalProcessing();
+            prepared = undefined;
           }
-          Object.defineProperties(context, Object.getOwnPropertyDescriptors(claim));
-        },
-        cancel: () => {}
-      });
+        }
+      );
+      if (permit?.reacquire !== undefined) permit.releaseAfterInternalProcessing();
+      return queued;
     }
     return hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(boundOperation, workOptions, barrierClaim)
-      : this.scheduler.submit(boundOperation, workOptions, barrierClaim);
+      ? this.scheduler.submitPreAdmitted(operation, workOptions, barrierClaim)
+      : this.scheduler.submit(bindApplicationJobPermit(operation), workOptions, barrierClaim);
   }
 
   private runQueuedRecord(record: ZLinkSerialWorkRecord<unknown>): Promise<void> {
-    const context = record.context as ZLinkSpotApplicationTurnContext | undefined;
-    if (context?.replay !== undefined && record.operation === context.replay) {
+    const context = record.context as
+      ZLinkSpotApplicationTurnContext | ZLinkSpotSerialTurn | undefined;
+    if (
+      context !== undefined &&
+      'replay' in context &&
+      context.replay !== undefined &&
+      record.operation === context.replay
+    ) {
       context.release();
       const executor = this;
       const work = record;
       return Promise.resolve(executor.executionBarrier?.enter()).then((claim) =>
-        executor.runTurn(work.operation, work.resolve, work.reject, claim, work.release)
+        executor.runTurn(work.operation, work.resolve, work.reject, claim, work.release, work)
       );
     }
     return this.runTurn(
       record.operation,
       record.resolve,
       record.reject,
-      record.context as ZLinkExecutionBarrierClaim | undefined,
-      record.release
+      context instanceof ZLinkSpotSerialTurn
+        ? undefined
+        : (context as ZLinkExecutionBarrierClaim | undefined),
+      record.release,
+      record
     );
   }
 
@@ -388,43 +451,40 @@ export class ZLinkSpotSerialTurnExecutor {
     return turn.yieldPromise(pending);
   }
 
+  private async runSegment<T>(turn: ZLinkSpotSerialTurn, operation: () => Promise<T>): Promise<T> {
+    const segment = { turn };
+    this.activeSegment = segment;
+    try {
+      return await operation();
+    } finally {
+      if (this.activeSegment === segment) this.activeSegment = null;
+    }
+  }
+
   private runTurn<T>(
     operation: () => Promise<T> | T,
     resolve: (value: T) => void,
     reject: (reason: unknown) => void,
     barrierClaim?: ZLinkExecutionBarrierClaim,
-    release?: () => void
+    release?: () => void,
+    work?: ZLinkSerialWorkRecord<unknown>
   ): Promise<void> {
     const turn = new ZLinkSpotSerialTurn(
       (resumeTurn, resume, resumeReject) => this.postResume(resumeTurn, resume, resumeReject),
       barrierClaim,
-      this.yieldAllowed
+      this.yieldAllowed,
+      work
     );
-    const wrapped = async () => {
-      this.depth += 1;
-      this.lastActivityAtMs = performance.now();
-      this.turnSequence += 1;
-      const turnId = this.turnSequence;
-      this.activeTurnId = turnId;
-      try {
-        return await runZLinkSpotSerialTurn(this, turnId, turn, operation);
-      } finally {
-        this.depth -= 1;
-        this.activeTurnId = 0;
-      }
-    };
-    const owner = wrapped();
+    this.depth += 1;
+    this.lastActivityAtMs = performance.now();
+    const owner = this.runSegment(turn, () => runZLinkSpotSerialTurn(this, turn, operation));
     turn.bindOwner(owner);
-    owner.then(
-      () => {
-        turn.releaseBoundExecutionClaim();
-        release?.();
-      },
-      () => {
-        turn.releaseBoundExecutionClaim();
-        release?.();
-      }
-    );
+    const releaseOwner = () => {
+      this.depth -= 1;
+      turn.releaseBoundExecutionClaim();
+      release?.();
+    };
+    owner.then(releaseOwner, releaseOwner);
     return Promise.race([owner.then(resolve, reject), turn.suspended]);
   }
 
@@ -440,15 +500,12 @@ export class ZLinkSpotSerialTurnExecutor {
           'The yielded Spot turn cannot resume after its execution unit was sealed.'
         );
       }
-      this.resumedOwnerTurn = turn;
-      try {
+      await this.runSegment(turn, () => {
         turn.resetSuspension();
         resume();
-        await turn.resumeOwnerUntilNextYield();
-      } finally {
-        if (this.resumedOwnerTurn === turn) this.resumedOwnerTurn = undefined;
-      }
-    }, turn.boundExecutionClaim).catch((error) => {
+        return turn.resumeOwnerUntilNextYield();
+      });
+    }, turn).catch((error) => {
       try {
         turn.executionAllowed();
         reject(error);

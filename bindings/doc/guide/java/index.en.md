@@ -325,7 +325,7 @@ Exception types:
 | `ZlinkHandlerException` | handler registration failure | `getResult(): HandlerResult` |
 
 Every exception inherits from `ZlinkException` and exposes `getCode()` and
-`getInternalErrno()` to check the native code.
+`getNativeErrno()` to check the native code.
 
 ---
 

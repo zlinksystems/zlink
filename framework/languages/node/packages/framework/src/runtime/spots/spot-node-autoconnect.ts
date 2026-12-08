@@ -59,7 +59,7 @@ export function createSpotNodeLocationAutoConnectContext(
     stores,
     options,
     leaseTracker,
-    resolver: meshDescriptorPeerResolver(runtime, requestSources),
+    resolver: meshDescriptorPeerResolver(requestSources),
     requestSources,
     events,
     // The opaque provider has no cross-process change notification primitive.
@@ -100,7 +100,6 @@ export function spotNodeAutoConnectCapability(
 }
 
 function meshDescriptorPeerResolver(
-  runtime: ZLinkLocationRuntime,
   requestSources: ZLinkRequestSourceResolver
 ): ZLinkPeerLocationResolver {
   return {
@@ -116,9 +115,7 @@ function meshDescriptorPeerResolver(
       ) {
         return [];
       }
-      const descriptors = await runtime.listLiveMeshNodes(filter.meshName, signal);
-      // The auto-connect poll owns the live descriptors; request acceptance reads them.
-      await requestSources.observeLiveDescriptors(filter.meshName, descriptors, signal);
+      const descriptors = await requestSources.refreshLiveDescriptors(filter.meshName, signal);
       return descriptors
         .map((descriptor): ZLinkPeerLocation => ({
           autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
@@ -175,8 +172,13 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
   }
 
   disconnect(target: ZLinkAutoConnectTarget): void {
-    if (!this.connectionIntents.has(connectionKey(target))) return;
-    this.disconnectPeer(target);
+    const key = connectionKey(target);
+    const intent = this.connectionIntents.get(key);
+    if (intent === undefined) return;
+    this.connectionIntents.delete(key);
+    if (intent.connectionIntentId !== undefined) {
+      this.node.removePeerConnection(intent.connectionIntentId);
+    }
   }
 
   isDisconnected(target: ZLinkAutoConnectTarget): boolean {
@@ -215,7 +217,15 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     );
   }
 
-  expectPeers(targets: readonly ZLinkAutoConnectTarget[]): void {
+  expectPeers(
+    targets: readonly ZLinkAutoConnectTarget[],
+    previous: readonly ZLinkAutoConnectTarget[]
+  ): void {
+    const currentKeys = new Set(targets.map((target) => target.targetKey));
+    for (const target of previous) {
+      if (target.nodeRid === undefined || currentKeys.has(target.targetKey)) continue;
+      this.node.forgetPeer?.(String(target.nodeRid), target.lifecycleGeneration);
+    }
     for (const target of targets) {
       if (target.nodeRid === undefined) continue;
       this.node.expectPeer?.({
@@ -254,29 +264,6 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     });
     if (!accepted) this.node.removePeerConnection(connectionIntentId);
     return accepted;
-  }
-
-  private disconnectPeer(target: ZLinkAutoConnectTarget): void {
-    const key = connectionKey(target);
-    const intent = this.connectionIntents.get(key);
-    if (intent !== undefined) {
-      this.connectionIntents.delete(key);
-      if (intent.connectionIntentId !== undefined) {
-        this.node.removePeerConnection(intent.connectionIntentId);
-      }
-    }
-    for (const peer of this.node.peers()) {
-      if (peer.routingId === null) {
-        continue;
-      }
-      if (peer.endpoint !== target.endpoint) {
-        continue;
-      }
-      if (target.nodeRid !== undefined && !routingIdsEqual(peer.routingId, target.nodeRid)) {
-        continue;
-      }
-      this.node.disconnectPeer(peer.routingId, peer.lifecycleGeneration);
-    }
   }
 }
 

@@ -23,6 +23,37 @@ import java.util.concurrent.CompletionException;
 
 final class ZLinkDefaultSpotOutboundTerminalTest {
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void staleRouteIsInvalidatedBeforeCallerContinuation(boolean invalidationFails)
+            throws Exception {
+        var invalidations = new java.util.concurrent.atomic.AtomicInteger();
+        var resolver =
+                new systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver() {
+                    public java.util.concurrent.CompletionStage<
+                                    java.util.Optional<
+                                            systems.zlink.framework.runtime.internal.spots
+                                                    .SpotTransportAddress>>
+                            resolve(String spotId) {
+                        return CompletableFuture.completedFuture(java.util.Optional.empty());
+                    }
+
+                    public void invalidate(String spotId) {
+                        invalidations.incrementAndGet();
+                        if (invalidationFails)
+                            throw new IllegalStateException("invalidation failed");
+                    }
+                };
+        var transport = new CompletableFuture<String>();
+        var caller = resolver.observeTerminal("room", transport);
+        var observed = caller.handle((value, error) -> invalidations.get());
+        transport.completeExceptionally(
+                ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.NOT_FOUND, "stale owner"));
+        assertEquals(
+                1, observed.toCompletableFuture().get(2, java.util.concurrent.TimeUnit.SECONDS));
+    }
+
+    @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
     void sendPreservesFirstTerminal(boolean instance, boolean stale) {
         verifyTerminal(false, instance, stale, false);
@@ -74,18 +105,7 @@ final class ZLinkDefaultSpotOutboundTerminalTest {
                                         }
                                         if (method.getName().equals("requestToSpot")) {
                                             probe.submissions++;
-                                            return operations.submit(
-                                                    systems.zlink.framework.runtime.internal.service
-                                                            .ZLinkServiceOperationIds.next(),
-                                                    java.util.Arrays.stream(arguments)
-                                                            .filter(Duration.class::isInstance)
-                                                            .map(Duration.class::cast)
-                                                            .findFirst()
-                                                            .orElseThrow(),
-                                                    () -> CompletableFuture.failedFuture(terminal),
-                                                    systems.zlink.framework.runtime.internal.backend
-                                                                    .ZLinkBackendReceived
-                                                            ::close);
+                                            return CompletableFuture.failedFuture(terminal);
                                         }
                                         if (method.getReturnType() == void.class) {
                                             return null;
@@ -141,6 +161,7 @@ final class ZLinkDefaultSpotOutboundTerminalTest {
                             direct,
                             null,
                             null,
+                            operations,
                             routedPath,
                             Duration.ofSeconds(1),
                             () -> probe,
@@ -151,19 +172,22 @@ final class ZLinkDefaultSpotOutboundTerminalTest {
                                             probe.address.targetNodeRid(),
                                             probe.address.spotId(),
                                             probe.address.spotGeneration(),
+                                            probe.address.targetNodeGeneration(),
                                             payload)
                                     .whenComplete(
                                             (ignored, failure) ->
                                                     ZLinkFrameworkMultipartView.closeAll(payload));
             probe.readyRequest =
-                    (payload, timeout) ->
+                    (payload, registry, operation) ->
                             backend.requestToSpot(
                                             probe.address.targetNodeRid(),
                                             probe.address.spotId(),
                                             probe.address.spotGeneration(),
+                                            probe.address.targetNodeGeneration(),
                                             null,
                                             java.util.List.of(payload),
-                                            timeout,
+                                            registry,
+                                            operation,
                                             null)
                                     .thenApply(received -> received.parts())
                                     .whenComplete((ignored, failure) -> payload.close());

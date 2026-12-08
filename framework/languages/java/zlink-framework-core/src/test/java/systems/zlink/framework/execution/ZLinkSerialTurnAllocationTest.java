@@ -13,10 +13,10 @@ import jdk.jfr.consumer.RecordingFile;
 
 import org.junit.jupiter.api.Test;
 
-import java.net.URLClassLoader;
+import systems.zlink.framework.testsupport.ChildJvm;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -24,9 +24,12 @@ public final class ZLinkSerialTurnAllocationTest {
     private static final int UNFILTERED_DISPATCHES = 1000;
     // #2029 adds one receivedAt Instant per dispatch: +1000 objects / +32000 bytes.
     // #1673 dispatch loop: 39881 objects / 1556976 bytes over 1000 dispatches.
+    // #4570 drops Message's direct-scope field (56 -> 48 bytes): request + reply = -16 bytes.
     // Round each per-dispatch mean to the nearest integer; .5 rounds up (Math.round).
-    private static final long EXPECTED_OBJECTS_PER_DISPATCH = 41;
-    private static final long EXPECTED_BYTES_PER_DISPATCH = 1589;
+    // Reply body view (view + part array) replaces the bare reply Message for the string serializer
+    // in this fixture: +2 objects / +56 bytes. JSON replies drop their native Message instead.
+    private static final long EXPECTED_OBJECTS_PER_DISPATCH = 43;
+    private static final long EXPECTED_BYTES_PER_DISPATCH = 1629;
     private static final String UNFILTERED_WINDOW_EVENT = "systems.zlink.UnfilteredDispatchWindow";
 
     @Name(UNFILTERED_WINDOW_EVENT)
@@ -34,25 +37,17 @@ public final class ZLinkSerialTurnAllocationTest {
 
     @Test
     void synchronousTurnsAllocateOnlyTheirGateAndCompletionObserver() throws Exception {
-        var classpath = new LinkedHashSet<String>();
-        for (ClassLoader loader = getClass().getClassLoader();
-                loader != null;
-                loader = loader.getParent()) {
-            if (loader instanceof URLClassLoader urls) {
-                for (var url : urls.getURLs()) classpath.add(Path.of(url.toURI()).toString());
-            }
-        }
-        classpath.addAll(
-                List.of(System.getProperty("java.class.path").split(java.io.File.pathSeparator)));
-        String currentClasspath = String.join(java.io.File.pathSeparator, classpath);
-        long[] actual = allocationTotals(runProbe(currentClasspath, false));
+        long[] actual = allocationTotals(runProbe(false));
         assertUnfilteredAllocationBudget(actual);
-        long[] mutation = allocationTotals(runProbe(currentClasspath, true));
+        long[] mutation = allocationTotals(runProbe(true));
         assertEquals(
                 actual[0] + UNFILTERED_DISPATCHES,
                 mutation[0],
                 "one added object per dispatch must be detected");
-        assertTrue(mutation[1] > actual[1], "the added objects must increase allocated bytes");
+        assertEquals(
+                actual[1] + 32L * UNFILTERED_DISPATCHES,
+                mutation[1],
+                "one added byte[16] per dispatch must add its header and payload");
         assertThrows(
                 AssertionError.class,
                 () -> assertUnfilteredAllocationBudget(mutation),
@@ -75,32 +70,11 @@ public final class ZLinkSerialTurnAllocationTest {
                 "rounded bytes per unfiltered dispatch");
     }
 
-    private String runProbe(String classpath, boolean addObject) throws Exception {
-        var output = Files.createTempFile("zlink-turn-allocation", ".log");
-        try {
-            var process =
-                    new ProcessBuilder(
-                                    Path.of(System.getProperty("java.home"), "bin", "java")
-                                            .toString(),
-                                    "--enable-native-access=ALL-UNNAMED",
-                                    "-Xint",
-                                    "-XX:-UseTLAB",
-                                    "-XX:FlightRecorderOptions=stackdepth=128",
-                                    "-cp",
-                                    classpath,
-                                    getClass().getName(),
-                                    Boolean.toString(addObject))
-                            .redirectErrorStream(true)
-                            .redirectOutput(output.toFile())
-                            .start();
-            int exit = process.waitFor();
-            String log = Files.readString(output);
-            System.out.print(log);
-            assertEquals(0, exit, log);
-            return log;
-        } finally {
-            Files.deleteIfExists(output);
-        }
+    private String runProbe(boolean addObject) throws Exception {
+        return ChildJvm.runInJvm(
+                getClass(),
+                List.of("-Xint", "-XX:-UseTLAB", "-XX:FlightRecorderOptions=stackdepth=128"),
+                Boolean.toString(addObject));
     }
 
     private static long[] allocationTotals(String log) {
@@ -164,6 +138,14 @@ public final class ZLinkSerialTurnAllocationTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // The byte budget includes Message's layout from #4570. Prepare the current local
+        // binding package before running this probe; an older jar still allocates 56-byte Messages.
+        System.out.println(
+                "allocation probe binding: "
+                        + systems.zlink.contracts.messaging.Message.class
+                                .getProtectionDomain()
+                                .getCodeSource()
+                                .getLocation());
         Path recordingPath = Files.createTempFile("zlink-turn-allocation", ".jfr");
         try (var executor = new ManualExecutor();
                 var recording = new Recording()) {
@@ -192,7 +174,7 @@ public final class ZLinkSerialTurnAllocationTest {
                                 for (int i = 0; i < UNFILTERED_DISPATCHES; i++) {
                                     unfiltered.run();
                                     if (args.length != 0 && Boolean.parseBoolean(args[0]))
-                                        extraAllocation = new Object();
+                                        extraAllocation = new byte[16];
                                 }
                                 unfilteredWindow.end();
                                 unfilteredWindow.commit();

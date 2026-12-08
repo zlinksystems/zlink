@@ -7,9 +7,11 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.LocationOperation;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -43,6 +45,13 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         this.authority =
                 new ZLinkProviderAuthorityRepository(
                         this.provider, this.descriptors, this.ownerLeaseWait);
+    }
+
+    @Override
+    public CompletionStage<Void> convertStoreFormat(ZLinkStoreCancellation cancellation) {
+        return new ZLinkLocationStoreFormat(
+                        provider, cancellation::isCancellationRequested, authority)
+                .convert();
     }
 
     public systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.Registration
@@ -378,10 +387,51 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
 
     @Override
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+            ZLinkAggregateFence fence,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
-                () -> authority.commitAggregate(fence, cancellation));
+                () ->
+                        authority.commitAggregate(
+                                fence,
+                                acceptedReplies,
+                                cancellation,
+                                representativeKey,
+                                targetAttemptGeneration,
+                                representativeStoreVersion));
+    }
+
+    @Override
+    public CompletionStage<ZLinkRelocationReplyRow> updateRelocationReply(
+            ZLinkRelocationReplyRow update, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.COMPARE_EXCHANGE,
+                () -> authority.updateRelocationReply(update, cancellation));
+    }
+
+    @Override
+    public CompletionStage<Optional<ZLinkRelocationReplyRow>> readRelocationReply(
+            UUID relocationId,
+            ZLinkRelocationReplyRow.Source source,
+            String operationId,
+            ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () ->
+                        authority.readRelocationReply(
+                                relocationId, source, operationId, cancellation));
+    }
+
+    @Override
+    public CompletionStage<List<ZLinkRelocationReplyRow.Stored>> readActiveRelocationReplies(
+            UUID relocationId, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () -> authority.readActiveRelocationReplies(relocationId, cancellation));
     }
 
     @Override
@@ -390,6 +440,27 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
                 () -> authority.abortAggregate(fence, cancellation));
+    }
+
+    @Override
+    public CompletionStage<byte[]> sealAggregateInventory(
+            ZLinkAggregateFence fence,
+            List<ZLinkAggregateParticipant> participants,
+            ZLinkStoreCancellation cancellation) {
+        return authority.sealAggregateInventory(fence, participants, cancellation);
+    }
+
+    @Override
+    public CompletionStage<List<ZLinkAggregateInventoryStore.StoredParticipant>>
+            readAggregateInventory(
+                    ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
+        return authority.readAggregateInventory(fence, digest, cancellation);
+    }
+
+    @Override
+    public CompletionStage<Void> deleteAggregateInventory(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return authority.deleteAggregateInventory(fence, cancellation);
     }
 
     @Override

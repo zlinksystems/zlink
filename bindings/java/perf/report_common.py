@@ -1,4 +1,22 @@
 import csv
+import math
+import statistics
+
+
+def parse_metric(value):
+    return value if value.startswith("invalid:") else float(value)
+
+
+def median_metric(values):
+    for value in values:
+        if isinstance(value, str):
+            return value
+    usable = [value for value in values if not math.isnan(value)]
+    return statistics.median(usable) if usable else math.nan
+
+
+def format_latency(value):
+    return value if isinstance(value, str) else f"{value:.3f} ms"
 
 
 def emit_effective_options(lines, section, lang, suite, option_items):

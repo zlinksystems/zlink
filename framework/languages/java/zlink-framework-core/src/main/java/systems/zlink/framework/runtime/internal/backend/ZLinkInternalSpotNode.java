@@ -91,16 +91,20 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 ZLinkServiceM6BWireCodec.InstanceRouteFence instanceRoute);
     }
 
-    /**
-     * Redirects an exact stale Spot route to the staged target through the existing application
-     * wire. The redirect expires with Message Follow and never changes a different generation or
-     * authority fence.
-     */
+    /** Publishes a committed Spot Message Follow route for one incarnation. */
     default void installRelocationSpotForward(
             ZLinkServiceM6BWireCodec.SpotRouteFence source,
             ZLinkServiceM6BWireCodec.SpotRouteFence target,
             Duration retention) {
         throw new UnsupportedOperationException("raw Spot relocation forwarding is unavailable");
+    }
+
+    /** Installs a provisional route for the existing Spot relay into target staging. */
+    default void stageRelocationSpotForward(
+            ZLinkServiceM6BWireCodec.SpotRouteFence source,
+            ZLinkServiceM6BWireCodec.SpotRouteFence target,
+            Duration retention) {
+        throw new UnsupportedOperationException("raw Spot relocation staging is unavailable");
     }
 
     /**
@@ -247,17 +251,19 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     default void rememberActorAuthority(
-            ZLinkBackendActorRef actor, long authorityOwnerGeneration) {}
-
-    default void rememberActorAuthority(
-            ZLinkBackendActorRef actor, long authorityOwnerGeneration, long ownerLeaseGeneration) {
-        rememberActorAuthority(actor, authorityOwnerGeneration);
-    }
+            ZLinkBackendActorRef actor,
+            long authorityOwnerGeneration,
+            long ownerLeaseGeneration,
+            long targetNodeGeneration) {}
 
     /** Observes a route for outbound use; it does not publish a local native Actor stay. */
     default void observeActorAuthority(
-            ZLinkBackendActorRef actor, long authorityOwnerGeneration, long ownerLeaseGeneration) {
-        rememberActorAuthority(actor, authorityOwnerGeneration, ownerLeaseGeneration);
+            ZLinkBackendActorRef actor,
+            long authorityOwnerGeneration,
+            long ownerLeaseGeneration,
+            long targetNodeGeneration) {
+        rememberActorAuthority(
+                actor, authorityOwnerGeneration, ownerLeaseGeneration, targetNodeGeneration);
     }
 
     CompletionStage<ZLinkBackendActorJoinResult> joinActor(
@@ -276,9 +282,6 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             Duration timeout) {
         return joinActor(actor, targetNodeRid, targetSpotId, parts, timeout);
     }
-
-    CompletionStage<ZLinkBackendActorJoinEntrySpotResult> joinActorEntrySpot(
-            ZLinkBackendActorRef actor, RoutingId targetNodeRid, Message request, Duration timeout);
 
     CompletionStage<Void> destroyActor(ZLinkBackendActorRef actor, Duration timeout);
 
@@ -322,7 +325,8 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             long authorityOwnerGeneration,
             long ownerLeaseGeneration) {
         registerTransferredActor(actor, spotId, membershipEpoch);
-        rememberActorAuthority(actor, authorityOwnerGeneration, ownerLeaseGeneration);
+        rememberActorAuthority(
+                actor, authorityOwnerGeneration, ownerLeaseGeneration, localNodeGeneration());
     }
 
     boolean sendActorBoundSession(ZLinkBackendActorRef actor, List<Message> parts, SendFlags flags);
@@ -352,6 +356,11 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException(
                         "local bound-Session async admission is unavailable"));
+    }
+
+    default CompletionStage<Void> sendLocalActorBoundSessionAsync(
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
+        return sendLocalActorBoundSessionAsync(actor, parts);
     }
 
     /** Submits one remote bound-Session frame through binding-owned admission. */
@@ -434,6 +443,23 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     default CompletionStage<Void> closeActorBoundSessionAsync(
             ZLinkBackendActorRef actor, Duration timeout) {
+        return closeActorBoundSessionAsync(
+                actor,
+                timeout,
+                () ->
+                        CompletableFuture.failedFuture(
+                                new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                                .INVALID_OPERATION,
+                                        "No current session binding exists for Actor "
+                                                + actor.actorId())));
+    }
+
+    /** Reads and submits in the binding owner's turn; the caller owns the unbound result. */
+    default CompletionStage<Void> closeActorBoundSessionAsync(
+            ZLinkBackendActorRef actor,
+            Duration timeout,
+            Supplier<CompletionStage<Void>> whenUnbound) {
         return java.util.concurrent.CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Session close is unavailable"));
     }
@@ -456,6 +482,14 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     default CompletionStage<Void> retireDepartedActorBinding(
             ZLinkBackendActorRef actor, RoutingId sessionRid, long authorityOwnerGeneration) {
         return CompletableFuture.completedFuture(null);
+    }
+
+    /** Retires the committed relocation source and its binding, if it had one. */
+    default CompletionStage<Void> retireDepartedActor(
+            ZLinkBackendActorRef actor, RoutingId sessionRid, long authorityOwnerGeneration) {
+        return sessionRid == null
+                ? CompletableFuture.completedFuture(null)
+                : retireDepartedActorBinding(actor, sessionRid, authorityOwnerGeneration);
     }
 
     /**
@@ -511,6 +545,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                                 RemoteSessionBindingTransition, CompletionStage<Boolean>>
                         transition);
 
+        /** Restores the preserved route under the relocation owner's existing move gate. */
         default CompletionStage<Boolean> restoreRelocated(
                 ZLinkInternalSpotNode node,
                 ZLinkBackendActorRef actor,
@@ -532,9 +567,32 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                     public void retire(BoundSessionRoute route) {}
                 };
 
+        /** Applies the decided binding in the state owner turn, outside the user callback. */
+        default <T> CompletionStage<T> commit(
+                java.util.function.Supplier<CompletionStage<T>> transition) {
+            return transition.get();
+        }
+
         void bind(BoundSessionRoute route);
 
         void retire(BoundSessionRoute route);
+
+        /** Executes the callback and binding commit in one turn when a callback is required. */
+        default CompletionStage<Boolean> acceptBinding(
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
+                RoutingId incomingSessionRid,
+                java.util.function.Function<
+                                RemoteSessionBindingTransition, CompletionStage<Boolean>>
+                        transition) {
+            return transition.apply(this);
+        }
+
+        /** Notifies the Actor after commit, without changing the bind reply. */
+        default CompletionStage<Void> sessionBound(
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
+                Duration callbackTimeout) {
+            return CompletableFuture.completedFuture(null);
+        }
 
         default CompletionStage<java.util.Optional<String>> decideDuplicateBind(
                 systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
@@ -555,6 +613,10 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             return true;
         }
 
+        default ZLinkServiceM6BWireCodec.ActorRouteFence sourceFence(ZLinkBackendActorRef actor) {
+            return null;
+        }
+
         boolean handle(
                 RoutingId sourceNodeRid,
                 long sourceNodeGeneration,
@@ -568,6 +630,27 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
     }
 
     interface RelocationStagingIngressHandler {
+        default boolean handleReadyInstanceSpot(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                Supplier<byte[]> acceptedJournalRecord,
+                Consumer<List<Message>> reply,
+                Consumer<Throwable> failure,
+                Runnable release,
+                Runnable admitted) {
+            return false;
+        }
+
+        default boolean handleInstanceSpotFollow(
+                Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
+                        sourceAuthority,
+                ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
+                byte[] metadata,
+                byte[] payload,
+                Consumer<Throwable> failure) {
+            return false;
+        }
+
         boolean handleSpot(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.SpotMessage header,
@@ -579,6 +662,31 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 Consumer<List<Message>> reply,
                 Consumer<Throwable> failure);
 
+        default boolean handleSpot(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.SpotMessage header,
+                byte[] metadata,
+                Supplier<byte[]> acceptedJournalRecord,
+                int acceptedJournalRecordSizeHint,
+                List<Message> parts,
+                String contentType,
+                Consumer<List<Message>> reply,
+                Consumer<Throwable> failure,
+                Runnable admitted) {
+            if (!handleSpot(
+                    source,
+                    header,
+                    metadata,
+                    acceptedJournalRecord,
+                    acceptedJournalRecordSizeHint,
+                    parts,
+                    contentType,
+                    reply,
+                    failure)) return false;
+            if (admitted != null) admitted.run();
+            return true;
+        }
+
         boolean handleActor(
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
                 ZLinkServiceM6BWireCodec.ActorMessage header,
@@ -587,6 +695,22 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 String contentType,
                 Consumer<List<Message>> reply,
                 Consumer<Throwable> failure);
+
+        default boolean handleActor(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.ActorMessage header,
+                Supplier<byte[]> acceptedJournalRecord,
+                List<Message> parts,
+                String contentType,
+                Consumer<List<Message>> reply,
+                Consumer<Throwable> failure,
+                Runnable admitted) {
+            if (!handleActor(
+                    source, header, acceptedJournalRecord, parts, contentType, reply, failure))
+                return false;
+            if (admitted != null) admitted.run();
+            return true;
+        }
     }
 
     CompletionStage<ZLinkBackendReceived> requestToNode(
@@ -660,7 +784,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             Duration timeout,
             CompletableFuture<Void> requestAdmission);
 
-    /** Delivers to the prepared receiver; the decoder consumes the reply messages. */
+    /** Continues the registered logical request; the decoder consumes the reply messages. */
     default <T> void requestToActor(
             ZLinkServiceM6BWireCodec.ActorRouteFence actor,
             List<Message> parts,
@@ -680,14 +804,17 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
         reply.whenComplete(
                 (messages, failure) -> {
                     if (failure != null) {
-                        completion.completeExceptionally(mapFailure.apply(failure));
+                        operationRegistry()
+                                .completeExceptionally(completion.id(), mapFailure.apply(failure));
                         return;
                     }
                     try {
-                        ZLinkCompletionBridge.completeOrDiscard(
-                                completion, decodeReply.apply(messages), discardReply);
+                        T value = decodeReply.apply(messages);
+                        if (!operationRegistry().complete(completion.id(), value))
+                            discardReply.accept(value);
                     } catch (RuntimeException | Error error) {
-                        completion.completeExceptionally(mapFailure.apply(error));
+                        operationRegistry()
+                                .completeExceptionally(completion.id(), mapFailure.apply(error));
                     }
                 });
     }

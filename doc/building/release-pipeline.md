@@ -4,7 +4,7 @@
 
 This page summarizes **where** (GitHub Actions workflow), **how** (trigger and authentication), and
 **to where** (public channel) each zlink component is built and released. Procedures live in the
-[packaging guide](./packaging.md); accounts and secrets in internal document (`zlink/building/release-accounts.md` in the private repository zlink-systems/docs).
+[packaging guide](./packaging.md); accounts and secrets in internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs).
 Every release runs in GitHub Actions; nothing is published from a local machine.
 
 ## 1. Release path per component
@@ -19,9 +19,9 @@ Every release runs in GitHub Actions; nothing is published from a local machine.
 | Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` tag or dispatch | nuget Trusted Publishing (`NuGet/login`, policy `zlink-dotnet-release`) |
 | Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a dispatch) | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp` dispatch (`cpp_platform` reruns one platform) | `GITHUB_TOKEN` |
-| Framework Node | 8 `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework-node/v*` tag or `target=node` dispatch | npm Trusted Publishing (registered per package) |
-| Framework JVM | 13 `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag or `target=java` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
-| Framework .NET | 9 packages (`Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, ...) | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag or dispatch | nuget Trusted Publishing |
+| Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework-node/v*` tag or `target=node` dispatch | npm Trusted Publishing (registered per package) |
+| Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag or `target=java` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
+| Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag or dispatch | nuget Trusted Publishing |
 | Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | push to `main` (doc paths) | `GITHUB_TOKEN` |
 | Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | five read-only repositories `zlink-systems/zlink-<lang>-examples`; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
@@ -96,7 +96,7 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
   needs a Trusted Publisher on npmjs.com (org `zlink-systems`, repo `zlink`, workflow filename):
-  the binding uses `bindings-release.yml`, the 8 framework packages use `framework-release.yml`.
+  the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
   `setup-node`'s `registry-url` is not used (it writes an empty `_authToken` and causes 404s).
 - **Maven Central**: Gradle builds a signed bundle (in-memory GPG, sources, javadoc) and
   `*/scripts/upload-central-bundle.sh` uploads it to the Central Portal Publisher API with
@@ -125,6 +125,15 @@ curl -sI https://repo1.maven.org/maven2/systems/zlink/zlink/0.17.5/zlink-0.17.5.
 gh release view core/v0.17.5 --json assets -q '.assets[].name'
 ```
 
+After publishing the Framework, confirm that every language's templates build against the
+published packages and pass their e2e. Pull request and nightly template checks use packages
+built from the commit (`source=local`), so this step is the only check that main's templates,
+which follow the next release's API, match the published packages ([#5308](https://github.com/zlink-systems/zlink/issues/5308)).
+
+```bash
+gh workflow run framework-templates.yml --ref main -f source=public
+```
+
 ## 7. Supported platforms and runtime requirements
 
 | Platform | Core release | Framework C++ prebuilt | Node prebuild | .NET runtimes | Notes |
@@ -149,8 +158,10 @@ binaries built from source on the runner are not byte-identical between runs.
 
 ## 8. CI (verification) workflows
 
-Verification runs separately from releases. **All of them are `workflow_dispatch` only; none starts
-from a push or a pull request.** Start one with `gh workflow run <file> --ref <branch>`. Framework CI
+Verification runs separately from releases. **Most of them run only on `workflow_dispatch`.** The
+automatic runs are the language workflows' schedule and `mergify/**` batch pushes, the
+`*-main-cache.yml` main pushes, and `framework-cpp-main-verify.yml`, which runs `framework-cpp.yml`
+once after a main push that changes C++ paths (#6699). Start one with `gh workflow run <file> --ref <branch>`. Framework CI
 uses only the published binding packages and Core release archives, and includes only the
 `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
@@ -161,13 +172,17 @@ likewise outside the framework build, CI and releases; they are verified only by
 | Workflow | Scope | Matrix |
 | --- | --- | --- |
 | `framework-cpp.yml` | C++ framework unit and contract tests | ubuntu-24.04 |
+| `framework-cpp-main-verify.yml` | runs `framework-cpp.yml` (Linux) after a main push that changes C++ paths; a successful run also saves the main sccache and vcpkg caches | ubuntu-24.04 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest and binding smoke, Java framework unit and contract tests, Windows x64 static contracts | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
+| `framework-templates.yml` | genre template builds and Docker e2e. Pull requests (changed templates) and the nightly run (Node) use packages built from the commit (`source=local`); manual runs use `source=public` (post-release check, §6) or `local` | ubuntu-24.04, five languages |
 | `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push and rerun daily on the newest framework tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
 | `docs.yml` | documentation site build and deploy | ubuntu |
+
+The `framework-java-results-<platform>` artifact from `framework-java.yml` collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
 
 `framework-dotnet.yml` and `framework-node.yml` are the only two that build and test on Windows.
 `framework-cpp.yml` is ubuntu-only, and the Java framework tests run only in the ubuntu job of
@@ -192,7 +207,6 @@ defect to fix.
 
 ## 10. Related records
 
-- internal document (`zlink/building/release-accounts.md` in the private repository zlink-systems/docs)
 - [Packaging procedure](./packaging.md)
 - [Release notes](./release-notes/)
 - [PR drafts](./pr-drafts/) — ConanCenter #30935, vcpkg #53846

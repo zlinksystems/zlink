@@ -63,13 +63,30 @@ fun checkStructure(root: Path) {
         "Invalid command shells"
     }
     val scenarioArgument = ScenarioList.order.joinToString(",")
-    check(commands["sh"].isArray && commands["sh"].map { it.asText() } == listOf(
-        "./run-e2e.sh --build-only", "./run-e2e.sh", "./run-e2e.sh --scenario $scenarioArgument",
-    )) { "Invalid shell commands" }
-    check(commands["powershell"].isArray && commands["powershell"].map { it.asText() } == listOf(
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly", "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario $scenarioArgument",
-    )) { "Invalid PowerShell commands" }
+    check(
+        commands["sh"].isArray &&
+            commands["sh"].map { it.asText() } ==
+                listOf(
+                    "./run-server.sh",
+                    "./run-e2e.sh --build-only",
+                    "./run-e2e.sh",
+                    "./run-e2e.sh --scenario $scenarioArgument",
+                )
+    ) {
+        "Invalid shell commands"
+    }
+    check(
+        commands["powershell"].isArray &&
+            commands["powershell"].map { it.asText() } ==
+                listOf(
+                    ".\\run-server.cmd",
+                    ".\\run-e2e.cmd -BuildOnly",
+                    ".\\run-e2e.cmd",
+                    ".\\run-e2e.cmd -Scenario $scenarioArgument",
+                )
+    ) {
+        "Invalid PowerShell commands"
+    }
     val nodes = array(s, "nodes")
     val ids = nodes.map { text(it, "id") }
     unique(ids)
@@ -109,7 +126,7 @@ fun checkStructure(root: Path) {
     val logical = mutableListOf<String>()
     var dynamic = false
     for (spot in spots) {
-        check(roles[owner(spot)] == Roles.MATCH) { "Room Spot owner must be a match node" }
+        check(roles[owner(spot)] == Roles.MATCH) { "Room Spot owner must be a play node (match)" }
         when (text(spot, "kind")) {
             "entry" ->
                 check(
@@ -140,7 +157,7 @@ fun checkStructure(root: Path) {
                 it.path("owner").asText() == text(node, "id") && it.path("kind").asText() == "entry"
             } == 1
         ) {
-            "Match node must declare exactly one application Entry Spot"
+            "play node (match) must declare exactly one application Entry Spot"
         }
     }
     val requiredEdges =

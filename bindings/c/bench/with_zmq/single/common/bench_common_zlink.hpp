@@ -15,58 +15,14 @@
 #include <fstream>
 #include <climits>
 #include <zlink.h>
-#include "../../../../src/core/msg.hpp"
 
-typedef struct zlink_peer_info_t
-{
-    uint64_t connected_time;
-    uint64_t msgs_sent;
-    uint64_t msgs_received;
-    uint64_t snd_pending_msgs;
-    uint64_t rcv_pending_msgs;
-} zlink_peer_info_t;
-
-inline int zlink_socket_peers (void *, zlink_peer_info_t *, size_t *)
-{
-    errno = ENOTSUP;
-    return -1;
-}
-
-inline bool bench_msg_has_more (const zlink_msg_t &msg_)
-{
-    return (reinterpret_cast<const zlink::msg_t *> (&msg_)->flags () & zlink::msg_t::more) != 0;
-}
-
-#if !defined(_WIN32)
-#include <dlfcn.h>
-#else
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
+#include "perf_single_metric_header.hpp"
 
 // --- Configuration ---
-static const std::vector<size_t> MSG_SIZES = {64, 256, 1024, 65536, 131072, 262144};
 static const std::vector<std::string> TRANSPORTS = {"tcp", "ipc", "inproc"};
 static const std::vector<std::string> STREAM_TRANSPORTS = {"tcp", "tls", "ws", "wss"};
 static const size_t MAX_SOCKET_STRING = 256;
 static const int SETTLE_TIME_MS = 300;
-
-// --- Stopwatch ---
-class stopwatch_t
-{
-  public:
-    void start () { _start = std::chrono::steady_clock::now (); }
-    double elapsed_ms () const
-    {
-        auto end = std::chrono::steady_clock::now ();
-        return std::chrono::duration<double, std::milli> (end - _start).count ();
-    }
-
-  private:
-    std::chrono::steady_clock::time_point _start;
-};
 
 inline int parse_positive_env (const char *name_, int default_value_)
 {
@@ -103,12 +59,6 @@ inline int resolve_single_warmup_seconds ()
     return parse_positive_env_or_default ("PERF_SINGLE_WARMUP_SECONDS", 2);
 }
 
-inline int resolve_single_latency_duration_seconds ()
-{
-    const int base = resolve_single_duration_seconds ();
-    return parse_positive_env_or_default ("PERF_SINGLE_LATENCY_SECONDS", base);
-}
-
 inline size_t resolve_single_latency_sample_cap ()
 {
     const int cap = parse_positive_env ("PERF_SINGLE_LATENCY_SAMPLE_CAP", 200000);
@@ -121,24 +71,6 @@ struct latency_stats_t
     double mean_us;
     double p95_us;
     double p99_us;
-};
-
-struct queue_stats_t
-{
-    queue_stats_t () :
-        snd_pending_max (0.0),
-        rcv_pending_max (0.0),
-        rcv_pending_end (0.0),
-        has_snd_pending (false),
-        has_rcv_pending (false)
-    {
-    }
-
-    double snd_pending_max;
-    double rcv_pending_max;
-    double rcv_pending_end;
-    bool has_snd_pending;
-    bool has_rcv_pending;
 };
 
 class latency_stats_builder_t
@@ -344,42 +276,6 @@ inline void print_result (const std::string &lib_type,
               << ",latency_p99," << std::fixed << std::setprecision (2) << latency_p99 << std::endl;
 }
 
-inline void print_queue_metrics (const std::string &lib_type,
-                                 const std::string &pattern,
-                                 const std::string &transport,
-                                 size_t size,
-                                 const queue_stats_t &queue_stats)
-{
-    if (queue_stats.has_snd_pending) {
-        std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-                  << ",snd_pending_max," << std::fixed << std::setprecision (2)
-                  << queue_stats.snd_pending_max << std::endl;
-    }
-    if (queue_stats.has_rcv_pending) {
-        std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-                  << ",rcv_pending_max," << std::fixed << std::setprecision (2)
-                  << queue_stats.rcv_pending_max << std::endl;
-        std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-                  << ",rcv_pending_end," << std::fixed << std::setprecision (2)
-                  << queue_stats.rcv_pending_end << std::endl;
-    }
-}
-
-inline void print_result (const std::string &lib_type,
-                          const std::string &pattern,
-                          const std::string &transport,
-                          size_t size,
-                          double throughput,
-                          double latency,
-                          double latency_p95,
-                          double latency_p99,
-                          const queue_stats_t &queue_stats)
-{
-    print_result (lib_type, pattern, transport, size, throughput, latency, latency_p95,
-                  latency_p99);
-    print_queue_metrics (lib_type, pattern, transport, size, queue_stats);
-}
-
 inline void print_result (const std::string &lib_type,
                           const std::string &pattern,
                           const std::string &transport,
@@ -451,11 +347,6 @@ inline int resolve_single_recv_timeout_ms ()
     return parse_positive_env_or_default ("PERF_SINGLE_RCVTIMEO_MS", 200);
 }
 
-inline bool use_raw_msg_api_bench ()
-{
-    return false;
-}
-
 inline int bench_msg_init_copy (zlink_msg_t *msg_, const void *data_, size_t size_)
 {
     if (!msg_) {
@@ -473,7 +364,7 @@ inline int bench_msg_init_copy (zlink_msg_t *msg_, const void *data_, size_t siz
 
 inline int bench_send_single_part (void *socket_, zlink_msg_t *msg_, zlink_send_flags_t flags_)
 {
-    return ::zlink_std_compat_send (socket_, msg_, 1, flags_) == ZLINK_SUBMIT_OK ? 0 : -1;
+    return ::zlink_send (socket_, msg_, 1, flags_, NULL, NULL) == ZLINK_SUBMIT_OK ? 0 : -1;
 }
 
 inline int bench_send_single_part_routed (void *socket_,
@@ -481,68 +372,64 @@ inline int bench_send_single_part_routed (void *socket_,
                                           zlink_msg_t *msg_,
                                           zlink_send_flags_t flags_)
 {
-    return ::zlink_std_compat_send_rid (socket_, target_rid_, msg_, 1, flags_) == ZLINK_SUBMIT_OK
+    return ::zlink_send_rid (socket_, target_rid_, msg_, 1, flags_, NULL, NULL) == ZLINK_SUBMIT_OK
              ? 0
              : -1;
 }
 
-inline int bench_recv_single_part (void *socket_, zlink_msg_t *msg_, int flags_)
+inline int bench_recv_single_part (void *socket_, zlink_msg_t *part_, int flags_)
 {
-    if (!socket_ || !msg_) {
-        errno = EFAULT;
-        return -1;
-    }
-
-    zlink_msg_t *parts = NULL;
     size_t part_count = 0;
-    const int rc = ::zlink_std_compat_recv (socket_, NULL, &parts, &part_count,
-                                            static_cast<zlink_recv_flags_t> (flags_));
-    if (rc != 0)
-        return -1;
+    const zlink_recv_result_t rc =
+      ::zlink_recv (socket_, NULL, part_, 1, &part_count,
+                    static_cast<zlink_recv_flags_t> (flags_));
+    return rc == ZLINK_RECV_OK ? 0 : -1;
+}
 
-    if (!parts || part_count != 1) {
-        if (parts)
-            ::zlink_multipart_close (parts, part_count);
-        errno = EMSGSIZE;
-        return -1;
+inline int recv_single_part_header_flags (void *socket_,
+                                          size_t expected_size_,
+                                          int flags_,
+                                          perf_single_metric::header_t *header_,
+                                          bool *header_ok_)
+{
+    if (header_ok_)
+        *header_ok_ = false;
+
+    zlink_msg_t part;
+    if (bench_recv_single_part (socket_, &part, flags_) < 0) {
+        const int err = zlink_errno ();
+        return err == EAGAIN || err == EINTR ? 0 : -1;
     }
 
-    const int move_rc = ::zlink_msg_move (msg_, &parts[0]);
-    const int saved_errno = errno;
-    ::zlink_multipart_close (parts, part_count);
-    errno = saved_errno;
-    return move_rc;
+    const size_t size = zlink_msg_size (&part);
+    if (size == expected_size_ && header_ok_) {
+        *header_ok_ = !header_ || perf_single_metric::decode_payload_header (
+                                    zlink_msg_data (&part), size, header_);
+    }
+    zlink_msg_close (&part);
+    return size == expected_size_ ? 1 : -1;
 }
 
 inline int bench_recv_single_part_routed (void *socket_,
-                                          zlink_msg_t *msg_,
+                                          zlink_msg_t *part_,
                                           zlink_routing_id_t *source_rid_out_,
                                           int flags_)
 {
-    if (!socket_ || !msg_) {
-        errno = EFAULT;
-        return -1;
-    }
-
-    zlink_msg_t *parts = NULL;
     size_t part_count = 0;
-    const int rc = ::zlink_std_compat_recv (socket_, source_rid_out_, &parts, &part_count,
-                                            static_cast<zlink_recv_flags_t> (flags_));
-    if (rc != 0)
+    const zlink_routing_id_t *source = NULL;
+    zlink_reply_token_t reply_token = 0;
+    const zlink_recv_result_t rc =
+      ::zlink_router_recv (socket_, &source, &reply_token, part_, 1, &part_count,
+                           static_cast<zlink_recv_flags_t> (flags_));
+    if (rc != ZLINK_RECV_OK)
         return -1;
-
-    if (!parts || part_count != 1) {
-        if (parts)
-            ::zlink_multipart_close (parts, part_count);
-        errno = EMSGSIZE;
+    if (!source || source->size == 0 || reply_token != 0) {
+        ::zlink_msg_close (part_);
+        errno = EPROTO;
         return -1;
     }
-
-    const int move_rc = ::zlink_msg_move (msg_, &parts[0]);
-    const int saved_errno = errno;
-    ::zlink_multipart_close (parts, part_count);
-    errno = saved_errno;
-    return move_rc;
+    *source_rid_out_ = *source;
+    return 0;
 }
 
 inline int resolve_single_pubsub_recv_timeout_ms ()
@@ -557,184 +444,6 @@ inline uint64_t resolve_single_socket_hwm_bytes (bool send_)
       send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm)
             : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm);
     return static_cast<uint64_t> (hwm_bytes);
-}
-
-inline int resolve_single_queue_sample_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_QUEUE_SAMPLE_MS", 100);
-}
-
-class queue_probe_t
-{
-  public:
-    queue_probe_t (void *send_socket_, void *recv_socket_) :
-        _send_socket (send_socket_),
-        _recv_socket (recv_socket_),
-        _sample_interval_ns (resolve_sample_interval_ns ()),
-        _send_last_sample_ns (0),
-        _recv_last_sample_ns (0),
-        _snd_pending_max (0),
-        _rcv_pending_max (0),
-        _rcv_pending_end (0),
-        _snd_seen (false),
-        _rcv_seen (false)
-    {
-    }
-
-    void sample_send_if_due () { maybe_sample_send (false); }
-    void sample_recv_if_due () { maybe_sample_recv (false); }
-    void force_sample_send () { maybe_sample_send (true); }
-    void force_sample_recv () { maybe_sample_recv (true); }
-
-    queue_stats_t snapshot () const
-    {
-        queue_stats_t out;
-        if (_snd_seen) {
-            out.has_snd_pending = true;
-            out.snd_pending_max = static_cast<double> (_snd_pending_max);
-        }
-        if (_rcv_seen) {
-            out.has_rcv_pending = true;
-            out.rcv_pending_max = static_cast<double> (_rcv_pending_max);
-            out.rcv_pending_end = static_cast<double> (_rcv_pending_end);
-        }
-        return out;
-    }
-
-  private:
-    static unsigned long long resolve_sample_interval_ns ()
-    {
-        const int sample_ms = resolve_single_queue_sample_ms ();
-        const unsigned long long clamped_ms =
-          static_cast<unsigned long long> (sample_ms > 0 ? sample_ms : 100);
-        return clamped_ms * 1000000ULL;
-    }
-
-    static unsigned long long now_ns ()
-    {
-        return static_cast<unsigned long long> (
-          std::chrono::duration_cast<std::chrono::nanoseconds> (
-            std::chrono::steady_clock::now ().time_since_epoch ())
-            .count ());
-    }
-
-    static unsigned long long peer_activity_score (const zlink_peer_info_t &info_)
-    {
-        return static_cast<unsigned long long> (info_.msgs_sent)
-               + static_cast<unsigned long long> (info_.msgs_received);
-    }
-
-    static bool read_first_peer_info (void *socket_, zlink_peer_info_t *info_)
-    {
-        if (!socket_ || !info_)
-            return false;
-
-        size_t peer_count = 0;
-        if (zlink_socket_peers (socket_, NULL, &peer_count) != 0 || peer_count == 0)
-            return false;
-
-        std::vector<zlink_peer_info_t> peers (peer_count);
-        size_t to_copy = peer_count;
-        if (zlink_socket_peers (socket_, &peers[0], &to_copy) != 0 || to_copy == 0)
-            return false;
-
-        size_t best = 0;
-        for (size_t i = 1; i < to_copy; ++i) {
-            const zlink_peer_info_t &cand = peers[i];
-            const zlink_peer_info_t &cur = peers[best];
-            if (cand.connected_time > cur.connected_time) {
-                best = i;
-                continue;
-            }
-            if (cand.connected_time == cur.connected_time
-                && peer_activity_score (cand) > peer_activity_score (cur)) {
-                best = i;
-            }
-        }
-
-        *info_ = peers[best];
-        return true;
-    }
-
-    void maybe_sample_send (bool force_)
-    {
-        if (!_send_socket)
-            return;
-
-        const unsigned long long now = now_ns ();
-        if (!force_ && _send_last_sample_ns > 0
-            && now - _send_last_sample_ns < _sample_interval_ns) {
-            return;
-        }
-        _send_last_sample_ns = now;
-
-        zlink_peer_info_t info;
-        if (!read_first_peer_info (_send_socket, &info))
-            return;
-
-        const unsigned long long pending = static_cast<unsigned long long> (info.snd_pending_msgs);
-        if (!_snd_seen || pending > _snd_pending_max)
-            _snd_pending_max = pending;
-        _snd_seen = true;
-    }
-
-    void maybe_sample_recv (bool force_)
-    {
-        if (!_recv_socket)
-            return;
-
-        const unsigned long long now = now_ns ();
-        if (!force_ && _recv_last_sample_ns > 0
-            && now - _recv_last_sample_ns < _sample_interval_ns) {
-            return;
-        }
-        _recv_last_sample_ns = now;
-
-        zlink_peer_info_t info;
-        if (!read_first_peer_info (_recv_socket, &info))
-            return;
-
-        const unsigned long long pending = static_cast<unsigned long long> (info.rcv_pending_msgs);
-        if (!_rcv_seen || pending > _rcv_pending_max)
-            _rcv_pending_max = pending;
-        _rcv_pending_end = pending;
-        _rcv_seen = true;
-    }
-
-    void *_send_socket;
-    void *_recv_socket;
-    unsigned long long _sample_interval_ns;
-    unsigned long long _send_last_sample_ns;
-    unsigned long long _recv_last_sample_ns;
-    unsigned long long _snd_pending_max;
-    unsigned long long _rcv_pending_max;
-    unsigned long long _rcv_pending_end;
-    bool _snd_seen;
-    bool _rcv_seen;
-
-    queue_probe_t (const queue_probe_t &);
-    queue_probe_t &operator= (const queue_probe_t &);
-};
-
-inline queue_stats_t sample_queue_stats (queue_probe_t *queue_probe_)
-{
-    if (!queue_probe_)
-        return queue_stats_t ();
-    queue_probe_->force_sample_send ();
-    queue_probe_->force_sample_recv ();
-    return queue_probe_->snapshot ();
-}
-
-inline void print_fail_result (const std::string &lib_type,
-                               const std::string &pattern,
-                               const std::string &transport,
-                               size_t size,
-                               queue_probe_t *queue_probe_ = NULL)
-{
-    if (!queue_probe_)
-        return;
-    const queue_stats_t queue_stats = sample_queue_stats (queue_probe_);
-    print_queue_metrics (lib_type, pattern, transport, size, queue_stats);
 }
 
 inline bool apply_single_hwm (void *socket_)
@@ -758,17 +467,6 @@ inline void apply_single_send_timeout (void *socket_, const std::string &)
     set_sockopt_int (socket_, ZLINK_OPT_SNDTIMEO, timeout_ms, "ZLINK_OPT_SNDTIMEO");
 }
 
-inline void apply_debug_timeouts (void *socket_, const std::string &transport)
-{
-    if (!bench_debug_enabled ())
-        return;
-    if (transport == "tcp" || transport == "ws") {
-        const int timeout_ms = 2000;
-        set_sockopt_int (socket_, ZLINK_OPT_SNDTIMEO, timeout_ms, "ZLINK_OPT_SNDTIMEO");
-        set_sockopt_int (socket_, ZLINK_OPT_RCVTIMEO, timeout_ms, "ZLINK_OPT_RCVTIMEO");
-    }
-}
-
 inline std::string make_endpoint (const std::string &transport, const std::string &id)
 {
     if (transport == "inproc")
@@ -782,31 +480,6 @@ inline std::string make_endpoint (const std::string &transport, const std::strin
     if (transport == "tls")
         return "tls://127.0.0.1:*";
     return "tcp://127.0.0.1:*";
-}
-
-inline std::string make_fixed_endpoint (const std::string &transport, int port)
-{
-    const std::string host = "127.0.0.1";
-    const std::string port_str = std::to_string (port);
-    if (transport == "ws")
-        return "ws://" + host + ":" + port_str;
-    if (transport == "wss")
-        return "wss://" + host + ":" + port_str;
-    if (transport == "tls")
-        return "tls://" + host + ":" + port_str;
-    return "tcp://" + host + ":" + port_str;
-}
-
-inline void *resolve_symbol (const char *name)
-{
-#if defined(_WIN32)
-    HMODULE module = GetModuleHandleA (NULL);
-    if (!module)
-        return NULL;
-    return reinterpret_cast<void *> (GetProcAddress (module, name));
-#else
-    return dlsym (RTLD_DEFAULT, name);
-#endif
 }
 
 // --- Embedded Test Certificates for TLS ---
@@ -914,7 +587,7 @@ inline bool setup_tls_server (void *socket, const std::string &transport)
     static std::string cert_path = write_temp_cert (test_certs::server_cert_pem, "server_cert");
     static std::string key_path = write_temp_cert (test_certs::server_key_pem, "server_key");
 
-    if (zlink_set_tls_server (socket, cert_path.c_str (), key_path.c_str (), 0) != 0) {
+    if (zlink_set_tls_server (socket, cert_path.c_str (), key_path.c_str (), 0) != ZLINK_CONFIG_OK) {
         if (bench_debug_enabled ())
             std::cerr << "Failed to set TLS server options: " << zlink_strerror (zlink_errno ())
                       << std::endl;
@@ -932,7 +605,7 @@ inline bool setup_tls_client (void *socket, const std::string &transport)
     static std::string ca_path = write_temp_cert (test_certs::ca_cert_pem, "ca_cert");
     static const char *hostname = "localhost";
 
-    if (!zlink_set_tls_client (socket, ca_path.c_str (), hostname, 0)) {
+    if (zlink_set_tls_client (socket, ca_path.c_str (), hostname, 0) != ZLINK_CONFIG_OK) {
         if (bench_debug_enabled ())
             std::cerr << "Failed to set TLS client options: " << zlink_strerror (zlink_errno ())
                       << std::endl;
@@ -957,7 +630,8 @@ bind_and_resolve_endpoint (void *socket_, const std::string &transport, const st
     if (transport != "inproc") {
         char last_endpoint[MAX_SOCKET_STRING] = "";
         size_t size = sizeof (last_endpoint);
-        if (!zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, last_endpoint, &size)) {
+        if (zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, last_endpoint, &size)
+            != ZLINK_CONFIG_OK) {
             std::cerr << "getsockopt(ZLINK_SOCKOPT_LAST_ENDPOINT) failed: "
                       << zlink_strerror (zlink_errno ()) << std::endl;
             return std::string ();
@@ -1051,8 +725,7 @@ template <typename RunFn> inline int run_standard_bench_main (int argc_, char **
     std::string lib_name = argv_[1];
     std::string transport = argv_[2];
     size_t size = std::stoul (argv_[3]);
-    run_ (transport, size, lib_name);
-    return 0;
+    return run_ (transport, size, lib_name) ? 0 : 1;
 }
 
 #endif

@@ -26,7 +26,6 @@ import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinEntrySpotResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
@@ -60,7 +59,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -92,6 +93,214 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class EntrySpotActorDispatchTests {
+    @org.junit.jupiter.api.RepeatedTest(40)
+    void sessionBoundCallbackWaitsForActiveHandler() throws Exception {
+        bindingWaitsForActorGateOnlyWhenInvokingCallback("bound-first");
+    }
+
+    @org.junit.jupiter.api.RepeatedTest(40)
+    void sessionBoundQueuedBindsDecideAgainstCommittedCurrent() throws Exception {
+        var backend = startBackend();
+        try (var runtime = startRuntime(backend)) {
+            String id = "bound-duplicate-actor";
+            runtime.actorManager()
+                    .create(id, "probe")
+                    .submit()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var actors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
+            var actor = (BoundDuplicateCallbackProbeActor) actors.localActor(id).orElseThrow();
+            var ref = actors.currentRef(actor);
+            var initial = backend.node.canonicalBoundSessionRoute.orElseThrow();
+            var first =
+                    new ZLinkInternalSpotNode.BoundSessionRoute(
+                            initial.sessionOwnerNodeRid(), initial.sessionOwnerNodeGeneration(),
+                            initial.sessionOwnerId(), initial.sessionOwnerLeaseGeneration(),
+                            RoutingId.from("first-session"), initial.bindingGeneration() + 1);
+            var second =
+                    new ZLinkInternalSpotNode.BoundSessionRoute(
+                            initial.sessionOwnerNodeRid(), initial.sessionOwnerNodeGeneration(),
+                            initial.sessionOwnerId(), initial.sessionOwnerLeaseGeneration(),
+                            RoutingId.from("second-session"), initial.bindingGeneration() + 2);
+            java.util.function.Function<
+                            ZLinkInternalSpotNode.BoundSessionRoute, CompletionStage<Boolean>>
+                    bind =
+                            incoming -> {
+                                var identity = incoming.sessionBindingIdentity();
+                                var sessionRid = incoming.sessionRid();
+                                java.util.function.Function<
+                                                ZLinkInternalSpotNode
+                                                        .RemoteSessionBindingTransition,
+                                                CompletionStage<Boolean>>
+                                        decide =
+                                                selected -> {
+                                                    var decision =
+                                                            selected.decideDuplicateBind(
+                                                                    identity,
+                                                                    sessionRid,
+                                                                    () -> {},
+                                                                    () -> false);
+                                                    return decision.thenCompose(
+                                                            rejection -> {
+                                                                if (rejection.isPresent()) {
+                                                                    return CompletableFuture
+                                                                            .completedFuture(false);
+                                                                }
+                                                                return selected.commit(
+                                                                        () -> {
+                                                                            backend.node
+                                                                                            .canonicalBoundSessionRoute =
+                                                                                    Optional.of(
+                                                                                            incoming);
+                                                                            return CompletableFuture
+                                                                                    .completedFuture(
+                                                                                            true);
+                                                                        });
+                                                            });
+                                                };
+                                return actors.applyRemoteSessionBindingAsync(
+                                        backend.node,
+                                        ref,
+                                        applied ->
+                                                applied.acceptBinding(
+                                                        identity, sessionRid, decide));
+                            };
+            var firstBind = bind.apply(first).toCompletableFuture();
+            CompletableFuture<Boolean> secondBind;
+            try {
+                actor.firstDecisionEntered.get(5, TimeUnit.SECONDS);
+                secondBind = bind.apply(second).toCompletableFuture();
+                assertFalse(firstBind.isDone());
+                assertFalse(secondBind.isDone());
+                assertEquals(List.of(initial.sessionBindingIdentity()), actor.decidedCurrent);
+            } finally {
+                actor.releaseFirstDecision.complete(Optional.empty());
+            }
+            assertTrue(firstBind.get(5, TimeUnit.SECONDS));
+            assertFalse(secondBind.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    List.of(initial.sessionBindingIdentity(), first.sessionBindingIdentity()),
+                    actor.decidedCurrent);
+            assertEquals(Optional.of(first), backend.node.canonicalBoundSessionRoute);
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(
+            strings = {
+                "none",
+                "first",
+                "same",
+                "different",
+                "bound-first",
+                "bound-same",
+                "bound-different"
+            })
+    void bindingWaitsForActorGateOnlyWhenInvokingCallback(String scenario) throws Exception {
+        var backend = startBackend();
+        try (var runtime = startRuntime(backend)) {
+            String id =
+                    scenario.startsWith("bound-")
+                            ? "bound-actor"
+                            : scenario.equals("none") ? "actor-a" : "callback-actor";
+            runtime.actorManager()
+                    .create(id, "probe")
+                    .submit()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var actors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
+            var actor = (ProbeActor) actors.localActor(id).orElseThrow();
+            var ref = actors.currentRef(actor);
+            var current = backend.node.canonicalBoundSessionRoute.orElseThrow();
+            var incoming =
+                    new ZLinkInternalSpotNode.BoundSessionRoute(
+                            current.sessionOwnerNodeRid(),
+                            current.sessionOwnerNodeGeneration(),
+                            current.sessionOwnerId(),
+                            current.sessionOwnerLeaseGeneration(),
+                            scenario.endsWith("same")
+                                    ? current.sessionRid()
+                                    : RoutingId.from("incoming-session"),
+                            scenario.endsWith("same")
+                                    ? current.bindingGeneration()
+                                    : current.bindingGeneration() + 1);
+            if (scenario.endsWith("first"))
+                backend.node.canonicalBoundSessionRoute = Optional.empty();
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var lane =
+                    actors.actorRelocationLaneAsync(id)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            var handler =
+                    lane.enqueue(
+                            () -> {
+                                entered.complete(null);
+                                return release;
+                            },
+                            null);
+            entered.get(5, TimeUnit.SECONDS);
+            var binding =
+                    actors.applyRemoteSessionBindingAsync(
+                                    backend.node,
+                                    ref,
+                                    applied ->
+                                            applied.acceptBinding(
+                                                    incoming.sessionBindingIdentity(),
+                                                    incoming.sessionRid(),
+                                                    selected ->
+                                                            selected.decideDuplicateBind(
+                                                                            incoming
+                                                                                    .sessionBindingIdentity(),
+                                                                            incoming.sessionRid(),
+                                                                            () -> {},
+                                                                            () -> false)
+                                                                    .thenCompose(
+                                                                            rejection -> {
+                                                                                assertTrue(
+                                                                                        rejection
+                                                                                                .isEmpty());
+                                                                                return selected
+                                                                                        .commit(
+                                                                                                () -> {
+                                                                                                    backend.node
+                                                                                                                    .canonicalBoundSessionRoute =
+                                                                                                            Optional
+                                                                                                                    .of(
+                                                                                                                            incoming);
+                                                                                                    return CompletableFuture
+                                                                                                            .completedFuture(
+                                                                                                                    true);
+                                                                                                });
+                                                                            })))
+                            .toCompletableFuture();
+            actors.activeActorIds();
+            try {
+                if (scenario.equals("different") || scenario.startsWith("bound-")) {
+                    assertFalse(binding.isDone());
+                    if (actor instanceof CallbackProbeActor callbackActor)
+                        assertEquals(0, callbackActor.duplicateCallbacks.get());
+                    assertEquals(
+                            scenario.endsWith("first") ? Optional.empty() : Optional.of(current),
+                            backend.node.canonicalBoundSessionRoute);
+                } else {
+                    assertTrue(binding.get(5, TimeUnit.SECONDS));
+                    assertFalse(handler.toCompletableFuture().isDone());
+                    assertEquals(Optional.of(incoming), backend.node.canonicalBoundSessionRoute);
+                    if (actor instanceof CallbackProbeActor callbackActor)
+                        assertEquals(0, callbackActor.duplicateCallbacks.get());
+                }
+            } finally {
+                release.complete(null);
+                handler.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+            assertTrue(binding.get(5, TimeUnit.SECONDS));
+            if (scenario.equals("different"))
+                assertEquals(1, ((CallbackProbeActor) actor).duplicateCallbacks.get());
+            assertEquals(Optional.of(incoming), backend.node.canonicalBoundSessionRoute);
+        }
+    }
+
     private static final int NO_BIND = 1;
     private static final ZLinkJsonMessageSerializer SERIALIZER = new ZLinkJsonMessageSerializer();
     private static final ZLinkMessageSerializer PROTOBUF_SERIALIZER = new ProbeProtobufSerializer();
@@ -875,12 +1084,22 @@ final class EntrySpotActorDispatchTests {
                                     }
                                 });
                 ZLinkFrameworkRuntime runtime = startRuntime(backend);
-                Message packetName = Message.from("missing-route-handler");
+                Message packetName =
+                        ZLinkChannelEnvelope.encodeHeader(
+                                ZLinkChannelEnvelope.create(
+                                        ZLinkChannelEnvelope.KIND_COMMAND,
+                                        "",
+                                        "missing-route-handler",
+                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                        null,
+                                        Map.of(),
+                                        null));
                 Message payload = Message.from("body")) {
             backend.entrySpot
                     .sendToSpot(
                             RoutingId.from("entry-node"),
                             backend.entrySpot.spotId(),
+                            1,
                             1,
                             List.of(packetName, payload))
                     .toCompletableFuture()
@@ -911,12 +1130,22 @@ final class EntrySpotActorDispatchTests {
                                     }
                                 });
                 ZLinkFrameworkRuntime runtime = startRuntime(backend);
-                Message packetName = Message.from("ProbeRequest");
+                Message packetName =
+                        ZLinkChannelEnvelope.encodeHeader(
+                                ZLinkChannelEnvelope.create(
+                                        ZLinkChannelEnvelope.KIND_COMMAND,
+                                        "",
+                                        "ProbeRequest",
+                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                        null,
+                                        Map.of(),
+                                        null));
                 Message payload = Message.from("not-json")) {
             backend.entrySpot
                     .sendToSpot(
                             RoutingId.from("entry-node"),
                             backend.entrySpot.spotId(),
+                            1,
                             1,
                             List.of(packetName, payload))
                     .toCompletableFuture()
@@ -1286,7 +1515,7 @@ final class EntrySpotActorDispatchTests {
                 owner,
                 owner,
                 operation,
-                new byte[0],
+                Map.of(),
                 wire.encodeApplicationPayload(
                         new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 packetName, "application/zlink-framework-json-v1", payload)));
@@ -1611,7 +1840,7 @@ final class EntrySpotActorDispatchTests {
         }
     }
 
-    public static final class ProbeActor implements ZLinkActor {
+    public static class ProbeActor implements ZLinkActor {
         private final AtomicInteger disconnectCallbacks = new AtomicInteger();
         private final CompletableFuture<Void> disconnectEntered = new CompletableFuture<>();
         private final CompletableFuture<Void> disconnectTerminal = new CompletableFuture<>();
@@ -1638,10 +1867,71 @@ final class EntrySpotActorDispatchTests {
         }
     }
 
+    public static final class CallbackProbeActor extends ProbeActor {
+        final AtomicInteger duplicateCallbacks = new AtomicInteger();
+
+        CallbackProbeActor(ZLinkActorContext context) {
+            super(context.actorId(), context);
+        }
+
+        @Override
+        public CompletionStage<Optional<String>> onDuplicateBind(
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity current,
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
+                systems.zlink.framework.actors.ZLinkActorCallbackCancellation cancellation) {
+            duplicateCallbacks.incrementAndGet();
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+    }
+
+    public static class BoundCallbackProbeActor extends ProbeActor {
+        BoundCallbackProbeActor(ZLinkActorContext context) {
+            super(context.actorId(), context);
+        }
+
+        public CompletionStage<Void> onSessionBound(
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
+                systems.zlink.framework.actors.ZLinkActorCallbackCancellation cancellation) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class BoundDuplicateCallbackProbeActor extends BoundCallbackProbeActor {
+        private final CompletableFuture<Void> firstDecisionEntered = new CompletableFuture<>();
+        private final CompletableFuture<Optional<String>> releaseFirstDecision =
+                new CompletableFuture<>();
+        final List<systems.zlink.framework.actors.ZLinkSessionBindingIdentity> decidedCurrent =
+                new CopyOnWriteArrayList<>();
+
+        BoundDuplicateCallbackProbeActor(ZLinkActorContext context) {
+            super(context);
+        }
+
+        @Override
+        public CompletionStage<Optional<String>> onDuplicateBind(
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity current,
+                systems.zlink.framework.actors.ZLinkSessionBindingIdentity incoming,
+                systems.zlink.framework.actors.ZLinkActorCallbackCancellation cancellation) {
+            decidedCurrent.add(current);
+            if (decidedCurrent.size() == 1) {
+                firstDecisionEntered.complete(null);
+                return releaseFirstDecision;
+            }
+            return CompletableFuture.completedFuture(Optional.of("already bound"));
+        }
+    }
+
     public static final class ProbeActorFactory implements ZLinkActorFactory {
         @Override
         public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
-            return CompletableFuture.completedFuture(new ProbeActor(context.actorId(), context));
+            return CompletableFuture.completedFuture(
+                    context.actorId().startsWith("bound-duplicate-")
+                            ? new BoundDuplicateCallbackProbeActor(context)
+                            : context.actorId().startsWith("bound-")
+                                    ? new BoundCallbackProbeActor(context)
+                                    : context.actorId().startsWith("callback-")
+                                            ? new CallbackProbeActor(context)
+                                            : new ProbeActor(context.actorId(), context));
         }
     }
 
@@ -1965,15 +2255,6 @@ final class EntrySpotActorDispatchTests {
         }
 
         @Override
-        public CompletionStage<ZLinkBackendActorJoinEntrySpotResult> joinActorEntrySpot(
-                ZLinkBackendActorRef actor,
-                RoutingId targetNodeRid,
-                Message request,
-                Duration timeout) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
         public CompletionStage<Void> destroyActor(ZLinkBackendActorRef actor, Duration timeout) {
             throw new UnsupportedOperationException();
         }
@@ -2100,7 +2381,11 @@ final class EntrySpotActorDispatchTests {
 
         @Override
         public CompletionStage<Void> sendToSpot(
-                RoutingId targetNodeRid, String spotId, long spotGeneration, List<Message> parts) {
+                RoutingId targetNodeRid,
+                String spotId,
+                long spotGeneration,
+                long targetNodeGeneration,
+                List<Message> parts) {
             routes.add(
                     new ZLinkBackendReceived(
                             ZLinkBackendRequestResult.OK,
@@ -2121,45 +2406,11 @@ final class EntrySpotActorDispatchTests {
                 RoutingId targetNodeRid,
                 String spotId,
                 long spotGeneration,
+                long targetNodeGeneration,
                 byte[] metadata,
                 List<Message> parts,
-                Duration timeout,
-                CompletableFuture<Void> requestAdmission) {
-            CompletableFuture<ZLinkBackendReceived> result = new CompletableFuture<>();
-            long requestSequence = routeRequestSequence.getAndIncrement();
-            routes.add(
-                    new ZLinkBackendReceived(
-                            ZLinkBackendRequestResult.OK,
-                            Optional.of(RoutingId.from("message-follow-source")),
-                            Optional.of("message-follow-source-spot"),
-                            Optional.of(requestSequence),
-                            new byte[0],
-                            copyParts(parts),
-                            replyParts ->
-                                    result.complete(
-                                            new ZLinkBackendReceived(
-                                                    ZLinkBackendRequestResult.OK,
-                                                    Optional.of(RoutingId.from("entry-node")),
-                                                    Optional.of(routingId),
-                                                    Optional.of(requestSequence),
-                                                    copyParts(replyParts))),
-                            () -> {}));
-            handler.handle(
-                    new ZLinkBackendSpotDispatchInfo(
-                            ZLinkBackendSpotDispatchEvent.ROUTED_READABLE, List.of()));
-            return ZLinkTestAdmissionFactory.acceptedRequest(result, requestAdmission);
-        }
-
-        public CompletionStage<ZLinkBackendReceived> requestToSpot(
-                RoutingId targetNodeRid,
-                String spotId,
-                long spotGeneration,
-                byte[] metadata,
-                List<Message> parts,
-                Duration timeout,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
-                        operations,
-                java.util.UUID operationId,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation,
                 CompletableFuture<Void> requestAdmission) {
             CompletableFuture<ZLinkBackendReceived> result = new CompletableFuture<>();
             long requestSequence = routeRequestSequence.getAndIncrement();

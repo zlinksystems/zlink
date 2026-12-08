@@ -17,6 +17,9 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -71,17 +74,27 @@ final class SpotManagerTest {
                             received.reply(java.util.List.of(response));
                         }
                     });
+            var caller = node.operationRegistry();
+            var operation =
+                    ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
+                            ZLinkServiceOperationIds.next());
             try (var request = systems.zlink.contracts.messaging.Message.from("hello");
                     var response =
-                            entry.requestToSpot(
-                                            targetRid,
-                                            entry.spotId(),
-                                            entry.lifecycleGeneration(),
-                                            null,
-                                            java.util.List.of(request),
+                            caller.submit(
+                                            operation,
                                             Duration.ofSeconds(5),
-                                            null)
-                                    .toCompletableFuture()
+                                            () ->
+                                                    entry.requestToSpot(
+                                                            targetRid,
+                                                            entry.spotId(),
+                                                            entry.lifecycleGeneration(),
+                                                            node.localNodeGeneration(),
+                                                            null,
+                                                            java.util.List.of(request),
+                                                            caller,
+                                                            operation,
+                                                            null),
+                                            ZLinkBackendReceived::close)
                                     .get(5, TimeUnit.SECONDS)) {
                 assertEquals("entry:hello", response.parts().getFirst().toUtf8String());
             }

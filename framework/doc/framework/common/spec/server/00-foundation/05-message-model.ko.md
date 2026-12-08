@@ -154,13 +154,13 @@ public codec 계약이다.
 - Date, decimal, UUID와 언어별 custom type은 암묵적으로 변환하지 않고 계약이 정한 string
   또는 DTO로 표현한다.
 
-| 언어 표현 | Required | 누락 허용 |
-|---|---|---|
-| C++ `dto_traits` | 선언한 field. `std::optional<T>`도 nullable일 뿐 required 판정은 바꾸지 않는다 | DTO의 기본 생성 값이 기본값인 field를 `zlink::json::field(..., zlink::json::defaulted)`로 표시한다 |
-| C# | 기본값이 없는 생성자 parameter | 기본값을 선언한 생성자 parameter |
-| Java record | 모든 component | `@ZLinkJsonOptional`로 표시한 component |
-| Kotlin | 기본값이 없는 primary-constructor property | 기본값을 선언한 property |
-| TypeScript | `?`가 없는 property. definite-assignment `!`도 required다 | `?`가 있는 property |
+| 언어 표현 | Required | 누락 허용 | Nullable |
+|---|---|---|---|
+| C++ `dto_traits` | 선언한 field. `std::optional<T>`도 nullable일 뿐 required 판정은 바꾸지 않는다 | DTO의 기본 생성 값이 기본값인 field를 `zlink::json::field(..., zlink::json::defaulted)`로 표시한다 | `std::optional<T>` field |
+| C# | 기본값이 없는 생성자 parameter | 기본값을 선언한 생성자 parameter | NRT `?`를 붙인 reference 또는 `Nullable<T>` |
+| Java record | 모든 component | `@ZLinkJsonOptional`로 표시한 component | 이름이 `Nullable`인 annotation(JSpecify type-use, JSR 305·Jakarta declaration)을 붙인 reference component. Primitive는 nullable이 아니다 |
+| Kotlin | 기본값이 없는 primary-constructor property | 기본값을 선언한 property | `?`를 붙인 type |
+| TypeScript | `?`가 없는 property. definite-assignment `!`도 required다 | `?`가 있는 property | Packet에 등록한 JSON schema의 `{ type: 'nullable', value }`. `?`는 누락 허용만 정한다 |
 
 Required 여부와 nullable 여부는 독립적이다. 기본값이 있는 non-nullable property는 누락될 때
 기본값을 사용하고 명시적 `null`은 거부한다. 기본값이 없는 nullable property는 `null`을 허용하고
@@ -188,7 +188,7 @@ direct, [ChannelName](02-glossary.ko.md#channelname), global
 | 항목 | 계약 |
 |---|---|
 | key와 value | UTF-8이며 NUL을 포함하지 않는다 |
-| 전체 크기 | encoding된 key와 value 및 구조 overhead를 포함해 최대 1024 bytes다 |
+| 전체 크기 | 최대 1024 bytes다. 크기는 [Wire protocol §4](../02-channel-transport/06-wire-protocol.ko.md#decode-검증과-크기-상한)의 한 가지 계산(entry마다 `ChannelHeader` field 13 encoding 길이의 합)으로 잰다 |
 | 같은 key | outbound builder에서 마지막으로 설정한 값이 적용된다 |
 | 수신 | handler context가 변경할 수 없는 [snapshot](02-glossary.ko.md#snapshot)을 제공한다 |
 | lifetime | [handler turn](02-glossary.ko.md#handler-turn)이 끝날 때까지 유효하며 보관하려면 application이 복사한다 |
@@ -266,7 +266,7 @@ receive 호출의 완료값만으로 다음을 확인한다. 각 항목은 test 
 
 **Metadata 제한**
 
-- Application metadata 전체 크기가 encoding된 key·value와 구조 overhead를 합쳐 1024 bytes를
+- Application metadata 전체 크기가 [Wire protocol §4](../02-channel-transport/06-wire-protocol.ko.md#decode-검증과-크기-상한)의 계산으로 1024 bytes를
   넘으면 handler를 호출하지 않고 protocol 오류로 처리된다.
 - 같은 key를 여러 번 설정하면 outbound builder에서 마지막으로 설정한 값만 handler context에
   도착한다.

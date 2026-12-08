@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 final class ZLinkCanonicalRelocationControlCodecTest {
     @Test
@@ -115,12 +116,6 @@ final class ZLinkCanonicalRelocationControlCodecTest {
     }
 
     private static Path fixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/relocation-control-v1.json");
-            if (Files.isRegularFile(candidate)) return candidate;
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
+        return ZLinkWireFiles.golden("relocation-control-v1.json");
     }
 }

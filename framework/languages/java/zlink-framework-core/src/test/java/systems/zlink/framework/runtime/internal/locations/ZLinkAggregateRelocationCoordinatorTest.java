@@ -2,13 +2,17 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.io.IOException;
@@ -34,39 +38,30 @@ final class ZLinkAggregateRelocationCoordinatorTest {
 
         var prepared = coordinator.prepare(request, NEVER).toCompletableFuture().join();
         assertEquals(1, authority.prepareCount);
-        var publication =
-                ZLinkCanonicalRelocationAuthorityStateCodec.decode(
-                        authority.prepared.participants().getFirst().authorityPayload());
-        assertNotNull(publication);
+        var participant = authority.prepared.participants().getFirst();
+        assertEquals(
+                null,
+                ZLinkCanonicalRelocationAuthorityStateCodec.decode(participant.authorityPayload()));
+        assertNotNull(participant.relocation());
+        assertEquals("prepared", participant.relocation().phase());
         var stagedOwner =
                 new ZLinkServiceAuthorityPayloadCodec()
-                        .decode(publication.applicationPayload())
+                        .decode(participant.authorityPayload())
                         .orElseThrow();
-        assertEquals("owner-b", stagedOwner.ownerId());
-        assertEquals(12, stagedOwner.ownerLeaseGeneration());
+        assertEquals("owner-a", stagedOwner.ownerId());
+        assertEquals(6, stagedOwner.ownerLeaseGeneration());
 
-        var published = coordinator.commit(prepared, NEVER).toCompletableFuture().join();
+        var published =
+                coordinator
+                        .commit(prepared, java.util.List.of(), NEVER)
+                        .toCompletableFuture()
+                        .join();
         assertEquals(prepared.fence(), published.fence());
         assertEquals(1, authority.commitCount);
 
-        coordinator
-                .normalizePublishedAggregate(
-                        request.participants().stream()
-                                .map(
-                                        value ->
-                                                new ZLinkAggregateRelocationCoordinator
-                                                        .ExpectedParticipant(
-                                                        value.authorityKey(),
-                                                        value.objectGeneration(),
-                                                        value.authorityOwnerGeneration()))
-                                .toList(),
-                        published.fence(),
-                        request.targetOwner(),
-                        NEVER)
-                .toCompletableFuture()
-                .join();
+        coordinator.normalizePublished(prepared, NEVER).toCompletableFuture().join();
 
-        var normalized = authority.rows.get("spot:room-a");
+        var normalized = authority.rows.get("zla1:s:6:room-a");
         assertEquals(
                 null, ZLinkCanonicalRelocationAuthorityStateCodec.decode(normalized.payload()));
         var payload =
@@ -82,10 +77,64 @@ final class ZLinkAggregateRelocationCoordinatorTest {
         var coordinator = new ZLinkAggregateRelocationCoordinator(authority);
         var prepared = coordinator.prepare(request(), NEVER).toCompletableFuture().join();
 
-        coordinator.abort(prepared).toCompletableFuture().join();
+        assertNull(coordinator.abort(prepared).toCompletableFuture().join());
+        assertEquals(0, authority.abortCount);
+
+        coordinator.abortPreparedFence(prepared.fence(), NEVER).toCompletableFuture().join();
 
         assertEquals(1, authority.abortCount);
         assertEquals(0, authority.commitCount);
+    }
+
+    @Test
+    void rejectsPreparedSpotWithoutAnAggregateMarkerAsCapturedAuthority() {
+        var authority = new FakeAuthorityStore();
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authority);
+        var request = request();
+        var key = request.participants().getFirst().authorityKey();
+        var source = authority.rows.get(key);
+        var relocation =
+                ZLinkAuthorityRelocation.preparing(
+                                source, source, request.aggregateId(), "0".repeat(64), 1)
+                        .phase("captured");
+        var prepared =
+                relocation.forPreparedTarget(
+                        request.targetOwner(),
+                        request.targetDescriptor().rid(),
+                        request.targetDescriptorLifecycleGeneration(),
+                        request.targetAttemptGeneration());
+        authority.rows.put(
+                key,
+                new ZLinkAuthoritySnapshot(
+                        source.storeVersion(),
+                        source.payload(),
+                        source.objectGeneration(),
+                        source.authorityOwnerGeneration(),
+                        source.ownerId(),
+                        source.ownerLeaseGeneration(),
+                        source.allocation(),
+                        source.pendingCreation(),
+                        source.storeNow(),
+                        prepared,
+                        0));
+
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                coordinator
+                                        .readCapturedAuthority(
+                                                request.aggregateId(),
+                                                key,
+                                                request.targetOwner(),
+                                                request.targetDescriptor().rid(),
+                                                request.targetDescriptorLifecycleGeneration(),
+                                                NEVER)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class,
+                failure.getCause());
     }
 
     private static ZLinkAggregateRelocationCoordinator.Request request() {
@@ -106,14 +155,14 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                 11,
                 java.util.List.of(
                         new ZLinkAggregateRelocationCoordinator.Participant(
-                                "spot:room-a",
+                                "zla1:s:6:room-a",
                                 ZLinkPlacementObjectKind.USER_SPOT,
                                 3,
                                 5,
                                 "version-1",
                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                 payload,
-                                new byte[0])),
+                                new byte[] {'[', ']'})),
                 goldenRoot(),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
@@ -124,23 +173,17 @@ final class ZLinkAggregateRelocationCoordinatorTest {
     }
 
     private static byte[] goldenRoot() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture = current.resolve("runtime/protocol/golden/relocation-envelope-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                try {
-                    String json = Files.readString(fixture);
-                    int start = json.indexOf("\"logicalHex\": \"");
-                    if (start >= 0) {
-                        start += "\"logicalHex\": \"".length();
-                        return HexFormat.of()
-                                .parseHex(json.substring(start, json.indexOf('"', start)));
-                    }
-                } catch (IOException failure) {
-                    throw new IllegalStateException(failure);
-                }
+        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
+        try {
+            String json = Files.readString(fixture);
+            int start = json.indexOf("\"logicalHex\": \"");
+            if (start >= 0) {
+                start += "\"logicalHex\": \"".length();
+                return HexFormat.of()
+                        .parseHex(json.substring(start, json.indexOf('"', start)));
             }
-            current = current.getParent();
+        } catch (IOException failure) {
+            throw new IllegalStateException(failure);
         }
         throw new IllegalStateException("shared relocation fixture was not found");
     }
@@ -153,6 +196,29 @@ final class ZLinkAggregateRelocationCoordinatorTest {
         private int abortCount;
         private final Map<String, ZLinkAuthoritySnapshot> rows =
                 new java.util.concurrent.ConcurrentHashMap<>();
+
+        FakeAuthorityStore() {
+            var request = request();
+            var participant = request.participants().getFirst();
+            rows.put(
+                    participant.authorityKey(),
+                    new ZLinkAuthoritySnapshot(
+                            participant.expectedStoreVersion(),
+                            participant.applicationAuthorityPayload(),
+                            participant.objectGeneration(),
+                            participant.authorityOwnerGeneration(),
+                            "owner-a",
+                            6,
+                            new ZLinkPlacementAllocation(
+                                    ZLinkPlacementAllocationState.ACTIVE,
+                                    ZLinkPlacementObjectKind.USER_SPOT,
+                                    "RoomSpot",
+                                    new ZLinkMeshNodeDescriptorKey(
+                                            "game", RoutingId.from("node-a")),
+                                    3,
+                                    request.capacityBundle()),
+                            Instant.now()));
+        }
 
         @Override
         public CompletionStage<ZLinkAggregatePrepareResult> prepareAggregate(
@@ -167,14 +233,24 @@ final class ZLinkAggregateRelocationCoordinatorTest {
 
         @Override
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-                ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+                ZLinkAggregateFence fence,
+                java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
+                ZLinkStoreCancellation cancellation,
+                String representativeKey,
+                long targetAttemptGeneration,
+                String representativeStoreVersion) {
             commitCount++;
             for (var participant : prepared.participants()) {
                 rows.put(
                         participant.authorityKey(),
                         new ZLinkAuthoritySnapshot(
                                 "committed-" + participant.authorityKey(),
-                                participant.authorityPayload(),
+                                ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
+                                        participant.authorityPayload(),
+                                        prepared.targetDescriptor(),
+                                        prepared.targetDescriptorLifecycleGeneration(),
+                                        prepared.targetOwner(),
+                                        participant.ownerTransition()),
                                 participant.objectGeneration(),
                                 participant.sourceAuthorityOwnerGeneration() + 1,
                                 prepared.targetOwner().ownerId(),
@@ -186,7 +262,10 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                         prepared.targetDescriptor(),
                                         prepared.targetDescriptorLifecycleGeneration(),
                                         prepared.capacityBundle()),
-                                Instant.now()));
+                                Optional.empty(),
+                                Instant.now(),
+                                participant.relocation().phase("committed"),
+                                prepared.aggregateGeneration()));
             }
             progress =
                     Optional.of(
@@ -241,14 +320,17 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             }
             var stored =
                     new ZLinkAuthoritySnapshot(
-                            "normalized-" + key,
+                            "normalized-" + key + "-" + current.storeVersion(),
                             put.payload(),
                             current.objectGeneration(),
                             current.authorityOwnerGeneration(),
                             current.ownerId(),
                             current.ownerLeaseGeneration(),
                             current.allocation(),
-                            Instant.now());
+                            Optional.empty(),
+                            Instant.now(),
+                            put.replaceRelocation() ? put.relocation() : current.relocation(),
+                            current.aggregateGeneration());
             rows.put(key, stored);
             return CompletableFuture.completedFuture(
                     new ZLinkAuthorityStored(

@@ -1,6 +1,7 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -92,10 +93,8 @@ void stateful_object_runtime_t::notify_quiescence ()
     if (_quiescence_waiters.empty ())
         return;
     // Resume a waiting seal off this lane; it re-checks the participants in its own turn.
-    for (auto &waiter : std::exchange (_quiescence_waiters, {})) {
-        detail::dispatch_completion ([waiter] { waiter->complete (result_t<void>::success ()); },
-                                     false, waiter.get ());
-    }
+    for (auto &waiter : std::exchange (_quiescence_waiters, {}))
+        waiter->complete ();
 }
 
 void stateful_object_runtime_t::configure_relocation_state (relocation_state_capture_t capture,
@@ -228,7 +227,8 @@ task_t<create_result_t> stateful_object_runtime_t::begin_reserved_object_async (
     return _lane.run_task ([this, reserved = std::move (reserved),
                             stable_type = std::move (stable_type),
                             creation_request = std::move (creation_request)] () -> create_result_t {
-        if ((reserved.kind != object_kind_t::actor && reserved.kind != object_kind_t::user_spot)
+        if ((reserved.kind != object_kind_t::actor && reserved.kind != object_kind_t::user_spot
+             && reserved.kind != object_kind_t::instance_spot)
             || !valid_text (reserved.key) || !valid_text (stable_type)
             || reserved.object_generation == 0 || reserved.authority_owner_generation == 0
             || !valid_text (reserved.mesh_name) || !valid_text (reserved.node_id)
@@ -427,6 +427,34 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
     return _lane.run_task (std::move (confirm));
 }
 
+task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
+stateful_object_runtime_t::discard_location_execution (
+  runtime::serial_execution_queue_t::execution_admission_t lost)
+{
+    return _lane.run_task ([this, lost = std::move (lost)] {
+        std::vector<std::pair<authority_key_t, authority_snapshot_t>> authorities;
+        for (auto &[_, object] : _objects) {
+            const auto gate = object.execution_gate.lock ();
+            if (!gate
+                || lost (*gate)
+                     != runtime::serial_execution_queue_t::execution_status_t::ownership_lost)
+                continue;
+            // cancel_pending installs the existing terminal before scheduling
+            // cancellation. It also works while admission is temporarily closed.
+            gate->cancel_pending (
+              runtime::serial_execution_queue_t::execution_status_t::ownership_lost);
+            if (object.location_fence) {
+                authorities.emplace_back (object.reference.kind == object_kind_t::actor
+                                            ? actor_authority_key (object.reference.key)
+                                            : spot_authority_key (object.reference.key),
+                                          std::move (*object.location_fence));
+                object.location_fence.reset ();
+            }
+        }
+        return authorities;
+    });
+}
+
 task_t<void> stateful_object_runtime_t::recover_location_execution (
   std::shared_ptr<stateful_object_runtime_t> self,
   std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
@@ -614,6 +642,62 @@ stateful_object_runtime_t::retained_relocation_source_on_lane (const object_reco
     return retained_relocation_source_t{object.reference, route.source_fence};
 }
 
+stateful_error_t match_relocation_follow_source (const object_ref_t &source,
+                                                 const protocol::request_source_fence_t &fence,
+                                                 std::uint64_t object_generation,
+                                                 std::uint64_t authority_generation,
+                                                 const std::vector<std::uint8_t> &node_routing_id,
+                                                 std::uint64_t node_generation,
+                                                 std::uint64_t lease_generation,
+                                                 std::string_view owner_id)
+{
+    if (source.object_generation != object_generation
+        || source.authority_owner_generation != authority_generation)
+        return stateful_error_t::generation_stale;
+    if (fence.node_routing_id != node_routing_id || fence.node_generation != node_generation
+        || (lease_generation != 0 && fence.lease_generation != lease_generation)
+        || (!owner_id.empty () && fence.owner_id != owner_id))
+        return stateful_error_t::conflict;
+    return stateful_error_t::none;
+}
+
+task_t<stateful_error_t> stateful_object_runtime_t::forward_committed_instance_spot (
+  const protocol::instance_spot_activation_header_t &header,
+  const std::optional<std::vector<std::uint8_t>> &metadata,
+  const zlink::message_t &payload)
+{
+    std::function<void (const object_ref_t &, const turn_record_t &)> forward;
+    object_ref_t owner;
+    const auto result = co_await _lane.run_task ([&] {
+        const auto &target = header.target;
+        const auto found = _objects.find ({object_kind_t::instance_spot, target.spot_id});
+        if (found == _objects.end () || !finalized_relocation_source_on_lane (found->second))
+            return stateful_error_t::not_found;
+        owner = found->second.reference;
+        auto requested = owner;
+        requested.object_generation = target.object_generation;
+        requested.authority_owner_generation = target.authority_owner_generation;
+        if (replaceable_relocation_remnant (found->second, requested))
+            return stateful_error_t::not_found;
+        const auto &seal = _relocation_seals.at (found->second.barrier_generation);
+        const auto matching = match_relocation_follow_source (
+          owner, seal.source_fence, target.object_generation, target.authority_owner_generation,
+          target.target_node_routing_id, target.target_node_generation,
+          target.owner_lease_generation, target.owner_id);
+        if (matching != stateful_error_t::none)
+            return matching;
+        if (!seal.deliver)
+            return stateful_error_t::conflict;
+        forward = seal.deliver;
+        return stateful_error_t::none;
+    });
+    if (forward)
+        forward (owner, turn_record_t{.instance_follow =
+                                        std::make_shared<const ready_instance_spot_send_t> (
+                                          header, metadata, payload.copy ())});
+    co_return result;
+}
+
 task_t<std::optional<retained_relocation_source_t>>
 stateful_object_runtime_t::retained_relocation_source (object_ref_t owner) const
 {
@@ -790,7 +874,7 @@ task_t<bool> stateful_object_runtime_t::contains_async (object_ref_t reference) 
 
 task_t<std::pair<stateful_error_t, membership_token_t>>
 stateful_object_runtime_t::begin_membership_move_async (const object_ref_t &actor,
-                                                        const object_ref_t &target_spot)
+                                                        std::optional<object_ref_t> target_spot)
 {
     return _lane.run_task ([this, actor,
                             target_spot] () -> std::pair<stateful_error_t, membership_token_t> {
@@ -799,12 +883,14 @@ stateful_object_runtime_t::begin_membership_move_async (const object_ref_t &acto
         if (actor_record == nullptr) {
             return {actor_error, {}};
         }
-        stateful_error_t spot_error = stateful_error_t::none;
-        auto *spot_record = find_record_locked (target_spot, spot_error);
+        stateful_error_t spot_error = stateful_error_t::not_found;
+        auto *spot_record = target_spot ? find_record_locked (*target_spot, spot_error) : nullptr;
         if (spot_record == nullptr) {
-            return {spot_error, {}};
+            return {spot_error == stateful_error_t::not_found ? stateful_error_t::unavailable
+                                                              : spot_error,
+                    {}};
         }
-        if (actor.kind != object_kind_t::actor || target_spot.kind != object_kind_t::user_spot) {
+        if (actor.kind != object_kind_t::actor || target_spot->kind != object_kind_t::user_spot) {
             return {stateful_error_t::invalid, {}};
         }
         if (state_on_lane (*actor_record) == object_state_t::moving) {
@@ -1071,6 +1157,9 @@ stateful_object_runtime_t::place_application_on_lane (object_record_t &object,
                                                       bool restored)
 {
     enqueue_outcome_t outcome;
+    if (owner.kind == object_kind_t::actor
+        && record.actor_admitted_at == std::chrono::steady_clock::time_point::min ())
+        record.actor_admitted_at = std::chrono::steady_clock::now ();
     // Relocation flow §4.2: ingress admitted after the cut S takes the existing ingress hold;
     // ingress admitted before it stays in the source FIFO that the capture saves.
     if (after_cut) {
@@ -1079,6 +1168,14 @@ stateful_object_runtime_t::place_application_on_lane (object_record_t &object,
         const auto index = static_cast<std::size_t> (source - attempt.sources.begin ());
         if (source == attempt.sources.end ()) {
             outcome.error = stateful_error_t::conflict;
+            return outcome;
+        }
+        if (attempt.ingress_phase != relocation_ingress_phase_t::holding
+            && record.application_record
+            && record.application_record->kind
+                 == protocol::frozen_record_kind_t::instance_spot_activation
+            && record.application_record->reply_route_id) {
+            outcome.error = stateful_error_t::unavailable;
             return outcome;
         }
         if (attempt.deliver)
@@ -1102,6 +1199,37 @@ stateful_object_runtime_t::place_application_on_lane (object_record_t &object,
     }
     outcome.error = enqueue_locked (object, turn_domain_t::application, std::move (record));
     return outcome;
+}
+
+stateful_object_runtime_t::object_record_t *
+stateful_object_runtime_t::find_application_owner_on_lane (
+  const object_ref_t &owner,
+  const committed_target_ingress_t *committed,
+  const relocation_restore_identity_t *temporary,
+  stateful_error_t &error)
+{
+    if (temporary) {
+        const auto entry = _objects.find (key_for (owner));
+        if (entry != _objects.end ()
+            && (entry->second.restore_identity == *temporary
+                || (entry->second.state == object_state_t::ready
+                    && same_exact_ref (entry->second.reference, owner))))
+            return &entry->second;
+        error = stateful_error_t::generation_stale;
+        return nullptr;
+    }
+    if (!committed)
+        return find_record_locked (owner, error);
+    // Fence publication can occur while the original waits for Store confirmation.
+    // The current generation can accept immediately, or the same restore owns the hold.
+    if (auto *current = find_record_locked (committed->target, error))
+        return current;
+    auto *staged = find_record_locked (owner, error);
+    if (staged && staged->state == object_state_t::recovering
+        && staged->restore_identity == committed->restore)
+        return staged;
+    error = stateful_error_t::generation_stale;
+    return nullptr;
 }
 
 stateful_error_t stateful_object_runtime_t::enqueue (const object_ref_t &owner,
@@ -1192,7 +1320,7 @@ std::pair<stateful_error_t, std::optional<turn_record_t>> stateful_object_runtim
 task_t<stateful_object_runtime_t::owner_claim_t>
 stateful_object_runtime_t::try_claim_async (object_ref_t owner, turn_domain_t domain)
 {
-    using retry_t = std::pair<std::shared_ptr<task_completion_source_t<void>>, object_ref_t>;
+    using retry_t = std::pair<std::shared_ptr<detail::lane_completion_waiter_t>, object_ref_t>;
     using step_t = std::variant<owner_claim_t, retry_t>;
     // The lane turn owns the reference; only a busy owner hands it back with
     // the quiescence waiter it registered in that same turn.
@@ -1209,7 +1337,7 @@ stateful_object_runtime_t::try_claim_async (object_ref_t owner, turn_domain_t do
                                   : object->queue.infrastructure_active;
             if (!active)
                 return claim;
-            auto waiter = std::make_shared<task_completion_source_t<void>> ();
+            auto waiter = std::make_shared<detail::lane_completion_waiter_t> ();
             _quiescence_waiters.push_back (waiter);
             return retry_t{std::move (waiter), std::move (owner)};
         });
@@ -1538,9 +1666,34 @@ task_t<std::vector<object_inventory_t>> stateful_object_runtime_t::inventory_asy
     return _lane.run_task ([this] { return inventory_on_lane (false); });
 }
 
-task_t<std::vector<object_inventory_t>> stateful_object_runtime_t::actor_inventory () const
+task_t<std::shared_ptr<std::vector<object_inventory_t>>>
+stateful_object_runtime_t::actor_inventory () const
 {
-    return _lane.run_task ([this] { return inventory_on_lane (true); });
+    return _lane.run_task ([this] {
+        return std::make_shared<std::vector<object_inventory_t>> (inventory_on_lane (true));
+    });
+}
+
+task_t<std::size_t> stateful_object_runtime_t::actor_count_async (
+  std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const
+{
+    return _lane.run_task ([this, active = std::move (active)] {
+        std::size_t count = 0;
+        for (const auto &[_, object] : _objects) {
+            if (is_inventory_actor_on_lane (object)
+                && active (object.reference, object.stable_type, state_on_lane (object)))
+                ++count;
+        }
+        return count;
+    });
+}
+
+bool stateful_object_runtime_t::is_inventory_actor_on_lane (
+  const object_record_t &object) const
+{
+    assert (_lane.is_on_lane ());
+    return object.reference.kind == object_kind_t::actor
+           && !finalized_relocation_source_on_lane (object);
 }
 
 std::vector<object_inventory_t>
@@ -1550,9 +1703,7 @@ stateful_object_runtime_t::inventory_on_lane (bool actors_only) const
     std::vector<object_inventory_t> result;
     result.reserve (_objects.size ());
     for (const auto &[_, object] : _objects) {
-        if (actors_only
-            && (object.reference.kind != object_kind_t::actor
-                || finalized_relocation_source_on_lane (object)))
+        if (actors_only && !is_inventory_actor_on_lane (object))
             continue;
         result.push_back ({.owner = object.reference,
                            .stable_type = object.stable_type,
@@ -1592,7 +1743,8 @@ task_t<aggregate_relocation_seal_attempt_t>
 stateful_object_runtime_t::try_seal_relocation_aggregate (
   const std::vector<object_ref_t> &participants,
   std::stop_token cancellation,
-  const std::function<task_t<bool> ()> &before_capture)
+  const std::function<task_t<bool> ()> &seal_sessions,
+  std::function<task_t<bool> (const std::vector<object_ref_t> &)> begin_capture)
 {
     struct seal_plan_t
     {
@@ -1615,10 +1767,10 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
 
     // Relocation flow §4.1: the Session owner seals its binding before the
     // source stops application dispatch. Keep serving while that seal is pending.
-    if (before_capture) {
+    if (seal_sessions) {
         bool fenced = false;
         try {
-            fenced = co_await before_capture ();
+            fenced = co_await seal_sessions ();
         }
         catch (...) {
         }
@@ -1675,7 +1827,14 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         co_return result_t<aggregate_relocation_seal_attempt_t>::success ({plan.error, {}});
 
     // Every failure after the attempt exists aborts the whole aggregate through its one token.
-    const auto conflict = [this, &plan] () -> task_t<aggregate_relocation_seal_attempt_t> {
+    bool capture_started = false;
+    const auto conflict = [this, &plan,
+                           &capture_started] () -> task_t<aggregate_relocation_seal_attempt_t> {
+        // Once a durable Preparing write was attempted, the coordinator
+        // must Preserve it before reopening source execution.
+        if (capture_started)
+            co_return result_t<aggregate_relocation_seal_attempt_t>::success (
+              {stateful_error_t::conflict, {plan.token, {}}});
         (void) co_await abort_relocation_before_cutover (plan.token);
         co_return result_t<aggregate_relocation_seal_attempt_t>::success (
           {stateful_error_t::conflict, {}});
@@ -1740,7 +1899,7 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         // The wait registers in the same lane turn that observes an active turn, so the
         // next quiescence change cannot be missed. The caller is not held meanwhile.
         const auto [owned, waiter] = co_await _lane.run_task (
-          [this, &plan] () -> std::pair<bool, std::shared_ptr<task_completion_source_t<void>>> {
+          [this, &plan] () -> std::pair<bool, std::shared_ptr<detail::lane_completion_waiter_t>> {
               for (std::size_t index = 0; index != plan.keys.size (); ++index) {
                   const auto found = _objects.find (plan.keys[index]);
                   if (found == _objects.end () || !sealed_by_on_lane (found->second, plan.token)
@@ -1749,7 +1908,7 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
                   if (found->second.queue.application_active
                       || found->second.queue.infrastructure_active
                       || found->second.queue.yielded_continuation) {
-                      auto changed = std::make_shared<task_completion_source_t<void>> ();
+                      auto changed = std::make_shared<detail::lane_completion_waiter_t> ();
                       _quiescence_waiters.push_back (changed);
                       return {true, std::move (changed)};
                   }
@@ -1761,6 +1920,15 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         if (!waiter)
             break;
         co_await waiter->task ();
+    }
+
+    // The source execution seal is bound and quiescent. Record Preparing
+    // before invoking application capture or moving the frozen work.
+    if (begin_capture) {
+        capture_started = true;
+        const auto preparing = co_await runtime::await_result (begin_capture (plan.sources));
+        if (!preparing || !preparing.value ())
+            co_return co_await conflict ();
     }
 
     std::vector<frozen_object_state_t> application_states (plan.sources.size ());
@@ -1937,8 +2105,7 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
 
 task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover (
   std::uint64_t token,
-  std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver,
-  relocation_ingress_batch_t *committed)
+  std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver)
 {
     std::function<task_t<void> (bool)> finish;
     const auto result = co_await _lane.run_task ([&, this] () -> stateful_error_t {
@@ -1954,38 +2121,10 @@ task_t<stateful_error_t> stateful_object_runtime_t::finalize_relocation_cutover 
                 return stateful_error_t::conflict;
             }
         }
-        relocation_ingress_batch_t released;
-        if (committed) {
-            released.token = token;
-            released.participants.resize (seal->second.sources.size ());
-            // Allocate the output before moving any of the source's originals.
-            for (std::size_t index = 0; index != released.participants.size (); ++index) {
-                auto &participant = released.participants[index];
-                participant.owner = seal->second.sources[index];
-                const auto saved = index < seal->second.frozen.size ()
-                                     ? seal->second.frozen[index].pending_application.size ()
-                                     : 0;
-                participant.records.reserve (saved
-                                             + seal->second.boundary_application[index].size ());
-            }
-            for (std::size_t index = 0; index != released.participants.size (); ++index) {
-                auto &records = released.participants[index].records;
-                if (index < seal->second.frozen.size ()) {
-                    auto &saved = seal->second.frozen[index].pending_application;
-                    records.insert (records.end (), std::make_move_iterator (saved.begin ()),
-                                    std::make_move_iterator (saved.end ()));
-                }
-                auto &boundary = seal->second.boundary_application[index];
-                records.insert (records.end (), std::make_move_iterator (boundary.begin ()),
-                                std::make_move_iterator (boundary.end ()));
-            }
-        }
         if (deliver)
             seal->second.deliver = std::move (*deliver);
         finish = std::move (seal->second.binding->finish);
         finalize_relocation_source_on_lane (seal->second);
-        if (committed)
-            *committed = std::move (released);
         return stateful_error_t::none;
     });
     if (finish)
@@ -2224,9 +2363,11 @@ stateful_object_runtime_t::restore_relocation (frozen_object_state_t frozen,
     }
 }
 
-stateful_error_t
-stateful_object_runtime_t::commit_relocation_restore (const object_ref_t &target,
-                                                      const relocation_restore_identity_t &identity)
+stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
+  const object_ref_t &target,
+  const relocation_restore_identity_t &identity,
+  const std::function<void ()> &before_actor_join_completion,
+  const std::function<void ()> &actor_join_dispatch_open)
 {
     relocation_state_commit_t commit;
     const auto preflight = _lane.run_sync ([&, this] {
@@ -2246,7 +2387,7 @@ stateful_object_runtime_t::commit_relocation_restore (const object_ref_t &target
         return preflight;
     if (commit) {
         try {
-            if (!commit ({target}))
+            if (!commit ({target}, before_actor_join_completion, actor_join_dispatch_open))
                 return stateful_error_t::conflict;
         }
         catch (...) {
@@ -2276,16 +2417,24 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
     const auto preflight = _lane.run_sync ([&, this] {
         if (targets.size () < 2)
             return stateful_error_t::invalid;
+        std::size_t already_ready = 0;
         for (const auto &target : targets) {
             stateful_error_t error = stateful_error_t::none;
             auto *record = find_record_locked (target, error);
             if (!record)
                 return error;
+            if (record->state == object_state_t::ready && !record->restore_identity) {
+                ++already_ready;
+                continue;
+            }
             if (record->state != object_state_t::recovering
                 || record->restore_identity
                      != std::optional<relocation_restore_identity_t>{identity})
                 return stateful_error_t::conflict;
         }
+        if (already_ready != 0)
+            return already_ready == targets.size () ? stateful_error_t::already_exists
+                                                    : stateful_error_t::conflict;
         commit = _relocation_state_commit;
         return stateful_error_t::none;
     });
@@ -2293,7 +2442,7 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         return preflight;
     if (commit) {
         try {
-            if (!commit (targets))
+            if (!commit (targets, {}, {}))
                 return stateful_error_t::conflict;
         }
         catch (...) {

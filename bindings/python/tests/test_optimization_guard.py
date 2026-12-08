@@ -1,6 +1,7 @@
 """Source guards for raw Core ownership and hot-path cost decisions."""
 
 import json
+import re
 from pathlib import Path
 
 import zlink
@@ -25,6 +26,19 @@ def test_hot_path_cost_inventory_has_no_unclassified_entries():
         assert entry["owner"]
         assert entry["cost_class"] in {"allocation", "copy", "lock", "gil", "none"}
         assert entry["guard_test"]
+
+
+def test_hot_path_cost_inventory_guard_tests_exist():
+    inventory = json.loads(
+        (ROOT / "tests" / "hot-path-cost-inventory.json").read_text(encoding="utf-8")
+    )
+    defined = set()
+    for path in (ROOT / "tests").rglob("*.py"):
+        defined.update(re.findall(r"def (test_\w+)", path.read_text(encoding="utf-8")))
+    missing = sorted(
+        {e["guard_test"] for e in inventory["entries"]} - defined
+    )
+    assert missing == []
 
 
 def test_raw_runtime_does_not_use_dynamic_ffi_or_service_fallbacks():
@@ -52,7 +66,8 @@ def test_raw_hot_path_keeps_gil_release_and_whole_message_calls():
     assert "zlink_recv (" in native_text
     assert "zlink_router_recv (" in native_text
     assert "ZLINK_RECV_BUFFER_TOO_SMALL" in native_text
-    assert "_recv_owner_via_native_bridge" in socket_text
+    assert "_native_extension.SocketRecvMixin" in socket_text
+    assert "socket_recv_into (" in hotpath_text
     completion_text = (
         SRC / "_runtime" / "messaging" / "routed_async.py"
     ).read_text(encoding="utf-8")

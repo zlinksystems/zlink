@@ -1,0 +1,10 @@
+{
+  "name": "Zlink.NetworkSync.EditorTests",
+  "rootNamespace": "Zlink.NetworkSync.Tests",
+  "references": ["Zlink.NetworkSync", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "includePlatforms": ["Editor"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll", "Systems.Zlink.Stream.Connector.dll"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"]
+}

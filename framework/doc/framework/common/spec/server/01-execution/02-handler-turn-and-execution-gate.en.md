@@ -296,8 +296,12 @@ constraints.
 
 **Acquiring it also acquires exclusivity.** Only one processing
 authority per owner with a gate exists at a time. Each processing authority is given a
-non-reusable number used to decide whether a late completion belongs to
-it — this fencing number is an internal confirmation condition.
+non-reusable identity used to decide whether a late completion belongs to
+it. It may be a monotonically increasing number or the identity of an object kept alive
+until the processing authority ends. Either way it can never equal the identity of a
+processing authority that already ended on the same owner (with object identity, the
+object is kept until every late completion has finished checking it, so its address is
+not reused). This fencing identity is an internal confirmation condition.
 
 **Handing work off between threads rules out thread-bound storage.**
 Execution authority can guarantee "only one at a time" while not fixing
@@ -348,6 +352,7 @@ distinguishes exactly which are prohibited.
 | An eligible `SpotWide`/Instance context waits with `Yield` on a request or Actor/Spot create/get-or-create call | Allowed. Releases the shared gate and resumes in a new turn at the back of the queue |
 | The runtime internally composes an execution context to run a handler | Allowed. This isn't a submission of new work |
 | A handler submits work to its own target without waiting for the result | Allowed. It's appended to the back of the queue |
+| A Spot lifecycle callback (Join, Leave, and so on, [§7](#7-lane-separation-and-priority-implementation)) calls close on that same Spot | Forbidden. `InvalidOperation` at call time, whether or not the result is awaited. Close returns its terminal at call time, so awaiting cannot be told apart from not awaiting, and that Close can proceed only after the current callback ends |
 
 "Before submission" matters. If it fails after the request has gone out,
 only a side effect is left remotely and the caller receives a failure.
@@ -636,8 +641,10 @@ Instance cold activation follows this order.
 
 ## 15. Error Handling
 
-When a handler returns an exception, the send handler records it through
-the application's logger/telemetry provider and metrics. A request handler
+When a handler returns an exception, the send handler records the failure as a
+`zlink.dispatch_error` with `reason=handler_exception`. Whether it is recorded follows the
+diagnostics level in [Message flow tracing §4](../06-observability/03-message-flow-tracing.en.md#4-how-the-application-sets-the-recording-scope--level-and-sampling);
+at `Off` it isn't recorded. No separate metric exists for this failure. A request handler
 generates the same request's framework error reply. Provider failure does
 not change the original dispatch result, and no separate public error
 observer is provided.
@@ -649,7 +656,7 @@ and `Defer()` operations and their error (`InvalidOperation`), the Actor
 Join completion callback, handler execution order — and observable
 application/infrastructure progress events — timeout, shutdown, peer
 acceptance. Conditions confirmable only through internal structure
-(fencing numbers, the yield-debt mark, the FIFO wakeup mechanism,
+(fencing identities, the yield-debt mark, the FIFO wakeup mechanism,
 non-use of thread-local, lock count, independence of execution resources
 from Spot count) are owned by each rule paragraph as an "internal
 confirmation condition" and are not listed here.

@@ -23,28 +23,62 @@ using zlink::framework::tests::read_text_file;
 // GCC 13 evaluates a co_await operand of ||, && or ?: even when the other
 // operand already decides the result, so a guarded null dereference runs.
 // Runtime sources split such awaits into if statements.
-std::vector<std::string> short_circuit_awaits (const std::filesystem::path &root)
+std::vector<std::string> short_circuit_awaits_in_text (const std::string &text,
+                                                       const std::string &path)
 {
     static const std::regex same_line (R"((\|\||&&|\?)[^;]*co_await)");
     static const std::regex continued (R"(^\s*(\|\||&&|\?|:)\s*[!(]*\s*co_await)");
+    std::vector<std::string> found;
+    std::size_t line_number = 0;
+    std::size_t start = 0;
+    bool open_operand = false;
+    long operand_depth = 0;
+    long parenthesis_depth = 0;
+    while (start < text.size ()) {
+        const auto end = text.find ('\n', start);
+        const auto line = text.substr (start, end == std::string::npos ? end : end - start);
+        ++line_number;
+        bool awaited_operand = false;
+        for (std::size_t index = 0; index < line.size (); ++index) {
+            if (open_operand && line.compare (index, 8, "co_await") == 0)
+                awaited_operand = true;
+            if (open_operand
+                && ((line[index] == ',' && parenthesis_depth == operand_depth)
+                    || (line[index] == ':' && parenthesis_depth == operand_depth)
+                    || line[index] == ';'
+                    || (line[index] == ')' && parenthesis_depth <= operand_depth)))
+                open_operand = false;
+            if (line.compare (index, 2, "||") == 0 || line.compare (index, 2, "&&") == 0
+                || line[index] == '?') {
+                open_operand = true;
+                operand_depth = parenthesis_depth;
+                index += line[index] == '?' ? 0 : 1;
+            }
+            if (line[index] == '(')
+                ++parenthesis_depth;
+            else if (line[index] == ')')
+                --parenthesis_depth;
+        }
+        if (std::regex_search (line, same_line) || std::regex_search (line, continued)
+            || awaited_operand)
+            found.push_back (path + ":" + std::to_string (line_number));
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+    return found;
+}
+
+std::vector<std::string> short_circuit_awaits (const std::filesystem::path &root)
+{
     std::vector<std::string> found;
     for (const auto &entry : std::filesystem::recursive_directory_iterator (root)) {
         const auto ext = entry.path ().extension ();
         if (!entry.is_regular_file () || (ext != ".hpp" && ext != ".cpp"))
             continue;
-        const auto text = read_text_file (entry.path ());
-        std::size_t line_number = 0;
-        std::size_t start = 0;
-        while (start < text.size ()) {
-            const auto end = text.find ('\n', start);
-            const auto line = text.substr (start, end == std::string::npos ? end : end - start);
-            ++line_number;
-            if (std::regex_search (line, same_line) || std::regex_search (line, continued))
-                found.push_back (entry.path ().string () + ":" + std::to_string (line_number));
-            if (end == std::string::npos)
-                break;
-            start = end + 1;
-        }
+        auto sites =
+          short_circuit_awaits_in_text (read_text_file (entry.path ()), entry.path ().string ());
+        found.insert (found.end (), sites.begin (), sites.end ());
     }
     return found;
 }
@@ -134,6 +168,20 @@ int main ()
     }
 
     gate_t gate;
+
+    const auto nested_argument = short_circuit_awaits_in_text ("if (f (a |"
+                                                               "| b,\n    co_"
+                                                               "await g ()));\n",
+                                                               "nested-argument.cpp");
+    gate.require (nested_argument.empty (), "GCC-COAWAIT-01",
+                  "co_await in a later call argument is not the short-circuit operand");
+
+    const auto awaited_operand = short_circuit_awaits_in_text ("if (a &"
+                                                               "& f (\n    co_"
+                                                               "await g ()));\n",
+                                                               "awaited-operand.cpp");
+    gate.require (awaited_operand == std::vector<std::string>{"awaited-operand.cpp:2"},
+                  "GCC-COAWAIT-01", "co_await inside a continued operand must be reported");
 
     /* CPP-OBS-004 — spec 26 §5: the live call-site gate precedes the
      * per-message event builder, including callbacks and shared RouteMesh calls. */

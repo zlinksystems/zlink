@@ -22,7 +22,7 @@ import java.io.IOException;
  * the current lease). This class is the single shared implementation so those three can't drift
  * apart.
  */
-final class ZLinkOwnerLeaseRecordCodec {
+public final class ZLinkOwnerLeaseRecordCodec {
     private static final int RECORD_VERSION = 1;
     private static final String FIELD_RECORD_VERSION = "recordVersion";
     private static final String FIELD_OWNER_ID = "ownerId";
@@ -31,7 +31,7 @@ final class ZLinkOwnerLeaseRecordCodec {
 
     private ZLinkOwnerLeaseRecordCodec() {}
 
-    static ZLinkStoreKey key(String ownerId) {
+    public static ZLinkStoreKey key(String ownerId) {
         return ZLinkOpaqueRecordKey.of("owner-lease", ownerId);
     }
 
@@ -47,7 +47,7 @@ final class ZLinkOwnerLeaseRecordCodec {
         }
     }
 
-    static ZLinkStoreValueCondition valueCondition(String ownerId, long leaseGeneration) {
+    public static ZLinkStoreValueCondition valueCondition(String ownerId, long leaseGeneration) {
         return new ZLinkStoreValueCondition(key(ownerId), encode(ownerId, leaseGeneration));
     }
 

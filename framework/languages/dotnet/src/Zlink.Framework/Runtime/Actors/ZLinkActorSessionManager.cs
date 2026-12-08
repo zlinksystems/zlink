@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -14,7 +15,12 @@ internal sealed partial class ZLinkActorSessionManager(
     internal readonly ZLinkActorSessionRegistry _actorSessions = new(
         services,
         runtime.LogActorHandoff,
-        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout
+        runtime.Registration.DefaultRequestTimeout + runtime.Registration.DefaultRequestTimeout,
+        timeProvider: runtime.Registration.TimeProvider,
+        sourceMembershipTiming: (
+            runtime.Registration.Locations.Options.MessageFollowDuration,
+            runtime.Registration.DefaultRequestTimeout
+        )
     );
 
     private ZLinkLocationLifecycle? LocationLifecycle { get; } = locationLifecycle;
@@ -66,7 +72,10 @@ internal sealed partial class ZLinkActorSessionManager(
             ? ValueTask.CompletedTask
             : DiscardLocationExecutionAsync(state);
 
-    internal ValueTask DiscardLocationExecutionAsync(ZLinkActorRuntimeState state)
+    internal ValueTask DiscardLocationExecutionAsync(
+        ZLinkActorRuntimeState state,
+        CancellationToken generationShutdown = default
+    )
     {
         state.FenceRuntimeGeneration();
         var bound = state.TryGetBoundSession(out var session);
@@ -86,8 +95,19 @@ internal sealed partial class ZLinkActorSessionManager(
                 if (bound)
                     runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
                 if (nativeActor is { } native && getActorSpotNode() is { } node)
-                    await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
-                        .ConfigureAwait(false);
+                {
+                    try
+                    {
+                        await DestroyNativeActorAttemptAsync(node, native, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (ZLinkFrameworkException error)
+                        when (ZLinkLocationRuntime.IsExpectedDiscardTransportShutdown(
+                                error,
+                                generationShutdown
+                            )
+                        ) { }
+                }
                 _actorSessions.RemoveIfCurrent(state.RuntimeActorId, state);
             }
         );
@@ -185,7 +205,17 @@ internal sealed partial class ZLinkActorSessionManager(
         CancellationToken cancellationToken
     )
     {
-        var state = _actorSessions.GetOrCreate(ZLinkActorId.FromBoundary(actorId, nameof(actorId)));
+        var id = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
+        var state = _actorSessions.GetOrCreate(id);
+        // A new reservation can reach this owner after the Closing Delete
+        // commits and before its destroy removes the old registry entry.
+        if (state.IsTeardownPending || state.ContextInvalidated)
+        {
+            await state
+                .WaitForPriorDestroyAsync(objectGeneration, cancellationToken)
+                .ConfigureAwait(false);
+            state = _actorSessions.GetOrCreate(id);
+        }
         // A source that completed a handoff keeps its retired native ref and
         // closed activation until the next local materialization. A new
         // durable object generation on this node must retire that old source
@@ -295,6 +325,79 @@ internal sealed partial class ZLinkActorSessionManager(
         return true;
     }
 
+    internal ValueTask<Action> RegisterSourceMembershipNoticeAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    ) => _actorSessions.RegisterSourceMembershipNoticeAsync(notice);
+
+    internal ValueTask SealSourceMembershipNoticeAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice,
+        ZLinkActorHandoffState handoff,
+        IDisposable shutdownToken
+    ) => _actorSessions.SealSourceMembershipNoticeAsync(notice, handoff, shutdownToken);
+
+    internal async ValueTask ConfirmSourceMembershipCommitAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        var ready = await _actorSessions
+            .ConfirmSourceMembershipCommitAsync(notice)
+            .ConfigureAwait(false);
+        // The source must still retire the member before its shell can finish closing.
+        if (ready is not null)
+            _ = SubmitSourceMembershipCallbackAsync(ready);
+    }
+
+    internal async Task SubmitSourceMembershipLeaveAsync(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    )
+    {
+        try
+        {
+            var (matched, ready) = await _actorSessions
+                .ReceiveSourceMembershipNoticeAsync(sender, senderGeneration, command)
+                .ConfigureAwait(false);
+            if (ready is not null)
+                await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
+            else if (!matched)
+                runtime.LogActorHandoff(
+                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration} reason=no_pending_match_or_already_received"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeaveAsync),
+                failure
+            );
+        }
+    }
+
+    private async ValueTask SubmitSourceMembershipCallbackAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    )
+    {
+        try
+        {
+            if (notice.UserSpot is { } spot)
+                await spot.SubmitMigratedActorLeftAsync(notice.Actor).ConfigureAwait(false);
+            else if (notice.EntrySpot is { } entry)
+                entry.SubmitMigratedActorLeft(notice.Actor);
+            else
+                runtime.LogActorHandoff(
+                    $"source_leave_spot_missing actor={notice.ActorRef.ActorId.Value} sender={notice.TargetNodeRid} generation={notice.TargetNodeGeneration}"
+                );
+        }
+        catch (Exception failure)
+        {
+            runtime.ErrorSink.ReportRuntimeTaskException(
+                nameof(SubmitSourceMembershipLeaveAsync),
+                failure
+            );
+        }
+    }
+
     public bool TryGetCreatedActorState(string actorId, out ZLinkActorRuntimeState state)
     {
         state = null!;
@@ -369,11 +472,12 @@ internal sealed partial class ZLinkActorSessionManager(
         string actorId,
         ZlinkStreamHeader header,
         Message payload,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken,
+        Action? releaseIngress
     )
     {
         await DispatchRouter
-            .SubmitByIdAsync(actorId, header, payload, cancellationToken)
+            .SubmitByIdAsync(actorId, header, payload, cancellationToken, releaseIngress)
             .ConfigureAwait(false);
     }
 
@@ -382,11 +486,19 @@ internal sealed partial class ZLinkActorSessionManager(
         ZlinkStreamHeader header,
         Message payload,
         bool relocationReplay,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         return await DispatchRouter
-            .SubmitForReplyAsync(actorId, header, payload, relocationReplay, cancellationToken)
+            .SubmitForReplyAsync(
+                actorId,
+                header,
+                payload,
+                relocationReplay,
+                cancellationToken,
+                registerReply
+            )
             .ConfigureAwait(false);
     }
 
@@ -530,10 +642,11 @@ internal sealed partial class ZLinkActorSessionManager(
 
     internal ValueTask ResetGenerationAsync(
         CancellationToken cancellationToken = default,
-        Action<Exception>? detachedCleanupFailure = null
+        Action<Exception>? detachedCleanupFailure = null,
+        Func<Task, ValueTask>? join = null
     )
     {
-        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure);
+        return _actorSessions.ResetGenerationAsync(cancellationToken, detachedCleanupFailure, join);
     }
 
     internal ValueTask ResetBoundSessionGenerationAsync() => boundSessionService.ResetAsync();

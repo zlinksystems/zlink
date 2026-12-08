@@ -9,17 +9,22 @@ const { once } = require('node:events');
 const workspaceRoot = path.resolve(__dirname, '..', '..');
 const lockModule = path.join(workspaceRoot, 'scripts', 'node-test-gate-lock.js');
 
-test('runtime gate leaves actual browser E2E to the dedicated browser gate', () => {
+test('runtime gate leaves actual browser E2E to the dedicated browser gate', async () => {
   const source = fs.readFileSync(path.join(workspaceRoot, 'scripts', 'run_node_runtime_gate.js'), 'utf8');
-  const commands = [];
+  const testInvocations = [];
   vm.runInNewContext(source, {
     __dirname: path.join(workspaceRoot, 'scripts'),
     require(name) {
       if (name === './node-test-gate-lock') return { acquireNodeTestGateLock: () => () => {} };
-      if (name === 'node:child_process') return {
-        spawnSync(command, args) {
-          commands.push([command, ...args]);
+      if (name === './node-test-file-runner') return {
+        async runTestFileWithDeadline(args, { deadlineMs }) {
+          testInvocations.push({ args, deadlineMs });
           return { status: 0, stdout: '# Subtest: fixture\nok 1 - fixture\n1..1\n# tests 1\n' };
+        }
+      };
+      if (name === 'node:child_process') return {
+        spawnSync() {
+          return { status: 0 };
         }
       };
       return require(name);
@@ -31,8 +36,9 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', () 
     },
     console: { log() {}, error() {} }
   });
-  const testInvocations = commands.filter((args) => args.includes('--test'));
-  const testFiles = testInvocations.map((args) => args.at(-1));
+  // The mocked runner settles at once; one macrotask lets the gate's file loop finish.
+  await new Promise((resolve) => setImmediate(resolve));
+  const testFiles = testInvocations.map(({ args }) => args.at(-1));
   assert(testFiles.includes(__filename));
   assert(!testFiles.some((file) => file.startsWith(path.join(workspaceRoot, 'test', 'browser') + path.sep)));
   assert(!testFiles.some((file) => /^(sample-|tictactoe-|node-sample-client-bundle)/.test(path.basename(file))));
@@ -41,7 +47,9 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', () 
   // default reporter differs would see every file misreported as failed with
   // "produced incomplete TAP" even though each passes on its own. Pinning the
   // reporter keeps the gate's output format independent of the running Node.
-  for (const invocation of testInvocations) {
+  for (const { args: invocation, deadlineMs } of testInvocations) {
+    assert.equal(deadlineMs, 600_000);
+    assert(!invocation.includes('--test'), 'the deadline runner launches the file directly');
     assert(
       invocation.includes('--test-reporter=tap'),
       `expected --test-reporter=tap so TAP parsing does not depend on Node's default reporter, got: ${invocation.join(' ')}`
@@ -129,7 +137,6 @@ test('node runtime and coverage gates isolate native test handles and concurrent
 
   const runtimeGate = fs.readFileSync(path.join(workspaceRoot, 'scripts', 'run_node_runtime_gate.js'), 'utf8');
   assert.doesNotMatch(runtimeGate, /--test-force-exit/);
-  assert.match(runtimeGate, /timeout: 600000/);
   assert.match(runtimeGate, /plan=.*announced=/);
   assert.match(runtimeGate, /plan=.*completed=/);
   assert.match(runtimeGate, /completedTestCount !== expectedTestCount/);

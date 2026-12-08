@@ -150,13 +150,27 @@ function copySources(source, target, extension) {
         .some((p) => p === "obj" || p === "bin")
     )
       continue;
-    const dest = path.join(target, path.relative(source, file));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(
-      dest,
-      fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n"),
-    );
+    copySourceFile(file, path.join(target, path.relative(source, file)));
   }
+}
+function copySourceFile(file, dest) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(
+    dest,
+    fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n"),
+  );
+}
+// The project file owns which ../Shared sources the assembly compiles.
+function copySharedSources(csproj, target) {
+  const projectDirectory = path.dirname(csproj);
+  const shared = fs
+    .readFileSync(csproj, "utf8")
+    .matchAll(/<Compile\s+Include="(\.\.\/Shared\/[^"]+)"/g);
+  for (const [, include] of shared)
+    copySourceFile(
+      path.join(projectDirectory, include),
+      path.join(target, path.basename(include)),
+    );
 }
 function mutate(file, transform) {
   fs.writeFileSync(file, transform(fs.readFileSync(file, "utf8")));
@@ -180,6 +194,7 @@ async function buildDotnet(directory, mutation, baseline, logDirectory) {
   fs.cpSync(baselineDirectory, deploy, { recursive: true });
   const source = path.join(directory, "source");
   copySources(dotnetSource, source, ".cs");
+  copySharedSources(path.join(dotnetSource, `${dotnetAssembly}.csproj`), source);
   if (mutation) {
     const change = dotnetMutations[mutation];
     if (!change) throw new Error(`not-built: unknown mutation ${mutation}`);

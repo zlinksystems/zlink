@@ -1,7 +1,7 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-// §4.3: server-driven requests are submitted continuously; one-way calls wait for their admission terminal.
+// §4.3: server-driven calls advance after admission without waiting for a request reply.
 // The scenarios own one operation, while this file owns the next-call rule.
 
 #include <perf/server/server_application.hpp>
@@ -40,8 +40,14 @@ void spawn_stream_loops (const loops_t &loops, role_t &role, TOperation operatio
                       });
 }
 
-// One producer rotates over logical streams outside the Framework execution context. Every public async request
-// owns its own completion task, so submission does not wait for the previous reply.
+struct request_iteration_t
+{
+    fw::task_t<void> admitted;
+    fw::task_t<void> completed;
+};
+
+// One producer rotates over logical streams outside the Framework execution context. Each reply is observed
+// separately; the next call starts after the previous call's admission.
 template <typename TOperation>
 void spawn_request_streams (const loops_t &loops, role_t &role, TOperation operation)
 {
@@ -52,9 +58,13 @@ void spawn_request_streams (const loops_t &loops, role_t &role, TOperation opera
                 const int streams = *role.config.workload.logical_streams;
                 int stream = 0;
                 while (role.measurement.can_issue ()) {
-                    loops->spawn (operation (stream), [&role] (std::exception_ptr error) {
+                    auto iteration = operation (stream);
+                    if (!iteration)
+                        break;
+                    loops->spawn (std::move (iteration->completed), [&role] (std::exception_ptr error) {
                         role.measurement.record_diagnostic (std::move (error));
                     });
+                    iteration->admitted.result ();
                     if (++stream == streams) {
                         stream = 0;
                         std::this_thread::yield ();

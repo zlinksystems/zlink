@@ -239,7 +239,7 @@ bindings/go/single
 bindings/go/multi
 bindings/**/.pnp.loader.mjs
 bindings/**/dist/
-bindings/node/dist-tools/dist
+bindings/node/dist-tools/
 bindings/**/build/
 bindings/**/.next/
 
@@ -379,3 +379,9 @@ framework/languages/unity/*.sln
 framework/languages/unity/**/*.csproj
 framework/languages/unity/**/*.meta
 !framework/languages/unity/com.zlink.stream-connector.webgl/**/*.meta
+
+# engine sample run output (run_sample)
+framework/languages/engines/Server/.run/
+
+# zlink-wire 생성 모듈(scripts/wire/fetch-wire.sh가 푼다, zlink#6532)
+/framework/runtime/wire/

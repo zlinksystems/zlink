@@ -40,11 +40,12 @@ internal abstract partial class ZLinkSpotActivation
     private readonly ZLinkSpotId _spotId;
     internal readonly ZLinkStateLane _lane = new();
     private readonly SemaphoreSlim _membershipPublicationGate = new(1, 1);
+    private Task _membershipPublication = Task.CompletedTask;
     private ZLinkSpotActorHandlerRegistry? _actorHandlers;
     private bool _configurationOpen = true;
     private int _nativeDispatchAttached;
     private int _disposed;
-    private int _closingInvoked;
+    private int _closingState;
     private ZLinkSpotHandlerInvoker? _handlerInvoker;
     private Task? _finalization;
     private Task<AggregateException?> _localResourceRelease = Task.FromResult<AggregateException?>(
@@ -53,7 +54,14 @@ internal abstract partial class ZLinkSpotActivation
     private int _releasedLocalResources;
     private object? _spot;
     private TaskCompletionSource<ZLinkSpotActivation?>? _successor;
-    private ZLinkPerActorShellRelocationPlan? _perActorShellRelocation;
+    private PerActorShellRelocation? _perActorShellRelocation;
+
+    private sealed class PerActorShellRelocation(ZLinkPerActorShellRelocationPlan plan)
+    {
+        internal ZLinkPerActorShellRelocationPlan Plan { get; } = plan;
+        internal TaskCompletionSource<bool> ClosingOutcome { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     protected ZLinkSpotActivation(
         ZLinkFrameworkRuntime runtime,
@@ -190,7 +198,7 @@ internal abstract partial class ZLinkSpotActivation
     internal ZLinkSpotRelocationCoordinationMode RelocationCoordinationMode { get; }
 
     internal ZLinkPerActorShellRelocationPlan? PerActorShellRelocationPlan =>
-        Volatile.Read(ref _perActorShellRelocation);
+        Volatile.Read(ref _perActorShellRelocation)?.Plan;
 
     internal async ValueTask PublishPerActorShellRelocationPlanAsync(
         ZLinkPerActorShellRelocationPlan plan,
@@ -204,11 +212,17 @@ internal abstract partial class ZLinkSpotActivation
         await _membershipPublicationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (
-                Interlocked.CompareExchange(ref _perActorShellRelocation, plan, null)
-                    is { } existing
-                && existing != plan
-            )
+            var relocation = Volatile.Read(ref _perActorShellRelocation);
+            if (relocation is null)
+            {
+                relocation = new PerActorShellRelocation(plan);
+                // Dekker ordering requires publishing the plan before reading the closing state.
+                // The closer changes the state with a CAS before reading the plan.
+                Interlocked.Exchange(ref _perActorShellRelocation, relocation);
+                if (Volatile.Read(ref _closingState) == (int)ClosingState.Other || IsDisposed)
+                    relocation.ClosingOutcome.TrySetResult(false);
+            }
+            else if (relocation.Plan != plan)
                 throw new ZLinkRelocationDataLostException(
                     $"SPOT '{SpotId}' shell relocation target changed."
                 );
@@ -236,6 +250,10 @@ internal abstract partial class ZLinkSpotActivation
     }
 
     public ZLinkCodecRegistryBuilder Codecs => _runtime.Registration.Codecs;
+
+    protected TimeProvider RuntimeTimeProvider => _runtime.Registration.TimeProvider;
+
+    TimeProvider IZLinkCurrentSpotActivation.TimeProvider => RuntimeTimeProvider;
 
     ZLinkMessageFlowTracer IZLinkCurrentSpotActivation.Flow => _runtime.Flow;
 
@@ -352,7 +370,13 @@ internal sealed class ZLinkUserSpotActivation
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline
-    ) => ZLinkSpotClosingInvocation.InvokeAsync(UserSpot.OnClosingAsync, reason, deadline);
+    ) =>
+        ZLinkSpotClosingInvocation.InvokeAsync(
+            UserSpot.OnClosingAsync,
+            reason,
+            deadline,
+            RuntimeTimeProvider
+        );
 
     public IZLinkSpotHandlerRegistry Handlers { get; }
 
@@ -444,7 +468,13 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline
-    ) => ZLinkSpotClosingInvocation.InvokeAsync(InstanceSpot.OnClosingAsync, reason, deadline);
+    ) =>
+        ZLinkSpotClosingInvocation.InvokeAsync(
+            InstanceSpot.OnClosingAsync,
+            reason,
+            deadline,
+            RuntimeTimeProvider
+        );
 
     internal ValueTask InitializeAsync(CancellationToken cancellationToken) =>
         InitializeInstanceCoreAsync(cancellationToken);

@@ -514,6 +514,7 @@ public interface systems.zlink.framework.configuration.ZLinkStreamCompressionBui
  public abstract systems.zlink.framework.configuration.ZLinkStreamCompressionBuilder use(systems.zlink.framework.streams.ZLinkStreamCompressionCodec);
  public abstract systems.zlink.framework.configuration.ZLinkStreamCompressionBuilder disable();
 }
+public record systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions(boolean enabled, byte[] key, byte[] previousKey, java.util.OptionalLong protocolId, java.lang.String spotAddress);
 public interface systems.zlink.framework.configuration.ZLinkStreamNodeBuilder {
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder bind(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder bind();
@@ -527,6 +528,15 @@ public interface systems.zlink.framework.configuration.ZLinkStreamNodeBuilder {
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder enableActorDispatch();
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder heartbeat(java.time.Duration, java.time.Duration);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder idleTimeout(java.time.Duration);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder authenticationPacketName(java.lang.String);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder maxConcurrentAuthentications(int);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder authenticationRetryDelay(java.time.Duration);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder connectTokenVerification(systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueueEnabled(boolean);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueueKey(java.lang.String);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueuePreviousKey(java.lang.String);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionQueueMeshName(java.lang.String);
+ public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder admissionGlobalLimit(int);
  public abstract systems.zlink.framework.configuration.ZLinkStreamNodeBuilder addSessionPacketHandler(java.lang.Class<?>);
 }
 public interface systems.zlink.framework.configuration.ZLinkStreamSocketConfig {
@@ -754,3 +764,5 @@ relocation chunk byte 합계의 상한이고 기본값은 16 MiB이며 `0`은 �
 미적용이다. `relocationCutoverWaitTimeout`은 cutover 대기 Warning 임계값이고 기본값은 1초다.
 Source 사본 유지와 authority CAS는 [공통 relocation §4.4](../../../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)를 따른다. 네 값 모두 startup-only이며 음수는 socket
 bind 전에 configuration error다.
+
+인증 입장 설정의 기본값과 검증은 [인증 입장 제한](../../../04-session/03-authentication-admission.ko.md)이 정한다.

@@ -5,10 +5,12 @@ import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -167,7 +169,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         }
     }
 
-    CompletionStage<Optional<byte[]>> replayActor(
+    CompletionStage<Optional<LocalActorReply>> replayActor(
             Staged staged, ZLinkActorAcceptedJournal.Record record) {
         // The Actor FIFO can execute an accepted record after the temporary stage has ended.
         Objects.requireNonNull(staged, "staged");
@@ -188,6 +190,15 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             byte[] acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
+        return acceptIngress(staged, () -> acceptedJournalRecord, reply, failure, null);
+    }
+
+    boolean acceptIngress(
+            Staged staged,
+            Supplier<byte[]> acceptedJournalRecord,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
         Objects.requireNonNull(staged, "staged");
         return inStateLane(
                 staged,
@@ -195,8 +206,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                     if (staged.owner != this || staged.terminal) {
                         if (staged.owner == this
                                 && staged.terminal
-                                && staged.published
-                                && staged.lifecycleOpen) {
+                                && (confirmation != null
+                                        || (staged.published && staged.lifecycleOpen))) {
                             return false;
                         }
                         throw new IllegalStateException(
@@ -217,7 +228,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                     "standalone Actor staging owner")
                             != null;
                     staged.pendingIngress.add(
-                            new PendingIngress(acceptedJournalRecord, reply, failure));
+                            new PendingIngress(
+                                    acceptedJournalRecord.get(), reply, failure, confirmation));
                     return true;
                 });
     }
@@ -239,7 +251,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                                     + staged.relayedIngress.size(),
                                             "standalone Actor staging owner")
                                     != null;
-                            staged.relayedIngress.add(new PendingIngress(frozenRecord, null, null));
+                            staged.relayedIngress.add(
+                                    new PendingIngress(frozenRecord, null, null, null));
                             return null;
                         });
         if (closed != null) {
@@ -249,6 +262,16 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     CompletionStage<CompletionStage<Void>> drainDurableBacklog(DurableBacklog backlog) {
+        return drainDurableBacklog(backlog, null);
+    }
+
+    CompletionStage<CompletionStage<Void>> drainAndPublish(
+            DurableBacklog backlog, long ownerGeneration) {
+        return drainDurableBacklog(backlog, () -> publishHidden(backlog, ownerGeneration));
+    }
+
+    private CompletionStage<CompletionStage<Void>> drainDurableBacklog(
+            DurableBacklog backlog, Runnable publish) {
         Objects.requireNonNull(backlog, "backlog");
         Staged staged = backlog.staged;
         requireActive(staged);
@@ -274,7 +297,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         backlog.replayer,
                         backlog.debugProbe,
                         0,
-                        0)
+                        0,
+                        publish)
                 .thenApply(
                         terminal -> {
                             inStateLane(
@@ -305,7 +329,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer,
             AsyncDrainProbe probe,
             int temporaryOffset,
-            int pendingOffset) {
+            int pendingOffset,
+            Runnable publish) {
         List<ZLinkSerialExecutionQueue.QueuedRecord> records =
                 new ArrayList<>(saved.size() + relayed.size() + temporary.size());
         String lane = "actor:" + staged.request().actorId();
@@ -343,7 +368,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                         replayObserved::add);
                             replayObserved.add(terminal);
                             var ingress = temporary.get(index - saved.size() - relayed.size());
-                            return () -> replayIngress(staged, ingress);
+                            return ZLinkConfirmedReplay.after(
+                                    ingress.confirmation(), () -> replayIngress(staged, ingress));
                         })
                 .thenCompose(
                         accepted -> {
@@ -404,6 +430,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                             () -> {
                                                 if (staged.pendingIngress.size() == pendingOffset) {
                                                     staged.pendingIngress.clear();
+                                                    if (publish != null) publish.run();
                                                     completeReplay(staged);
                                                     return List.of();
                                                 }
@@ -424,7 +451,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                                     replayer,
                                                     probe,
                                                     temporaryOffset + temporary.size(),
-                                                    pendingOffset + late.size());
+                                                    pendingOffset + late.size(),
+                                                    publish);
                             return suffix.thenApply(
                                     lateTerminal -> {
                                         observed.add(lateTerminal.toCompletableFuture());
@@ -453,22 +481,23 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private CompletionStage<Void> replayIngress(Staged staged, PendingIngress ingress) {
-        return replayActor(staged, ZLinkActorAcceptedJournal.decode(ingress.record()))
-                .handle(
-                        (reply, failure) -> {
-                            if (failure != null) {
-                                throw new CompletionException(unwrap(failure));
-                            }
-                            if (reply.isPresent() && ingress.reply() != null) {
-                                List<Message> parts = List.of(Message.from(reply.orElseThrow()));
+        var record = ZLinkActorAcceptedJournal.decode(ingress.record());
+        return replayActor(staged, record)
+                .thenAccept(
+                        reply -> {
+                            if (reply.isEmpty()) return;
+                            var value = reply.orElseThrow();
+                            try (Message ignored = value.payload()) {
+                                if (ingress.reply() == null) return;
+                                var frame =
+                                        ActorPacketFrames.encodeRoutedReply(record.header(), value);
                                 try {
-                                    ingress.reply().accept(parts);
-                                } catch (RuntimeException callbackFailure) {
-                                    parts.forEach(Message::close);
+                                    ingress.reply().accept(List.of(frame));
+                                } catch (RuntimeException | Error callbackFailure) {
+                                    frame.close();
                                     throw callbackFailure;
                                 }
                             }
-                            return null;
                         });
     }
 
@@ -582,7 +611,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         replayer,
                         replay.debugProbe,
                         0,
-                        0)
+                        0,
+                        null)
                 .thenApply(
                         terminal -> {
                             inStateLane(
@@ -776,18 +806,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private static <T> T inStateLane(Staged staged, Supplier<T> work) {
-        try {
-            return staged.stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (java.util.concurrent.CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return staged.stateLane.awaitResult(work);
     }
 
     record Request(
@@ -945,7 +964,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private record PendingIngress(
-            byte[] record, Consumer<List<Message>> reply, Consumer<Throwable> failure) {
+            byte[] record,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
         private PendingIngress {
             record = Objects.requireNonNull(record, "record").clone();
         }
@@ -960,7 +982,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         CompletionStage<Object> prepare(
                 Request request, byte[] state, ZLinkRelocationCancellation cancellation);
 
-        CompletionStage<Optional<byte[]>> replay(
+        CompletionStage<Optional<LocalActorReply>> replay(
                 Object actor, Request request, ZLinkActorAcceptedJournal.Record record);
 
         CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
@@ -1042,7 +1064,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         }
 
         @Override
-        public CompletionStage<Optional<byte[]>> replay(
+        public CompletionStage<Optional<LocalActorReply>> replay(
                 Object actor, Request request, ZLinkActorAcceptedJournal.Record record) {
             return spots.replayPreparedActorAtSpot(
                     request.targetSpotId(),
@@ -1089,7 +1111,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
-                    targetOwnerGeneration);
+                    targetOwnerGeneration,
+                    spots.spotFor(request.targetSpotId()));
         }
 
         @Override

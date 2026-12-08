@@ -1,16 +1,19 @@
 use std::ffi::{CStr, c_void};
 use std::mem::MaybeUninit;
 
-use crate::core_context::AutoHwmRecalcReason;
-use crate::error::{CloseError, ConfigError, RecvError};
-use crate::ffi;
-use crate::internal::MonitorStorage;
-use crate::message::RoutingId;
-use crate::monitor_contracts::{
-    MonitorEvent, MonitorEventFlags, MonitorEventType, MonitorSourceKind, MonitorStatus,
-    Monitorable, SocketMonitor, SocketMonitorOpenOptions,
+use crate::contracts::core::context::AutoHwmRecalcReason;
+use crate::contracts::errors::errors::{CloseError, ConfigError, RecvError};
+use crate::contracts::eventing::monitor::{
+    MonitorEvent, MonitorEventFlags, MonitorEventType, MonitorSourceKind, MonitorStateFlags,
+    MonitorStatus, MonitorStatusDetailFlags, Monitorable, SocketMonitor, SocketMonitorOpenOptions,
+    TransportLane,
 };
-use crate::native_errors::{check_close_rc, check_config_rc, check_recv_rc, last_errno};
+use crate::contracts::messaging::message::RoutingId;
+use crate::internal::MonitorStorage;
+use crate::runtime::errors::native_errors::{
+    check_close_rc, check_config_rc, check_recv_rc, last_errno,
+};
+use crate::runtime::native::ffi;
 
 // ---------------------------------------------------------------------------
 // MonitorEvent – typed socket monitor event
@@ -19,13 +22,13 @@ use crate::native_errors::{check_close_rc, check_config_rc, check_recv_rc, last_
 impl MonitorEvent {
     fn from_raw(raw: &ffi::zlink_monitor_event_t) -> Self {
         Self {
-            event: MonitorEventType(raw.event),
+            event: MonitorEventType::from_raw(raw.event),
             value: raw.value,
             routing_id: RoutingId::from_raw_optional(raw.routing_id),
             local_addr: cstr_array_to_string(&raw.local_addr),
             remote_addr: cstr_array_to_string(&raw.remote_addr),
             connection_id: raw.connection_id,
-            transport_lane: raw.transport_lane,
+            transport_lane: TransportLane::from_raw(raw.transport_lane),
             flags: MonitorEventFlags::from_raw(raw.flags),
         }
     }
@@ -63,7 +66,7 @@ mod tests {
         assert_eq!(event.value, large_value);
         assert!(event.value > u64::from(u32::MAX));
         assert_eq!(event.connection_id, 0xAAAA_BBBB_CCCC_DDDD);
-        assert_eq!(event.transport_lane, 3);
+        assert_eq!(event.transport_lane, TransportLane::Unknown(3));
         assert!(
             event
                 .flags
@@ -88,8 +91,8 @@ impl MonitorStatus {
             },
             abi_version: raw.abi_version,
             struct_size: raw.struct_size,
-            state_flags: raw.state_flags,
-            detail_flags: raw.detail_flags,
+            state_flags: MonitorStateFlags::from_raw(raw.state_flags),
+            detail_flags: MonitorStatusDetailFlags::from_raw(raw.detail_flags),
             snd_pending_msgs: raw.snd_pending_msgs,
             rcv_pending_msgs: raw.rcv_pending_msgs,
             snd_pending_bytes: raw.snd_pending_bytes,
@@ -127,63 +130,58 @@ impl MonitorStatus {
     }
 }
 
-pub(crate) fn monitor_status_is_ready(status: &MonitorStatus) -> bool {
-    status.state_flags & ffi::ZLINK_MONITOR_STATE_READY != 0
-}
-
-pub(crate) fn monitor_status_is_closed(status: &MonitorStatus) -> bool {
-    status.state_flags & ffi::ZLINK_MONITOR_STATE_CLOSED != 0
-}
-
-pub(crate) fn monitor_status_has_flow_state_detail(status: &MonitorStatus) -> bool {
-    status.detail_flags & ffi::ZLINK_MONITOR_STATUS_DETAIL_FLOW_STATE != 0
-}
-
 // ---------------------------------------------------------------------------
 // SocketMonitor
 // ---------------------------------------------------------------------------
 
-pub(crate) fn socket_monitor_open(socket: &dyn Monitorable) -> Result<SocketMonitor, ConfigError> {
-    socket_monitor_open_with_options(socket, SocketMonitorOpenOptions::default())
-}
-
-/// Open a socket monitor with explicit typed options.
-pub(crate) fn socket_monitor_open_with_options(
-    socket: &dyn Monitorable,
-    options: SocketMonitorOpenOptions,
-) -> Result<SocketMonitor, ConfigError> {
-    let target = monitorable_handle(socket)?;
-    let opts = ffi::zlink_socket_monitor_open_options_t {
-        events: options.events.bits(),
-        monitor_hwm_bytes: options.monitor_hwm_bytes,
-    };
-    let handle = unsafe { ffi::zlink_socket_monitor_open(target, &opts) };
-    if handle.is_null() {
-        return Err(crate::error::ConfigError::new(
-            crate::error::ConfigResult::InvalidArgument,
-            last_errno(),
-        ));
+impl MonitorStorage {
+    pub(crate) fn open(socket: &dyn Monitorable) -> Result<SocketMonitor, ConfigError> {
+        Self::open_with_options(socket, SocketMonitorOpenOptions::default())
     }
-    Ok(SocketMonitor {
-        inner: Box::new(MonitorStorage { handle }),
-    })
+
+    /// Open a socket monitor with explicit typed options.
+    pub(crate) fn open_with_options(
+        socket: &dyn Monitorable,
+        options: SocketMonitorOpenOptions,
+    ) -> Result<SocketMonitor, ConfigError> {
+        let target = monitorable_handle(socket)?;
+        let opts = ffi::zlink_socket_monitor_open_options_t {
+            events: options.events.bits(),
+            monitor_hwm_bytes: options.monitor_hwm_bytes,
+        };
+        let handle = unsafe { ffi::zlink_socket_monitor_open(target, &opts) };
+        if handle.is_null() {
+            return Err(crate::contracts::errors::errors::ConfigError::new(
+                crate::contracts::errors::errors::ConfigResult::InvalidArgument,
+                last_errno(),
+            ));
+        }
+        Ok(SocketMonitor {
+            inner: Box::new(MonitorStorage { handle }),
+        })
+    }
 }
 
 impl MonitorStorage {
     /// Blocking receive of a monitor event.
     pub(crate) fn recv(&self) -> Result<MonitorEvent, RecvError> {
-        self.recv_with_flags(crate::flags::RecvFlags::NONE)
+        self.recv_with_flags(crate::contracts::sockets::socket_options::RecvFlags::NONE)
             .and_then(|opt| {
-                opt.ok_or_else(|| RecvError::new(crate::error::RecvResult::NoData, libc::EAGAIN))
+                opt.ok_or_else(|| {
+                    RecvError::new(
+                        crate::contracts::errors::errors::RecvResult::NoData,
+                        libc::EAGAIN,
+                    )
+                })
             })
     }
 
     /// Non-blocking receive of a monitor event. Returns `Ok(None)` when no event is available.
     pub(crate) fn recv_with_flags(
         &self,
-        flags: crate::flags::RecvFlags,
+        flags: crate::contracts::sockets::socket_options::RecvFlags,
     ) -> Result<Option<MonitorEvent>, RecvError> {
-        use crate::error::RecvResult;
+        use crate::contracts::errors::errors::RecvResult;
         let mut raw = MaybeUninit::<ffi::zlink_socket_monitor_event_t>::uninit();
         let rc =
             unsafe { ffi::zlink_socket_monitor_recv(self.handle, raw.as_mut_ptr(), flags.bits()) };
@@ -228,7 +226,7 @@ impl Drop for MonitorStorage {
 fn monitorable_handle(source: &dyn Monitorable) -> Result<*mut c_void, ConfigError> {
     let any = source.as_any();
     if let Some(socket) = any.downcast_ref::<crate::PairSocket>() {
-        return Ok(crate::socket::pair_handle(socket));
+        return Ok(crate::runtime::sockets::socket::pair_handle(socket));
     }
     macro_rules! downcast_socket {
         ($ty:ident, $inner:path) => {
@@ -237,22 +235,22 @@ fn monitorable_handle(source: &dyn Monitorable) -> Result<*mut c_void, ConfigErr
             }
         };
     }
-    downcast_socket!(PubSocket, crate::socket::pub_inner);
-    downcast_socket!(SubSocket, crate::socket::sub_inner);
-    downcast_socket!(DealerSocket, crate::socket::dealer_inner);
-    downcast_socket!(RouterSocket, crate::socket::router_inner);
-    downcast_socket!(XPubSocket, crate::socket::xpub_inner);
-    downcast_socket!(XSubSocket, crate::socket::xsub_inner);
-    downcast_socket!(StreamSocket, crate::socket::stream_inner);
+    downcast_socket!(PubSocket, crate::runtime::sockets::socket::pub_inner);
+    downcast_socket!(SubSocket, crate::runtime::sockets::socket::sub_inner);
+    downcast_socket!(DealerSocket, crate::runtime::sockets::socket::dealer_inner);
+    downcast_socket!(RouterSocket, crate::runtime::sockets::socket::router_inner);
+    downcast_socket!(XPubSocket, crate::runtime::sockets::socket::xpub_inner);
+    downcast_socket!(XSubSocket, crate::runtime::sockets::socket::xsub_inner);
+    downcast_socket!(StreamSocket, crate::runtime::sockets::socket::stream_inner);
     Err(ConfigError::new(
-        crate::error::ConfigResult::InvalidArgument,
+        crate::contracts::errors::errors::ConfigResult::InvalidArgument,
         libc::EINVAL,
     ))
 }
 
 macro_rules! impl_monitorable {
     ($ty:ident) => {
-        impl crate::monitor_contracts::private::Sealed for crate::$ty {}
+        impl crate::contracts::eventing::monitor::private::Sealed for crate::$ty {}
 
         impl Monitorable for crate::$ty {
             fn as_any(&self) -> &dyn std::any::Any {
@@ -270,7 +268,7 @@ impl_monitorable!(XPubSocket);
 impl_monitorable!(XSubSocket);
 impl_monitorable!(StreamSocket);
 
-impl crate::monitor_contracts::private::Sealed for crate::PairSocket {}
+impl crate::contracts::eventing::monitor::private::Sealed for crate::PairSocket {}
 
 impl Monitorable for crate::PairSocket {
     fn as_any(&self) -> &dyn std::any::Any {

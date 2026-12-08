@@ -30,7 +30,9 @@ function contractPayload(name: string, payload: unknown): unknown {
   if (!payload || typeof payload !== 'object') return payload;
   const value = payload as Record<string, unknown>;
   if (
-    (name === PacketNames.worldState || name === PacketNames.playerMoved || name === 'SessionInfo') &&
+    (name === PacketNames.worldState ||
+      name === PacketNames.playerMoved ||
+      name === 'SessionInfo') &&
     typeof value.sequence === 'string'
   )
     return { ...value, sequence: BigInt(value.sequence) };
@@ -75,9 +77,8 @@ class PlayerClient {
         this.messages.push({ name, payload });
         appendFileSync(
           log,
-          JSON.stringify({ name, payload }, (_, v) =>
-            typeof v === 'bigint' ? v.toString() : v
-          ) + '\n'
+          JSON.stringify({ name, payload }, (_, v) => (typeof v === 'bigint' ? v.toString() : v)) +
+            '\n'
         );
         this.changed.emit('change');
       });
@@ -217,7 +218,11 @@ class PlayerClient {
   async packetRejected(packet: EnterZone): Promise<ActionRejected> {
     const index = this.messages.length;
     await this.connector.send(packet).submit();
-    return this.wait<ActionRejected>(PacketNames.actionRejected, index, (value) => value.reason === 'packet-not-allowed');
+    return this.wait<ActionRejected>(
+      PacketNames.actionRejected,
+      index,
+      (value) => value.reason === 'packet-not-allowed'
+    );
   }
   async close(): Promise<void> {
     await this.connector.close();
@@ -232,7 +237,7 @@ export async function scenario(
   endpoint: string,
   runId: string,
   logDir: string,
-  control: NodeControl
+  control?: NodeControl
 ): Promise<void> {
   const clients: PlayerClient[] = [];
   const create = (suffix: string): PlayerClient => {
@@ -273,10 +278,10 @@ export async function scenario(
         (v) => v.playerId === id && v.reason === 'left-zone'
       );
       assert.equal(left.reason, 'left-zone');
-      const enteredMark = observer.messages.length;
+      // The same move produces both events; PlayerAppeared can arrive before PlayerLeft is read.
       const entered = await observer.wait<PlayerAppeared>(
         PacketNames.playerAppeared,
-        enteredMark,
+        leftMark,
         (v) => v.playerId === id && v.position.x === 300
       );
       assert.equal(entered.position.x, 300);
@@ -325,25 +330,12 @@ export async function scenario(
           const tooLarge = await client.moveRejected(11, 1n);
           assert.equal(tooLarge.reason, 'step-too-large');
           assert.deepEqual(await client.state(), before, 'Step rejection changed state');
-          const responseIndex = client.messages.length;
-          const firstResponse = client.wait<WorldState>(
-            PacketNames.worldState,
-            responseIndex,
-            (state) => state.sequence === 1n
-          );
-          const budgetResponse = client.wait<ActionRejected>(
-            PacketNames.actionRejected,
-            responseIndex,
-            (rejection) => rejection.reason === 'move-budget'
-          );
-          await client.sendMove(2, 1n);
-          await client.sendMove(10, 2n);
-          const first = await firstResponse;
-          const budget = await budgetResponse;
-          assert.equal(budget.reason, 'move-budget');
-          assert(budget.retryAfterMs > 0, 'Move budget rejection omitted retry delay');
-          assert.deepEqual(await client.state(), first, 'Budget rejection changed state');
+          await client.move(2, 1n);
           const after = await client.move(10, 2n);
+          const stale = await client.moveRejected(10, 2n);
+          assert.equal(stale.reason, 'stale-sequence');
+          assert.equal(stale.retryAfterMs, 0);
+          assert.deepEqual(await client.state(), after, 'Stale rejection changed state');
           assert.equal(after.x, 306);
           sameActor(session, await client.sessionInfo());
           const packet = await client.packetRejected(new EnterZone(new Position(307), 3n, 0));
@@ -353,17 +345,21 @@ export async function scenario(
           const edgeBefore = await edge.join(`edge-${runId}`, Game.zoneWidth * Game.zoneCount - 1);
           const outside = await edge.moveRejected(1, 1n);
           assert.equal(outside.reason, 'outside-world');
-          assert.deepEqual(await edge.state(), edgeBefore, 'World-boundary rejection changed state');
+          assert.deepEqual(
+            await edge.state(),
+            edgeBefore,
+            'World-boundary rejection changed state'
+          );
           assert.deepEqual(await client.sessionInfo(), session);
           const continued = await client.move(1, 3n);
           assert.equal(continued.nodeId, 'zoneB');
           sameActor(session, await client.sessionInfo());
           assert.equal((await client.dungeon(`dungeon-${runId}`)).nodeId, 'instance');
         } else {
-        const after = await client.move(1, 1n);
-        sameActor(session, await client.sessionInfo());
-        assert.equal(after.zoneId, 'zone-4');
-        assert.equal(after.nodeId, 'zoneB');
+          const after = await client.move(1, 1n);
+          sameActor(session, await client.sessionInfo());
+          assert.equal(after.zoneId, 'zone-4');
+          assert.equal(after.nodeId, 'zoneB');
           await client.close();
           const reconnect = create('reconnected');
           assert.deepEqual(
@@ -379,6 +375,7 @@ export async function scenario(
           assert.equal(reconnect.disconnects, 0);
         }
       } else if (name === 'update') {
+        assert(control, 'update requires an isolated run');
         let state = await client.move(-1, 1n);
         let safe = false;
         let drainFailure: unknown;

@@ -1,5 +1,7 @@
+using System.Text;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Streams;
 
@@ -9,21 +11,59 @@ namespace Zlink.Framework.Runtime.Streams;
 internal static class ZLinkRemoteSessionPushProtocol
 {
     public const string PacketName = "$zlink.session.push-relay.v1";
+
+    internal static bool IsPush(ZLinkEnvelopeHeader header) =>
+        header.Kind == ZLinkMessageKind.Command && header.MessageName == PacketName;
 }
 
 internal static class ZLinkRemoteActorFrameProtocol
 {
     public const string PacketName = "$zlink.actor.frame-relay.v1";
+
+    internal static bool IsFrameRelay(ZLinkEnvelopeHeader header) =>
+        header.Kind == ZLinkMessageKind.Command && header.MessageName == PacketName;
+}
+
+internal static class ZLinkOrderedNodeRelayProtocol
+{
+    private static readonly byte[] PushPacketName = Encoding.UTF8.GetBytes(
+        ZLinkRemoteSessionPushProtocol.PacketName
+    );
+    private static readonly byte[] ActorFramePacketName = Encoding.UTF8.GetBytes(
+        ZLinkRemoteActorFrameProtocol.PacketName
+    );
+
+    internal static ZLinkEnvelopeHeader? DecodeHeader(
+        ZLinkMultipartPayloadView parts,
+        bool validateFlow
+    )
+    {
+        if (parts.Count == 0)
+            return null;
+        var bytes = parts.GetSpan(0);
+        if (bytes.IndexOf(PushPacketName) < 0 && bytes.IndexOf(ActorFramePacketName) < 0)
+            return null;
+
+        try
+        {
+            var header = ZLinkEnvelopeCodec.DecodeHeader(bytes, validateFlow);
+            return
+                ZLinkRemoteSessionPushProtocol.IsPush(header)
+                || ZLinkRemoteActorFrameProtocol.IsFrameRelay(header)
+                ? header
+                : null;
+        }
+        catch (ZLinkEnvelopeProtocolException)
+        {
+            // The node dispatcher reports malformed application envelopes.
+            return null;
+        }
+    }
 }
 
 internal static class ZLinkRemoteActorReplyProtocol
 {
     public const string PacketName = "$zlink.actor.reply-relay.v1";
-}
-
-internal static class ZLinkRemoteActorSourceLeaveProtocol
-{
-    public const string PacketName = "$zlink.actor.source-leave.v1";
 }
 
 internal sealed record ZLinkRemoteActorFrameRelay(
@@ -61,14 +101,6 @@ internal sealed record ZLinkRemoteActorReplyRelay(
     string ReplyCapability,
     string ResponderNodeRid,
     byte[] Frame
-);
-
-internal sealed record ZLinkRemoteActorSourceLeave(
-    string ActorId,
-    string HandoffId,
-    ulong ActorGeneration,
-    string TargetNodeRid,
-    ulong TargetAuthorityOwnerGeneration
 );
 
 internal sealed class ZLinkRemoteActorFrameRelayHandler(ZLinkFrameworkRuntime runtime)
@@ -160,21 +192,6 @@ internal sealed record ZLinkRemoteSessionPushRelay(
     byte[] Frame
 );
 
-internal sealed class ZLinkRemoteSessionPushRelayHandler(ZLinkFrameworkRuntime runtime)
-    : IZLinkRouteSendHandler<ZLinkRemoteSessionPushRelay>
-{
-    public async ValueTask HandleAsync(
-        ZLinkRemoteSessionPushRelay message,
-        ZLinkRouteMessageContext context,
-        CancellationToken cancellationToken
-    )
-    {
-        await runtime
-            .AdmitRemoteSessionPushOneWayAsync(message, context.SourceNodeRid, cancellationToken)
-            .ConfigureAwait(false);
-    }
-}
-
 internal sealed class ZLinkRemoteActorReplyRelayHandler(ZLinkFrameworkRuntime runtime)
     : IZLinkRouteSendHandler<ZLinkRemoteActorReplyRelay>
 {
@@ -200,29 +217,5 @@ internal sealed class ZLinkRemoteActorReplyRelayHandler(ZLinkFrameworkRuntime ru
                 cancellationToken
             )
             .ConfigureAwait(false);
-    }
-}
-
-internal sealed class ZLinkRemoteActorSourceLeaveHandler(ZLinkFrameworkRuntime runtime)
-    : IZLinkRouteSendHandler<ZLinkRemoteActorSourceLeave>
-{
-    public ValueTask HandleAsync(
-        ZLinkRemoteActorSourceLeave message,
-        ZLinkRouteMessageContext context,
-        CancellationToken cancellationToken
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var authenticatedTargetNodeRid = context.SourceNodeRid;
-        runtime.RunDetached(
-            $"actor-source-leave:{message.ActorId}:{message.HandoffId}",
-            token =>
-                runtime.DeliverRemoteActorSourceLeaveAsync(
-                    message,
-                    authenticatedTargetNodeRid,
-                    token
-                )
-        );
-        return ValueTask.CompletedTask;
     }
 }

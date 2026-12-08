@@ -1,5 +1,7 @@
 # ZLink Framework for Node.js -- 문서
 
+> 빌드와 시험은 `framework/runtime/wire/` 아래의 생성 wire 모듈을 읽는다. `npm run build` 전에 `bash scripts/wire/fetch-wire.sh`를 한 번 실행한다([wire 모듈](../../../../doc/building/wire-module.ko.md)). 경로 계산은 `framework/languages/node/scripts/wire-paths.js` 한 곳에서 한다.
+
 > 이 묶음은 `Node.js`, `NestJS`용 ZLink Framework 정식 문서다. 이 디렉토리에는
 > `internals/`(구현·검증 기준)를 두고, 공개 계약은
 > [중앙 Node.js spec](../common/spec/server/languages/node/README.ko.md)에 둔다. 공통 의미는
@@ -69,4 +71,4 @@ API만 설명한다.
 | `documentation-regression.test.js › node README does not link removed legacy guide chapters` | 삭제한 이전 guide 링크를 다시 추가하지 않는다. |
 | `documentation-regression.test.js › node documentation relative markdown links resolve` | 문서 간 상대 링크가 깨지지 않는다. |
 | `documentation-regression.test.js › node interface specification documents the current execution-turn APIs` | 실행 turn API가 정식 interface spec과 맞는지 확인한다. |
-| `sample-regression.test.js › node samples define required files and use only common sample documents` | 샘플 구현이 공통 sample 문서만 참조하고 삭제한 언어별 sample README를 다시 만들지 않는지 확인한다. |
+| `samples-source-contract.test.js › node samples define required runners and keep scenario contracts in common documents` | 샘플 구현이 공통 sample 문서만 참조하고 삭제한 언어별 sample README를 다시 만들지 않는지 확인한다. |

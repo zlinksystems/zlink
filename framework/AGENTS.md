@@ -45,9 +45,9 @@ Server public contract의 단일 규범 원천은 `framework/doc/framework/commo
 - **토폴로지·라우팅**: `13-mesh-node`, `21-location-runtime`, `45-internal-routing-and-cache`,
   `46-internal-dispatch-loop`, `50-internal-message-ownership`.
 - **wire 프로토콜(규범)**: [`51-internal-service-wire-protocol`](./doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)
-  + [`service-wire-v1.schema.json`](./runtime/protocol/service-wire-v1.schema.json). **스키마가 유일
+  + `service-wire-v1.schema.json`(zlink-wire 저장소 소유, `scripts/wire/fetch-wire.sh`가 `runtime/wire/schema/`로 받는다). **스키마가 유일
   규범 wire source**다. command ID·frame·body는 스키마의 닫힌 정의를 따르며, 생성기
-  (`runtime/protocol/generate-service-wire-assets.mjs`)와 검증기(`validate-service-wire-schema.mjs`)를 통과해야 한다.
+  (zlink-wire `gen/generate-service-wire-assets.mjs`)와 검증기(`gen/validate-service-wire-schema.mjs`)를 통과해야 한다.
 - **relocation**: `28-relocation-flow`, `30-host-relocation-flow`, `52-internal-relocation-handoff`,
   `23-relocation-store-redis`, `43-internal-completion`, `44-internal-relocation-continuity`.
 - **liveness·admission**: `29-transport-liveness`, `49-internal-liveness-and-state`,
@@ -115,7 +115,7 @@ Server public contract의 단일 규범 원천은 `framework/doc/framework/commo
 - **게이트 명령**: C++ `ctest`(빌드 디렉터리 재사용, `-L framework-unit`); .NET
   `dotnet test tests/Zlink.Framework.UnitTests/...`(전체 solution 빌드 금지 — e2e 프로젝트에 사전
   존재 빌드 이슈); Java/Kotlin `./gradlew --no-daemon :zlink-framework-core:test`; Node
-  `npm test`(빌드→typecheck→lint→per-file `node --test`; lint에 기존 baseline 오류가 있으면 런타임
+  `npm test`(빌드→typecheck→lint→파일마다 별도 process로 직접 실행(`node --test-reporter=tap <file>`, `--test` runner 없이); lint에 기존 baseline 오류가 있으면 런타임
   테스트가 그 전에 멈출 수 있음).
 - **크로스랭 하니스**(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`):
   run별 독립 redis + ephemeral 포트라 동시 실행이 서로 충돌하지 않는다. **단 java 호스트는

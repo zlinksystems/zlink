@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
@@ -40,6 +40,9 @@ class zlink_builder_t;
 
 namespace zlink::framework::detail
 {
+framework_error_kind_t classify_remote_actor_join_target_failure (
+  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept;
+
 class delay_owner_t;
 
 std::string canonical_actor_join_handoff_id (const std::vector<std::uint8_t> &source_actor_node_rid,
@@ -153,7 +156,7 @@ class mesh_node_runtime_t
     start (host::public_host_runtime_t::relocation_gate_t relocation_gate = {},
            host::public_host_runtime_t::native_spot_target_t native_spot_target = {},
            runtime::mesh::service_mailbox_t::application_dispatch_t relocation_resume = {});
-    void request_stop () noexcept;
+    static void request_stop (const std::shared_ptr<mesh_node_runtime_t> &node);
     void stop ();
     void cancel_pending_dispatch_waits () noexcept;
     void signal_dispatch_activity ();
@@ -188,9 +191,8 @@ class mesh_node_runtime_t
                                 const mesh_node_descriptor_t &target,
                                 const authority_snapshot_t &authority,
                                 std::chrono::steady_clock::time_point restore_deadline);
-    task_t<bool> application_actor_transfer_in_progress (actor_ref_t actor) const;
-    task_t<result_t<void>> cleanup_application_actor_stateful (actor_ref_t actor);
-    task_t<result_t<bool>> destroy_application_actor (actor_ref_t actor);
+    task_t<result_t<bool>> destroy_application_actor (actor_ref_t actor,
+                                                      std::string expected_store_version = {});
     task_t<runtime::stateful::aggregate_relocation_result_t>
     relocate_application_unit (std::vector<runtime::stateful::object_ref_t> sources,
                                std::vector<std::string> stable_types,
@@ -208,6 +210,11 @@ class mesh_node_runtime_t
     using stateful_dispatch_configuration_t =
       std::variant<runtime::stateful::accepted_record_authority_resolver_t,
                    std::function<std::shared_ptr<const location_owner_token_t> ()>>;
+    void configure_operation_owner_resolver (
+      runtime::mesh::raw_mesh_node_owner_t::operation_owner_resolver_t resolver);
+    std::optional<runtime::mesh::raw_mesh_node_owner_t::operation_owner_t>
+    local_operation_owner (runtime::foundation::call_id_t operation,
+                           std::uint64_t reply_route_id) const;
     void configure_stateful_dispatch (stateful_dispatch_configuration_t configuration,
                                       runtime::live_location_reader_t *sources = nullptr);
     void configure_bound_session_operations (host::bound_session_operations_t operations);
@@ -256,6 +263,9 @@ class mesh_node_runtime_t
     send_to_node (const zlink::routing_id_t &target,
                   const std::vector<zlink::message_t> &parts,
                   const std::map<std::string, std::string> &metadata);
+    task_t<void> register_actor_request (host::pending_operation_t &operation,
+                                         std::chrono::milliseconds timeout,
+                                         std::shared_ptr<task_completion_source_t<void>> admitted);
     void prepare_actor_request_reply (
       host::pending_operation_t &operation,
       request_receiver_t<result_t<runtime::messaging::message_parts_t>> receiver);
@@ -323,7 +333,8 @@ class mesh_node_runtime_t
                    std::uint64_t authority_owner_generation = 0,
                    std::uint64_t owner_lease_generation = 0,
                    std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
-                     bound_session_source = std::nullopt);
+                     bound_session_source = std::nullopt,
+                   std::uint64_t node_generation = 0);
     task_t<zlink::submit_result_t> request_to_actor (
       const actor_ref_t &target,
       const std::vector<zlink::message_t> &parts,
@@ -333,7 +344,8 @@ class mesh_node_runtime_t
       std::uint64_t authority_owner_generation = 0,
       std::uint64_t owner_lease_generation = 0,
       std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
-        bound_session_source = std::nullopt);
+        bound_session_source = std::nullopt,
+      std::uint64_t node_generation = 0);
     zlink::context_t &native_context ();
     host::public_host_runtime_t &native_node ();
     result_t<actor_ref_t>
@@ -345,11 +357,13 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
-    task_t<actor_join_reply_t>
-    join_application_actor_to_entry_spot (actor_ref_t actor,
-                                          node_rid_t target_node,
-                                          zlink::message_t request,
-                                          std::chrono::milliseconds timeout);
+    task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
+      actor_ref_t actor,
+      mesh_node_descriptor_t target,
+      zlink::message_t request,
+      std::chrono::milliseconds timeout,
+      std::optional<zlink::routing_id_t> bound_session_node_rid = {},
+      std::optional<zlink::routing_id_t> bound_session_rid = {});
     task_t<result_t<void>>
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,
@@ -362,7 +376,8 @@ class mesh_node_runtime_t
 
     task_t<actor_join_reply_t> join_application_actor_to_spot (
       actor_ref_t actor,
-      const runtime::spot_address_t &target,
+      spot_id_t target_spot,
+      std::shared_ptr<runtime::spot_address_resolver_t> resolver,
       const zlink::message_t &request,
       std::chrono::milliseconds timeout,
       std::optional<zlink::routing_id_t> bound_session_node_rid = std::nullopt,
@@ -496,6 +511,8 @@ class mesh_node_runtime_t
     task_t<std::pair<std::string, std::optional<zlink::routing_id_t>>> identity_async () const;
     std::string listen_endpoint () const;
     object_role_t object_role () const;
+    // The visitor borrows each name only for the duration of the config turn.
+    void visit_channel_names (const std::function<void (const std::string &)> &visit) const;
     std::vector<std::string> channel_names () const;
     std::map<std::string, int> channel_weights () const;
     void set_channel_weight (const std::string &channel_name, int weight);
@@ -547,10 +564,15 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
+    task_t<std::chrono::milliseconds>
+    await_actor_relocation_publication (const actor_ref_t &actor,
+                                        std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
-    join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state);
+    join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
+                                           std::optional<observed_spot_authority_t> observed);
     task_t<actor_join_reply_t>
     admit_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state);
+    task_t<void> await_actor_join_capture (const remote_actor_join_state_t &state);
     task_t<actor_join_reply_t>
     seal_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state);
     task_t<actor_join_reply_t>
@@ -565,10 +587,10 @@ class mesh_node_runtime_t
     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
                                             actor_ref_t target_actor);
     task_t<result_t<void>> deliver_actor_join (actor_ref_t actor,
-                                               std::optional<spot_id_t> source_spot,
                                                std::uint64_t operation_high,
                                                std::uint64_t operation_low,
                                                const result_t<actor_join_reply_t> &joined);
+    void assign_remote_actor_join_operation_id (remote_actor_join_state_t &state);
     task_t<actor_join_reply_t> fail_remote_actor_join (const remote_actor_join_state_t &state,
                                                        const result_t<actor_join_reply_t> &failed,
                                                        std::string message);
@@ -610,6 +632,7 @@ class mesh_node_runtime_t
     make_session_relocation_abort (const session_relocation_checkpoint_t &checkpoint) const;
     task_t<bool>
     abort_bound_sessions (const std::vector<session_relocation_checkpoint_t> &checkpoints);
+    task_t<void> abort_relocation_session_routes (session_relocation_seal_outcome_t &session_seal);
 
     struct peer_callback_gate_t
     {
@@ -700,6 +723,7 @@ class mesh_node_runtime_t
       _bound_session_relocation_resolver;
     stateful_dispatch_configuration_t _stateful_dispatch_configuration;
     runtime::live_location_reader_t *_request_sources = nullptr;
+    runtime::mesh::raw_mesh_node_owner_t::operation_owner_resolver_t _operation_owner_resolver;
     std::optional<host::bound_session_operations_t> _bound_session_operations;
     std::function<void (const runtime::protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
@@ -734,14 +758,13 @@ class mesh_node_runtime_t
 // transfer/commit stages the direct-transfer flow already runs
 // (admit_remote_actor_to_spot → prepare_remote_actor_to_spot → finalize).
 // A newer attempt for the same actor identity replaces a parked older
-// attempt (later-attempt-wins, spec 15 §4.2). JoinEntrySpot has no
-// approval preparation: entry admission approves without registering a
-// temporary queue; its preparation rides the later Restore request.
-host::actor_join_operation_result_t
-admit_wire_actor_join (const std::shared_ptr<spot_node_builder_state_t> &spot_state,
-                       const zlink::routing_id_t &local_node_rid,
-                       const runtime::protocol::actor_join_request_t &request,
-                       const std::optional<runtime::protocol::application_payload_t> &payload,
+// attempt (later-attempt-wins, spec 15 §4.2). Entry Spot admission registers
+// the same preparation and skips the User Spot admission callback.
+task_t<host::actor_join_operation_result_t>
+admit_wire_actor_join (std::shared_ptr<spot_node_builder_state_t> spot_state,
+                       zlink::routing_id_t local_node_rid,
+                       runtime::protocol::actor_join_request_t request,
+                       std::optional<runtime::protocol::application_payload_t> payload,
                        serializer_registry_t *serializers);
 
 } // namespace zlink::framework::detail

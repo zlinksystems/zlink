@@ -1,4 +1,5 @@
 using Systems.Zlink;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 
@@ -62,5 +63,64 @@ public sealed class ActorAuthorityPayloadFixedVectorTests
             ExpectedHex,
             Convert.ToHexString(ZLinkActorAuthorityPayloadCodec.Encode(decoded)).ToLowerInvariant()
         );
+    }
+
+    [Fact]
+    public void RelocatingActorAuthorityDecodesCanonicalAndLegacyPublication()
+    {
+        var expected = FixedVector();
+        var steady = Convert.FromHexString(ExpectedHex);
+        var state = new ZLinkCanonicalRelocationAuthorityState(
+            RelocationHigh: 1,
+            RelocationLow: 2,
+            TargetAttemptGeneration: 0,
+            SourceNodeRid: expected.NodeRid.ToHex(),
+            SourceNodeGeneration: expected.NodeGeneration,
+            SourceOwnerId: expected.OwnerId,
+            SourceOwnerLeaseGeneration: expected.OwnerLeaseGeneration,
+            TargetNodeRid: "",
+            TargetNodeGeneration: 0,
+            TargetOwnerId: "",
+            TargetOwnerLeaseGeneration: 0,
+            CoordinatorOwnerId: expected.OwnerId,
+            CoordinatorLeaseGeneration: expected.OwnerLeaseGeneration,
+            CoordinatorNodeRid: expected.NodeRid.ToHex(),
+            CoordinatorNodeGeneration: expected.NodeGeneration,
+            Phase: (byte)ServiceWireCodec.RelocationPhase.Preparing,
+            ApplicationVersion: 1
+        )
+        {
+            RelocationReference = "previous-relocation",
+        };
+        var publication = ZLinkRelocationAuthorityPayloadCodec.Encode(
+            new ZLinkRelocationAuthorityPayload(
+                "previous-relocation",
+                0,
+                new Guid("00000000-0000-0001-0000-000000000002"),
+                1,
+                new byte[32],
+                expected.OwnerId,
+                (long)expected.OwnerLeaseGeneration,
+                steady
+            )
+        );
+
+        var canonical = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
+            steady,
+            state,
+            root: null
+        );
+        Assert.True(
+            ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(canonical, out var projection)
+        );
+        Assert.Equal(steady, projection.SteadyAuthorityPayload.ToArray());
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(canonical, out var canonicalActor)
+        );
+        Assert.Equal(expected, canonicalActor);
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(publication, out var legacyActor)
+        );
+        Assert.Equal(expected, legacyActor);
     }
 }

@@ -10,7 +10,15 @@ import {
   ZlinkStreamDispatchMode,
   type ZlinkStreamConnector
 } from '@zlink-systems/stream-connector';
-import { Game, Limits, MatchPhase, Names, PacketNames, Rejection, ShotOutcome } from '../server/shared/constants.js';
+import {
+  Game,
+  Limits,
+  MatchPhase,
+  Names,
+  PacketNames,
+  Rejection,
+  ShotOutcome
+} from '../server/shared/constants.js';
 import { addVec, subtractVec, Vec3 } from '../server/shared/geometry.js';
 import { Http, LobbyNames, LobbyScenarios } from '../server/shared/lobby-constants.js';
 import {
@@ -41,7 +49,7 @@ export interface NodeControl {
   restartLobby(): Promise<string>;
 }
 
-class PlayerClient {
+export class PlayerClient {
   readonly connector: ZlinkStreamConnector;
   readonly messages: Received[] = [];
   private readonly changed = new EventEmitter();
@@ -176,9 +184,7 @@ class PlayerClient {
   }
 
   async view(): Promise<RoomView> {
-    const index = this.messages.length;
-    await this.connector.send(new RoomViewRequest()).submit();
-    return this.wait<RoomView>(PacketNames.roomView, index);
+    return this.connector.request(new RoomViewRequest()).submit(RoomView);
   }
 
   async action(request: MoveRequest | ShootRequest): Promise<Received> {
@@ -238,14 +244,21 @@ async function moveAsync(client: PlayerClient, delta: Vec3): Promise<void> {
         continue;
       }
     }
-    assert.equal(result.name, PacketNames.moveResult, `Movement was not accepted: ${inspect(result.payload)}.`);
+    assert.equal(
+      result.name,
+      PacketNames.moveResult,
+      `Movement was not accepted: ${inspect(result.payload)}.`
+    );
     const moved = result.payload as MoveResult,
       expected = addVec(player(before, client).position, delta);
     assert.equal(moved.sequence, request.sequence);
     assert(equal(moved.position, expected), 'Movement result position differs.');
     const after = await viewAsync(client);
     assert.equal(player(after, client).lastSequence, request.sequence, 'Movement lost sequence.');
-    assert(after.players.every((candidate) => candidate.position.y === 0), 'Movement changed feet height.');
+    assert(
+      after.players.every((candidate) => candidate.position.y === 0),
+      'Movement changed feet height.'
+    );
     return;
   }
 }
@@ -270,7 +283,11 @@ async function aimAsync(shooter: PlayerClient, target: PlayerClient): Promise<Ve
   return subtractVec(player(current, target).position, player(current, shooter).position);
 }
 
-async function shootAsync(shooter: PlayerClient, aimDirection: Vec3, outcome: string): Promise<void> {
+async function shootAsync(
+  shooter: PlayerClient,
+  aimDirection: Vec3,
+  outcome: string
+): Promise<bigint> {
   const before = await viewAsync(shooter),
     request = new ShootRequest(aimDirection, next(before, shooter));
   while (true) {
@@ -283,26 +300,48 @@ async function shootAsync(shooter: PlayerClient, aimDirection: Vec3, outcome: st
         continue;
       }
     }
-    assert.equal(result.name, PacketNames.shotResult, `Expected ${outcome}, received ${inspect(result.payload)}.`);
+    assert.equal(
+      result.name,
+      PacketNames.shotResult,
+      `Expected ${outcome}, received ${inspect(result.payload)}.`
+    );
     const shot = result.payload as ShotResult;
     assert.equal(shot.outcome, outcome);
     assert.equal(shot.sequence, request.sequence);
-    return;
+    return shot.sequence;
   }
 }
 
 async function hitAsync(shooter: PlayerClient, target: PlayerClient, hp: number): Promise<void> {
-  await shootAsync(shooter, await aimAsync(shooter, target), ShotOutcome.hit);
-  const shooterView = await viewAsync(shooter),
-    targetView = await viewAsync(target);
-  assert(equal(shooterView, targetView) && player(shooterView, target).hp === hp, 'Hit views or damage differ.');
+  const shooterFrom = shooter.messages.length;
+  const targetFrom = target.messages.length;
+  const sequence = await shootAsync(shooter, await aimAsync(shooter, target), ShotOutcome.hit);
+  const afterShot = (room: RoomView): boolean =>
+    room.players.some((p) => p.playerId === shooter.playerId && p.lastSequence === sequence);
+  const shooterView = await shooter.wait<RoomView>(PacketNames.roomView, shooterFrom, afterShot);
+  const targetView = await target.wait<RoomView>(PacketNames.roomView, targetFrom, afterShot);
+  assert(
+    equal(shooterView, targetView) && player(shooterView, target).hp === hp,
+    'Hit views or damage differ.'
+  );
 }
 
 async function endedAsync(a: PlayerClient, b: PlayerClient): Promise<void> {
-  assert.equal((await a.wait<MatchEnded>(PacketNames.matchEnded, 0)).winner, a.playerId, 'Wrong winner for first client.');
-  assert.equal((await b.wait<MatchEnded>(PacketNames.matchEnded, 0)).winner, a.playerId, 'Wrong winner for second client.');
+  assert.equal(
+    (await a.wait<MatchEnded>(PacketNames.matchEnded, 0)).winner,
+    a.playerId,
+    'Wrong winner for first client.'
+  );
+  assert.equal(
+    (await b.wait<MatchEnded>(PacketNames.matchEnded, 0)).winner,
+    a.playerId,
+    'Wrong winner for second client.'
+  );
   const view = await viewAsync(a);
-  assert(view.phase === MatchPhase.Finished && view.winner === a.playerId, 'Finished state differs.');
+  assert(
+    view.phase === MatchPhase.Finished && view.winner === a.playerId,
+    'Finished state differs.'
+  );
 }
 
 async function rejectedAsync(
@@ -326,39 +365,33 @@ async function rejectedAsync(
 }
 
 async function inputAsync(a: PlayerClient, b: PlayerClient): Promise<void> {
-  const beforeBudget = await viewAsync(a),
-    moveSequence = next(beforeBudget, a),
-    acceptedMoveRequest = new MoveRequest(new Vec3(0, 0, -2), moveSequence),
-    move = new MoveRequest(new Vec3(0, 0, -2), moveSequence + 1n),
-    moveStart = a.messages.length;
-  await a.connector.send(acceptedMoveRequest).submit();
-  await a.connector.send(move).submit();
-  const acceptedMove = await a.wait<MoveResult>(PacketNames.moveResult, moveStart);
-  assert.equal(acceptedMove.sequence, moveSequence, 'Expected accepted movement before movement-budget rejection.');
-  const budget = await a.wait<ActionRejected>(PacketNames.actionRejected, moveStart);
-  assert(budget.reason === Rejection.moveBudget && budget.retryAfterMs > 0, 'Expected movement-budget rejection.');
-  const afterBudget = await viewAsync(a),
-    beforeBudgetPlayer = player(beforeBudget, a),
-    afterBudgetPlayer = player(afterBudget, a);
-  assert(equal(afterBudgetPlayer.position, acceptedMove.position), 'Movement-budget rejection changed the accepted position.');
-  assert.equal(afterBudgetPlayer.lastSequence, moveSequence, 'Movement-budget rejection changed the accepted sequence.');
-  assert.equal(afterBudgetPlayer.hp, beforeBudgetPlayer.hp, 'Movement-budget rejection changed player HP.');
-  assert.equal(player(afterBudget, b).hp, player(beforeBudget, b).hp, 'Movement-budget rejection changed target HP.');
-  await delay(budget.retryAfterMs);
-  const retriedMove = await a.action(move);
-  assert(
-    retriedMove.name === PacketNames.moveResult &&
-      (retriedMove.payload as MoveResult).sequence === move.sequence,
-    'Server movement retry delay was insufficient.'
-  );
+  const beforeMove = await viewAsync(a);
+  await moveAsync(a, new Vec3(0, 0, -2));
+  await moveAsync(a, new Vec3(0, 0, -2));
+  const afterMove = await viewAsync(a);
+  assert.equal(player(afterMove, a).lastSequence, player(beforeMove, a).lastSequence + 2n);
+  assert.equal(player(afterMove, a).hp, player(beforeMove, a).hp);
+  assert.equal(player(afterMove, b).hp, player(beforeMove, b).hp);
 
-  let view = await viewAsync(a),
-    sequence = player(view, a).lastSequence;
+  const view = await viewAsync(a);
+  let sequence = player(view, a).lastSequence;
   await rejectedAsync(a, new MoveRequest(new Vec3(0, 0, 1), sequence), Rejection.staleSequence);
-  await rejectedAsync(a, new ShootRequest(new Vec3(1, 0, 0), sequence - 1n), Rejection.staleSequence);
-  await rejectedAsync(a, new MoveRequest(new Vec3(Game.maxStep + 1, 0, 0), sequence + 1n), Rejection.stepTooLarge);
+  await rejectedAsync(
+    a,
+    new ShootRequest(new Vec3(1, 0, 0), sequence - 1n),
+    Rejection.staleSequence
+  );
+  await rejectedAsync(
+    a,
+    new MoveRequest(new Vec3(Game.maxStep + 1, 0, 0), sequence + 1n),
+    Rejection.stepTooLarge
+  );
   await rejectedAsync(a, new MoveRequest(new Vec3(0, 1, 0), sequence + 1n), Rejection.verticalMove);
-  await rejectedAsync(a, new MoveRequest(new Vec3(0, -1, 0), sequence + 1n), Rejection.verticalMove);
+  await rejectedAsync(
+    a,
+    new MoveRequest(new Vec3(0, -1, 0), sequence + 1n),
+    Rejection.verticalMove
+  );
   await walkAsync(a, new Vec3(player(view, a).position.x, 0, 0));
   sequence = next(await viewAsync(a), a);
   await rejectedAsync(a, new MoveRequest(new Vec3(0, 0, -1), sequence), Rejection.outsideMap);
@@ -367,34 +400,30 @@ async function inputAsync(a: PlayerClient, b: PlayerClient): Promise<void> {
   sequence = next(await viewAsync(a), a);
   await rejectedAsync(a, new MoveRequest(new Vec3(2, 0, 0), sequence), Rejection.moveBlockedByWall);
   const beforeFire = await viewAsync(a),
-    shotSequence = next(beforeFire, a),
-    acceptedShotRequest = new ShootRequest(new Vec3(0, 1, 0), shotSequence),
-    shot = new ShootRequest(new Vec3(0, 1, 0), shotSequence + 1n),
-    shotStart = a.messages.length;
-  await a.connector.send(acceptedShotRequest).submit();
-  await a.connector.send(shot).submit();
-  const acceptedShot = await a.wait<ShotResult>(PacketNames.shotResult, shotStart);
-  assert.equal(acceptedShot.sequence, shotSequence, 'Expected accepted shot before fire-too-soon rejection.');
-  assert.equal(acceptedShot.outcome, ShotOutcome.miss, 'Expected accepted miss before fire-too-soon rejection.');
-  const fire = await a.wait<ShotRejected>(PacketNames.shotRejected, shotStart);
-  assert(fire.reason === Rejection.fireTooSoon && fire.retryAfterMs > 0, 'Expected fire-interval rejection.');
-  const afterFire = await viewAsync(a),
-    beforeFirePlayer = player(beforeFire, a),
-    afterFirePlayer = player(afterFire, a);
-  assert(equal(afterFirePlayer.position, beforeFirePlayer.position), 'Fire-too-soon rejection changed player position.');
-  assert.equal(afterFirePlayer.lastSequence, shotSequence, 'Fire-too-soon rejection changed the accepted sequence.');
-  assert.equal(afterFirePlayer.hp, beforeFirePlayer.hp, 'Fire-too-soon rejection changed player HP.');
-  assert.equal(player(afterFire, b).hp, player(beforeFire, b).hp, 'Fire-too-soon rejection changed target HP.');
-  await delay(fire.retryAfterMs);
-  const retriedShot = await a.action(shot);
+    shotSequence = next(beforeFire, a);
+  await shootAsync(a, new Vec3(0, 1, 0), ShotOutcome.miss);
+  await rejectedAsync(
+    a,
+    new ShootRequest(new Vec3(0, 1, 0), shotSequence),
+    Rejection.staleSequence
+  );
+  const afterFire = await viewAsync(a);
   assert(
-    retriedShot.name === PacketNames.shotResult &&
-      (retriedShot.payload as ShotResult).sequence === shot.sequence &&
-      (retriedShot.payload as ShotResult).outcome === ShotOutcome.miss,
-    'Server fire retry delay was insufficient.'
+    equal(player(afterFire, a).position, player(beforeFire, a).position),
+    'Accepted miss changed player position.'
+  );
+  assert.equal(
+    player(afterFire, a).lastSequence,
+    shotSequence,
+    'Accepted miss used the wrong sequence.'
+  );
+  assert.equal(
+    player(afterFire, a).hp,
+    player(beforeFire, a).hp,
+    'Accepted miss changed player HP.'
   );
   assert.equal(player(await viewAsync(b), b).hp, Game.initialHp, 'Input checks damaged target.');
-  console.log('input: movement-budget and fire-too-soon server retry delays accepted unchanged requests');
+  console.log('input: movement and shot sequence checks passed');
 }
 
 async function requestMatch(
@@ -472,7 +501,11 @@ async function lobbyAsync(
     assert.deepEqual(duel, duelPartner, 'Default duel players received different assignments.');
     assert.deepEqual(ranked, rankedPartner, 'Ranked players received different assignments.');
     assert.notEqual(duel.roomId, ranked.roomId, 'Different modes received the same Room.');
-    assert.equal(duel.sessionEndpoint, endpoint, 'Default duel returned a different Session endpoint.');
+    assert.equal(
+      duel.sessionEndpoint,
+      endpoint,
+      'Default duel returned a different Session endpoint.'
+    );
     assert.equal(ranked.sessionEndpoint, endpoint, 'Ranked returned a different Session endpoint.');
     await rejectOutsiderAsync(endpoint, duel.roomId, `outsider-empty-${suffix}`, logDir);
 
@@ -535,7 +568,9 @@ async function lobbyAsync(
       clients.every((client) => !client.disconnects && client.connector.isConnected),
       'Lobby flow disconnected a client.'
     );
-    console.log('lobby: default duel, mode separation, roster, PrepareRoom rejection and restart verified');
+    console.log(
+      'lobby: default duel, mode separation, roster, PrepareRoom rejection and restart verified'
+    );
   } finally {
     await Promise.all(clients.map((client) => client.close()));
   }
@@ -563,7 +598,11 @@ async function enterPairAsync(
   b: PlayerClient,
   assignment: MatchResponse
 ): Promise<RoomView> {
-  assert.equal(assignment.sessionEndpoint, a.endpoint, 'Lobby returned a different Session endpoint.');
+  assert.equal(
+    assignment.sessionEndpoint,
+    a.endpoint,
+    'Lobby returned a different Session endpoint.'
+  );
   await Promise.all([a.join(assignment.roomId), b.join(assignment.roomId)]);
   const [foundA, foundB] = await Promise.all([
     a.wait<MatchFound>(PacketNames.matchFound, 0),
@@ -579,13 +618,19 @@ async function enterPairAsync(
     ]);
   assert(equal(viewA, viewB) && viewA.phase === MatchPhase.Playing, 'Initial Room views differ.');
   assert(
-    viewA.players.every((candidate) => candidate.hp === Game.initialHp && candidate.lastSequence === 0n),
+    viewA.players.every(
+      (candidate) => candidate.hp === Game.initialHp && candidate.lastSequence === 0n
+    ),
     'Initial Room state differs.'
   );
   return viewA;
 }
 
-async function pairAsync(a: PlayerClient, b: PlayerClient, lobbyEndpoint: string): Promise<RoomView> {
+async function pairAsync(
+  a: PlayerClient,
+  b: PlayerClient,
+  lobbyEndpoint: string
+): Promise<RoomView> {
   const assignment = await matchPair(lobbyEndpoint, a.playerId, b.playerId);
   return enterPairAsync(a, b, assignment);
 }
@@ -596,10 +641,14 @@ export async function scenario(
   lobbyEndpoint: string,
   runId: string,
   logDir: string,
-  control: NodeControl
+  control?: NodeControl
 ): Promise<void> {
-  assert(LobbyScenarios.includes(name as (typeof LobbyScenarios)[number]), `Unknown scenario ${name}`);
+  assert(
+    LobbyScenarios.includes(name as (typeof LobbyScenarios)[number]),
+    `Unknown scenario ${name}`
+  );
   if (name === 'lobby') {
+    assert(control, 'lobby requires an isolated run');
     await lobbyAsync(endpoint, lobbyEndpoint, runId, logDir, control);
     return;
   }
@@ -693,12 +742,17 @@ export async function scenario(
         break;
       }
       case 'update': {
+        assert(control, 'update requires an isolated run');
         await moveAsync(p1, new Vec3(0, 0, -1));
         await hitAsync(p1, p2, 75);
         const before = await viewAsync(p1);
         await control.drain(before.nodeId);
         assert.deepEqual(await p1.sessionInfo(), session1, 'Update changed first session binding.');
-        assert.deepEqual(await p2.sessionInfo(), session2, 'Update changed second session binding.');
+        assert.deepEqual(
+          await p2.sessionInfo(),
+          session2,
+          'Update changed second session binding.'
+        );
         const afterA = await viewAsync(p1),
           afterB = await viewAsync(p2);
         assert.notEqual(afterA.nodeId, before.nodeId);
@@ -710,15 +764,24 @@ export async function scenario(
         await control.replace(before.nodeId);
         await newMatchAsync(endpoint, lobbyEndpoint, runId, logDir, before.nodeId);
         await hitAsync(p1, p2, 50);
-        assert.deepEqual(await p1.sessionInfo(), session1, 'Replacement changed first session binding.');
-        assert.deepEqual(await p2.sessionInfo(), session2, 'Replacement changed second session binding.');
+        assert.deepEqual(
+          await p1.sessionInfo(),
+          session1,
+          'Replacement changed first session binding.'
+        );
+        assert.deepEqual(
+          await p2.sessionInfo(),
+          session2,
+          'Replacement changed second session binding.'
+        );
         break;
       }
       default:
         throw new Error(`Unknown scenario ${name}; initial Room ${initial.roomId}`);
     }
     assert(!p1.disconnects && p1.connector.isConnected, 'First player disconnected.');
-    if (name !== 'reconnect') assert(!p2.disconnects && p2.connector.isConnected, 'Second player disconnected.');
+    if (name !== 'reconnect')
+      assert(!p2.disconnects && p2.connector.isConnected, 'Second player disconnected.');
   } finally {
     await Promise.all(clients.map((client) => client.close()));
   }

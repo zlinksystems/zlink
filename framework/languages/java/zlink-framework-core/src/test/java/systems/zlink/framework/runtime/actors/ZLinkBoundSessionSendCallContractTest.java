@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,10 +24,12 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.lang.reflect.Proxy;
@@ -42,6 +45,174 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 final class ZLinkBoundSessionSendCallContractTest {
+    @Test
+    void destroyCompletesWhenBindingRetiresBeforeTheQueuedClose() throws Exception {
+        var available = new AtomicBoolean(true);
+        var closeRequests = new AtomicInteger();
+        var node =
+                spotNode(
+                        new AtomicInteger(),
+                        new AtomicInteger(),
+                        CompletableFuture.completedFuture(null),
+                        available,
+                        closeRequests,
+                        new CompletableFuture<>(),
+                        CompletableFuture.completedFuture(null));
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        var actor =
+                actors.getOrCreateLocalActor("destroy-queued-close", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = actors.currentRef(actor);
+        var route = node.boundSessionRoute(ref).orElseThrow();
+        actors.bindNativeSession(actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                .toCompletableFuture()
+                .join();
+        var destroyAccepted = new CompletableFuture<Void>();
+        var releaseTurn = new CompletableFuture<Void>();
+        var turn =
+                actors.submitActorDispatch(
+                        ref.actorId(),
+                        () ->
+                                actors.destroyFromEntrySpot(ref.nodeRid(), actor)
+                                        .thenCompose(
+                                                ignored -> {
+                                                    destroyAccepted.complete(null);
+                                                    return releaseTurn;
+                                                }));
+        try {
+            destroyAccepted.get(5, TimeUnit.SECONDS);
+            var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+            assertFalse(destroyed.isDone());
+            assertEquals(0, closeRequests.get(), "close must wait for the Actor turn to finish");
+
+            // Retire the owner's record while the Actor context still holds its session facade.
+            assertTrue(
+                    actors.applyRemoteSessionBinding(
+                                    node,
+                                    ref,
+                                    transition -> {
+                                        available.set(false);
+                                        return true;
+                                    })
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertTrue(actors.hasBoundSession(actor));
+            releaseTurn.complete(null);
+            turn.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            destroyed.get(5, TimeUnit.SECONDS);
+
+            assertEquals(0, closeRequests.get(), "no physical close exists after retirement");
+            assertTrue(actors.localActor(ref.actorId()).isEmpty());
+        } finally {
+            releaseTurn.complete(null);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "false,false,false",
+        "false,true,false",
+        "true,false,false",
+        "true,true,false",
+        "true,true,true"
+    })
+    void destroyWaitsOnlyForACurrentBindingAndPreservesCloseFailure(
+            boolean hasCurrentBinding, boolean closeFails, boolean retiresDuringClose)
+            throws Exception {
+        var available = new AtomicBoolean(true);
+        var closeRequests = new AtomicInteger();
+        var closeStarted = new CompletableFuture<Void>();
+        var closeTerminal = new CompletableFuture<Void>();
+        var destroyStarted = new CompletableFuture<Void>();
+        var node =
+                spotNode(
+                        new AtomicInteger(),
+                        new AtomicInteger(),
+                        CompletableFuture.completedFuture(null),
+                        available,
+                        closeRequests,
+                        closeStarted,
+                        closeTerminal,
+                        destroyStarted);
+        var actors =
+                new ZLinkActorRuntime(
+                        node,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        var actor =
+                actors.getOrCreateLocalActor("destroy-binding", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        var ref = actors.currentRef(actor);
+        var route = node.boundSessionRoute(ref).orElseThrow();
+        actors.bindNativeSession(actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
+                .toCompletableFuture()
+                .join();
+
+        // Retire the owner's record while the context still holds the session facade.
+        available.set(hasCurrentBinding);
+        var destroyed = actors.destroyFromEntrySpot(ref.nodeRid(), actor).toCompletableFuture();
+        if (hasCurrentBinding) {
+            closeStarted.get(5, TimeUnit.SECONDS);
+            assertFalse(destroyed.isDone(), "destroy must await the current binding's close");
+            assertFalse(destroyStarted.isDone(), "native destroy must wait for binding close");
+            assertEquals(1, closeRequests.get());
+        } else {
+            destroyed.get(5, TimeUnit.SECONDS);
+            assertEquals(0, closeRequests.get());
+        }
+        var failure =
+                ZLinkRequestFailureMapping.receivedFailure(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "session owner rejected close",
+                        (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                        Map.of());
+        if (retiresDuringClose) {
+            actors.applyRemoteSessionBinding(
+                            node,
+                            ref,
+                            transition -> {
+                                available.set(false);
+                                transition.retire(route);
+                                return true;
+                            })
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+        if (closeFails) closeTerminal.completeExceptionally(failure);
+        else closeTerminal.complete(null);
+        if (hasCurrentBinding && closeFails && !retiresDuringClose) {
+            assertSame(
+                    failure, assertThrows(CompletionException.class, destroyed::join).getCause());
+            assertFalse(destroyStarted.isDone());
+            assertSame(actor, actors.localActor(ref.actorId()).orElseThrow());
+            assertTrue(actors.find(ref.actorId()).toCompletableFuture().join().isEmpty());
+        } else {
+            destroyed.join();
+            assertTrue(destroyStarted.isDone());
+            assertTrue(actors.localActor(ref.actorId()).isEmpty());
+        }
+    }
+
     @Test
     void acceptedRetirementClearsTheContextAfterTheOwnerRemovesItsRecord() {
         var available = new AtomicBoolean(true);
@@ -277,6 +448,50 @@ final class ZLinkBoundSessionSendCallContractTest {
     }
 
     @Test
+    void remoteUnreliablePushUsesUnchangedReliableRelayFrame() {
+        var relayed = new java.util.ArrayList<byte[]>();
+        var delegate = spotNode(new AtomicInteger(), true);
+        Class<ZLinkInternalSpotNode> type = ZLinkInternalSpotNode.class;
+        var remote = type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (proxy, method, arguments) -> {
+                    switch (method.getName()) {
+                        case "hasRemoteActorBoundSessionRoute" -> {
+                            return true;
+                        }
+                        case "sendRemoteActorBoundSession" -> {
+                            var parts = (java.util.List<?>) arguments[1];
+                            relayed.add(((Message) parts.getFirst()).toByteArray());
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        case "sendLocalActorBoundSessionAsync" ->
+                                throw new AssertionError("A remote route cannot submit locally");
+                        default -> {
+                            try {
+                                return method.invoke(delegate, arguments);
+                            } catch (java.lang.reflect.InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        }
+                    }
+                }));
+        var actors = new ZLinkActorRuntime(remote, Map.of("probe", ProbeFactory.class), Map.of(),
+                Duration.ofSeconds(1), Duration.ofSeconds(1), new ZLinkJsonMessageSerializer(),
+                ZLinkHandlerActivator.reflection(), ZLinkStreamCodec.RAW, unusedAdmission());
+        var actor = actors.getOrCreateLocalActor("remote-push", ZLinkActor.class)
+                .toCompletableFuture().join().orElseThrow();
+        actors.bindNativeSession(actor, remote, actors.currentRef(actor),
+                RoutingId.from("session-node"), RoutingId.from("session-1"))
+                .toCompletableFuture().join();
+
+        actor.context().boundSession().send("payload").submit().toCompletableFuture().join();
+        actor.context().boundSession().send("payload").unreliable(255)
+                .submit().toCompletableFuture().join();
+
+        assertEquals(2, relayed.size());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(relayed.get(0), relayed.get(1));
+    }
+
+    @Test
     void missingBoundSessionRouteFailsWithoutTransportRetry() {
         AtomicInteger sends = new AtomicInteger();
         ZLinkInternalSpotNode spotNode = spotNode(sends, false);
@@ -481,6 +696,44 @@ final class ZLinkBoundSessionSendCallContractTest {
             AtomicInteger asynchronousSends,
             CompletionStage<Void> bindingTerminal,
             AtomicBoolean hasBoundSessionRoute) {
+        return spotNode(
+                synchronousSends,
+                asynchronousSends,
+                bindingTerminal,
+                hasBoundSessionRoute,
+                new AtomicInteger(),
+                new CompletableFuture<>(),
+                CompletableFuture.completedFuture(null));
+    }
+
+    private static ZLinkInternalSpotNode spotNode(
+            AtomicInteger synchronousSends,
+            AtomicInteger asynchronousSends,
+            CompletionStage<Void> bindingTerminal,
+            AtomicBoolean hasBoundSessionRoute,
+            AtomicInteger closeRequests,
+            CompletableFuture<Void> closeStarted,
+            CompletionStage<Void> closeTerminal) {
+        return spotNode(
+                synchronousSends,
+                asynchronousSends,
+                bindingTerminal,
+                hasBoundSessionRoute,
+                closeRequests,
+                closeStarted,
+                closeTerminal,
+                new CompletableFuture<>());
+    }
+
+    private static ZLinkInternalSpotNode spotNode(
+            AtomicInteger synchronousSends,
+            AtomicInteger asynchronousSends,
+            CompletionStage<Void> bindingTerminal,
+            AtomicBoolean hasBoundSessionRoute,
+            AtomicInteger closeRequests,
+            CompletableFuture<Void> closeStarted,
+            CompletionStage<Void> closeTerminal,
+            CompletableFuture<Void> destroyStarted) {
         return (ZLinkInternalSpotNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalSpotNode.class.getClassLoader(),
@@ -526,7 +779,32 @@ final class ZLinkBoundSessionSendCallContractTest {
                                                                     RoutingId.from("session-1"),
                                                                     1))
                                                     : Optional.empty();
-                                    case "destroyActor" -> CompletableFuture.completedFuture(null);
+                                    case "destroyActor" -> {
+                                        destroyStarted.complete(null);
+                                        yield CompletableFuture.completedFuture(null);
+                                    }
+                                    case "closeActorBoundSessionAsync" -> {
+                                        if (!hasBoundSessionRoute.get()) {
+                                            if (arguments.length == 3) {
+                                                @SuppressWarnings("unchecked")
+                                                var whenUnbound =
+                                                        (Supplier<CompletionStage<Void>>)
+                                                                arguments[2];
+                                                yield whenUnbound.get();
+                                            }
+                                            yield CompletableFuture.failedFuture(
+                                                    new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind
+                                                                    .INVALID_OPERATION,
+                                                            "No current session binding exists for Actor "
+                                                                    + ((ZLinkBackendActorRef)
+                                                                                    arguments[0])
+                                                                            .actorId()));
+                                        }
+                                        closeRequests.incrementAndGet();
+                                        closeStarted.complete(null);
+                                        yield closeTerminal;
+                                    }
                                     case "close" -> null;
                                     default -> defaultValue(method.getReturnType());
                                 });

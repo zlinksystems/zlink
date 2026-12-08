@@ -1,14 +1,14 @@
 namespace Zlink.Framework.Runtime.Spots;
 
-internal static class ZLinkRelocationReplyLifetime
+internal sealed class ZLinkRelocationReplyTarget(
+    Func<
+        ZLinkServiceWireCodec.ReplyRelayRecord,
+        IReadOnlyList<Message>,
+        ZLinkRelocationReplyCompletion
+    > complete
+) : IRelocationReplyRelayTarget
 {
-    internal static readonly TimeSpan TerminalRetention = TimeSpan.FromHours(24);
-}
-
-internal sealed class ZLinkRelocationReplyTarget(IZLinkBackendRelocationReplyRelay backend)
-    : IRelocationReplyRelayTarget
-{
-    public ValueTask<ZLinkServiceWireCodec.ReplyRelayAckRecord?> RelayAsync(
+    public async ValueTask<ZLinkServiceWireCodec.ReplyRelayAckRecord?> RelayAsync(
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
@@ -23,24 +23,29 @@ internal sealed class ZLinkRelocationReplyTarget(IZLinkBackendRelocationReplyRel
                 relay.Coordinator.NodeRid != sourceNodeRid
                 || relay.Coordinator.NodeGeneration != sourceNodeGeneration
             )
-                return ValueTask.FromResult<ZLinkServiceWireCodec.ReplyRelayAckRecord?>(null);
+                return null;
             cancellationToken.ThrowIfCancellationRequested();
-            var completion = backend.TryCompleteRelocationReply(relay, payload);
+            var completion = complete(relay, payload);
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"canonical_reply_relay_completion operation={relay.OperationId.High:x16}{relay.OperationId.Low:x16} reply_route={relay.ReplyRouteId:x16} state={completion.State}"
             );
             if (completion.State == ZLinkRelocationReplyCompletionState.NotFound)
-                return ValueTask.FromResult<ZLinkServiceWireCodec.ReplyRelayAckRecord?>(null);
+                return null;
             consumed = true;
-            return ValueTask.FromResult<ZLinkServiceWireCodec.ReplyRelayAckRecord?>(
-                new ZLinkServiceWireCodec.ReplyRelayAckRecord(
-                    relay.RelocationId,
-                    relay.Coordinator,
-                    relay.OperationId,
-                    relay.ReplyRouteId,
-                    completion.RequestSource,
-                    (byte)completion.State
-                )
+            if (completion.Completion is { } processing)
+            {
+                await processing
+                    .WaitAsync(cancellationToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return new ZLinkServiceWireCodec.ReplyRelayAckRecord(
+                relay.RelocationId,
+                relay.Coordinator,
+                relay.OperationId,
+                relay.ReplyRouteId,
+                completion.RequestSource,
+                (byte)completion.State
             );
         }
         finally

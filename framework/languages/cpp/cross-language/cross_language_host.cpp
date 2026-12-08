@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 
 /* C++ cross-language host (G6).
  *
@@ -17,6 +17,7 @@
 
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/locations/location_runtime.hpp"
 
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
@@ -25,6 +26,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -41,6 +43,12 @@
 
 namespace fw = zlink::framework;
 namespace runtime = zlink::framework::runtime;
+
+#include "actor_destroy_host.hpp"
+#include "login_admission.hpp"
+#include "login_admission_queue.hpp"
+#include "outage_location_store.hpp"
+#include "sealed_join_observation.hpp"
 
 namespace
 {
@@ -361,7 +369,7 @@ int run_message_follow_host ()
                                                      1024 * 1024);
             if (!claim)
                 break;
-            for (const auto *record : claim->records) {
+            for (const auto &record : claim->records) {
                 if (record->parts ().size () != 1)
                     continue;
                 const auto notice = decode_message_follow (
@@ -763,6 +771,20 @@ struct begin_user_spot_join_req_t
     std::string marker;
 };
 
+/* User-Spot-local: Actor request that starts the deferred Entry Spot join. */
+struct begin_entry_spot_join_req_t
+{
+    static constexpr const char *packet_name = "BeginEntrySpotJoinReq";
+    std::string marker;
+};
+
+/* Crosses the wire inside the Entry Spot join's application payload. */
+struct entry_spot_join_req_t
+{
+    static constexpr const char *packet_name = "EntrySpotJoinReq";
+    std::string marker;
+};
+
 /* Crosses the wire inside canonical command 28's application payload. */
 struct user_spot_join_req_t
 {
@@ -784,6 +806,12 @@ struct user_spot_join_res_t
 struct user_spot_probe_req_t
 {
     static constexpr const char *packet_name = "UserSpotProbeReq";
+    std::string marker;
+};
+
+struct user_spot_late_send_t
+{
+    static constexpr const char *packet_name = "UserSpotLateSend";
     std::string marker;
 };
 
@@ -834,6 +862,18 @@ template <> struct zlink::json::dto_traits<begin_user_spot_join_req_t>
                  zlink::json::field ("marker", &begin_user_spot_join_req_t::marker)};
 };
 
+template <> struct zlink::json::dto_traits<begin_entry_spot_join_req_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("marker", &begin_entry_spot_join_req_t::marker)};
+};
+
+template <> struct zlink::json::dto_traits<entry_spot_join_req_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("marker", &entry_spot_join_req_t::marker)};
+};
+
 template <> struct zlink::json::dto_traits<user_spot_join_req_t>
 {
     static constexpr auto fields =
@@ -854,6 +894,12 @@ template <> struct zlink::json::dto_traits<user_spot_probe_req_t>
 {
     static constexpr auto fields =
       std::tuple{zlink::json::field ("marker", &user_spot_probe_req_t::marker)};
+};
+
+template <> struct zlink::json::dto_traits<user_spot_late_send_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("marker", &user_spot_late_send_t::marker)};
 };
 
 template <> struct zlink::json::dto_traits<user_spot_probe_res_t>
@@ -886,7 +932,11 @@ namespace
  * context, so the event sink and this node's own routing id travel through
  * file-scope pointers. */
 event_sink_t *g_user_spot_sink = nullptr;
+std::shared_ptr<sealed_join_observation_t> g_sealed_join;
 std::string g_user_spot_node_rid;
+std::shared_ptr<outage_location_store_t> g_outage_store;
+std::atomic_uint64_t g_outage_instances{0}, g_outage_probe_calls{0};
+std::atomic_uint64_t g_outage_actor_instance{0};
 
 void user_spot_event (const std::string &line)
 {
@@ -926,12 +976,17 @@ user_spot_join_observer_t g_user_spot_join_observer;
 class relocation_actor_t final : public fw::actor_t
 {
   public:
-    explicit relocation_actor_t (fw::actor_context_t context) : _context (std::move (context)) {}
+    explicit relocation_actor_t (fw::actor_context_t context) : _context (std::move (context))
+    {
+        instance_id = ++g_outage_instances;
+        g_outage_actor_instance.store (instance_id);
+    }
 
     fw::actor_context_t &context () noexcept override { return _context; }
     const fw::actor_context_t &context () const noexcept override { return _context; }
 
     std::string actor_id;
+    std::uint64_t instance_id = 0;
     int state_version = 0;
     std::vector<std::uint8_t> application_state;
 
@@ -940,6 +995,8 @@ class relocation_actor_t final : public fw::actor_t
     fw::task_t<void> on_join_completed (const fw::actor_join_completion_t &completion) override
     {
         if (std::get_if<fw::actor_join_accepted_t> (&completion) != nullptr) {
+            if (g_sealed_join)
+                g_sealed_join->fail_completion (actor_id, g_user_spot_node_rid);
             user_spot_event ("user-spot-join-completed|status=accepted|actor=" + actor_id);
         } else if (std::get_if<fw::actor_join_rejected_t> (&completion) != nullptr) {
             user_spot_event ("user-spot-join-completed|status=rejected|actor=" + actor_id);
@@ -1068,7 +1125,15 @@ class relocation_entry_spot_t final : public fw::entry_spot_t<relocation_actor_t
         co_return fw::actor_create_response_t::accept ();
     }
 
-    fw::task_t<void> on_actor_joined (relocation_actor_t &) override { co_return; }
+    /* The runtime invokes this callback after committing Entry Spot membership.
+   */
+    fw::task_t<void> on_actor_joined (relocation_actor_t &actor) override
+    {
+        user_spot_event ("entry-spot-joined|actor=" + actor.actor_id
+                         + "|nodeRid=" + std::string (_context.node_rid ().value ()));
+        g_user_spot_join_observer.complete ();
+        co_return;
+    }
     fw::task_t<void> on_leave_actor (relocation_actor_t &) override { co_return; }
 
     /* The runtime alone selects the canonical actorJoin (command 28)
@@ -1091,10 +1156,19 @@ class relocation_entry_spot_t final : public fw::entry_spot_t<relocation_actor_t
     /* Explicit "still on the source" reply instead of a NOT_FOUND retry storm
      * (mirrors Node's SourceProbeHandler and Java's
      * SourceUserSpotProbeHandler). */
+    void late_send (relocation_actor_t &actor,
+                    fw::message_context_t &,
+                    const user_spot_late_send_t &message)
+    {
+        user_spot_event ("late-actor-send-executed|actor=" + actor.actor_id
+                         + "|marker=" + message.marker);
+    }
+
     user_spot_probe_res_t probe (const relocation_actor_t &actor,
                                  fw::message_context_t &,
                                  const user_spot_probe_req_t &request)
     {
+        ++g_outage_probe_calls;
         return user_spot_probe_res_t{actor.actor_id, std::string (),
                                      std::string (_context.node_rid ().value ()),
                                      actor.state_version, request.marker};
@@ -1117,8 +1191,12 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
 
     void configure () override
     {
+        _context.handlers ().add_actor_send<&relocation_user_spot_t::late_send> (
+          user_spot_late_send_t::packet_name);
         _context.handlers ().add_actor_request<&relocation_user_spot_t::probe> (
           user_spot_probe_req_t::packet_name);
+        _context.handlers ().add_actor_request<&relocation_user_spot_t::begin_entry_join> (
+          begin_entry_spot_join_req_t::packet_name);
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &request) override
@@ -1164,10 +1242,33 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
 
     fw::task_t<void> on_leave_actor (relocation_actor_t &) override { co_return; }
 
+    void late_send (relocation_actor_t &actor,
+                    fw::message_context_t &,
+                    const user_spot_late_send_t &message)
+    {
+        user_spot_event ("late-actor-send-executed|actor=" + actor.actor_id
+                         + "|marker=" + message.marker);
+    }
+
+    /* The runtime alone selects the target Entry Spot and the request
+   * generation. */
+    user_spot_join_res_t begin_entry_join (relocation_actor_t &actor,
+                                           fw::message_context_t &,
+                                           const begin_entry_spot_join_req_t &request)
+    {
+        actor.context ()
+          .join_entry_spot (entry_spot_join_req_t{request.marker})
+          .timeout (std::chrono::seconds (30))
+          .defer ();
+        return user_spot_join_res_t{true, actor.actor_id, _context.spot_id (),
+                                    std::string (_context.node_rid ().value ()), request.marker};
+    }
+
     user_spot_probe_res_t probe (const relocation_actor_t &actor,
                                  fw::message_context_t &,
                                  const user_spot_probe_req_t &request)
     {
+        ++g_outage_probe_calls;
         const auto node_rid = std::string (_context.node_rid ().value ());
         user_spot_event ("user-spot-probe-served|nodeRid=" + node_rid + "|actor=" + actor.actor_id);
         return user_spot_probe_res_t{actor.actor_id, _context.spot_id (), node_rid,
@@ -1194,6 +1295,325 @@ class user_spot_discovery_probe_handler_t
     }
 };
 
+class outage_control_t
+{
+  public:
+    outage_control_t (event_sink_t &sink,
+                      fw::actor_manager_t &manager,
+                      fw::actor_client_t &actors,
+                      runtime::location_runtime_t &location,
+                      std::atomic_bool &stopping) :
+        _sink (sink),
+        _manager (manager),
+        _actors (actors),
+        _location (location),
+        _stopping (stopping),
+        _prefix (option ("outage-control-prefix")),
+        _run (option ("outage-run-id")),
+        _actor (require ("actor-id"))
+    {
+        g_outage_store->events = [&sink] (const std::string &line) { sink.append (line); };
+    }
+
+    bool run (bool before_join)
+    {
+        try {
+            while (!_stopping.load ()) {
+                const auto [sequence, command] = next ();
+                _phase = command;
+                if (command.empty ())
+                    return false;
+                if (command == "steady") {
+                    if (g_outage_store->target) {
+                        _initial = g_outage_store->authority ();
+                        const auto found =
+                          _manager.find (fw::actor_id_t (_actor)).result ().value ();
+                        check (found
+                                 && found->node_rid ().value ()
+                                      == _initial.allocation.target.node_rid.value ()
+                                 && found->node_rid ().value () != g_user_spot_node_rid,
+                               "target steady Find did not return source");
+                        check (g_outage_probe_calls.load () == 0,
+                               "target handled an Actor probe before relocation");
+                        ack (sequence, command);
+                        continue;
+                    }
+                    wait ([&] {
+                        return _location.observation_status_task ()
+                          .result ()
+                          .value ()
+                          .owner_lease_healthy;
+                    });
+                    _initial = g_outage_store->authority ();
+                    const auto owner = _location.current_owner_token ();
+                    check (owner && owner->owner_id == _initial.owner.owner_id
+                             && owner->lease_generation == _initial.owner.lease_generation,
+                           "steady authority does not use the active lease");
+                    const auto reply = probe ("outage-steady");
+                    check (reply && reply.value ().node_rid == g_user_spot_node_rid,
+                           "steady Actor probe did not execute on source");
+                    _instance = g_outage_actor_instance.load ();
+                    _instances = g_outage_instances.load ();
+                    _sink.append (
+                      "outage-steady|instance=" + std::to_string (_instance)
+                      + "|creations=" + std::to_string (_instances) + "|objectGeneration="
+                      + std::to_string (_initial.object_generation) + "|authorityOwnerGeneration="
+                      + std::to_string (_initial.authority_owner_generation)
+                      + "|lease=" + std::to_string (_initial.owner.lease_generation));
+                } else if (command == "outage") {
+                    g_outage_store->unavailable.store (true);
+                    wait ([&] { return g_outage_store->failure_observed.load (); });
+                    wait ([&] {
+                        return _location.observation_status_task ()
+                          .result ()
+                          .value ()
+                          .store_outage_cutoff.has_value ();
+                    });
+                    g_outage_store->set_cutoff (
+                      *_location.observation_status_task ().result ().value ().store_outage_cutoff);
+                } else if (command == "expired") {
+                    wait ([&] {
+                        const auto lease =
+                          g_outage_store->repository.read_owner_lease (_initial.owner.owner_id)
+                            .result ()
+                            .value ();
+                        return std::holds_alternative<fw::owner_lease_missing_t> (lease);
+                    });
+                } else if (command == "recover") {
+                    g_outage_store->begin_recovery ();
+                    wait ([&] {
+                        const auto lease =
+                          g_outage_store->repository.read_owner_lease (_initial.owner.owner_id)
+                            .result ()
+                            .value ();
+                        const auto *found = std::get_if<fw::owner_lease_found_t> (&lease);
+                        if (!found
+                            || found->token.lease_generation == _initial.owner.lease_generation)
+                            return false;
+                        _recovered_lease = found->token.lease_generation;
+                        return true;
+                    });
+                    g_outage_store->timing_event ("new-claim",
+                                                  outage_location_store_t::now_nanos ());
+                    _sink.append ("outage-recovered-lease|lease="
+                                  + std::to_string (_recovered_lease));
+                } else if (command == "release-descriptor") {
+                    wait ([&] { return g_outage_store->descriptor_held.load (); });
+                    outage_location_store_t::release (g_outage_store->descriptor_released,
+                                                      g_outage_store->descriptor_release);
+                    wait ([&] { return g_outage_store->descriptor_delivered.load (); });
+                } else if (command == "release-cas") {
+                    wait ([&] { return g_outage_store->cas_held.load (); });
+                    outage_location_store_t::release (g_outage_store->cas_released,
+                                                      g_outage_store->cas_release);
+                    wait ([&] { return g_outage_store->cas_delivered.load (); });
+                } else if (command == "partial") {
+                    wait ([&] {
+                        return g_outage_store->descriptor_held.load ()
+                               && g_outage_store->cas_held.load ();
+                    });
+                    const auto calls = g_outage_probe_calls.load ();
+                    const auto reply = probe ("outage-partial");
+                    check (!reply
+                             && reply.error_kind () == fw::framework_error_kind_t::shutting_down,
+                           "partial recovery operation must return ShuttingDown");
+                    check (g_outage_probe_calls.load () == calls,
+                           "partial recovery executed an application handler");
+                    _sink.append ("outage-partial|kind=ShuttingDown|handlerCalls=0");
+                } else if (command == "resumed") {
+                    g_outage_store->check_timing ();
+                    check (g_outage_store->cas_submitted_nanos.load () != 0
+                             && g_outage_store->descriptor_delivered.load ()
+                             && g_outage_store->cas_delivered.load (),
+                           "Preserve confirmations missing");
+                    wait ([&] {
+                        const auto status = _location.observation_status_task ().result ().value ();
+                        return status.owner_lease_healthy && !status.store_outage_observed_at;
+                    });
+                    const auto reply = probe ("outage-resumed");
+                    check (reply && reply.value ().node_rid == g_user_spot_node_rid,
+                           "recovered Actor probe did not execute on source");
+                    const auto authority = g_outage_store->authority ();
+                    check (authority.object_generation == _initial.object_generation
+                             && authority.authority_owner_generation
+                                  == _initial.authority_owner_generation
+                             && authority.owner.owner_id == _initial.owner.owner_id
+                             && authority.owner.lease_generation == _recovered_lease,
+                           "recovery changed incarnation or did not preserve the new lease");
+                    const auto descriptors =
+                      g_outage_store->repository.list_mesh_nodes_core (require ("mesh-name"))
+                        .result ()
+                        .value ();
+                    const auto descriptor = std::find_if (
+                      descriptors.items.begin (), descriptors.items.end (), [&] (const auto &item) {
+                          return item.rid.to_string () == g_user_spot_node_rid;
+                      });
+                    check (descriptor != descriptors.items.end ()
+                             && descriptor->owner_id == authority.owner.owner_id
+                             && descriptor->lease_generation == _recovered_lease,
+                           "descriptor and Preserve did not confirm the recovered lease");
+                    _sink.append ("outage-confirmations|descriptorLease="
+                                  + std::to_string (descriptor->lease_generation)
+                                  + "|preserveLease="
+                                  + std::to_string (authority.owner.lease_generation));
+                    check (g_outage_actor_instance.load () == _instance
+                             && g_outage_instances.load () == _instances,
+                           "recovery recreated the Actor instance");
+                    _sink.append ("outage-resumed|instance=" + std::to_string (_instance)
+                                  + "|creations=" + std::to_string (_instances));
+                } else if (command == "relocation") {
+                    check (before_join, "relocation command reached target controller");
+                    ack (sequence, command);
+                    return true;
+                } else if (command == "staged") {
+                    wait ([&] { return g_outage_store->staged.load (); });
+                    auto found = _manager.find (fw::actor_id_t (_actor)).result ().value ();
+                    check (found
+                             && found->node_rid ().value ()
+                                  == _initial.allocation.target.node_rid.value (),
+                           "public Find exposed the staged target");
+                    check (g_outage_probe_calls.load () == 0,
+                           "staged target executed an application handler");
+                    _sink.append ("outage-staged|publicOwner="
+                                  + std::string (found->node_rid ().value ()) + "|handlerCalls=0");
+                    _sink.append ("outage-blocker|staged-fence|"
+                                  "public_host_runtime_messaging.cpp::read_route_owner_fence"
+                                  "|existing fence reader is translation-unit private");
+                } else if (command == "commit") {
+                    check (g_outage_store->staged.load (), "target commit was not staged");
+                    outage_location_store_t::release (g_outage_store->commit_released,
+                                                      g_outage_store->commit_release);
+                } else if (command == "completed") {
+                    // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
+                    const auto reply = probe ("outage-target-response");
+                    if (!reply) {
+                        if (!reply.error ())
+                            std::rethrow_exception (reply.exception ());
+                        throw std::runtime_error (
+                          std::string ("relocation target probe failed|kind=")
+                          + error_kind_wire_name (reply.error_kind ())
+                          + "|error=" + reply.error ()->what ());
+                    }
+                    const auto owner = _manager.find (fw::actor_id_t (_actor)).result ().value ();
+                    check (owner.has_value (), "relocation public Find returned no Actor");
+                    check (reply.value ().spot_id == require ("spot-id"),
+                           "relocation target probe returned unexpected Spot|actual="
+                             + reply.value ().spot_id + "|expected=" + require ("spot-id"));
+                    check (reply.value ().node_rid == owner->node_rid ().value (),
+                           "relocation target probe disagreed with public Find|reply="
+                             + reply.value ().node_rid
+                             + "|owner=" + std::string (owner->node_rid ().value ()));
+                    check (g_outage_store->target ? reply.value ().node_rid == g_user_spot_node_rid
+                                                  : reply.value ().node_rid != g_user_spot_node_rid,
+                           "relocation target probe executed on unexpected node|node="
+                             + reply.value ().node_rid + "|local=" + g_user_spot_node_rid);
+                    const auto followup = probe ("outage-followup");
+                    check (followup && followup.value ().node_rid == reply.value ().node_rid,
+                           "followup did not execute on the committed target");
+                    ack (sequence, command);
+                    return false;
+                } else {
+                    throw std::runtime_error ("unknown outage command: " + command);
+                }
+                ack (sequence, command);
+            }
+        }
+        catch (const std::exception &error) {
+            _sink.append ("outage-error|run=" + _run + "|seq=" + std::to_string (_sequence)
+                          + "|phase=" + _phase + "|error=" + std::string (error.what ()));
+        }
+        return false;
+    }
+
+  private:
+    template <class Predicate> void wait (Predicate observed)
+    {
+        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (60);
+        while (!observed ()) {
+            g_outage_store->check_timing ();
+            check (!_stopping.load (), "outage controller is stopping");
+            check (std::chrono::steady_clock::now () < deadline, "outage observation timed out");
+            std::this_thread::sleep_for (std::chrono::milliseconds (10));
+        }
+    }
+
+    std::pair<std::uint64_t, std::string> next ()
+    {
+        std::uint64_t sequence = 0;
+        std::string command;
+        while (!_stopping.load ()) {
+            g_outage_store->check_timing ();
+            std::ifstream input (_prefix + ".command");
+            std::string run, encoded_sequence;
+            if (std::getline (input, run, '\t') && std::getline (input, encoded_sequence, '\t')
+                && std::getline (input, command) && run == _run) {
+                sequence = std::stoull (encoded_sequence);
+                if (sequence > _sequence) {
+                    check (sequence == _sequence + 1, "outage command sequence skipped");
+                    _sequence = sequence;
+                    return {sequence, command};
+                }
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (10));
+        }
+        command.clear ();
+        return {sequence, command};
+    }
+
+    void ack (std::uint64_t sequence, const std::string &command)
+    {
+        _sink.append ("outage-ack|run=" + _run + "|seq=" + std::to_string (sequence)
+                      + "|phase=" + command);
+    }
+
+    fw::result_t<user_spot_probe_res_t> probe (const std::string &marker)
+    {
+        return _actors.request (fw::actor_id_t (_actor), user_spot_probe_req_t{marker})
+          .timeout (std::chrono::seconds (5))
+          .async<user_spot_probe_res_t> ()
+          .result ();
+    }
+
+    static void check (bool condition, const std::string &message)
+    {
+        if (!condition)
+            throw std::runtime_error (message);
+    }
+
+    event_sink_t &_sink;
+    fw::actor_manager_t &_manager;
+    fw::actor_client_t &_actors;
+    runtime::location_runtime_t &_location;
+    std::atomic_bool &_stopping;
+    std::string _prefix, _run, _actor, _phase;
+    std::uint64_t _sequence = 0, _instance = 0, _instances = 0;
+    std::int64_t _recovered_lease = 0;
+    fw::authority_snapshot_t _initial;
+};
+
+/* A runtime placement-weight change is recorded at once and written to the Location Store by the
+ * publisher's renew schedule. A stage that relies on other nodes seeing the weight waits until this
+ * node's descriptor carries it. */
+bool wait_published_placement_weight (fw::service_provider_t &services,
+                                      const std::string &mesh_name,
+                                      int weight,
+                                      const std::atomic_bool *stopping = nullptr)
+{
+    auto &store = services.get_required<fw::location_repository_t> ();
+    const auto rid = zlink::routing_id_t::from (g_user_spot_node_rid).to_hex ();
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (30);
+    while (std::chrono::steady_clock::now () < deadline) {
+        if (stopping && stopping->load ())
+            return false;
+        const auto listed = store.list_mesh_nodes (mesh_name).result ().value ();
+        for (const auto &row : listed.items)
+            if (row.rid.to_hex () == rid && row.placement_weight == weight)
+                return true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (25));
+    }
+    return false;
+}
+
 /* Target role: create the fixed User Spot before this node is ready to host
  * anything else, drop the placement weight to zero so the source's Entry-Spot
  * Actor placement can never pick it, then run the reciprocal-discovery probe
@@ -1205,12 +1625,14 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                                 std::string spot_id,
                                 std::string actor_id,
                                 std::string source_node_rid,
-                                int placement_weight) :
+                                int placement_weight,
+                                std::string entry_join_restart_file) :
         _mesh_name (std::move (mesh_name)),
         _spot_id (std::move (spot_id)),
         _actor_id (std::move (actor_id)),
         _source_node_rid (std::move (source_node_rid)),
-        _placement_weight (placement_weight)
+        _placement_weight (placement_weight),
+        _entry_join_restart_file (std::move (entry_join_restart_file))
     {
     }
 
@@ -1260,6 +1682,11 @@ class user_spot_target_service_t final : public fw::hosted_service_t
          * opposite -- the create itself travelling to this node -- starts the
          * target with --placement-weight 100 and the source with 0. */
         runtime_options.mesh (_mesh_name).placement_weight (_placement_weight);
+        if (!wait_published_placement_weight (services, _mesh_name, _placement_weight)) {
+            sink.append (
+              "user-spot-target-error|kind=unavailable|placement weight was not published");
+            co_return;
+        }
         sink.append ("user-spot-created|spot=" + _spot_id + "|nodeRid=" + target_node_rid
                      + "|state=" + state_name);
         write_ready ();
@@ -1269,15 +1696,27 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                 observe_source_peer (sink, routes, mesh_runtime);
             });
         }
-        _probe = std::thread ([this, &sink, &actors, target_node_rid] {
-            probe_joined_actor (sink, actors, target_node_rid);
-        });
+        if (!g_sealed_join || !g_sealed_join->enabled ())
+            _probe = std::thread ([this, &sink, &actors, target_node_rid] {
+                probe_joined_actor (sink, actors, target_node_rid);
+            });
+        if (g_outage_store) {
+            auto &manager = services.get_required<fw::actor_manager_t> ();
+            auto &location = services.get_required<runtime::location_runtime_t> ();
+            _outage = std::thread ([this, &sink, &manager, &actors, &location] {
+                outage_control_t control (sink, manager, actors, location, _stopping);
+                control.run (false);
+            });
+        }
         co_return;
     }
 
     void stop () noexcept override
     {
         _stopping.store (true);
+        if (_outage.joinable ()) {
+            _outage.join ();
+        }
         if (_discovery.joinable ()) {
             _discovery.join ();
         }
@@ -1294,7 +1733,7 @@ class user_spot_target_service_t final : public fw::hosted_service_t
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (120);
         while (!_stopping.load () && std::chrono::steady_clock::now () < deadline) {
             const auto snapshot = mesh_runtime.snapshot (_mesh_name);
-            if (snapshot.ready_peer_count > 0) {
+            if (snapshot->ready_peer_count > 0) {
                 auto reply =
                   routes
                     .request_to_node (_mesh_name, zlink::routing_id_t::from (_source_node_rid),
@@ -1304,7 +1743,7 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                     .result ();
                 if (reply && reply.value ().node_rid == _source_node_rid) {
                     sink.append ("user-spot-source-peer-ready|ready=true|peers="
-                                 + std::to_string (snapshot.ready_peer_count));
+                                 + std::to_string (snapshot->ready_peer_count));
                     return;
                 }
             }
@@ -1312,6 +1751,78 @@ class user_spot_target_service_t final : public fw::hosted_service_t
         }
         if (!_stopping.load ()) {
             sink.append ("user-spot-source-peer-ready|ready=false|reason=probe-timeout");
+        }
+    }
+
+    /* Move the first Actor out of the fixed User Spot, then let the harness
+   * restart the destination before moving the second Actor. */
+    void entry_join_back (event_sink_t &sink,
+                          fw::actor_client_t &actors,
+                          const std::string &own_node_rid)
+    {
+        const auto restart_actor_id = _actor_id + "-restart";
+        const auto begin = [&] (const std::string &id, const std::string &phase) {
+            auto reply = actors.request (fw::actor_id_t (id), begin_entry_spot_join_req_t{phase})
+                           .timeout (std::chrono::seconds (45))
+                           .async<user_spot_join_res_t> ()
+                           .result ();
+            if (!reply) {
+                sink.append (std::string ("entry-join-error|kind=")
+                             + error_kind_wire_name (reply.error_kind ()) + "|phase=" + phase
+                             + "|actor=" + id);
+                return false;
+            }
+            sink.append ("entry-join-request-reply|phase=" + phase
+                         + "|accepted=" + (reply.value ().accepted ? "true" : "false")
+                         + "|actor=" + reply.value ().actor_id);
+            return reply.value ().accepted;
+        };
+        const auto wait_owner = [&] (const std::string &id, bool expect_local_owner) {
+            const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (90);
+            std::string last = "none";
+            while (!_stopping.load () && std::chrono::steady_clock::now () < deadline) {
+                auto reply =
+                  actors.request (fw::actor_id_t (id), user_spot_probe_req_t{"entry-join-probe"})
+                    .timeout (std::chrono::seconds (5))
+                    .async<user_spot_probe_res_t> ()
+                    .result ();
+                if (reply) {
+                    last = reply.value ().node_rid;
+                    if ((last == own_node_rid) == expect_local_owner) {
+                        if (!expect_local_owner) {
+                            sink.append ("entry-join-probe|actor=" + id + "|nodeRid=" + last
+                                         + "|originRid=" + own_node_rid);
+                        }
+                        return true;
+                    }
+                } else {
+                    last = error_kind_wire_name (reply.error_kind ());
+                }
+                std::this_thread::sleep_for (std::chrono::milliseconds (500));
+            }
+            if (!_stopping.load ()) {
+                sink.append ("entry-join-probe-timeout|actor=" + id + "|last=" + last);
+            }
+            return false;
+        };
+        if (!begin (_actor_id, "join") || !wait_owner (_actor_id, false)
+            || !wait_owner (restart_actor_id, true)) {
+            return;
+        }
+        const auto restart_deadline =
+          std::chrono::steady_clock::now () + std::chrono::seconds (180);
+        while (!std::ifstream (_entry_join_restart_file).good ()) {
+            if (_stopping.load ()) {
+                return;
+            }
+            if (std::chrono::steady_clock::now () >= restart_deadline) {
+                sink.append ("entry-join-restart-start-timeout|file=" + _entry_join_restart_file);
+                return;
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (25));
+        }
+        if (!_stopping.load ()) {
+            begin (restart_actor_id, "restart");
         }
     }
 
@@ -1339,6 +1850,9 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                 sink.append ("user-spot-probe|nodeRid=" + reply.value ().node_rid
                              + "|targetRid=" + target_node_rid + "|actor=" + reply.value ().actor_id
                              + "|stateVersion=" + std::to_string (reply.value ().state_version));
+                if (!_entry_join_restart_file.empty ()) {
+                    entry_join_back (sink, actors, target_node_rid);
+                }
                 return;
             }
             last_failure = reply ? "unexpected-owner:" + reply.value ().node_rid
@@ -1356,9 +1870,11 @@ class user_spot_target_service_t final : public fw::hosted_service_t
     std::string _actor_id;
     std::string _source_node_rid;
     int _placement_weight = 0;
+    std::string _entry_join_restart_file;
     std::atomic<bool> _stopping{false};
     std::thread _discovery;
     std::thread _probe;
+    std::thread _outage;
 };
 
 /* Source role: create the Actor through the local Entry Spot (placement weight
@@ -1371,12 +1887,14 @@ class user_spot_source_service_t final : public fw::hosted_service_t
                                 std::string spot_id,
                                 std::string actor_id,
                                 std::string start_file,
-                                int placement_weight) :
+                                int placement_weight,
+                                bool entry_join) :
         _mesh_name (std::move (mesh_name)),
         _spot_id (std::move (spot_id)),
         _actor_id (std::move (actor_id)),
         _start_file (std::move (start_file)),
-        _placement_weight (placement_weight)
+        _placement_weight (placement_weight),
+        _entry_join (entry_join)
     {
     }
 
@@ -1387,11 +1905,13 @@ class user_spot_source_service_t final : public fw::hosted_service_t
         auto &actors = services.get_required<fw::actor_client_t> ();
         auto &mesh_runtime = services.get_required<fw::route_mesh_runtime_t> ();
         auto &runtime_options = services.get_required<fw::route_mesh_runtime_options_t> ();
+        auto *location =
+          g_outage_store ? &services.get_required<runtime::location_runtime_t> () : nullptr;
         write_ready ();
-        _worker =
-          std::thread ([this, &sink, &actor_manager, &actors, &mesh_runtime, &runtime_options] {
-              run (sink, actor_manager, actors, mesh_runtime, runtime_options);
-          });
+        _worker = std::thread ([this, &services, &sink, &actor_manager, &actors, &mesh_runtime,
+                                &runtime_options, location] {
+            run (services, sink, actor_manager, actors, mesh_runtime, runtime_options, location);
+        });
         co_return;
     }
 
@@ -1404,15 +1924,17 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     }
 
   private:
-    void run (event_sink_t &sink,
+    void run (fw::service_provider_t &services,
+              event_sink_t &sink,
               fw::actor_manager_t &actor_manager,
               fw::actor_client_t &actors,
               fw::route_mesh_runtime_t &mesh_runtime,
-              fw::route_mesh_runtime_options_t &runtime_options)
+              fw::route_mesh_runtime_options_t &runtime_options,
+              runtime::location_runtime_t *location)
     {
         const auto discovery_deadline =
           std::chrono::steady_clock::now () + std::chrono::seconds (60);
-        while (mesh_runtime.snapshot (_mesh_name).ready_peer_count == 0) {
+        while (mesh_runtime.snapshot (_mesh_name)->ready_peer_count == 0) {
             if (_stopping.load ()) {
                 return;
             }
@@ -1426,39 +1948,31 @@ class user_spot_source_service_t final : public fw::hosted_service_t
 
         /* Reciprocal barrier: the harness touches this file once BOTH sides
          * have observed the peer, matching the Node and Java sources. */
-        if (!_start_file.empty ()) {
-            const auto start_deadline =
-              std::chrono::steady_clock::now () + std::chrono::seconds (60);
-            while (!std::ifstream (_start_file).good ()) {
-                if (_stopping.load ()) {
-                    return;
-                }
-                if (std::chrono::steady_clock::now () >= start_deadline) {
-                    sink.append ("user-spot-source-start-timeout|file=" + _start_file);
-                    return;
-                }
-                std::this_thread::sleep_for (std::chrono::milliseconds (25));
-            }
+        if (!_start_file.empty () && !wait_for_file (sink, _start_file))
+            return;
+
+        if (const auto *timeout = std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS")) {
+            probe_sealed_actor (sink, actors, timeout);
+            return;
         }
 
         /* --placement-weight 0 removes this node from the candidate set of its
          * own Actor placement, so the create must be admitted by a node of
-         * another language.  The descriptor update is written to the Location
-         * Store before the call returns, and the same Store answers the
-         * placement query below, so there is no window to race with. */
+         * another language.  The publisher writes the descriptor update on its
+         * renew schedule, so the create waits until the Store carries it. */
         if (_placement_weight != 100) {
             runtime_options.mesh (_mesh_name).placement_weight (_placement_weight);
+            if (!wait_published_placement_weight (services, _mesh_name, _placement_weight,
+                                                  &_stopping)) {
+                sink.append ("user-spot-source-error|kind=unavailable|placement weight was not "
+                             "published");
+                return;
+            }
             sink.append ("user-spot-source-placement-weight|weight="
                          + std::to_string (_placement_weight));
         }
 
-        auto created =
-          actor_manager.get_or_create (fw::actor_id_t (_actor_id), cross_lang_actor_type)
-            .in_mesh (_mesh_name)
-            .creation_request (cross_lang_actor_create_req_t{7, 4})
-            .timeout (std::chrono::seconds (15))
-            .async ()
-            .result ();
+        auto created = create_join_actor (actor_manager, _actor_id);
         if (!created) {
             sink.append (std::string ("user-spot-source-error|kind=")
                          + error_kind_wire_name (created.error_kind ()) + "|"
@@ -1489,8 +2003,48 @@ class user_spot_source_service_t final : public fw::hosted_service_t
           created.value ());
         sink.append ("user-spot-source-actor-created|status=" + status + "|node=" + owner_node);
 
+        std::unique_ptr<outage_control_t> outage;
+        if (g_outage_store) {
+            outage = std::make_unique<outage_control_t> (sink, actor_manager, actors, *location,
+                                                         _stopping);
+            if (!outage->run (true))
+                return;
+        }
+
+        if (!request_user_spot_join (sink, actors, _actor_id))
+            return;
+        if (outage)
+            outage->run (false);
+
+        if (_entry_join) {
+            const auto restart_actor_id = _actor_id + "-restart";
+            auto second = create_join_actor (actor_manager, restart_actor_id);
+            sink.append (
+              std::string ("entry-join-restart-actor-created|status=")
+              + (second && std::holds_alternative<fw::actor_create_created_t> (second.value ())
+                   ? "created"
+                   : "other"));
+            request_user_spot_join (sink, actors, restart_actor_id);
+        }
+    }
+
+    fw::result_t<fw::actor_create_result_t> create_join_actor (fw::actor_manager_t &actor_manager,
+                                                               const std::string &actor_id)
+    {
+        return actor_manager.get_or_create (fw::actor_id_t (actor_id), cross_lang_actor_type)
+          .in_mesh (_mesh_name)
+          .creation_request (cross_lang_actor_create_req_t{7, 4})
+          .timeout (std::chrono::seconds (15))
+          .async ()
+          .result ();
+    }
+
+    bool request_user_spot_join (event_sink_t &sink,
+                                 fw::actor_client_t &actors,
+                                 const std::string &actor_id)
+    {
         auto reply = actors
-                       .request (fw::actor_id_t (_actor_id),
+                       .request (fw::actor_id_t (actor_id),
                                  begin_user_spot_join_req_t{_spot_id, "canonical-28"})
                        .timeout (std::chrono::seconds (45))
                        .async<user_spot_join_res_t> ()
@@ -1499,11 +2053,53 @@ class user_spot_source_service_t final : public fw::hosted_service_t
             sink.append (std::string ("user-spot-source-error|kind=")
                          + error_kind_wire_name (reply.error_kind ()) + "|"
                          + (reply.error () ? reply.error ()->what () : "begin join failed"));
-            return;
+            return false;
         }
         sink.append (std::string ("user-spot-join-request-reply|accepted=")
                      + (reply.value ().accepted ? "true" : "false")
                      + "|actor=" + reply.value ().actor_id + "|spot=" + reply.value ().spot_id);
+        return true;
+    }
+
+    bool wait_for_file (event_sink_t &sink, const std::string &file)
+    {
+        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (60);
+        while (!std::ifstream (file).good ()) {
+            if (_stopping.load ())
+                return false;
+            if (std::chrono::steady_clock::now () >= deadline) {
+                sink.append ("user-spot-source-start-timeout|file=" + file);
+                return false;
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (25));
+        }
+        return true;
+    }
+
+    void probe_sealed_actor (event_sink_t &sink, fw::actor_client_t &actors, const char *timeout_ms)
+    {
+        const auto submitted =
+          actors.send (fw::actor_id_t (_actor_id), user_spot_late_send_t{"late-send"})
+            .async ()
+            .result ();
+        sink.append (submitted ? "late-actor-send|submitted=true"
+                               : "late-actor-send|submitted=false|kind="
+                                   + error_kind_wire_name (submitted.error_kind ()));
+        if (!wait_for_file (sink, _start_file + ".request"))
+            return;
+        const auto timeout = std::chrono::milliseconds (std::stoi (timeout_ms));
+        const auto started = std::chrono::steady_clock::now ();
+        const auto result =
+          actors.request (fw::actor_id_t (_actor_id), user_spot_probe_req_t{"late-request"})
+            .timeout (timeout)
+            .async<user_spot_probe_res_t> ()
+            .result ();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - started);
+        sink.append (std::string ("late-actor-request|kind=")
+                     + (result ? "success" : error_kind_wire_name (result.error_kind ()))
+                     + "|elapsedMs=" + std::to_string (elapsed.count ())
+                     + "|message=" + (result ? "" : result.error ()->what ()));
     }
 
     std::string _mesh_name;
@@ -1511,22 +2107,76 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     std::string _actor_id;
     std::string _start_file;
     int _placement_weight = 100;
+    bool _entry_join = false;
     std::atomic<bool> _stopping{false};
     std::thread _worker;
 };
 
 /* Shared Redis Location/Relocation Store wiring: the key-prefix suffixes must
  * match the peer hosts byte-for-byte or the two nodes never see each other. */
-void configure_user_spot_stores (fw::zlink_framework_options_t &options)
+void configure_user_spot_stores (fw::zlink_framework_options_t &options, bool target)
 {
     const auto endpoint = require ("redis-endpoint");
     const auto prefix = option ("redis-key-prefix", "zlink-cross-user-spot-join");
-    options.add_location_store (
+    auto location =
       std::make_shared<fw::redis::redis_location_store_t> (fw::redis::redis_location_options_t{
-        .connection_string = endpoint, .key_prefix = prefix + ":location"}));
+        .connection_string = endpoint, .key_prefix = prefix + ":location"});
+    if (!option ("outage-control-prefix").empty ()) {
+        require ("outage-run-id");
+        const auto order = require ("outage-order");
+        if (order != "descriptor-first" && order != "cas-first")
+            throw std::invalid_argument ("invalid outage confirmation order");
+        g_outage_store = std::make_shared<outage_location_store_t> (
+          location, require ("actor-id"), require ("mesh-name"), require ("node-rid"), target);
+        options.add_location_store (g_outage_store);
+        auto &locations = options.configure_locations ();
+        const auto &profile = g_outage_store->profile;
+        locations.owner_lease_fencing_margin = profile.duration ("fencingMarginMs");
+        locations.owner_lease_renew_interval = profile.duration ("renewIntervalMs");
+        locations.owner_lease_ttl = profile.duration ("ttlMs");
+        locations.owner_lease_renew_timeout = profile.duration ("renewTimeoutMs");
+        locations.store_failure_grace = profile.duration ("storeFailureGraceMs");
+        locations.store_outage_retention = true;
+        fw::detail::validate_location_options (locations);
+    } else {
+        options.add_location_store (location);
+    }
     options.add_relocation_store (
       std::make_shared<fw::redis::redis_relocation_store_t> (fw::redis::redis_relocation_options_t{
         .connection_string = endpoint, .key_prefix = prefix + ":relocation"}));
+}
+
+int run_login_queue_server (int argc, char **argv)
+{
+    auto app = fw::app_t::create ();
+
+    auto markers = std::make_unique<login_admission_queue::server_markers_t> ();
+    auto &files = *markers;
+    fw::object_role_t role;
+    if (files.role == "object-server")
+        role = fw::object_role_t::server;
+    else if (files.role == "object-client")
+        role = fw::object_role_t::client;
+    else
+        throw std::runtime_error ("Unexpected login queue role: " + files.role);
+
+    auto &options = app.add_zlink_framework ();
+    configure_user_spot_stores (options, false);
+    options.add_route_mesh (require ("mesh-name"))
+      .listen (require ("bind-endpoint"))
+      .set_automatic_routing_id_prefix (files.role)
+      .set_object_role (role);
+    using login_admission::setting;
+    options.add_stream_node ("login")
+      .bind (require ("stream-endpoint"))
+      .register_session<login_admission_queue::session_t> ()
+      .set_authentication_packet_name (files.packet)
+      .set_max_concurrent_authentications (std::stoi (setting ("ZLINK_LOGIN_QUEUE_LOCAL_LIMIT")))
+      .set_admission_queue_enabled (true)
+      .set_admission_queue_key (setting ("ZLINK_LOGIN_QUEUE_KEY"))
+      .set_admission_global_limit (std::stoi (setting ("ZLINK_LOGIN_QUEUE_GLOBAL_LIMIT")));
+    options.services ().add_singleton (std::move (markers));
+    return login_admission_queue::run_server (app, files, argc, argv);
 }
 
 int run_stream_connector ()
@@ -1623,6 +2273,17 @@ int main (int argc, char **argv)
     }
 
     try {
+        if (mode == "actor-destroy-owner" || mode == "actor-destroy-caller") {
+            return actor_destroy::run_host (argc, argv, mode == "actor-destroy-owner", host_args);
+        }
+        if (mode == "login-admission-queue-server")
+            return run_login_queue_server (argc, argv);
+        if (mode == "login-admission-queue-connector")
+            return login_admission_queue::run_connector (require ("stream-endpoint"),
+                                                         require ("peer-stream-endpoint"));
+        if (mode == "login-admission-connector") {
+            return login_admission::run_connector (require ("stream-endpoint"));
+        }
         if (mode == "stream-connector") {
             return run_stream_connector ();
         }
@@ -1631,6 +2292,14 @@ int main (int argc, char **argv)
         }
 
         auto app = fw::app_t::create ();
+        if (mode == "user-spot-target") {
+            g_sealed_join = std::make_shared<sealed_join_observation_t> (
+              option ("actor-id", "cross-lang-user-spot-actor"), option ("event-file") + ".flow",
+              [] (const std::string &line) { user_spot_event (line); });
+            if (g_sealed_join->enabled ())
+                app.logging ().use_callback_sink (
+                  [] (const fw::log_record_t &record) { g_sealed_join->observe (record); });
+        }
         app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
             auto sink = std::make_unique<event_sink_t> (option ("event-file"));
             g_user_spot_sink = sink.get ();
@@ -1645,7 +2314,7 @@ int main (int argc, char **argv)
                 const auto mesh_name = require ("mesh-name");
                 g_user_spot_node_rid = require ("node-rid");
                 options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-                configure_user_spot_stores (options);
+                configure_user_spot_stores (options, target);
 
                 auto mesh = options.add_route_mesh (mesh_name);
                 mesh.listen (require ("bind-endpoint"))
@@ -1657,6 +2326,10 @@ int main (int argc, char **argv)
                    * Spot exists. */
                   .set_placement_weight (100);
                 mesh.channel_name (mesh_name).server ();
+                if (!target && std::getenv ("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS")) {
+                    mesh.objects ().client ();
+                    return;
+                }
                 mesh.objects ().server ();
                 mesh.add_route_request_handler<user_spot_discovery_probe_handler_t,
                                                user_spot_discovery_probe_req_t,
@@ -1706,6 +2379,18 @@ int main (int argc, char **argv)
                  * runs on the native path and needs no Location Store. */
                 options.add_fanout_channel (require ("channel-name"))
                   .enable_publisher (require ("publisher-endpoint"));
+                return;
+            }
+            if (mode == "login-admission-server") {
+                options.services ().add_singleton<login_admission::barrier_t> ();
+                options.add_stream_node ("stream.login-admission")
+                  .bind (require ("stream-endpoint"))
+                  .register_session<login_admission::session_t> ()
+                  .set_authentication_packet_name (login_admission::setting ("ZLINK_LOGIN_PACKET"))
+                  .set_max_concurrent_authentications (
+                    std::stoi (login_admission::setting ("ZLINK_LOGIN_LIMIT")))
+                  .set_authentication_retry_delay (std::chrono::milliseconds (
+                    std::stoi (login_admission::setting ("ZLINK_LOGIN_RETRY_MS"))));
                 return;
             }
             if (mode == "stream-server") {
@@ -1773,22 +2458,24 @@ int main (int argc, char **argv)
             app.add_hosted_service (std::make_unique<spot_route_client_service_t> (
               require ("channel-name"), require ("peer-rid"), option ("value", "cpp-spot-route")));
         }
+        const bool entry_join = option ("entry-join", "0") == "1";
         if (mode == "user-spot-target") {
             /* Ready is written by the service itself, after the fixed User
              * Spot exists and --placement-weight has been applied. */
             app.add_hosted_service (std::make_unique<user_spot_target_service_t> (
               require ("mesh-name"), require ("spot-id"),
               option ("actor-id", "cross-lang-user-spot-actor"), option ("peer-rid"),
-              std::stoi (option ("placement-weight", "0"))));
+              std::stoi (option ("placement-weight", "0")),
+              entry_join ? require ("restart-file") : std::string ()));
         }
         if (mode == "user-spot-source") {
             app.add_hosted_service (std::make_unique<user_spot_source_service_t> (
               require ("mesh-name"), require ("spot-id"),
               option ("actor-id", "cross-lang-user-spot-actor"), option ("start-file"),
-              std::stoi (option ("placement-weight", "100"))));
+              std::stoi (option ("placement-weight", "100")), entry_join));
         }
         if (mode == "channel-server" || mode == "channel-subscriber" || mode == "stream-server"
-            || mode == "spot-route-server") {
+            || mode == "spot-route-server" || mode == "login-admission-server") {
             write_ready ();
         }
         return app.run (argc, argv);

@@ -1,6 +1,7 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #include "../subscriber_server/fanout_receipts.hpp"
 #include <perf/server/fanout_support.hpp>
+#include <perf/server/stream_loops.hpp>
 #include <perf/send_send_correlation.hpp>
 #include "../channel_server/s2s_return_to_spot_handler.hpp"
 
@@ -36,6 +37,47 @@ role_config_t config ()
     out.workload.warmup_seconds = 0.001;
     out.workload.duration_seconds = 0.040;
     return out;
+}
+
+trigger_request_t trigger (const std::string &phase, const std::string &reset_seq);
+
+void test_request_stream_waits_for_admission_not_reply ()
+{
+    auto cfg = config ();
+    cfg.workload.logical_streams = 1;
+    cfg.workload.warmup_seconds = 0.4;
+    role_t role (cfg, false);
+    auto loops = std::make_shared<loop_group_t> ();
+    auto admission = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto first_reply = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto second_reply = std::make_shared<fw::task_completion_source_t<void>> ();
+    std::atomic<int> issued{0};
+    require (role.measurement.start (trigger ("warmup", "0"),
+                                     [&] (const loops_t &) {
+                                         spawn_request_streams (loops, role, [&] (int) -> std::optional<request_iteration_t> {
+                                             if (issued.load () == 2)
+                                                 return std::nullopt;
+                                             const int number = ++issued;
+                                             return request_iteration_t{
+                                               number == 1 ? admission->task () : fw::task_t<void> (fw::result_t<void>::success ()),
+                                               number == 1 ? first_reply->task () : second_reply->task ()};
+                                         });
+                                     }).accepted,
+             "request stream warmup did not start");
+    auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (issued.load () == 0 && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const bool waited_for_admission = issued.load () == 1;
+    admission->complete (fw::result_t<void>::success ());
+    while (issued.load () < 2 && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    const bool did_not_wait_for_reply = issued.load () == 2;
+    first_reply->complete (fw::result_t<void>::success ());
+    second_reply->complete (fw::result_t<void>::success ());
+    loops->wait_idle ();
+    require (waited_for_admission, "second request started before admission");
+    require (did_not_wait_for_reply, "second request waited for reply");
 }
 
 trigger_request_t trigger (const std::string &phase, const std::string &reset_seq)
@@ -514,6 +556,7 @@ int main ()
     zlink::framework::completion_owner_t completion_owner;
     try {
         test_terminal_window_and_inflight_accounting ();
+        test_request_stream_waits_for_admission_not_reply ();
         test_warmup_waits_for_operations_and_handlers ();
         test_phase_deadlines ();
         test_driver_latency_uses_result_window ();

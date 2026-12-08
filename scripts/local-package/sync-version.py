@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 
@@ -130,6 +134,117 @@ class Synchronizer:
         self.transform(relative, apply)
 
 
+def is_managed_node_package(location: str) -> bool:
+    return location.startswith("node_modules/@zlink-systems/") or (
+        "/node_modules/@zlink-systems/" in location
+    )
+
+
+def check_node_lock(relative: str) -> None:
+    """Validate available manifests and required graph edges without registry access."""
+    path = REPO_ROOT / relative
+    packages = json.loads(path.read_text(encoding="utf-8"))["packages"]
+    for location, entry in packages.items():
+        if entry.get("link"):
+            continue
+        package_dir = path.parent / location
+        manifest = None
+        source_package = "node_modules/" not in location
+        managed_package = is_managed_node_package(location)
+        if source_package or managed_package:
+            candidate = package_dir / "package.json"
+            if candidate.is_file():
+                installed = json.loads(candidate.read_text(encoding="utf-8"))
+                name = location.rsplit("node_modules/", 1)[-1]
+                if source_package or (
+                    installed.get("name") == name
+                    and installed.get("version") == entry.get("version")
+                ):
+                    manifest = installed
+            resolved = entry.get("resolved", "")
+            if managed_package and resolved.startswith("file:"):
+                archive = path.parent / resolved[5:]
+                if archive.is_file():
+                    try:
+                        with tarfile.open(archive, "r:gz") as handle:
+                            member = handle.extractfile("package/package.json")
+                            if member is None:
+                                raise SyncError(f"{relative}: {archive} has no package.json")
+                            manifest = json.load(member)
+                    except (tarfile.TarError, KeyError) as error:
+                        raise SyncError(f"{relative}: cannot read {archive}: {error}") from error
+                    if (
+                        manifest.get("name") != location.rsplit("node_modules/", 1)[-1]
+                        or manifest.get("version") != entry.get("version")
+                    ):
+                        raise SyncError(f"{relative}: {location} name/version differs from {archive}")
+            if manifest is not None:
+                fields = ("dependencies", "optionalDependencies")
+                if source_package:
+                    fields += ("devDependencies",)
+                for field in fields:
+                    if entry.get(field, {}) != manifest.get(field, {}):
+                        raise SyncError(
+                            f"{relative}: {location or 'root'} {field} differ from package.json; "
+                            "regenerate the lockfile with npm after materializing local packages"
+                        )
+
+        if entry.get("optional") or not (source_package or managed_package):
+            continue
+        required = dict(entry.get("dependencies", {}))
+        if source_package:
+            required.update(entry.get("devDependencies", {}))
+        for name in entry.get("optionalDependencies", {}):
+            required.pop(name, None)
+        for name in required:
+            parent = PurePosixPath(location)
+            while True:
+                candidate = (parent / "node_modules" / name).as_posix()
+                if parent.name != "node_modules" and candidate in packages:
+                    break
+                if parent == PurePosixPath("."):
+                    raise SyncError(
+                        f"{relative}: {location or 'root'} dependency {name} has no lock entry"
+                    )
+                parent = parent.parent
+
+
+def synchronize_node_lock(
+    sync: Synchronizer, relative: str, regenerate: bool = True
+) -> None:
+    """Let npm own dependency metadata; preserve the lock if npm cannot refresh it."""
+    path = REPO_ROOT / relative
+    if sync.write and regenerate:
+        original = path.read_bytes()
+        lock = json.loads(original)
+        packages = lock["packages"]
+        # Synthetic new version/resolved fields otherwise make npm trust old dependencies.
+        lock["packages"] = {
+            location: entry for location, entry in packages.items()
+            if entry.get("link") or not is_managed_node_package(location)
+        }
+        try:
+            path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+            npm = shutil.which("npm")
+            if npm is None:
+                raise SyncError(f"{relative}: npm is required to regenerate the lockfile")
+            result = subprocess.run(
+                [npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+                cwd=path.parent, text=True, capture_output=True,
+            )
+            if result.returncode:
+                details = "\n".join((result.stdout + result.stderr).splitlines()[-20:])
+                raise SyncError(f"{relative}: npm lockfile regeneration failed:\n{details}")
+            check_node_lock(relative)
+        except (OSError, SyncError):
+            path.write_bytes(original)
+            raise
+        if path.read_bytes() != original and path not in sync.changed:
+            sync.changed.append(path)
+    else:
+        check_node_lock(relative)
+
+
 @dataclass(frozen=True)
 class FrameworkField:
     """One explicitly owned Framework version field."""
@@ -176,6 +291,14 @@ def node_internal_dependency_pattern() -> str:
 # patterns identify fields within each listed file; synchronization never scans
 # directories to discover additional targets.
 FRAMEWORK_SCALAR_FIELDS = (
+    # The network-sync Unity package is validated against the .NET release lane
+    # by release-dotnet.yml and must be synchronized from that same VERSION.
+    FrameworkField(
+        "plugins/network-sync/connector/unity/com.zlink.network-sync/package.json",
+        "dotnet",
+        "Unity network-sync UPM package",
+        rf'("version"\s*:\s*")(?P<version>{SEMVER})(")',
+    ),
     # Godot's stream connector pin follows the .NET Framework release lane.
     FrameworkField(
         "framework/languages/engines/Godot/csharp/EngineLobby.csproj",
@@ -659,6 +782,7 @@ def update_framework_node_lock(source: str, version: str) -> str:
         raise SyncError("Framework Node lockfile binding entry is not structurally bounded")
     end += len("\n    },")
     block = source[start:end]
+    original_block = block
     block, version_count = re.subn(
         rf'("version"\s*:\s*"){SEMVER}(")',
         rf"\g<1>{version}\2",
@@ -676,103 +800,67 @@ def update_framework_node_lock(source: str, version: str) -> str:
     )
     if version_count != 1 or resolved_count != 1:
         raise SyncError("Framework Node lockfile binding entry lacks version/resolved fields")
-    block = re.sub(r'^\s*"integrity"\s*:\s*"[^"]+",\n', "", block, flags=re.MULTILINE)
-    return source[:start] + block + source[end:]
-
-
-def update_node_registry_package_block(
-    source: str, package_name: str, version: str
-) -> str:
-    marker = f'    "node_modules/{package_name}": {{'
-    start = source.find(marker)
-    if start < 0:
-        raise SyncError(f"Node lockfile has no {package_name} entry")
-    end = source.find('\n    },\n    "node_modules/', start)
-    if end < 0:
-        raise SyncError(
-            f"Node lockfile entry for {package_name} is not structurally bounded"
-        )
-    end += len("\n    },")
-    block = source[start:end]
-    original_block = block
-    block, version_count = re.subn(
-        rf'("version"\s*:\s*"){SEMVER}(")',
-        rf"\g<1>{version}\2",
-        block,
-        count=1,
-    )
-    artifact_name = package_name.rsplit("/", 1)[-1]
-    block, resolved_count = re.subn(
-        rf'("resolved"\s*:\s*"https://registry\.npmjs\.org/{re.escape(package_name)}/-/{re.escape(artifact_name)}-){SEMVER}(\.tgz")',
-        rf"\g<1>{version}\2",
-        block,
-        count=1,
-    )
-    if version_count != 1 or resolved_count != 1:
-        raise SyncError(
-            f"Node lockfile entry for {package_name} lacks version/resolved fields"
-        )
     if block != original_block:
-        block = re.sub(
-            r'^\s*"integrity"\s*:\s*"[^"]+",\n',
-            "",
-            block,
-            flags=re.MULTILINE,
-        )
+        block = re.sub(r'^\s*"integrity"\s*:\s*"[^"]+",\n', "", block, flags=re.MULTILINE)
     return source[:start] + block + source[end:]
 
 
-# Lockfiles of published-package consumers (quickstart, tutorial StreamClient): the
-# Framework pins and the installed registry entries follow the Node Framework version.
-NODE_REGISTRY_CONSUMER_LOCKS = (
-    (
-        "framework/languages/node/quickstart/package-lock.json",
-        6,
-        (
-            "@zlink-systems/framework",
-            "@zlink-systems/http-client",
-            "@zlink-systems/nestjs",
-            "@zlink-systems/stream-wire",
-        ),
-    ),
-    (
-        "framework/languages/node/tutorial/StreamClient/package-lock.json",
-        6,
-        (
-            "@zlink-systems/framework-codec-protobuf",
-            "@zlink-systems/stream-connector",
-            "@zlink-systems/stream-wire",
-        ),
-    ),
+# All published consumer locks are checked against their manifests. Only locks
+# with managed root pins are rewritten; npm owns installed package metadata.
+FRAMEWORK_RELEASE_NODE_LOCKS = (
+    ("framework/languages/node/perf/package-lock.json", False),
+    ("framework/languages/node/tutorial/package-lock.json", False),
+    ("framework/languages/node/tutorial/StreamClient/package-lock.json", True),
+    ("framework/languages/node/tutorial/HttpClient/package-lock.json", False),
+    ("framework/languages/node/quickstart/package-lock.json", True),
+)
+NODE_REGISTRY_CONSUMER_LOCKS = tuple(
+    relative for relative, managed_root in FRAMEWORK_RELEASE_NODE_LOCKS if managed_root
 )
 
 
-def update_node_registry_consumer_lock(
-    source: str, version: str, relative: str, expected: int, packages: tuple[str, ...]
-) -> str:
-    pattern = node_internal_dependency_pattern()
-    source, count = re.subn(
-        pattern,
-        lambda match: replace_version_group(match, version),
-        source,
-    )
-    if count != expected:
-        raise SyncError(
-            f"{relative} expected {expected} Framework dependency pins, found {count}"
-        )
-    for package_name in packages:
-        source = update_node_registry_package_block(source, package_name, version)
-    return source
+def check_framework_release_node_locks(enabled: bool) -> None:
+    """Optionally require release consumer locks to match package declarations."""
+    if not enabled:
+        return
+    for lock_relative, _ in FRAMEWORK_RELEASE_NODE_LOCKS:
+        package_relative = lock_relative.removesuffix("package-lock.json") + "package.json"
+        try:
+            manifest = json.loads((REPO_ROOT / package_relative).read_text(encoding="utf-8"))
+            lock = json.loads((REPO_ROOT / lock_relative).read_text(encoding="utf-8"))
+            lock_root = lock["packages"][""]
+        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise SyncError(f"{lock_relative}: cannot read package manifest/lock root: {exc}") from exc
+
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            expected = {
+                name: version for name, version in manifest.get(field, {}).items()
+                if name.startswith("@zlink-systems/")
+            }
+            actual = {
+                name: version for name, version in lock_root.get(field, {}).items()
+                if name.startswith("@zlink-systems/")
+            }
+            if actual != expected:
+                raise SyncError(
+                    f"{lock_relative}: root {field} @zlink-systems dependencies differ from "
+                    f"{package_relative} (package.json={expected}, lock={actual})"
+                )
 
 
-def update_node_quickstart_binding_lock(source: str, version: str) -> str:
-    source = update_framework_node_dependency(source, version, 1)
-    return update_node_registry_package_block(
-        source, "@zlink-systems/zlink", version
-    )
+def update_node_registry_consumer_lock(source: str, version: str) -> str:
+    lock = json.loads(source)
+    root = lock["packages"][""]
+    for field in ("dependencies", "devDependencies", "optionalDependencies"):
+        for name in root.get(field, {}):
+            if re.fullmatch(FRAMEWORK_NODE_INTERNAL_NAME, name):
+                root[field][name] = version
+    return json.dumps(lock, indent=2) + "\n"
 
 
-def synchronize_framework(sync: Synchronizer, versions: dict[str, str]) -> None:
+def synchronize_framework(
+    sync: Synchronizer, versions: dict[str, str], local_packages: bool = False
+) -> None:
     for field in FRAMEWORK_SCALAR_FIELDS:
         if not field.required and not (REPO_ROOT / field.relative).is_file():
             continue
@@ -822,20 +910,16 @@ def synchronize_framework(sync: Synchronizer, versions: dict[str, str]) -> None:
         lambda match, version=version: replace_version_group(match, version),
         1,
     )
-    for relative, expected, packages in NODE_REGISTRY_CONSUMER_LOCKS:
+    for relative in NODE_REGISTRY_CONSUMER_LOCKS:
         sync.transform(
             relative,
-            lambda source, relative=relative, expected=expected, packages=packages: (
-                update_node_registry_consumer_lock(
-                    source, version, relative, expected, packages
-                )
-            ),
+            lambda source: update_node_registry_consumer_lock(source, version),
         )
     sync.regex(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        13,
+        14,
     )
     sync.regex(
         node_lock,
@@ -859,6 +943,8 @@ def synchronize_framework(sync: Synchronizer, versions: dict[str, str]) -> None:
             lambda match, version=version: replace_version_group(match, version),
             1,
         )
+    for relative in NODE_REGISTRY_CONSUMER_LOCKS:
+        synchronize_node_lock(sync, relative, regenerate=not local_packages)
 
 
 # Genre templates use only published packages (framework/templates/TEMPLATE-AUTHORING.ko.md),
@@ -875,30 +961,39 @@ def template_versions_path(language: str) -> str:
     return f"framework/languages/{language}/templates/TEMPLATE_VERSIONS"
 
 
-def template_versions() -> dict[str, dict[str, str]]:
-    """Read every TEMPLATE_VERSIONS file as {language: {"framework": v[, "binding": v]}}."""
-    result: dict[str, dict[str, str]] = {}
-    for language in FRAMEWORK_LANGUAGES:
-        relative = template_versions_path(language)
-        keys = {TEMPLATE_FRAMEWORK_KEY: "framework"}
-        if language in TEMPLATE_BINDING_LANGUAGES:
-            keys[TEMPLATE_BINDING_KEY] = "binding"
-        layout = ", ".join(f"{key}=X.Y.Z" for key in keys)
-        values: dict[str, str] = {}
-        for line in (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
-            if (
-                not separator
-                or key not in keys
-                or keys[key] in values
-                or not re.fullmatch(SEMVER, value)
-            ):
-                raise SyncError(f"{relative} must contain exactly {layout}")
-            values[keys[key]] = value
-        if len(values) != len(keys):
+CONNECTOR_EXAMPLES = "framework/templates/connector-examples"
+CONNECTOR_EXAMPLE_VERSIONS = f"{CONNECTOR_EXAMPLES}/TEMPLATE_VERSIONS"
+
+
+def read_template_versions(relative: str, pins_binding: bool) -> dict[str, str]:
+    keys = {TEMPLATE_FRAMEWORK_KEY: "framework"}
+    if pins_binding:
+        keys[TEMPLATE_BINDING_KEY] = "binding"
+    layout = ", ".join(f"{key}=X.Y.Z" for key in keys)
+    values: dict[str, str] = {}
+    for line in (REPO_ROOT / relative).read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if (
+            not separator
+            or key not in keys
+            or keys[key] in values
+            or not re.fullmatch(SEMVER, value)
+        ):
             raise SyncError(f"{relative} must contain exactly {layout}")
-        result[language] = values
-    return result
+        values[keys[key]] = value
+    if len(values) != len(keys):
+        raise SyncError(f"{relative} must contain exactly {layout}")
+    return values
+
+
+def template_versions() -> dict[str, dict[str, str]]:
+    """Read the language-owned genre template pins."""
+    return {
+        language: read_template_versions(
+            template_versions_path(language), language in TEMPLATE_BINDING_LANGUAGES
+        )
+        for language in FRAMEWORK_LANGUAGES
+    }
 
 
 @dataclass(frozen=True)
@@ -959,6 +1054,12 @@ TEMPLATE_CONFIG_FIELDS = {
     ),
 }
 
+# .NET templates that pin more Framework packages than the default four. The
+# fps-entry-lobby copy pins the opt-in network-sync server plugin package (#3774).
+TEMPLATE_DOTNET_FRAMEWORK_PINS = {
+    "framework/languages/dotnet/templates/fps-entry-lobby": 5,
+}
+
 # These .NET templates receive the binding transitively from Zlink.Framework and
 # pin no Zlink package.
 TEMPLATE_TRANSITIVE_BINDING = (
@@ -967,21 +1068,21 @@ TEMPLATE_TRANSITIVE_BINDING = (
     "framework/languages/dotnet/templates/starter",
 )
 
-# Node templates that commit a lockfile: Framework dependency pins, and the installed
-# Framework packages whose registry entries follow the template pin.
-TEMPLATE_NODE_LOCKS = {
-    "framework/languages/node/templates/board-tables": (
-        10,
-        (
-            "@zlink-systems/framework",
-            "@zlink-systems/framework-locations-redis",
-            "@zlink-systems/http-client",
-            "@zlink-systems/nestjs",
-            "@zlink-systems/stream-connector",
-            "@zlink-systems/stream-wire",
-        ),
-    ),
-}
+# Node templates whose lock root declarations follow TEMPLATE_VERSIONS.
+TEMPLATE_NODE_LOCKS = (
+    "framework/languages/node/templates/board-tables",
+    "framework/languages/node/templates/fps-entry-lobby",
+    "framework/languages/node/templates/fps-http-lobby",
+    "framework/languages/node/templates/match-entry-lobby",
+    "framework/languages/node/templates/match-http-lobby",
+    "framework/languages/node/templates/mmo-megaserver",
+    "framework/languages/node/templates/mmo-seamless",
+    "framework/languages/node/templates/mmo-world-channels",
+    "framework/languages/node/templates/morpg-channel-town",
+    "framework/languages/node/templates/morpg-fields-instances",
+    "framework/languages/node/templates/morpg-lobby-instances",
+    "framework/languages/node/templates/starter",
+)
 
 TEMPLATE_ROOTS = {
     "cpp": ("framework/languages/cpp/templates",),
@@ -1060,6 +1161,27 @@ TEMPLATE_DOCUMENT_MENTIONS = {
     "framework/languages/node/templates/starter": ((1, 0), (0, 0)),
 }
 
+# Korean template READMEs that contain package pins. Counts follow the same
+# (Framework, binding) convention as TEMPLATE_DOCUMENT_MENTIONS.
+TEMPLATE_KO_README_MENTIONS = {
+    **{
+        f"framework/languages/cpp/templates/{name}": (1, 0)
+        for name in (
+            "fps-entry-lobby", "fps-http-lobby", "match-entry-lobby",
+            "match-http-lobby", "mmo-megaserver", "mmo-seamless", "mmo-world-channels",
+            "morpg-channel-town", "morpg-fields-instances", "morpg-lobby-instances", "starter",
+        )
+    },
+    **{
+        f"framework/languages/dotnet/templates/{name}": (1, 1) if name == "starter" else (2, 1)
+        for name in (
+            "fps-entry-lobby", "fps-http-lobby", "match-entry-lobby", "match-http-lobby",
+            "mmo-megaserver", "mmo-seamless", "mmo-world-channels", "morpg-channel-town",
+            "morpg-fields-instances", "morpg-lobby-instances", "starter",
+        )
+    },
+}
+
 
 def template_directories(language: str) -> list[str]:
     """Registered template directories of one language; unregistered ones are an error."""
@@ -1093,17 +1215,10 @@ def template_document_pattern(values: set[str]) -> str:
     )
 
 
-def update_template_node_lock(
-    source: str, pins: dict[str, str], relative: str, expected: int, packages: tuple[str, ...]
-) -> str:
-    source = update_node_registry_consumer_lock(
-        source, pins["framework"], relative, expected, packages
-    )
-    # The root dependency list, @zlink-systems/framework and framework-locations-redis.
-    source = update_framework_node_dependency(source, pins["binding"], 3)
-    return update_node_registry_package_block(
-        source, "@zlink-systems/zlink", pins["binding"]
-    )
+def update_template_node_lock(source: str, pins: dict[str, str]) -> str:
+    lock = json.loads(update_node_registry_consumer_lock(source, pins["framework"]))
+    lock["packages"][""]["dependencies"]["@zlink-systems/zlink"] = pins["binding"]
+    return json.dumps(lock, indent=2) + "\n"
 
 
 def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -> None:
@@ -1136,18 +1251,15 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
                     lambda match, version=version: replace_version_group(match, version),
                     0
                     if field.kind == "binding" and template in TEMPLATE_TRANSITIVE_BINDING
+                    else TEMPLATE_DOTNET_FRAMEWORK_PINS.get(template, field.expected)
+                    if language == "dotnet" and field.kind == "framework"
                     else field.expected,
                 )
             lock = f"{game}/package-lock.json"
             if template in TEMPLATE_NODE_LOCKS:
-                expected, packages = TEMPLATE_NODE_LOCKS[template]
                 sync.transform(
                     lock,
-                    lambda source, lock=lock, expected=expected, packages=packages: (
-                        update_template_node_lock(
-                            source, pins[language], lock, expected, packages
-                        )
-                    ),
+                    lambda source: update_template_node_lock(source, pins[language]),
                 )
             elif (REPO_ROOT / lock).exists():
                 raise SyncError(f"{lock} is not registered in TEMPLATE_NODE_LOCKS")
@@ -1160,6 +1272,14 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
                         update_template_document(
                             source, relative, kinds, pins[language], expected
                         )
+                    ),
+                )
+            if template in TEMPLATE_KO_README_MENTIONS:
+                document = f"{game}/README.ko.md"
+                sync.transform(
+                    document,
+                    lambda source, relative=document, expected=TEMPLATE_KO_README_MENTIONS[template]: (
+                        update_template_document(source, relative, kinds, pins[language], expected)
                     ),
                 )
 
@@ -1189,17 +1309,60 @@ def update_template_document(
     return result
 
 
+CONNECTOR_EXAMPLE_FIELDS = (
+    TemplateField("server/package.json", "framework", node_internal_dependency_pattern(), 2),
+    TemplateField("server/package.json", "binding", TEMPLATE_CONFIG_FIELDS["node"][1].pattern),
+    TemplateField("client/typescript/package.json", "framework", node_internal_dependency_pattern()),
+    TemplateField(
+        "client/csharp/ConnectorExample.csproj",
+        "framework",
+        rf'(<PackageReference Include="Zlink\.Stream\.Connector" Version=")(?P<version>{SEMVER})(")',
+    ),
+    TemplateField(
+        "client/java/build.gradle.kts",
+        "framework",
+        rf'("systems\.zlink:zlink-stream-connector:)(?P<version>{SEMVER})(")',
+    ),
+)
+CONNECTOR_EXAMPLE_LOCKS = ("server/package-lock.json", "client/typescript/package-lock.json")
+
+
+def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], local_packages: bool) -> None:
+    for field in CONNECTOR_EXAMPLE_FIELDS:
+        version = pins[field.kind]
+        sync.regex(
+            f"{CONNECTOR_EXAMPLES}/{field.relative}",
+            field.pattern,
+            lambda match, version=version: replace_version_group(match, version),
+            field.expected,
+        )
+
+    for lock in CONNECTOR_EXAMPLE_LOCKS:
+        relative = f"{CONNECTOR_EXAMPLES}/{lock}"
+        update = update_template_node_lock if lock.startswith("server/") else (
+            lambda source, pins: update_node_registry_consumer_lock(source, pins["framework"])
+        )
+        sync.transform(relative, lambda source: update(source, pins))
+        synchronize_node_lock(sync, relative, regenerate=not local_packages)
+
+
 def synchronize_template_versions(
-    write: bool,
+    write: bool, local_packages: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[Path]]:
     templates = template_versions()
     sync = Synchronizer(write)
     synchronize_templates(sync, templates)
+    for template in TEMPLATE_NODE_LOCKS:
+        synchronize_node_lock(
+            sync, f"{template}/my-game/package-lock.json", regenerate=not local_packages
+        )
+    templates["connector-examples"] = read_template_versions(CONNECTOR_EXAMPLE_VERSIONS, True)
+    synchronize_connector_examples(sync, templates["connector-examples"], local_packages)
     return templates, sync.changed
 
 
 def synchronize(
-    write: bool,
+    write: bool, local_packages: bool = False, check_node_locks: bool = False,
 ) -> tuple[
     str,
     dict[str, str],
@@ -1564,10 +1727,6 @@ def synchronize(
         "framework/languages/node/package-lock.json",
         lambda source: update_framework_node_lock(source, binding_version),
     )
-    sync.transform(
-        "framework/languages/node/quickstart/package-lock.json",
-        lambda source: update_node_quickstart_binding_lock(source, binding_version),
-    )
     sync.regex(
         "framework/languages/node/test/contract/fixtures/node-public-contract.json",
         rf'("bindingVersion"\s*:\s*"){SEMVER}(")',
@@ -1575,8 +1734,25 @@ def synchronize(
         1,
     )
     framework_sync = Synchronizer(write)
-    synchronize_framework(framework_sync, frameworks)
-    templates, template_changed = synchronize_template_versions(write)
+    synchronize_framework(framework_sync, frameworks, local_packages)
+    templates, template_changed = synchronize_template_versions(write, local_packages)
+    node_lock = "framework/languages/node/package-lock.json"
+    node_lock_path = REPO_ROOT / node_lock
+    packages = json.loads(node_lock_path.read_text(encoding="utf-8"))["packages"]
+    archives = [
+        node_lock_path.parent / entry["resolved"][5:]
+        for entry in packages.values() if entry.get("resolved", "").startswith("file:")
+    ]
+    materialized = all(archive.is_file() for archive in archives)
+    if write and not materialized:
+        print(
+            f"{node_lock}: deferred npm regeneration until local tarballs exist; "
+            "run --write --local-packages after creating them",
+            file=sys.stderr,
+        )
+    synchronize_node_lock(framework_sync, node_lock, regenerate=materialized)
+    check_node_lock("bindings/node/package-lock.json")
+    check_framework_release_node_locks(check_node_locks)
     return (
         core_version,
         bindings,
@@ -1593,7 +1769,17 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="rewrite managed values")
     mode.add_argument("--check", action="store_true", help="fail if managed values differ")
+    parser.add_argument(
+        "--local-packages", action="store_true",
+        help="defer registry consumer locks while building unpublished local packages",
+    )
+    parser.add_argument(
+        "--check-node-locks", action="store_true",
+        help="check published Framework Node consumer locks against package.json",
+    )
     args = parser.parse_args()
+    if args.local_packages and not args.write:
+        parser.error("--local-packages requires --write")
     try:
         (
             core_version,
@@ -1603,7 +1789,7 @@ def main() -> int:
             changed,
             framework_changed,
             template_changed,
-        ) = synchronize(args.write)
+        ) = synchronize(args.write, args.local_packages, args.check_node_locks)
     except (OSError, SyncError) as error:
         print(f"version sync failed: {error}", file=sys.stderr)
         return 1

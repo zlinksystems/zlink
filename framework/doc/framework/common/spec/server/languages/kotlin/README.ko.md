@@ -35,6 +35,15 @@ global ID로 current [authority](../../00-foundation/02-glossary.ko.md#authority
 공식 Redis location extension의 Kotlin 호출 경계와 Java type 재사용 규칙은
 [Location과 maintenance](interfaces/location-maintenance.ko.md)가 고정한다.
 
+## 문서
+
+| 문서 | 범위 |
+|---|---|
+| [기능별 interfaces](interfaces/README.ko.md) | Kotlin coroutine·DSL 시그니처 |
+| [Java 01 시스템 구조](../java/01-system-structure.ko.md) | Kotlin이 그대로 쓰는 Java 시스템 구조 interface의 위치. Kotlin 전용 01 문서는 없다 |
+| [02 handler interface](02-handler-interfaces.ko.md) | Kotlin handler와 call extension interface의 위치 |
+| [03 Location Store](03-location-store.ko.md) | Kotlin Location Store와 maintenance extension의 위치 |
+
 ## 취소 인자
 
 Kotlin application callback과 call interface에는 framework `CancellationToken`이나 같은 목적의 별도 취소

@@ -4,14 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
-import math
 import os
 import platform
 import re
-import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
@@ -26,7 +26,9 @@ EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
 PERF_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 ROOT_DIR = os.path.abspath(os.path.join(PERF_DIR, "..", "..", ".."))
+PERF_REPORT_PATH = os.path.join(ROOT_DIR, "bindings", "python", "perf", "perf_report.py")
 BUILD_CONFIG_DIRS = ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
+INT_MAX = 2**31 - 1  # Core socket timeouts use a signed C int.
 
 DEFAULT_PATTERNS = [
     "PAIR",
@@ -48,13 +50,21 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "perf_router_router_reqrep",
 }
 
-SINGLE_RECV_MODE = "recv"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. Match the C benchmark constants.
+SINGLE_WARMUP_MS = 1000
+SINGLE_DEFAULT_DURATION_SECONDS = 5
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1. Case timeout is max(minimum, duration × factor + grace).
+SINGLE_CASE_TIMEOUT_MIN_SECONDS = 30
+SINGLE_CASE_TIMEOUT_DURATION_FACTOR = 6
+SINGLE_CASE_TIMEOUT_GRACE_SECONDS = 15
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2. Matches the C benchmark constant.
+SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = 200
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS (#6755).
+SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
 
-DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 65536, 131072, 262144]
+DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
-DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
-if not IS_WINDOWS:
-    DEFAULT_SOCKET_TRANSPORTS.append("ipc")
+DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc", "ipc"]
 DEFAULT_STREAM_TRANSPORTS = ["tcp", "tls", "ws", "wss"]
 STREAM_TRANSPORT_PATTERNS = set()
 STREAM_SIZE_PATTERNS = set()
@@ -63,202 +73,24 @@ DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
 RESULT_LANG = "c"
 RESULT_SUITE = "single"
-LATENCY_P95_METRIC = "latency_p95"
-LATENCY_P99_METRIC = "latency_p99"
-REQUIRED_RESULT_METRICS = (
-    "throughput",
-    "bandwidth",
-    "latency",
-    LATENCY_P95_METRIC,
-    LATENCY_P99_METRIC,
-)
-REQUIRED_RESULT_METRIC_COUNT = len(REQUIRED_RESULT_METRICS)
-PATTERN_SEPARATOR = "==============================================================================="
+
 
 @dataclass
 class RunOutcome:
     status: str  # success | unsupported | skip | fail
-    throughput: float = 0.0
-    bandwidth: float = 0.0
-    latency: float = 0.0
-    latency_p95: float = 0.0
-    latency_p99: float = 0.0
     reason: str = ""
-    warnings: Optional[List[str]] = None
+    results: Tuple[Tuple[str, ...], ...] = ()
     stderr: str = ""
-    auto_hwm_details: Optional[List[Dict[str, str]]] = None
+    socket_options: Tuple[Tuple[str, ...], ...] = ()
 
 
-@dataclass
-class ComboRecord:
-    status: str  # success | unsupported | skip | fail
-    throughput: float = 0.0
-    bandwidth: float = 0.0
-    latency: float = 0.0
-    latency_p95: float = 0.0
-    latency_p99: float = 0.0
-
-
-class TeeStream:
-    def __init__(self, *streams):
-        self._streams = streams
-
-    def write(self, data: str) -> int:
-        for stream in self._streams:
-            stream.write(data)
-            stream.flush()
-        return len(data)
-
-    def flush(self) -> None:
-        for stream in self._streams:
-            stream.flush()
-
-
-def emit_result_lines(combo_results: Dict[Tuple[str, str, int], ComboRecord]) -> None:
-    for key in sorted(combo_results.keys()):
-        pattern, transport, size = key
-        record = combo_results[key]
-        if record.status != "success":
-            continue
-
-        metrics = [
-            ("throughput", record.throughput),
-            ("bandwidth", record.bandwidth),
-            ("latency", record.latency),
-            (LATENCY_P95_METRIC, record.latency_p95),
-            (LATENCY_P99_METRIC, record.latency_p99),
-        ]
-
-        for metric_name, value in metrics:
-            precision = 6 if metric_name.startswith("latency") else 3
-            print(
-                f"RESULT,current,{pattern},{transport},{size},"
-                f"{metric_name},{value:.{precision}f}"
-            )
-
-
-def parse_auto_hwm_detail_line(line: str) -> Optional[Dict[str, str]]:
-    stripped = (line or "").strip()
-    if not stripped.startswith("AUTO_HWM_DETAIL,"):
-        return None
-    fields: Dict[str, str] = {}
-    for item in stripped.split(",")[1:]:
-        if "=" not in item:
-            continue
-        key, value = item.split("=", 1)
-        fields[key.strip()] = value.strip()
-    return fields if fields else None
-
-
-def bytes_to_kb_display(value: str) -> str:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return "?"
-    if parsed <= 0:
-        return "0"
-    if parsed % 1024 == 0:
-        return str(parsed // 1024)
-    return f"{parsed / 1024.0:.1f}"
-
-
-def auto_hwm_detail_cell_widths(
-    rows: List[Dict[str, str]],
-    columns: Tuple[Tuple[str, str], ...],
-) -> List[int]:
-    widths: List[int] = []
-    for header, key in columns:
-        width = len(header)
-        for row in rows:
-            width = max(width, len(str(row.get(key, "?"))))
-        widths.append(width)
-    return widths
-
-
-def emit_auto_hwm_detail_table(
-    rows: List[Dict[str, str]],
-    pattern: str,
-) -> bool:
-    pattern_rows = [
-        row
-        for row in rows
-        if row.get("pattern", "").upper() == pattern.upper()
-    ]
-    if not pattern_rows:
-        return False
-
-    display_rows: List[Dict[str, str]] = []
-    seen = set()
-    for row in pattern_rows:
-        display = dict(row)
-        display["sndbuf_kb"] = bytes_to_kb_display(row.get("effective_sndbuf", ""))
-        display["rcvbuf_kb"] = bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-        key = tuple(
-            display.get(name, "")
-            for name in (
-                "msg_size",
-                "component",
-                "owner",
-                "socket",
-                "socket_type",
-                "role",
-                "sndhwm",
-                "rcvhwm",
-                "sndbuf_kb",
-                "rcvbuf_kb",
-                "socket_message_slots",
-            )
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        display_rows.append(display)
-
-    if not display_rows:
-        return False
-
-    display_rows.sort(
-        key=lambda row: (
-            int(row.get("msg_size", "0") or "0"),
-            row.get("component", ""),
-            row.get("owner", ""),
-            row.get("socket", ""),
-        )
-    )
-    columns = (
-        ("Size(B)", "msg_size"),
-        ("Component", "component"),
-        ("Owner", "owner"),
-        ("Socket", "socket"),
-        ("Type", "socket_type"),
-        ("Role", "role"),
-        ("SNDHWM", "sndhwm"),
-        ("RCVHWM", "rcvhwm"),
-        ("SNDBUF(KB)", "sndbuf_kb"),
-        ("RCVBUF(KB)", "rcvbuf_kb"),
-        ("Slots", "socket_message_slots"),
-    )
-    widths = auto_hwm_detail_cell_widths(display_rows, columns)
-
-    print("\n## Auto-HWM Detail")
-    print(f"- pattern: {pattern}")
-    header = "| " + " | ".join(
-        f"{columns[index][0]:<{widths[index]}}"
-        for index in range(len(columns))
-    ) + " |"
-    separator = "|-" + "-|-".join("-" * width for width in widths) + "-|"
-    print(header)
-    print(separator)
-    for row in display_rows:
-        print(
-            "| "
-            + " | ".join(
-                f"{str(row.get(columns[index][1], '?')):<{widths[index]}}"
-                for index in range(len(columns))
-            )
-            + " |"
-        )
-    return True
+def parse_socket_options(stderr: str) -> Tuple[Tuple[str, ...], ...]:
+    rows = []
+    for line in stderr.splitlines():
+        tag, *fields = line.split(",")
+        if tag == "SOCKET_OPTIONS":
+            rows.append(tuple(fields))
+    return tuple(rows)
 
 
 def env_get(name: str) -> str:
@@ -296,21 +128,6 @@ def parse_env_int(name: str, default: int) -> int:
         return int(val)
     except ValueError:
         return default
-
-
-def resolve_latency_triplet(
-    latency: Optional[float],
-    latency_p95: Optional[float],
-    latency_p99: Optional[float],
-) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-    mean = latency
-    p95 = latency_p95 if latency_p95 is not None else mean
-    if p95 is None:
-        p95 = mean
-    p99 = latency_p99 if latency_p99 is not None else p95
-    if p99 is None:
-        p99 = p95 if p95 is not None else mean
-    return mean, p95, p99
 
 
 def run_command_with_metrics(
@@ -387,19 +204,6 @@ def single_result_dir(results_root: str) -> str:
     return os.path.join(results_root, "single", "report")
 
 
-def parse_raw_csv_list(value: str, cast_fn=str) -> List:
-    items = []
-    for part in (value or "").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            items.append(cast_fn(part))
-        except ValueError:
-            return []
-    return items
-
-
 def enforce_file_retention(
     directory: str,
     max_files: int = DEFAULT_MAX_RESULT_FILES,
@@ -411,7 +215,7 @@ def enforce_file_retention(
     excluded = set(exclude_names or [])
     files: List[Tuple[str, str]] = []
     for name in os.listdir(directory):
-        if name in excluded:
+        if name in excluded or not name.startswith(f"perf_{RESULT_LANG}_"):
             continue
         path = os.path.join(directory, name)
         if not os.path.isfile(path):
@@ -614,6 +418,24 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
         return 127
 
 
+def resolve_core_runtime(build_dir: str) -> str:
+    cmake_dir = derive_cmake_build_dir(build_dir)
+    linked_runtime = read_cmake_cache_value(cmake_dir, "_core_lib") if cmake_dir else ""
+    if os.path.isfile(linked_runtime):
+        return os.path.realpath(linked_runtime)
+
+    lib_dir = derive_current_lib_dir(build_dir)
+    for name in ("zlink.dll", "libzlink.so", "libzlink.dylib"):
+        path = os.path.join(lib_dir, name)
+        if os.path.isfile(path):
+            return os.path.realpath(path)
+    return lib_dir
+
+
+def windows_ipc(transport: str) -> bool:
+    return IS_WINDOWS and transport == "ipc"
+
+
 def select_transports(pattern: str) -> List[str]:
     base = (
         DEFAULT_STREAM_TRANSPORTS
@@ -622,7 +444,7 @@ def select_transports(pattern: str) -> List[str]:
     )
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return list(base)
+        return [t for t in base if not windows_ipc(t)]
     return [t for t in base if t in env_transports]
 
 
@@ -633,10 +455,8 @@ def default_msg_sizes_for_pattern(pattern: str) -> List[int]:
 
 
 def msg_sizes_for_pattern(pattern: str) -> List[int]:
-    env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-    if env_sizes:
-        return env_sizes
-    return default_msg_sizes_for_pattern(pattern)
+    value = env_get("PERF_MSG_SIZES")
+    return [int(size) for size in value.split(",")] if value else default_msg_sizes_for_pattern(pattern)
 
 
 def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
@@ -646,47 +466,6 @@ def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
     else:
         env["LD_LIBRARY_PATH"] = f"{current_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
     return env
-
-
-def parse_metric_from_result_line(
-    line: str,
-    expected_lib: str,
-    expected_pattern: str,
-    expected_transport: str,
-    expected_size: int,
-) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
-    if not line.startswith("RESULT,"):
-        return None, None
-    parts = line.split(",")
-    if len(parts) != 7:
-        return None, f"ignored malformed RESULT line (field_count={len(parts)}): {line}"
-    try:
-        lib = parts[1].strip()
-        pattern = parts[2].strip().upper()
-        transport = parts[3].strip()
-        size = int(parts[4].strip())
-        metric = parts[5].strip().lower()
-        value_text = parts[6].strip()
-        value = (
-            float("nan")
-            if value_text.startswith("invalid:")
-            else float(value_text)
-        )
-    except ValueError:
-        return None, f"ignored malformed RESULT numeric field: {line}"
-    if lib != expected_lib or pattern != expected_pattern.upper():
-        return None, None
-    if transport != expected_transport or size != expected_size:
-        return None, None
-    if metric not in (
-        "throughput",
-        "bandwidth",
-        "latency",
-        LATENCY_P95_METRIC,
-        LATENCY_P99_METRIC,
-    ):
-        return None, f"ignored unknown RESULT metric '{metric}': {line}"
-    return (metric, value), None
 
 
 def detect_special_status(
@@ -740,64 +519,6 @@ def build_bench_cmd(binary_path: str, args: List[str], pin_cpu: bool) -> List[st
     return [binary_path] + list(args)
 
 
-def single_table_header_line() -> str:
-    return (
-        "| Size     |       Throughput |    Bandwidth |  Lat.Mean(ms) |"
-        "   Lat.P95(ms) |   Lat.P99(ms) |"
-    )
-
-
-def single_table_separator_line() -> str:
-    return (
-        "|----------|------------------|--------------|--------------|--------------|"
-        "--------------|"
-    )
-
-
-def single_table_row_line(
-    size: int,
-    status: str,
-    record: Optional[ComboRecord] = None,
-    pattern: str = "",
-) -> str:
-    if status == "success" and record is not None:
-        _, lat_p95, lat_p99 = resolve_latency_triplet(
-            record.latency,
-            record.latency_p95,
-            record.latency_p99,
-        )
-        tp_s = format_throughput(pattern, record.throughput)
-        bw_s = format_bandwidth(record.bandwidth)
-        lat_s = format_latency_ms(record.latency)
-        lat95_s = format_latency_ms(lat_p95 if lat_p95 is not None else 0.0)
-        lat99_s = format_latency_ms(lat_p99 if lat_p99 is not None else 0.0)
-    elif status == "unsupported":
-        tp_s = "UNSUPPORTED"
-        bw_s = "UNSUPPORTED"
-        lat_s = "UNSUPPORTED"
-        lat95_s = "UNSUPPORTED"
-        lat99_s = "UNSUPPORTED"
-    else:
-        tp_s = "FAIL"
-        bw_s = "FAIL"
-        lat_s = "FAIL"
-        lat95_s = "FAIL"
-        lat99_s = "FAIL"
-    return (
-        f"| {f'{size}B':<8} | {tp_s:>16} | {bw_s:>12} | {lat_s:>12} | "
-        f"{lat95_s:>12} | {lat99_s:>12} |"
-    )
-
-
-def failure_case_log_lines(
-    pattern: str, transport: str, size: int, run_no: int, stderr: str
-) -> List[str]:
-    lines = [f"- {pattern} current {transport} {size}B run#{run_no} stderr:"]
-    text = stderr.rstrip("\n")
-    lines.extend(f"    {line}" for line in text.splitlines())
-    return lines
-
-
 def run_single_test(
     build_dir: str,
     current_lib_dir: str,
@@ -811,7 +532,7 @@ def run_single_test(
 ) -> RunOutcome:
     # Single policy invariant:
     # one benchmark process executes exactly one pattern/transport/size/run
-    # case. Repetition, aggregation, and table formatting stay in the runner.
+    # case. The runner records each outcome for the shared renderer.
     binary_path = os.path.join(build_dir, binary_name + EXE_SUFFIX)
     env = get_env_for_lib(current_lib_dir)
     cmd = build_bench_cmd(binary_path, [lib_name, transport, str(size)], pin_cpu)
@@ -823,87 +544,43 @@ def run_single_test(
     stdout = str(sampled.get("stdout") or "")
     stderr = str(sampled.get("stderr") or "")
 
-    metrics: Dict[str, float] = {}
-    warnings: List[str] = []
-    auto_hwm_details: List[Dict[str, str]] = []
-    for line in stdout.splitlines():
-        auto_hwm_detail = parse_auto_hwm_detail_line(line)
-        if auto_hwm_detail:
-            auto_hwm_details.append(auto_hwm_detail)
-            continue
-        parsed, warning = parse_metric_from_result_line(
-            line, lib_name, pattern, transport, size
-        )
-        if warning:
-            warnings.append(warning)
-        if not parsed:
-            continue
-        metric, value = parsed
-        if metric in metrics:
-            warnings.append(
-                "duplicate RESULT metric detected; keeping last value: "
-                f"{pattern} {transport} {size}B {metric}"
-            )
-        metrics[metric] = value
-
+    socket_options = parse_socket_options(stderr)
+    stderr = "\n".join(
+        line for line in stderr.splitlines() if line.split(",", 1)[0] != "SOCKET_OPTIONS"
+    )
     if sampled.get("timed_out"):
         return RunOutcome(
             status="fail",
             reason="timeout; " + process_failure_reason(
                 sampled.get("returncode"), stderr
             ),
-            warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
-    special = detect_special_status(stdout, lib_name, pattern, transport)
     return_code = int(sampled.get("returncode") or 0)
     if return_code != 0:
         return RunOutcome(
             status="fail",
             reason=process_failure_reason(return_code, stderr),
-            warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
-    if "throughput" in metrics and "bandwidth" in metrics and "latency" in metrics:
-        latency_mean, latency_p95, latency_p99 = resolve_latency_triplet(
-            metrics.get("latency"),
-            metrics.get(LATENCY_P95_METRIC),
-            metrics.get(LATENCY_P99_METRIC),
-        )
-        return RunOutcome(
-            status="success",
-            throughput=metrics["throughput"],
-            bandwidth=metrics["bandwidth"],
-            latency=latency_mean if latency_mean is not None else metrics["latency"],
-            latency_p95=latency_p95 if latency_p95 is not None else metrics["latency"],
-            latency_p99=latency_p99 if latency_p99 is not None else metrics["latency"],
-            warnings=warnings or None,
-            stderr=stderr,
-            auto_hwm_details=auto_hwm_details or None,
-        )
-
-    if special == "unsupported" and not metrics:
-        return RunOutcome(
-            status="unsupported",
-            reason="unsupported",
-            warnings=warnings or None,
-            stderr=stderr,
-        )
-    if special == "skip" and not metrics:
-        return RunOutcome(
-            status="skip",
-            reason="skip",
-            warnings=warnings or None,
-            stderr=stderr,
-        )
-
+    # RESULT,current,pattern,transport,size,metric,value. Keep the emitted fields
+    # intact so the renderer can validate the case, metric and value.
+    results = tuple(
+        tuple(line.split(",")[2:])
+        for line in stdout.splitlines()
+        if line.startswith("RESULT,")
+    )
+    special = detect_special_status(stdout, lib_name, pattern, transport) if not results else None
     return RunOutcome(
-        status="fail",
-        reason="no_data",
-        warnings=warnings or None,
+        status=special or "success",
+        reason=special or "",
+        results=results,
         stderr=stderr,
+        socket_options=socket_options,
     )
 
 
@@ -957,172 +634,94 @@ def collect_missing_build_targets(
     return targets
 
 
-def pattern_direction_label(pattern: str) -> str:
-    if pattern.endswith("_REQREP"):
-        return "request/reply"
-    return "one-way"
-
-
-def format_throughput(pattern: str, throughput_per_sec: float) -> str:
-    unit = "Kops/s" if pattern.endswith("_REQREP") else "Kmsg/s"
-    return f"{throughput_per_sec/1e3:6.2f} {unit}"
-
-
-def format_bandwidth(bandwidth_mb_s: float) -> str:
-    return f"{bandwidth_mb_s:8.2f} MB/s"
-
-
-def format_latency_ms(latency_ms: float) -> str:
-    return f"{latency_ms:8.3f} ms"
-
-
-def build_pattern_table_lines(
-    pattern: str,
+def render_single_report(
+    args: argparse.Namespace,
+    result_file: str,
+    patterns: List[str],
     transports: List[str],
     sizes: List[int],
-    combo_results: Dict[Tuple[str, str, int], ComboRecord],
-) -> List[str]:
-    lines: List[str] = [f"## PATTERN: {pattern} ({pattern_direction_label(pattern)})", ""]
-    for transport in transports:
-        lines.append(f"### Transport: {transport}")
-        lines.append(
-            "| Size   |       Throughput |    Bandwidth | Lat.Mean(ms) |"
-            "  Lat.P95(ms) |  Lat.P99(ms) |"
-        )
-        lines.append(
-            "|--------|------------------|--------------|-------------|-------------|-------------|"
-        )
-        for size in sizes:
-            record = combo_results.get((pattern, transport, size))
-            if not record or record.status != "success":
-                lines.append(
-                    f"| {size}B  |              N/A |          N/A |         N/A |         N/A |"
-                    f"         N/A |"
-                )
-                continue
-            tp_s = format_throughput(pattern, record.throughput)
-            bw_s = format_bandwidth(record.bandwidth)
-            lat_s = format_latency_ms(record.latency)
-            _, lat95_value, lat99_value = resolve_latency_triplet(
-                record.latency,
-                record.latency_p95,
-                record.latency_p99,
-            )
-            lat95_s = format_latency_ms(lat95_value if lat95_value is not None else 0.0)
-            lat99_s = format_latency_ms(lat99_value if lat99_value is not None else 0.0)
-            lines.append(
-                f"| {size}B  | {tp_s:>16} | {bw_s:>12} | {lat_s:>11} | {lat95_s:>11} | "
-                f"{lat99_s:>11} |"
-            )
-        lines.append("")
-    while lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def build_single_option_items(
-    args: argparse.Namespace,
+    case_rows: List[tuple],
+    metric_rows: List[tuple],
+    socket_option_rows: List[tuple],
     timeout_sec: int,
-    patterns: List[str],
-    pattern_transports: Dict[str, List[str]],
-    pattern_sizes: Dict[str, List[int]],
-) -> List[Tuple[str, str]]:
-    transports: List[str] = []
-    sizes: List[int] = []
-    for pattern in patterns:
-        transports.extend(pattern_transports.get(pattern, []))
-        sizes.extend(pattern_sizes.get(pattern, []))
-
-    unique_transports = sorted(set(transports))
-    unique_sizes = sorted(set(sizes))
-    manual_socket_overrides = (
-        (env_get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-        or (env_get("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-    ) == "1"
-    base_hwm = parse_env_int("PERF_SINGLE_HWM", 0) if manual_socket_overrides else 0
-    sndhwm = parse_env_int("PERF_SINGLE_SNDHWM", base_hwm) if manual_socket_overrides else 0
-    rcvhwm = parse_env_int("PERF_SINGLE_RCVHWM", base_hwm) if manual_socket_overrides else 0
-    sndtimeo_ms = parse_env_int("PERF_SINGLE_SNDTIMEO_MS", 200)
-    rcvtimeo_ms = parse_env_int("PERF_SINGLE_RCVTIMEO_MS", 200)
-    io_threads = max(1, parse_env_int("PERF_IO_THREADS", 1))
-    sndbuf = env_get("PERF_SINGLE_SNDBUF") if manual_socket_overrides else ""
-    rcvbuf = env_get("PERF_SINGLE_RCVBUF") if manual_socket_overrides else ""
-    items: List[Tuple[str, str]] = [
-        ("runs", str(args.runs)),
-        ("duration_seconds", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5))),
-        ("timeout_seconds", str(timeout_sec)),
-        ("io_threads", str(io_threads)),
-        ("hwm", "auto-hwm" if base_hwm <= 0 else str(base_hwm)),
-        ("sndhwm", "auto-hwm" if sndhwm <= 0 else str(sndhwm)),
-        ("rcvhwm", "auto-hwm" if rcvhwm <= 0 else str(rcvhwm)),
-        ("sndbuf", sndbuf if sndbuf else "-1"),
-        ("rcvbuf", rcvbuf if rcvbuf else "-1"),
-        ("sndtimeo_ms", str(sndtimeo_ms)),
-        ("rcvtimeo_ms", str(rcvtimeo_ms)),
-        ("ctx_auto_hwm_enable", env_get("PERF_CTX_AUTO_HWM_ENABLE") or "core-default"),
-        ("ctx_auto_hwm_profile", env_get("PERF_CTX_AUTO_HWM_PROFILE") or "balanced"),
-        ("patterns", ",".join(patterns)),
-        ("transports", ",".join(unique_transports) if unique_transports else "none"),
-        ("msg_sizes", ",".join(str(sz) for sz in unique_sizes) if unique_sizes else "none"),
+    core_runtime: str,
+) -> int:
+    result_file = os.path.abspath(result_file)
+    output_file = os.path.abspath(args.output) if args.output else ""
+    if output_file == result_file:
+        print("Error: --output cannot point to the same file as result output.", file=sys.stderr)
+        return 2
+    os.makedirs(os.path.dirname(result_file), exist_ok=True)
+    command = [
+        sys.executable, PERF_REPORT_PATH, "render-single",
+        "--report", result_file,
+        "--lang", RESULT_LANG,
+        "--patterns", ",".join(patterns),
+        "--transports", ",".join(transports),
+        "--msg-sizes", ",".join(map(str, sizes)),
+        "--runs", str(args.runs),
+        "--duration", str(args.duration),
+        "--timeout-seconds", str(timeout_sec),
+        "--core-runtime", core_runtime,
+        "--sndtimeo-ms", str(args.sndtimeo_ms),
+        "--rcvtimeo-ms", str(args.rcvtimeo_ms),
+        "--pubsub-rcvtimeo-ms", str(args.pubsub_rcvtimeo_ms),
+        "--warmup-ms", str(SINGLE_WARMUP_MS),
+        "--results-tag", args.results_tag,
+        "--fail-fast", str(int(FAIL_FAST)),
+        "--pin-cpu", str(int(args.pin_cpu)),
+        "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
+        "--batch", env_get("PERF_SINGLE_BATCH"),
     ]
-    return items
+    if output_file:
+        os.makedirs(os.path.dirname(output_file), exist_ok=True)
+        command.extend(["--output", output_file])
+    if env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"):
+        hwm = parse_env_int("PERF_SINGLE_HWM", 0)
+        command.extend([
+            "--allow-manual-socket-overrides",
+            "--hwm", str(hwm),
+            "--send-hwm", str(parse_env_int("PERF_SINGLE_SNDHWM", hwm)),
+            "--recv-hwm", str(parse_env_int("PERF_SINGLE_RCVHWM", hwm)),
+            "--sndbuf", env_get("PERF_SINGLE_SNDBUF"),
+            "--rcvbuf", env_get("PERF_SINGLE_RCVBUF"),
+        ])
+
+    with tempfile.TemporaryDirectory(prefix="zlink-perf-c-single-") as tmp_dir:
+        for name, rows in (
+            ("cases", case_rows),
+            ("metrics", metric_rows),
+            ("socket-options", socket_option_rows),
+        ):
+            path = os.path.join(tmp_dir, f"{name}.csv")
+            with open(path, "w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerows(rows)
+            command.extend([f"--{name}", path])
+        return subprocess.run(command, cwd=ROOT_DIR, check=False).returncode
 
 
-def print_effective_options(label: str, items: List[Tuple[str, str]]) -> None:
-    print(f"\n## Effective Options ({label})")
-    print(f"- lang: {RESULT_LANG}")
-    print(f"- suite: {RESULT_SUITE}")
-    for key, value in items:
-        print(f"- {key}: {value}")
-
-
-def get_commit_short_sha() -> str:
+def positive_batch(value: str) -> int:
+    digits = value.lstrip("0")
+    if not digits.isascii() or not digits.isdecimal():
+        raise argparse.ArgumentTypeError("batch must be a positive integer")
     try:
-        return subprocess.check_output(
-            ["git", "-C", ROOT_DIR, "rev-parse", "--short", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        return "unknown"
+        return int(digits)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
-def detect_build_type(build_dir: str) -> str:
-    cmake_dir = derive_cmake_build_dir(build_dir)
-    if cmake_dir:
-        build_type = read_cmake_cache_value(cmake_dir, "CMAKE_BUILD_TYPE")
-        if build_type:
-            return build_type
-    return "Release"
 
-
-def build_single_meta_items(build_dir: str, runs: int) -> List[Tuple[str, str]]:
-    items: List[Tuple[str, str]] = [
-        ("os", f"{platform.system()} {platform.release()}".strip()),
-        ("cpu", platform.processor().strip() or "unknown"),
-        ("cores", str(os.cpu_count() or 0)),
-        ("build", detect_build_type(build_dir)),
-        ("commit", get_commit_short_sha()),
-    ]
-    for key, env_name in (
-        ("core_source", "PERF_CORE_SOURCE"),
-        ("core_version", "PERF_CORE_VERSION"),
-        ("core_runtime", "PERF_CORE_RUNTIME"),
-        ("core_revision", "PERF_CORE_REVISION"),
-        ("core_dirty", "PERF_CORE_DIRTY"),
-        ("core_release_tag", "PERF_CORE_RELEASE_TAG"),
-    ):
-        value = env_get(env_name).strip()
-        if value:
-            items.append((key, value))
-    items.append(("timestamp", datetime.datetime.now().astimezone().isoformat(timespec="seconds")))
-    items.append(("runs", str(runs)))
-    return items
-
-
-def print_meta_lines(items: List[Tuple[str, str]]) -> None:
-    for key, value in items:
-        print(f"META,{key},{value}")
+def parse_socket_timeout(parser: argparse.ArgumentParser, name: str, default: int) -> int:
+    value = env_get(name)
+    if not value:
+        return default
+    try:
+        timeout = positive_batch(value)
+    except argparse.ArgumentTypeError:
+        timeout = 0
+    if not 1 <= timeout <= INT_MAX:
+        parser.error(f"{name} must be an integer from 1 to {INT_MAX}")
+    return timeout
 
 
 def parse_args() -> argparse.Namespace:
@@ -1131,13 +730,40 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("pattern", nargs="?", default="ALL")
     parser.add_argument("--runs", type=int, default=None)
-    parser.add_argument("--duration", type=int, default=None)
+    parser.add_argument("--duration", type=int,
+                        default=env_get("PERF_SINGLE_DURATION_SECONDS") or SINGLE_DEFAULT_DURATION_SECONDS,
+                        help="active duration (also PERF_SINGLE_DURATION_SECONDS)")
+    parser.add_argument(
+        "--batch", type=positive_batch, default=env_get("PERF_SINGLE_BATCH") or None,
+        help="positive diagnostic batch size (also PERF_SINGLE_BATCH). "
+             "Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. "
+             "The report shows the applied batch per case. "
+             "See §7.1 for transport cooldown.",
+    )
     parser.add_argument("--build-dir", default="")
     parser.add_argument("--pin-cpu", action="store_true")
     parser.add_argument("--results-dir", default=DEFAULT_RESULTS_DIR)
     parser.add_argument("--results-tag", default="")
     parser.add_argument("--result-file", default="")
-    return parser.parse_args()
+    parser.add_argument("--output", default="", help="Save a copy of the report to PATH.")
+    args = parser.parse_args()
+    if args.duration < 1:
+        parser.error("--duration / PERF_SINGLE_DURATION_SECONDS must be >= 1")
+    sizes = env_get("PERF_MSG_SIZES")
+    if sizes and any(not size.isascii() or not size.isdecimal() for size in sizes.split(",")):
+        parser.error("PERF_MSG_SIZES must be a comma-separated list of unsigned decimal integers")
+    args.sndtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS
+    )
+    args.rcvtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS
+    )
+    args.pubsub_rcvtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_PUBSUB_RCVTIMEO_MS", args.rcvtimeo_ms
+    )
+    if args.batch is not None:
+        os.environ["PERF_SINGLE_BATCH"] = str(args.batch)
+    return args
 
 
 def main() -> int:
@@ -1151,11 +777,7 @@ def main() -> int:
     if args.runs < 1:
         print("Error: --runs must be >= 1.", file=sys.stderr)
         return 1
-    if args.duration is not None and args.duration < 1:
-        print("Error: --duration must be >= 1.", file=sys.stderr)
-        return 1
-    if args.duration is not None:
-        os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
+    os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
 
     try:
         patterns = parse_pattern_arg(args.pattern)
@@ -1172,10 +794,9 @@ def main() -> int:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    current_lib_dir = derive_current_lib_dir(build_dir)
     default_timeout_sec = max(
-        30,
-        parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5) * 6 + 15,
+        SINGLE_CASE_TIMEOUT_MIN_SECONDS,
+        args.duration * SINGLE_CASE_TIMEOUT_DURATION_FACTOR + SINGLE_CASE_TIMEOUT_GRACE_SECONDS,
     )
     timeout_sec = max(
         1,
@@ -1189,7 +810,12 @@ def main() -> int:
         or env_flag_enabled("PERF_SKIP_AUTO_BUILD")
     )
 
-    missing_patterns = collect_missing_patterns(build_dir, patterns)
+    pattern_transports = {pattern: select_transports(pattern) for pattern in patterns}
+    runnable_patterns = [
+        pattern for pattern, transports in pattern_transports.items()
+        if any(not windows_ipc(transport) for transport in transports)
+    ]
+    missing_patterns = collect_missing_patterns(build_dir, runnable_patterns)
     if missing_patterns:
         if no_autobuild:
             print(
@@ -1208,13 +834,13 @@ def main() -> int:
             print("  missing: " + ", ".join(missing_patterns), file=sys.stderr)
             return 1
 
-        targets = collect_missing_build_targets(build_dir, patterns)
+        targets = collect_missing_build_targets(build_dir, runnable_patterns)
         build_rc = run_cmake_build(cmake_build_dir, targets)
         if build_rc != 0:
             print(f"Error: auto-build failed with exit code {build_rc}", file=sys.stderr)
             return build_rc
 
-    missing_patterns = collect_missing_patterns(build_dir, patterns)
+    missing_patterns = collect_missing_patterns(build_dir, runnable_patterns)
     if missing_patterns:
         print(
             "Error: current benchmark binaries are missing for patterns: "
@@ -1223,6 +849,11 @@ def main() -> int:
         )
         return 1
 
+    core_runtime = resolve_core_runtime(build_dir)
+    current_lib_dir = os.path.dirname(core_runtime) if os.path.isfile(core_runtime) else core_runtime
+    if runnable_patterns:
+        print(f"Perf runtime libzlink: {core_runtime}", flush=True)
+
     results_root = os.path.abspath(args.results_dir)
     result_dir = single_result_dir(results_root)
     result_file = args.result_file
@@ -1230,121 +861,42 @@ def main() -> int:
         result_file = os.path.join(
             result_dir, build_result_filename(args.results_tag)
         )
-    result_parent = os.path.dirname(result_file)
-    if result_parent:
-        os.makedirs(result_parent, exist_ok=True)
-    result_log_fh = open(result_file, "w", encoding="utf-8", buffering=1)
-    orig_stdout = sys.stdout
-    orig_stderr = sys.stderr
-    sys.stdout = TeeStream(orig_stdout, result_log_fh)
-    sys.stderr = TeeStream(orig_stderr, result_log_fh)
+    pattern_sizes = {
+        pattern: list(dict.fromkeys(msg_sizes_for_pattern(pattern)))
+        for pattern in patterns
+    }
+    cases = {
+        (pattern, transport, size): (
+            ("skip", "skip: Windows ipc") if windows_ipc(transport)
+            else ("fail", "stopped by fail-fast")
+        )
+        for pattern in patterns
+        for transport in pattern_transports[pattern]
+        for size in pattern_sizes[pattern]
+    }
+    if not cases:
+        print("Error: no benchmark combinations selected.", file=sys.stderr)
+        return 2
 
-    print_meta_lines(build_single_meta_items(build_dir, args.runs))
-    pattern_transports: Dict[str, List[str]] = {}
-    pattern_sizes: Dict[str, List[int]] = {}
-    requested_combo_count = 0
-    for pattern in patterns:
-        transports = select_transports(pattern)
-        sizes = msg_sizes_for_pattern(pattern)
-        pattern_transports[pattern] = transports
-        pattern_sizes[pattern] = sizes
-        requested_combo_count += len(transports) * len(sizes)
+    metric_rows = []
+    socket_option_rows = []
+    transport_transition_ms = max(0, parse_env_int("PERF_TRANSPORT_TRANSITION_MS", 3000))
+    abort = False
 
-    effective_options = build_single_option_items(
-        args,
-        timeout_sec,
-        patterns,
-        pattern_transports,
-        pattern_sizes,
-    )
-    print_effective_options("start", effective_options)
-
-    all_failures: List[Tuple[str, str, int, str]] = []
-    failure_case_logs: List[Tuple[str, str, int, int, str]] = []
-    combo_results: Dict[Tuple[str, str, int], ComboRecord] = {}
-    run_warnings: List[str] = []
-    auto_hwm_detail_rows: List[Dict[str, str]] = []
-    table_lines: List[str] = []
-    transport_transition_ms = max(
-        0,
-        parse_env_int("PERF_TRANSPORT_TRANSITION_MS", 3000),
-    )
-
-    for pattern in patterns:
+    for pattern in runnable_patterns:
         binary_name = resolve_binary_name(pattern)
-        transports = pattern_transports.get(pattern, [])
-        sizes = pattern_sizes.get(pattern, [])
-
-        if table_lines:
-            table_lines.extend(["", PATTERN_SEPARATOR, ""])
-            print("")
-            print(PATTERN_SEPARATOR)
-            print("")
-
-        pattern_header = f"## PATTERN: {pattern} ({pattern_direction_label(pattern)})"
-        print(pattern_header)
-        table_lines.append(pattern_header)
-
-        if not transports:
-            line = f"  Skipping {pattern}: no matching transports."
-            print(line)
-            table_lines.append(line)
-            continue
-        if not sizes:
-            line = f"  Skipping {pattern}: no message sizes configured."
-            print(line)
-            table_lines.append(line)
-            continue
-
-        bench_line = f"  > Benchmarking current for {pattern}..."
-        print(bench_line)
-        table_lines.append(bench_line)
+        transports = [transport for transport in pattern_transports[pattern]
+                      if not windows_ipc(transport)]
+        sizes = pattern_sizes[pattern]
 
         for transport_idx, transport in enumerate(transports):
-            has_next_transport = (transport_idx + 1) < len(transports)
-            testing_line = f"    Testing {transport}:"
-            print(testing_line)
-            table_lines.append(testing_line)
+            print(f"Running {pattern} over {transport}", file=sys.stderr, flush=True)
+            samples = {size: [] for size in sizes}
+            failures = {}
+            transport_outcome = None
 
-            show_run_labels = args.runs > 1
-            if not show_run_labels:
-                header = f"      {single_table_header_line()}"
-                separator = f"      {single_table_separator_line()}"
-                print(header)
-                print(separator)
-                table_lines.append(header)
-                table_lines.append(separator)
-
-            t_samples: Dict[int, List[float]] = {size: [] for size in sizes}
-            b_samples: Dict[int, List[float]] = {size: [] for size in sizes}
-            l_samples: Dict[int, List[float]] = {size: [] for size in sizes}
-            l95_samples: Dict[int, List[float]] = {size: [] for size in sizes}
-            l99_samples: Dict[int, List[float]] = {size: [] for size in sizes}
-            failed_records: Dict[int, ComboRecord] = {}
-            failed_sizes: Dict[int, str] = {}
-            transport_unsupported = False
-            transport_skip = False
-
-            abort_pattern = False
-            for run_idx in range(args.runs):
-                if transport_unsupported or transport_skip:
-                    break
-                run_no = run_idx + 1
-                if show_run_labels:
-                    run_line = f"      run {run_no}/{args.runs}:"
-                    print(run_line)
-                    table_lines.append(run_line)
-                    header = f"        {single_table_header_line()}"
-                    separator = f"        {single_table_separator_line()}"
-                    print(header)
-                    print(separator)
-                    table_lines.append(header)
-                    table_lines.append(separator)
-                    row_indent = "        "
-                else:
-                    row_indent = "      "
-
-                for size_idx, size in enumerate(sizes):
+            for run_no in range(1, args.runs + 1):
+                for size in sizes:
                     outcome = run_single_test(
                         build_dir,
                         current_lib_dir,
@@ -1356,244 +908,71 @@ def main() -> int:
                         timeout_sec,
                         args.pin_cpu,
                     )
-
-                    if outcome.warnings:
-                        for warning in outcome.warnings:
-                            run_warnings.append(
-                                f"{pattern} {transport} {size}B run#{run_no}: {warning}"
-                            )
-                    if outcome.auto_hwm_details:
-                        auto_hwm_detail_rows.extend(outcome.auto_hwm_details)
+                    socket_option_rows.extend(
+                        (pattern, transport, size, run_no, "SOCKET_OPTIONS", *row)
+                        for row in outcome.socket_options
+                    )
+                    label = f"{pattern} {transport} {size}B run#{run_no}"
 
                     if outcome.status == "success":
-                        t_samples[size].append(outcome.throughput)
-                        b_samples[size].append(outcome.bandwidth)
-                        l_samples[size].append(outcome.latency)
-                        l95_samples[size].append(outcome.latency_p95)
-                        l99_samples[size].append(outcome.latency_p99)
-                        row = single_table_row_line(
-                            size,
-                            "success",
-                            ComboRecord(
-                                status="success",
-                                throughput=outcome.throughput,
-                                bandwidth=outcome.bandwidth,
-                                latency=outcome.latency,
-                                latency_p95=outcome.latency_p95,
-                                latency_p99=outcome.latency_p99,
-                            ),
-                            pattern,
-                        )
-                        line = f"{row_indent}{row}"
-                        print(line)
-                        table_lines.append(line)
+                        samples[size].append(outcome)
                         continue
-
-                    if outcome.status == "unsupported":
-                        transport_unsupported = True
-                        for remain_size in sizes[size_idx:]:
-                            row = single_table_row_line(
-                                remain_size, "unsupported", None, pattern
-                            )
-                            line = f"{row_indent}{row}"
-                            print(line)
-                            table_lines.append(line)
+                    if outcome.status in ("unsupported", "skip"):
+                        transport_outcome = outcome
                         break
 
-                    if outcome.status == "skip":
-                        transport_skip = True
-                        reason = outcome.reason or "skip"
-                        skip_record = ComboRecord(status="fail")
-                        for remain_size in sizes[size_idx:]:
-                            failed_sizes[remain_size] = reason
-                            row_record = skip_record if remain_size == size else None
-                            if row_record is not None:
-                                failed_records[remain_size] = row_record
-                            row = single_table_row_line(
-                                remain_size, "fail", row_record, pattern
-                            )
-                            line = f"{row_indent}{row}"
-                            print(line, flush=True)
-                            table_lines.append(line)
-                            reason_line = f"      reason: {reason}"
-                            print(reason_line, flush=True)
-                            table_lines.append(reason_line)
-                        break
-
-                    reason = outcome.reason or "fail"
-                    failed_sizes[size] = reason
-                    all_failures.append((pattern, transport, size, reason))
+                    failures[size] = outcome.reason or "fail"
+                    print(f"{label}: {failures[size]}", file=sys.stderr, flush=True)
                     if outcome.stderr.strip():
-                        failure_case_logs.append(
-                            (pattern, transport, size, run_no, outcome.stderr)
-                        )
-                    failed_record = ComboRecord(status="fail")
-                    failed_records[size] = failed_record
-                    row = single_table_row_line(size, "fail", failed_record, pattern)
-                    line = f"{row_indent}{row}"
-                    print(line, flush=True)
-                    table_lines.append(line)
-                    reason_line = f"      reason: {reason}"
-                    print(reason_line, flush=True)
-                    table_lines.append(reason_line)
+                        print(outcome.stderr, file=sys.stderr, flush=True)
                     if FAIL_FAST:
-                        abort_pattern = True
+                        abort = True
                         break
 
-                if abort_pattern:
+                if abort or transport_outcome is not None:
                     break
 
-            if transport_unsupported:
-                for size in sizes:
-                    combo_results[(pattern, transport, size)] = ComboRecord(status="unsupported")
-            elif transport_skip:
-                for size in sizes:
-                    combo_results[(pattern, transport, size)] = ComboRecord(status="skip")
-            else:
-                for size in sizes:
-                    if (
-                        size in failed_sizes
-                        or not t_samples[size]
-                        or not b_samples[size]
-                        or not l_samples[size]
-                        or not l95_samples[size]
-                        or not l99_samples[size]
-                    ):
-                        combo_results[(pattern, transport, size)] = failed_records.get(
-                            size, ComboRecord(status="fail")
+            for size in sizes:
+                key = (pattern, transport, size)
+                if size in failures:
+                    cases[key] = ("fail", failures[size])
+                elif transport_outcome is not None:
+                    cases[key] = (transport_outcome.status, transport_outcome.reason)
+                elif len(samples[size]) == args.runs:
+                    cases[key] = ("success", "")
+                    for run_no, outcome in enumerate(samples[size], start=1):
+                        metric_rows.extend(
+                            (*row[:3], run_no, *row[3:]) for row in outcome.results
                         )
-                        if size not in failed_sizes:
-                            all_failures.append((pattern, transport, size, "no_data"))
-                        continue
 
-                    throughput = statistics.median(t_samples[size])
-                    bandwidth = statistics.median(b_samples[size])
-                    latency = statistics.median(l_samples[size])
-                    latency_p95 = statistics.median(l95_samples[size])
-                    latency_p99 = statistics.median(l99_samples[size])
-
-                    combo_results[(pattern, transport, size)] = ComboRecord(
-                        status="success",
-                        throughput=throughput,
-                        bandwidth=bandwidth,
-                        latency=latency,
-                        latency_p95=latency_p95,
-                        latency_p99=latency_p99,
-                    )
-
-            if show_run_labels:
-                median_line = "      median:"
-                print(median_line)
-                table_lines.append(median_line)
-                header = f"        {single_table_header_line()}"
-                separator = f"        {single_table_separator_line()}"
-                print(header)
-                print(separator)
-                table_lines.append(header)
-                table_lines.append(separator)
-
-                for size in sizes:
-                    record = combo_results.get((pattern, transport, size))
-                    if record and record.status == "success":
-                        row = single_table_row_line(size, "success", record, pattern)
-                    elif record and record.status == "unsupported":
-                        row = single_table_row_line(size, "unsupported", None, pattern)
-                    else:
-                        row = single_table_row_line(size, "fail", record, pattern)
-                    line = f"        {row}"
-                    print(line, flush=True)
-                    table_lines.append(line)
-                    if not record or record.status == "fail":
-                        reason_line = f"      reason: {failed_sizes.get(size, 'no_data')}"
-                        print(reason_line, flush=True)
-                        table_lines.append(reason_line)
-
-            done_line = f"    Testing {transport}: Done"
-            print(done_line)
-            table_lines.append(done_line)
-            if transport_transition_ms > 0 and has_next_transport:
+            if abort:
+                break
+            if transport_idx + 1 < len(transports):
                 cooldown_ms = transport_transition_ms
                 next_transport = transports[transport_idx + 1]
                 if next_transport == "inproc" and transport in ("ws", "wss"):
-                    # `inproc` is the most sensitive follow-up transport after
-                    # websocket teardown; give it a longer settle window so the
-                    # broad single matrix does not inherit a stale websocket tail.
-                    cooldown_ms = max(cooldown_ms, 30000)
-                cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
-                print(cooldown_line)
-                table_lines.append(cooldown_line)
-                time.sleep(cooldown_ms / 1000.0)
-
-            if FAIL_FAST and all_failures:
-                break
-
-        if FAIL_FAST and all_failures:
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
+                if cooldown_ms > 0:
+                    print(f"Transport cooldown {cooldown_ms} ms", file=sys.stderr, flush=True)
+                    time.sleep(cooldown_ms / 1000.0)
+        if abort:
             break
 
-    if all_failures:
-        print("\n## Failures")
-        for pattern, transport, size, reason in all_failures:
-            print(f"- {pattern} current {transport} {size}B: {reason}")
-        if failure_case_logs:
-            print("\n## Failure case logs")
-            for pattern, transport, size, run_no, stderr in failure_case_logs:
-                for line in failure_case_log_lines(
-                    pattern, transport, size, run_no, stderr
-                ):
-                    print(line)
-
-    for pattern in patterns:
-        emit_auto_hwm_detail_table(auto_hwm_detail_rows, pattern)
-
-    unsupported_combo_count = sum(
-        1 for record in combo_results.values() if record.status == "unsupported"
+    rc = render_single_report(
+        args,
+        result_file,
+        patterns,
+        list(dict.fromkeys(transport for _, transport, _ in cases)),
+        sorted({size for _, _, size in cases}),
+        [(*key, *status) for key, status in cases.items()],
+        metric_rows,
+        socket_option_rows,
+        timeout_sec,
+        core_runtime,
     )
-    skip_combo_count = sum(1 for record in combo_results.values() if record.status == "skip")
-    success_combo_count = sum(
-        1 for record in combo_results.values() if record.status == "success"
-    )
-    fail_combo_count = sum(1 for record in combo_results.values() if record.status == "fail")
-    expected_result_lines = max(
-        0,
-        (requested_combo_count - unsupported_combo_count - skip_combo_count)
-        * REQUIRED_RESULT_METRIC_COUNT,
-    )
-    actual_result_lines = sum(
-        REQUIRED_RESULT_METRIC_COUNT
-        for record in combo_results.values()
-        if record.status == "success"
-    )
-    completion_status = (
-        "complete" if expected_result_lines == actual_result_lines else "partial"
-    )
-
-    print_effective_options("result", effective_options)
-    if any(record.status == "success" for record in combo_results.values()):
-        print("\n## Result Data")
-        emit_result_lines(combo_results)
-    print("\n## Completion")
-    print(f"- success: {success_combo_count}")
-    print(f"- unsupported: {unsupported_combo_count}")
-    print(f"- skip: {skip_combo_count}")
-    print(f"- fail: {fail_combo_count}")
-    print(f"- status: {completion_status}")
-    print(f"- expected_result_lines: {expected_result_lines}")
-    print(f"- actual_result_lines: {actual_result_lines}")
-
-    if run_warnings:
-        print("\n## Warnings")
-        for item in run_warnings:
-            print(f"- {item}")
-
-    enforce_file_retention(os.path.dirname(result_file))
-    print(f"\nSaved result file: {result_file} (status={completion_status})")
-
-    sys.stdout = orig_stdout
-    sys.stderr = orig_stderr
-    result_log_fh.close()
-    if completion_status != "complete":
-        return 1
-    return 0
+    if rc in (0, 1):
+        enforce_file_retention(os.path.dirname(os.path.abspath(result_file)))
+    return rc
 
 
 if __name__ == "__main__":

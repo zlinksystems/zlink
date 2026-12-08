@@ -34,7 +34,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 d.maxReconnectAttempts(),
                                 d.connectTimeout(),
-                                d.maxSendPayloadSize(),
                                 d.heartbeatEnabled(),
                                 d.heartbeatInterval(),
                                 d.heartbeatTimeout(),
@@ -123,8 +122,9 @@ public final class Client implements AutoCloseable {
     Object nextActionResult(Predicate<RoomView> updated) throws Exception {
         return next(
                 Object.class,
-                value -> value instanceof ActionRejected
-                        || (value instanceof RoomView view && updated.test(view)));
+                value ->
+                        value instanceof ActionRejected
+                                || (value instanceof RoomView view && updated.test(view)));
     }
 
     void clear() throws Exception {

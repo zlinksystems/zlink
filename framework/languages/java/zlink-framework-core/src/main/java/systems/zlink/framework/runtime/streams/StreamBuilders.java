@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.streams;
 
+import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
 import systems.zlink.framework.configuration.ZLinkStreamNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkStreamSocketConfig;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
@@ -35,6 +36,12 @@ public final class StreamBuilders {
         @Override
         public ZLinkStreamNodeBuilder bind(String endpoint) {
             registration.bind(endpoint);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder setFallbackEndpoint(String endpoint) {
+            registration.setFallbackEndpoint(endpoint);
             return this;
         }
 
@@ -76,6 +83,61 @@ public final class StreamBuilders {
         @Override
         public ZLinkStreamNodeBuilder idleTimeout(Duration timeout) {
             registration.idleTimeout(timeout);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder authenticationPacketName(String packetName) {
+            registration.authenticationPacketName(packetName);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder maxConcurrentAuthentications(int limit) {
+            registration.maxConcurrentAuthentications(limit);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder authenticationRetryDelay(Duration delay) {
+            registration.authenticationRetryDelay(delay);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder connectTokenVerification(
+                ZLinkConnectTokenVerificationOptions options) {
+            registration.connectTokenVerification(options);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder admissionQueueEnabled(boolean enabled) {
+            registration.admissionQueueEnabled(enabled);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder admissionQueueKey(String key) {
+            registration.admissionQueueKey(key);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder admissionQueuePreviousKey(String key) {
+            registration.admissionQueuePreviousKey(key);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder admissionQueueMeshName(String meshName) {
+            registration.admissionQueueMeshName(meshName);
+            return this;
+        }
+
+        @Override
+        public ZLinkStreamNodeBuilder admissionGlobalLimit(int limit) {
+            registration.admissionGlobalLimit(limit);
             return this;
         }
 

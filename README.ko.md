@@ -6,7 +6,7 @@
 > 연결·상태·라우팅을 함께 관리해야 하는 서비스를 위한 플랫폼입니다.
 
 [![Build](https://github.com/zlink-systems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlink-systems/zlink/actions/workflows/build.yml)
-[![License: MPL-2.0 / zlink License 1.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.ko.md)
+[![License: MPL-2.0 / Elastic License 2.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.ko.md)
 
 | | |
 |---|---|
@@ -69,6 +69,12 @@ handler와 client를 작성하고, Framework는 transport 연결, peer discovery
 실시간 게임 서버, 장기 연결을 유지하는 stateful 서비스, 여러 언어로 구성된 분산
 서비스에 적합합니다. room, zone, match와 actor 기반 토폴로지는 동일한 RouteMesh,
 Spot, Actor와 STREAM 조합으로 구성합니다.
+
+session node는 클라이언트 세션을 관리하는 node입니다. play node는 Spot이 있는 node입니다.
+Spot은 zone, dungeon instance, table, match 등을 맡습니다. api node는 일반 HTTP 서버처럼
+요청을 받아 처리하는 node입니다. 매치메이킹 요청과 Actor 정보 DB 저장·조회가 이에 해당합니다.
+
+실시간 게임 서버의 배치 예시는 `client → L4 → session node ×N → play node ×N → api node ×N`입니다.
 
 ## 코드로 보기
 
@@ -168,6 +174,12 @@ Core 빌드 성공, 언어 패키지 빌드, clean consumer 검증, 실제 clien
 | [`doc/`](./doc/) | 저장소 문서 — [색인](./doc/README.ko.md), 설계 원칙, 빌드와 릴리스 |
 | [`scripts/`](./scripts/) | 로컬 패키징, gate, 성능 측정 도구 |
 
+canonical wire(service wire schema와 그 bytes를 고정하는 golden fixture)는 `framework/` 아래에 두지
+않는다. 별도 저장소 [`zlink-wire`](https://github.com/zlink-systems/zlink-wire)가 schema, golden fixture,
+생성기 설정, 생성 결과 대조 검사를 소유한다. `framework/languages/` 아래 각 언어 Runtime은 그 저장소의
+생성 모듈을 버전 tag로 고정해 참조한다. 자세한 규칙은
+[저장소 경계와 버전 고정](./framework/doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)에 있다.
+
 Framework 샘플은 개별 API 호출이 아니라 완결된 애플리케이션 시나리오를 검증하기
 위해 client와 여러 서버 역할을 함께 실행합니다. 언어 구현을 고르기 전에
 [공통 샘플 계약](./framework/doc/framework/common/sample/README.ko.md)을 먼저 읽으세요.
@@ -184,11 +196,11 @@ Framework 샘플은 개별 API 호출이 아니라 완결된 애플리케이션 
 | 범위 | 라이선스 |
 |---|---|
 | `core/`, `bindings/` | [Mozilla Public License 2.0](./LICENSE) |
-| `framework/`의 서버 Framework runtime | [zlink License 1.0 한국어 번역](./framework/LICENSE.ko.md) ([영문 정본](./framework/LICENSE)) |
+| `framework/`의 서버 Framework runtime | [Elastic License 2.0 한국어 번역](./framework/LICENSE.ko.md) ([영문 정본](./framework/LICENSE)) |
 | client connector, `common/include/`의 C++ 공용 header 전체, Node `stream-wire`, 언어별 `samples/`, `tutorial/`, `quickstart/`, `shared_sample/`의 예제 코드 | [Apache License 2.0](./framework/languages/cpp/http-client/LICENSE) |
 | 언어별 Framework `http-client` 패키지 | Apache License 2.0 |
 
-서버 Framework runtime은 zlink License 1.0을 따릅니다. 1.0.0 전 버전은 머신 수와 관계없이 무료입니다. 1.0.0부터는 서버 한 대가 무료이고, 추가 머신마다 유료 라이선스가 필요합니다. 0.30.0 이하 릴리스는 FSL-1.1-ALv2를 유지합니다.
+서버 Framework runtime은 Elastic License 2.0을 따릅니다. 이전 버전은 각 버전에 고지된 라이선스를 따릅니다.
 
 상세 조건과 재배포 고지는
 [라이선스 가이드](./doc/license/README.ko.md)와

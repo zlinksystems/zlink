@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -15,6 +16,7 @@ import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.locations.ZLinkSpotTypeCapacity;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
@@ -27,6 +29,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -54,11 +57,9 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
         var node = new RecordingMeshNode();
         node.localReadinessTransitions = true;
         var descriptor = zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 1);
-        var verdict =
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
-                        List.of(descriptor), ZONE_TYPE, node, Set.of());
+        var verdict = placementVerdict(List.of(descriptor), ZONE_TYPE, node, Set.of());
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.RETRY,
+                Verdict.RETRY,
                 verdict,
                 "descriptor has room, route becomes Ready during verdict; statusReads="
                         + node.statusReads);
@@ -70,11 +71,9 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
         var node = new RecordingMeshNode();
         node.remoteAdmissionTransitions = true;
         var descriptor = zoneNode(REPLACEMENT, ZLinkFrameworkRuntimeState.SERVING, 1);
-        var verdict =
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
-                        List.of(descriptor), ZONE_TYPE, node, Set.of());
+        var verdict = placementVerdict(List.of(descriptor), ZONE_TYPE, node, Set.of());
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.RETRY,
+                Verdict.RETRY,
                 verdict,
                 "descriptor has room, CONNECTING becomes ADMITTED; peerReads=" + node.peerReads);
         assertEquals(1, node.peerReads);
@@ -86,7 +85,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
         ZLinkMeshNodeDescriptor connected = descriptor(CONNECTED, 1);
 
         List<ZLinkMeshNodeDescriptor> selected =
-                ZLinkSpotRuntime.preferConnectedInstanceTargets(
+                ZLinkStoreLocationResolvers.preferConnectedInstanceTargets(
                         List.of(disconnected, connected), Set.of(CONNECTED));
 
         assertEquals(List.of(connected), selected);
@@ -99,7 +98,7 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
         List<ZLinkMeshNodeDescriptor> candidates = List.of(first, second);
 
         List<ZLinkMeshNodeDescriptor> selected =
-                ZLinkSpotRuntime.preferConnectedInstanceTargets(candidates, Set.of());
+                ZLinkStoreLocationResolvers.preferConnectedInstanceTargets(candidates, Set.of());
 
         assertEquals(candidates, selected);
     }
@@ -107,8 +106,8 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
     @Test
     void aServingNodeWithRoomIsSelectedDirectly() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.SELECT,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
+                Verdict.SELECT,
+                placementVerdict(
                         List.of(zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 1)),
                         ZONE_TYPE,
                         new RecordingMeshNode(),
@@ -118,26 +117,22 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
     @Test
     void everyServingNodeBeingFullIsATerminalCapacityVerdict() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.TERMINAL,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
+                Verdict.TERMINAL,
+                placementVerdict(
                         List.of(zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 2)),
                         ZONE_TYPE,
                         new RecordingMeshNode(),
                         Set.of()));
     }
 
-    @Test
-    void aReplacementStillPreparingKeepsTheCreateRetryingInsteadOfFailing() {
-        // ZW-G3: the replacement node publishes its descriptor while still
-        // Preparing — weight 0, no admitted route — and only then turns
-        // Serving. The one Serving node left is full, so a single read finds
-        // no candidate. That is the mesh converging, not a capacity verdict.
+    @RepeatedTest(40)
+    void zeroWeightPreparingCannotKeepCreateWaiting() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.RETRY,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
+                Verdict.TERMINAL,
+                placementVerdict(
                         List.of(
                                 zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 2),
-                                preparingZoneNode(REPLACEMENT)),
+                                zoneNode(REPLACEMENT, ZLinkFrameworkRuntimeState.PREPARING, 0, 0)),
                         ZONE_TYPE,
                         new RecordingMeshNode(),
                         Set.of()));
@@ -199,8 +194,8 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
     @Test
     void aServingNodeWithRoomWhoseRouteIsNotAdmittedYetKeepsRetrying() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.RETRY,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
+                Verdict.RETRY,
+                placementVerdict(
                         List.of(
                                 zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 2),
                                 zoneNode(REPLACEMENT, ZLinkFrameworkRuntimeState.SERVING, 1)),
@@ -212,35 +207,40 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
     @Test
     void anExcludedPreparingNodeIsNotATargetTheCreateWaitsFor() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.TERMINAL,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
+                Verdict.TERMINAL,
+                placementVerdict(
                         List.of(
                                 zoneNode(LOCAL, ZLinkFrameworkRuntimeState.SERVING, 2),
-                                preparingZoneNode(REPLACEMENT)),
+                                zoneNode(REPLACEMENT, ZLinkFrameworkRuntimeState.PREPARING, 0)),
                         ZONE_TYPE,
                         new RecordingMeshNode(),
                         Set.of(new ZLinkMeshNodeDescriptorKey("mesh", REPLACEMENT))));
     }
 
-    @Test
-    void anEmptyMeshKeepsRetryingBecauseNoCapacityIsKnownYet() {
+    @RepeatedTest(40)
+    void anEmptyMeshIsImmediatelyUnavailable() {
         assertEquals(
-                ZLinkSpotRuntime.UserSpotPlacementVerdict.RETRY,
-                ZLinkSpotRuntime.userSpotPlacementVerdict(
-                        List.of(), ZONE_TYPE, new RecordingMeshNode(), Set.of()));
+                Verdict.TERMINAL,
+                placementVerdict(List.of(), ZONE_TYPE, new RecordingMeshNode(), Set.of()));
     }
 
-    @Test
-    void theRefreshBackoffGrowsAndIsCapped() {
-        assertEquals(1L, ZLinkSpotRuntime.placementRefreshBackoffMillis(0));
-        assertEquals(2L, ZLinkSpotRuntime.placementRefreshBackoffMillis(1));
-        assertEquals(64L, ZLinkSpotRuntime.placementRefreshBackoffMillis(6));
-        assertEquals(64L, ZLinkSpotRuntime.placementRefreshBackoffMillis(40));
+    private enum Verdict {
+        SELECT,
+        RETRY,
+        TERMINAL
     }
 
-    private static ZLinkMeshNodeDescriptor preparingZoneNode(RoutingId rid) {
-        // A node that has not published Serving advertises weight 0.
-        return zoneNode(rid, ZLinkFrameworkRuntimeState.PREPARING, 0, 0);
+    private static Verdict placementVerdict(
+            List<ZLinkMeshNodeDescriptor> nodes,
+            String stableType,
+            ZLinkInternalMeshNode source,
+            Set<ZLinkMeshNodeDescriptorKey> excluded) {
+        var decision =
+                ZLinkStoreLocationResolvers.classifyPlacement(
+                        nodes, ZLinkPlacementObjectKind.USER_SPOT, stableType, source, excluded);
+        return !decision.candidates().isEmpty()
+                ? Verdict.SELECT
+                : decision.waitForDiscovery() ? Verdict.RETRY : Verdict.TERMINAL;
     }
 
     private static ZLinkMeshNodeDescriptor zoneNode(
@@ -341,7 +341,12 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<
+                                        java.util.List<systems.zlink.contracts.messaging.Message>,
+                                        ?>
+                                replyDecoder,
                         java.util.concurrent.CompletableFuture<Void> requestAdmission) {
             return systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory.acceptedRequest(
                     java.util.concurrent.CompletableFuture.failedFuture(
@@ -418,6 +423,14 @@ final class ZLinkSpotRuntimeTargetSelectionTest {
                     0L,
                     0,
                     0L);
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            for (var peer : peers()) topology.addPeer(peer.routingId(), peer.state());
+            return topology.finish(status().state());
         }
 
         @Override

@@ -22,12 +22,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
+final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
+        implements ZLinkSpotRelocationUnit.Source {
     private final ZLinkSpot<?> spot;
     private volatile String meshName;
 
@@ -40,6 +40,28 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
         super(host, spotHandlerInvoker, spot, backendSpot, context);
         this.spot = spot;
         context.bindCloseAdmission(this::hasCommittedClose);
+    }
+
+    @Override
+    public SpotActivation activation() {
+        return this;
+    }
+
+    @Override
+    public ZLinkUserSpotRelocationBarrier relocationBarrier(ZLinkActorSessionCoordinator actors) {
+        return context.relocationBarrier(actors);
+    }
+
+    @Override
+    public CompletionStage<Void> cleanupRelocationSource(
+            ZLinkSpotLifecycle spots,
+            ZLinkUserSpotRelocationBarrier barrier,
+            long generation,
+            Instant deadline) {
+        // A shell remains until its Actors have settled.
+        return barrier.relocatesActorMembers()
+                ? spots.completeRelocationSource(context.spotId(), generation, deadline)
+                : CompletableFuture.completedFuture(null);
     }
 
     ZLinkSpot<?> spot() {
@@ -157,6 +179,12 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
 
     CompletionStage<Void> admitRoute(
             ZLinkBackendReceived received, CompletableFuture<Void> admission) {
+        CompletableFuture<Void> accepted =
+                admission == null ? new CompletableFuture<>() : admission;
+        accepted.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) received.close();
+                });
         var dispatched =
                 host.admitNewApplicationJob(
                         context,
@@ -167,7 +195,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
                                 return CompletableFuture.failedFuture(hostRejection);
                             if (host.dispatchSpotRouteBridgePacket(received)) {
                                 received.close();
-                                if (admission != null) admission.complete(null);
+                                accepted.complete(null);
                                 return CompletableFuture.completedFuture(null);
                             }
                             var replyRoute =
@@ -189,13 +217,15 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
                                                                                 replyRoute
                                                                                         .completeLocal()),
                                                 replyRoute::releaseForRelocation,
-                                                admission);
+                                                accepted);
                             } catch (RuntimeException | Error failure) {
                                 replyRoute.completeLocal();
                                 throw failure;
                             }
-                            // Release the local reply route before callers observe the failure;
-                            // cancellation still reaches the held dispatch directly.
+                            accepted.whenComplete(
+                                    (done, failure) -> {
+                                        if (failure != null) replyRoute.completeLocal();
+                                    });
                             CompletableFuture<Void> settled =
                                     systems.zlink.framework.runtime.internal.ZLinkCompletionBridge
                                             .newCancellationFuture();
@@ -203,7 +233,6 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
                                     .forwardCancellation(settled, admitted);
                             admitted.whenComplete(
                                     (done, failure) -> {
-                                        if (failure != null) replyRoute.completeLocal();
                                         if (failure == null) settled.complete(done);
                                         else settled.completeExceptionally(failure);
                                     });
@@ -212,8 +241,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
         dispatched.whenComplete(
                 (done, failure) -> {
                     if (failure != null) {
-                        if (admission != null) admission.completeExceptionally(failure);
-                        received.close();
+                        accepted.completeExceptionally(failure);
                     }
                 });
         return dispatched;
@@ -351,44 +379,25 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
         trackRouteReceived(received);
         //  Spec 27 §4: decode and install the inbound flow pair (or start a new
         //  flow) only while capture is enabled; at Off suppress flow state.
-        ZLinkFlowContext.State inboundFlow = null;
-        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header envelope = null;
         boolean captureFlow = host.flowCaptureEnabled();
-        if (captureFlow) {
-            try {
-                envelope =
-                        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
-                                .decodeDispatchHeader(received.parts(), true);
-                inboundFlow =
-                        envelope == null
-                                ? ZLinkSpotFlowFrame.decode(received.parts())
-                                : ZLinkSpotFlowFrame.fromEnvelopeHeader(envelope);
-            } catch (ZLinkFrameworkException invalidFlow) {
-                failRouteInvalidFlow(received, invalidFlow);
-                return CompletableFuture.completedFuture(null);
-            }
+        if (ZLinkSpotRuntime.isProbeFrame(received.parts())) {
+            closeRouteReceived(received);
+            return CompletableFuture.completedFuture(null);
         }
+        ParsedPacket packet;
+        try {
+            packet = ZLinkSpotRuntime.parsePacket(received.parts(), captureFlow);
+        } catch (ZLinkFrameworkException invalidEnvelope) {
+            failRouteInvalidFlow(received, invalidEnvelope);
+            return CompletableFuture.completedFuture(null);
+        }
+        ZLinkFlowContext.State inboundFlow =
+                captureFlow ? ZLinkSpotFlowFrame.fromEnvelopeHeader(packet.header()) : null;
         var flowScope =
                 captureFlow
                         ? ZLinkFlowContext.enterOrCreate(inboundFlow, ZLinkFlowOrigin.INBOUND)
                         : ZLinkFlowContext.suppress();
         try {
-            if (ZLinkSpotRuntime.isProbeFrame(received.parts())) {
-                closeRouteReceived(received);
-                return CompletableFuture.completedFuture(null);
-            }
-            ParsedPacket packet;
-            try {
-                packet =
-                        envelope == null
-                                ? ZLinkSpotRuntime.parsePacket(received.parts())
-                                : ZLinkSpotRuntime.parsePacket(received.parts(), envelope);
-            } catch (ZLinkFrameworkException invalidEnvelope) {
-                //  A JSON-object first frame that is not a valid shared envelope
-                //  is a protocol error (C++ decode parity).
-                failRouteInvalidFlow(received, invalidEnvelope);
-                return CompletableFuture.completedFuture(null);
-            }
             host.traceSpotRouteFlow(
                     ZLinkMessageFlowOutcome.RECEIVED,
                     received.requestSeq().isPresent()
@@ -397,16 +406,6 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
                     packet.packetName(),
                     received.requestSeq(),
                     backendSpot.spotId());
-            if (ZLinkActorSpotRoutePackets.BOUND_SESSION_SEND_PACKET_NAME.equals(
-                    packet.packetName())) {
-                CompletionStage<?> stage =
-                        received.requestSeq().isPresent()
-                                ? handleRoutedBoundSessionSendRequestParts(received.parts())
-                                        .thenAccept(received::reply)
-                                : handleRoutedBoundSessionSendParts(received.parts());
-                return stage.thenApply(ignored -> (Void) null)
-                        .whenComplete((ignored, error) -> closeRouteReceived(received));
-            }
             if (ZLinkActorSpotRoutePackets.ACTOR_PACKET_NAME.equals(packet.packetName())) {
                 return handleRoutedActorPacketParts(received.parts(), received.receivedAt())
                         .thenAccept(
@@ -435,38 +434,7 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
     }
 
     CompletionStage<List<byte[]>> replayAccepted(ZLinkSpotAcceptedJournal.Record record) {
-        Objects.requireNonNull(record, "record");
-        CompletableFuture<List<byte[]>> reply = new CompletableFuture<>();
-        List<Message> parts = record.parts().stream().map(Message::from).toList();
-        var received =
-                new ZLinkBackendReceived(
-                        record.result(),
-                        record.routingId(),
-                        record.spotId(),
-                        record.requestSequence(),
-                        record.applicationMetadata(),
-                        new byte[0],
-                        parts,
-                        values -> {
-                            try {
-                                reply.complete(values.stream().map(Message::toByteArray).toList());
-                            } finally {
-                                values.forEach(Message::close);
-                            }
-                        },
-                        () -> {});
-        CompletionStage<Void> dispatched;
-        try {
-            dispatched = dispatchRouteAsync(received);
-        } catch (RuntimeException failure) {
-            received.close();
-            return CompletableFuture.failedFuture(failure);
-        }
-        return dispatched.thenCompose(
-                ignored ->
-                        record.requestSequence().isPresent()
-                                ? reply
-                                : CompletableFuture.completedFuture(List.of()));
+        return replayAccepted(record, this::dispatchRouteAsync);
     }
 
     private CompletionStage<Void> drainSubscriptionsAsync() {
@@ -519,20 +487,21 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext> {
             systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28
                     canonicalJoin,
             String requestContentType) {
-        return host.actorAdmissions()
-                .prepareCanonicalRoutedActor(
-                        request,
-                        null,
-                        sourcePeerRid,
-                        backendSpot.spotId(),
-                        host.spotFor(backendSpot.spotId()),
-                        canonicalJoin,
-                        requestContentType,
-                        payload.toByteArray(),
-                        actor -> host.notifySpotActorLifecycle(spot, actor, true),
-                        actorId ->
-                                admitActorJoin(
-                                        () ->
+        return admitActorJoin(
+                () ->
+                        host.actorAdmissions()
+                                .prepareCanonicalRoutedActor(
+                                        request,
+                                        null,
+                                        sourcePeerRid,
+                                        backendSpot.spotId(),
+                                        host.spotFor(backendSpot.spotId()),
+                                        canonicalJoin,
+                                        requestContentType,
+                                        payload.toByteArray(),
+                                        host::actorJoinPreparationTime,
+                                        actor -> host.notifySpotActorLifecycle(spot, actor, true),
+                                        actorId ->
                                                 host.runWithOutbound(
                                                         context.dispatchOutbound(),
                                                         () ->

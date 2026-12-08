@@ -11,10 +11,6 @@ internal sealed class ZLinkActorContext(
 {
     private string? _spotId = spotId;
 
-    private IZLinkActor CurrentActor =>
-        state.Actor
-        ?? throw new InvalidOperationException($"Actor '{state.ActorId}' has not been created.");
-
     public string MeshName { get; } = meshName;
 
     public string ActorId => state.ActorId;
@@ -25,7 +21,7 @@ internal sealed class ZLinkActorContext(
 
     internal void UpdateSameNodeSpot(string? spotId)
     {
-        state.EnsureContextValid();
+        state.EnsureContextValid(this);
         Volatile.Write(ref _spotId, spotId);
     }
 
@@ -33,23 +29,32 @@ internal sealed class ZLinkActorContext(
     {
         get
         {
-            state.EnsureContextValid();
+            state.EnsureContextValid(this);
             return boundSessionService.Create(state.ActorId);
         }
     }
 
     public IZLinkActorJoinSpotCall JoinSpot(string spotId, ZLinkMessage request)
     {
-        state.EnsureContextValid();
-        ArgumentNullException.ThrowIfNull(request);
-        return ZLinkActorJoinCall.ForSpot(runtime, state, CurrentActor, spotId, request);
+        var actor = GetActorForJoin(request);
+        return ZLinkActorJoinCall.ForSpot(runtime, state, actor, spotId, request);
     }
 
     public IZLinkActorJoinEntrySpotCall JoinEntrySpot(ZLinkMessage request)
     {
-        state.EnsureContextValid();
+        var actor = GetActorForJoin(request);
+        return ZLinkActorJoinCall.ForEntrySpot(runtime, state, actor, request);
+    }
+
+    private IZLinkActor GetActorForJoin(ZLinkMessage request)
+    {
+        var actor = state.Actor;
+        state.EnsureContextValid(this);
         ArgumentNullException.ThrowIfNull(request);
-        return ZLinkActorJoinCall.ForEntrySpot(runtime, state, CurrentActor, request);
+        return actor
+            ?? throw new InvalidOperationException(
+                $"Actor '{state.ActorId}' has not been created."
+            );
     }
 }
 
@@ -119,7 +124,7 @@ internal sealed class ZLinkActorJoinCall : IZLinkActorJoinSpotCall, IZLinkActorJ
 
     public void Defer()
     {
-        _actorState.EnsureContextValid();
+        _actorState.EnsureContextValid(_actor.Context);
         if (Interlocked.Exchange(ref _submitted, 1) != 0)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,

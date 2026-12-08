@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -8,6 +9,7 @@ internal enum ZLinkActorAuthorityState : byte
 {
     Creating = 0,
     Ready = 1,
+    Closing = (byte)ServiceWireCodec.ActorAuthorityState.Closing,
 }
 
 internal sealed record ZLinkActorAuthorityPayload(
@@ -45,6 +47,24 @@ internal static class ZLinkActorRelocationAuthorityPayloadCodec
     private const ushort VersionWithoutSessionOwnerFence = 5;
     private const ushort Version = 6;
     private const int MaximumBytes = 1024 * 1024;
+
+    internal static bool TryDecodeTargetAuthority(
+        ReadOnlySpan<byte> encoded,
+        Guid relocationId,
+        out ZLinkActorAuthorityPayload authority
+    )
+    {
+        if (ZLinkActorAuthorityPayloadCodec.TryDecode(encoded, out authority))
+            return true;
+        authority = null!;
+        return TryDecode(encoded, out var legacy)
+            && legacy.RelocationId == relocationId
+            && legacy.Phase == ZLinkActorRelocationAuthorityPhase.Activated
+            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                legacy.ApplicationPayload.Span,
+                out authority
+            );
+    }
 
     internal static byte[] Encode(ZLinkActorRelocationAuthorityPayload value)
     {
@@ -245,8 +265,12 @@ internal static class ZLinkActorAuthorityPayloadCodec
         body.U8(
             value.State switch
             {
-                ZLinkActorAuthorityState.Creating => 1,
-                ZLinkActorAuthorityState.Ready => 0,
+                ZLinkActorAuthorityState.Creating => (byte)
+                    ServiceWireCodec.AuthorityOperationKind.ColdActivation,
+                ZLinkActorAuthorityState.Ready => (byte)
+                    ServiceWireCodec.AuthorityOperationKind.Steady,
+                ZLinkActorAuthorityState.Closing => (byte)
+                    ServiceWireCodec.AuthorityOperationKind.Close,
                 _ => throw new ArgumentOutOfRangeException(nameof(value)),
             }
         );
@@ -275,6 +299,12 @@ internal static class ZLinkActorAuthorityPayloadCodec
             throw new ArgumentOutOfRangeException(nameof(value));
         return encoded;
     }
+
+    internal static bool IsClosing(ZLinkAuthoritySnapshot snapshot) =>
+        snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.Actor
+        && snapshot.Relocation is null
+        && TryDecode(snapshot.Payload.Span, out var actor)
+        && actor.State == ZLinkActorAuthorityState.Closing;
 
     // Steady Ready: no relocation in progress (no relocation payload and no
     // canonical relocation slot) and a Ready Actor payload.
@@ -305,10 +335,7 @@ internal static class ZLinkActorAuthorityPayloadCodec
         out ZLinkActorAuthorityPayload value
     )
     {
-        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(encoded, out var canonical))
-            encoded = canonical.SteadyAuthorityPayload.Span;
-        if (ZLinkRelocationAuthorityPayloadCodec.TryDecode(encoded, out var relocation))
-            encoded = relocation.ApplicationPayload.Span;
+        encoded = ZLinkRelocationAuthorityPayloadCodec.ApplicationPayloadOrOriginal(encoded);
         if (ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(encoded, out var phase))
             encoded = phase.ApplicationPayload.Span;
         return TryDecodeDirect(encoded, out value);
@@ -356,8 +383,12 @@ internal static class ZLinkActorAuthorityPayloadCodec
                 || currentSpotKind is not (ZLinkSpotKind.Entry or ZLinkSpotKind.User)
                 || state switch
                 {
-                    ZLinkActorAuthorityState.Creating => operation != 1,
-                    ZLinkActorAuthorityState.Ready => operation != 0,
+                    ZLinkActorAuthorityState.Creating => operation
+                        != (byte)ServiceWireCodec.AuthorityOperationKind.ColdActivation,
+                    ZLinkActorAuthorityState.Ready => operation
+                        != (byte)ServiceWireCodec.AuthorityOperationKind.Steady,
+                    ZLinkActorAuthorityState.Closing => operation
+                        != (byte)ServiceWireCodec.AuthorityOperationKind.Close,
                     _ => true,
                 }
             )

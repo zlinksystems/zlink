@@ -3,11 +3,14 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.spots.ZLinkSpotIdValidator;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
@@ -15,10 +18,10 @@ import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -39,7 +42,7 @@ final class ZLinkSpotLifecycle {
     private final ZLinkSpotLocationCoordinator locations;
     private final ZLinkSpotActivationFactory activationFactory;
     private final ActorOccupancy actorOccupancy;
-    private final Set<Class<? extends ZLinkSpot<?>>> registeredSpotTypes;
+    private final Map<Class<?>, Class<? extends ZLinkSpot<?>>> registeredSpotTypes;
     private final List<EntrySpotActivation> entrySpots;
     private final Map<String, SpotActivation> spots = new ConcurrentHashMap<>();
 
@@ -63,7 +66,11 @@ final class ZLinkSpotLifecycle {
         this.meshSpotNodes = meshSpotNodes;
         this.backendExecutor = backendExecutor;
         this.locations = locations;
-        this.registeredSpotTypes = Set.copyOf(registeredSpotTypes);
+        Map<Class<?>, Class<? extends ZLinkSpot<?>>> types = new HashMap<>();
+        for (var type : registeredSpotTypes) {
+            types.put(Objects.requireNonNull(type, "spot type"), type);
+        }
+        this.registeredSpotTypes = Map.copyOf(types);
         this.entrySpots = new ArrayList<>();
         this.activationFactory = activationFactory;
         this.actorOccupancy = actorOccupancy;
@@ -106,8 +113,24 @@ final class ZLinkSpotLifecycle {
         recordSpotCount(meshName, ZLinkRuntimeMetrics.SpotKind.ENTRY, 1);
     }
 
+    CompletionStage<Void> registerEntryExecutions(ZLinkLocationRuntime locations) {
+        if (locations == null) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.allOf(
+                entrySpots.stream()
+                        .map(
+                                entry ->
+                                        entry.context
+                                                .registerExecution(locations)
+                                                .toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
+    }
+
     List<String> userSpotIds() {
         return spots.keySet().stream().sorted().toList();
+    }
+
+    List<SpotActivation> userSpotActivations() {
+        return List.copyOf(spots.values());
     }
 
     CompletionStage<Boolean> close(String spotId) {
@@ -174,11 +197,11 @@ final class ZLinkSpotLifecycle {
 
     CompletionStage<PreparedUserSpot> prepareRelocationReserved(
             String admittingMeshName,
-            Class<? extends ZLinkSpot<?>> spotType,
+            Class<?> spotType,
             String spotId,
             long objectGeneration,
             byte[] timerEnvelope) {
-        requireRegistered(spotType);
+        var registeredType = requireRegistered(spotType);
         requireSpotId(spotId);
         if (objectGeneration == 0) {
             return CompletableFuture.failedFuture(
@@ -195,7 +218,7 @@ final class ZLinkSpotLifecycle {
                         backendSpot ->
                                 activationFactory
                                         .activateRelocation(
-                                                spotType,
+                                                registeredType,
                                                 backendSpot,
                                                 node.routingId(),
                                                 timerEnvelope)
@@ -246,7 +269,7 @@ final class ZLinkSpotLifecycle {
         return CompletableFuture.completedFuture(null);
     }
 
-    Object preparedSpot(PreparedUserSpot prepared) {
+    ZLinkSpot<?> preparedSpot(PreparedUserSpot prepared) {
         requireNewPrepared(prepared);
         return prepared.created().activation().spot();
     }
@@ -256,25 +279,23 @@ final class ZLinkSpotLifecycle {
         return activationFactory.initializeRelocation(prepared.created().activation());
     }
 
-    CompletionStage<Object> beginReservedIngressHold(PreparedUserSpot prepared) {
+    CompletionStage<ZLinkSerialExecutionQueue.RelocationSeal> beginReservedIngressHold(
+            PreparedUserSpot prepared) {
         requireNewPrepared(prepared);
-        return prepared.created()
-                .activation()
-                .context
-                .relocationPreparationSeal()
-                .thenApply(seal -> seal);
+        return prepared.created().activation().context.relocationPreparationSeal();
     }
 
-    CompletionStage<Void> resumeReservedIngress(PreparedUserSpot prepared, Object ingressHold) {
+    CompletionStage<Void> resumeReservedIngress(
+            PreparedUserSpot prepared, ZLinkSerialExecutionQueue.RelocationSeal ingressHold) {
         requireNewPrepared(prepared);
-        if (!(ingressHold instanceof ZLinkSerialExecutionQueue.RelocationSeal seal)) {
+        if (ingressHold == null) {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("reserved relocation target ingress hold was lost"));
         }
         return prepared.created()
                 .activation()
                 .context
-                .abortRelocation(seal)
+                .abortRelocation(ingressHold)
                 .thenAccept(
                         restored -> {
                             if (!restored)
@@ -320,6 +341,15 @@ final class ZLinkSpotLifecycle {
         }
         recordSpotCount(current.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
+    }
+
+    CompletionStage<Void> completeRelocatedShellSource(String spotId, Instant deadline) {
+        SpotActivation activation = spots.get(spotId);
+        if (activation == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return completeRelocationSource(
+                spotId, activation.backendSpot.lifecycleGeneration(), deadline);
     }
 
     CompletionStage<Void> completeRelocationSource(
@@ -418,19 +448,30 @@ final class ZLinkSpotLifecycle {
         return CompletableFuture.completedFuture(ZLinkActorCreateResponse.accept());
     }
 
-    void discardExecution(DefaultSpotContext context) {
+    CompletionStage<Void> discardExecution(DefaultSpotContext context) {
         SpotActivation activation = spots.get(context.spotId());
         if (activation == null
                 || activation.context != context
-                || !spots.remove(context.spotId(), activation)) return;
+                || !spots.remove(context.spotId(), activation))
+            return CompletableFuture.completedFuture(null);
         recordSpotCount(activation.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
-        context.closeResourcesAsync();
+        return context.closeResourcesAsync();
     }
 
     ZLinkSpot<?> spotFor(String spotId) {
         SpotActivation activation = spots.get(spotId);
         return activation == null ? null : activation.spot();
+    }
+
+    SpotActivationBase<?> actorJoinTarget(String spotId) {
+        SpotActivationBase<?> activation = spotActivationFor(spotId);
+        if (activation == null) activation = entrySpotActivationFor(spotId);
+        if (activation == null)
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Actor Join target is not active: " + spotId);
+        return activation;
     }
 
     SpotActivation spotActivationFor(String spotId) {
@@ -656,14 +697,16 @@ final class ZLinkSpotLifecycle {
                         .count();
     }
 
-    private void requireRegistered(Class<? extends ZLinkSpot<?>> spotType) {
+    private Class<? extends ZLinkSpot<?>> requireRegistered(Class<?> spotType) {
         if (spotType == null) {
             throw new ZLinkConfigurationException("spot type is required");
         }
-        if (!registeredSpotTypes.contains(spotType)) {
+        var registered = registeredSpotTypes.get(spotType);
+        if (registered == null) {
             throw new ZLinkConfigurationException(
                     "spot type is not registered: " + spotType.getName());
         }
+        return registered;
     }
 
     private static void requireSpotId(String spotId) {

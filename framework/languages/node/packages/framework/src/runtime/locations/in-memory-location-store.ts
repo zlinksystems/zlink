@@ -1,3 +1,6 @@
+import { ZLinkAggregateInventoryStore } from './aggregate-inventory-store';
+import { ZLinkInMemoryProviderLocationStore } from './in-memory-provider-location-store';
+import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import type { RoutingId } from '../../contracts/Common';
 import { ZLinkSpotKind } from '../../contracts';
 import { ZLINK_MAX_IDENTITY_TEXT_BYTES } from '../../contracts/Common/CoreTypes';
@@ -5,19 +8,12 @@ import {
   isValidPublicWeight,
   ZLINK_MAX_PUBLIC_WEIGHT
 } from '../../contracts/Configuration/RegistrationBuilderPolicy';
-import type {
-  ZLinkActorTransferPrepareRequest,
-  ZLinkActorTransferRecord,
-  ZLinkActorTransferState,
-  ZLinkActorTransferWriteResult
-} from '../../contracts/Locations/ActorTransfer';
 import {
   matchesActorLocation,
   matchesPeerLocation,
   matchesRouteLocation,
   matchesSpotLocation
 } from '../../location-store-integration';
-import { encodeAuthorityKey } from './authority-key-codec';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkDomainLocationStore,
@@ -105,10 +101,39 @@ export class ZLinkInMemoryLocationStore
   private readonly actors = new RowTable<ZLinkActorLocation>();
   private readonly routes = new RowTable<ZLinkRouteLocation>();
   private readonly stamps = new Map<string, bigint>();
-  private readonly actorTransfers = new Map<string, InMemoryActorTransferSlot>();
-  private readonly entrySpotClaims = new Map<string, InMemoryEntrySpotClaim>();
   private ownerLeaseGeneration = 0n;
   private readonly authority: ZLinkInMemoryAuthorityStore;
+  protected readonly aggregateInventory: ZLinkAggregateInventoryStore =
+    new ZLinkAggregateInventoryStore(
+      new ZLinkInMemoryProviderLocationStore(),
+      (fence) => this.authority.aggregateState(fence),
+      (fence) => {
+        const state = this.authority.aggregateState(fence);
+        if (state === 'committed' || state === 'aborted')
+          this.authority.deleteTerminalAggregate(fence, state);
+      }
+    );
+
+  async storeAggregateInventory(
+    request: ZLinkAggregateFence & {
+      readonly participants: ZLinkAggregatePrepareRequest['participants'];
+    },
+    signal?: AbortSignal
+  ): Promise<string> {
+    return this.aggregateInventory.store(request, signal);
+  }
+
+  async deleteAggregateInventoryIfUnclaimed(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.aggregateInventory.deleteIfAggregateMissing(fence, signal);
+  }
+
+  async readAggregateInventory(fence: ZLinkAggregateFence, digest: string, signal?: AbortSignal) {
+    return this.aggregateInventory.read(fence, Buffer.from(digest, 'hex'), signal);
+  }
+
   protected readonly ownerLeaseReleaseDelay: ZLinkOwnerLeaseReleaseDelay;
 
   constructor(
@@ -126,6 +151,7 @@ export class ZLinkInMemoryLocationStore
     this.authority = new ZLinkInMemoryAuthorityStore(
       {
         isOwnerLive,
+        readMeshNode: (key) => this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid)),
         isTargetLive: (key, lifecycleGeneration, owner, generationTransition) => {
           const descriptor = this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid));
           return (
@@ -138,34 +164,7 @@ export class ZLinkInMemoryLocationStore
               (descriptor.leaseGeneration === owner.leaseGeneration &&
                 descriptor.state === ZLinkFrameworkRuntimeState.Serving))
           );
-        },
-        placementCapacityAvailable: (key, requested, reserved, active) => {
-          const descriptor = this.meshNodes.rows.get(meshNodeKey(key.meshName, key.rid));
-          if (descriptor === undefined) return false;
-          const spotType = requested.spotType;
-          const typeCapacity =
-            spotType === undefined
-              ? undefined
-              : descriptor.populationCapacity.spotTypes.find(
-                  (candidate) =>
-                    candidate.objectKind === spotType.objectKind &&
-                    candidate.stableType === spotType.stableType
-                );
-          return (
-            active.actors + reserved.actors + requested.actors <=
-              descriptor.populationCapacity.actors.limit &&
-            active.spots + reserved.spots + requested.spots <=
-              descriptor.populationCapacity.spots.limit &&
-            (spotType === undefined ||
-              (typeCapacity !== undefined &&
-                (typeCapacity.limit === 0 ||
-                  (active.spotType?.count ?? 0) +
-                    (reserved.spotType?.count ?? 0) +
-                    spotType.count <=
-                    typeCapacity.limit)))
-          );
-        },
-        identityClaimed: (authorityKey) => this.entrySpotClaims.has(authorityKey)
+        }
       },
       now,
       this.ownerLeaseReleaseDelay
@@ -229,6 +228,22 @@ export class ZLinkInMemoryLocationStore
     return this.authority.readCreationTerminal(operation, signal);
   }
 
+  async cleanupDiscardedAuthority(
+    key: ZLinkAuthorityKey,
+    fence: import('./lifecycle-runtime').ZLinkDiscardedAuthorityFence,
+    owner: ZLinkLocationOwnerToken,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    return cleanupDiscardedAuthority(
+      this,
+      (current) => this.authority.releaseDiscardedAuthority(key, current, fence),
+      key,
+      fence,
+      owner,
+      signal
+    );
+  }
+
   async releaseEndedReservation(
     key: ZLinkAuthorityKey,
     expectedStoreVersion: string,
@@ -254,9 +269,16 @@ export class ZLinkInMemoryLocationStore
 
   async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
-    return this.authority.commitAggregate(fence, signal);
+    return this.authority.commitAggregate(
+      fence,
+      signal,
+      targetAttemptGeneration,
+      representativeAuthorityKey
+    );
   }
 
   async abortAggregate(
@@ -292,7 +314,7 @@ export class ZLinkInMemoryLocationStore
         intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
         !this.ownerLeaseReleaseDelay.allows(releaseDelayScope, undefined)
       ) {
-        throw new ZLinkOwnerLeaseReleaseDelayPendingError();
+        throw new ZLinkOwnerLeaseReleaseDelayPendingError(false);
       }
       if (
         intent !== ZLinkLocationWriteIntent.NewClaim &&
@@ -301,7 +323,6 @@ export class ZLinkInMemoryLocationStore
         intent !== ZLinkLocationWriteIntent.Takeover
       )
         return ignoredStale();
-      if (!this.claimEntrySpotIdentity(descriptor, key)) return rejectedConflict();
       this.meshNodes.rows.set(key, { ...descriptor, updatedAt });
       this.meshNodes.generations.set(key, 1n);
       this.bump(ZLinkLocationKind.Peer, descriptor.meshName);
@@ -340,8 +361,6 @@ export class ZLinkInMemoryLocationStore
       )
     ) {
       this.ownerLeaseReleaseDelay.clear(releaseDelayScope);
-      if (!this.claimEntrySpotIdentity(descriptor, key)) return rejectedConflict();
-      this.releaseEntrySpotIdentity(current);
       const next = (this.meshNodes.generations.get(key) ?? 0n) + 1n;
       this.meshNodes.rows.set(key, { ...descriptor, updatedAt });
       this.meshNodes.generations.set(key, next);
@@ -369,7 +388,9 @@ export class ZLinkInMemoryLocationStore
     }
     if (
       current.ownerId !== descriptor.ownerId ||
-      current.leaseGeneration !== descriptor.leaseGeneration ||
+      (current.leaseGeneration !== descriptor.leaseGeneration &&
+        (intent !== ZLinkLocationWriteIntent.Renew ||
+          current.leaseGeneration > descriptor.leaseGeneration)) ||
       current.lifecycleGeneration !== descriptor.lifecycleGeneration ||
       descriptor.descriptorRevision <= current.descriptorRevision ||
       meshNodeImmutableFingerprint(current) !== meshNodeImmutableFingerprint(descriptor)
@@ -395,7 +416,6 @@ export class ZLinkInMemoryLocationStore
       return ZLinkLocationWriteStatus.IgnoredStale;
     }
     this.meshNodes.rows.delete(encoded);
-    this.releaseEntrySpotIdentity(current);
     this.bump(ZLinkLocationKind.Peer, key.meshName);
     return ZLinkLocationWriteStatus.Stored;
   }
@@ -409,34 +429,10 @@ export class ZLinkInMemoryLocationStore
     const rows = [...this.meshNodes.rows.values()]
       .filter((row) => row.meshName === meshName)
       .map((row) => {
-        const descriptor = { meshName: row.meshName, rid: row.rid };
-        const objectCapabilities = row.objectCapabilities.map((capability) => {
-          return { ...capability };
-        });
-        const spotTypes = row.populationCapacity.spotTypes.map((capacity) => {
-          const usage = this.authority.capacityUsage(
-            descriptor,
-            row.lifecycleGeneration,
-            capacity.objectKind,
-            capacity.stableType
-          );
-          return { ...capacity, ...usage };
-        });
-        const actors = this.authority.capacityUsage(
-          descriptor,
-          row.lifecycleGeneration,
-          'actor',
-          ''
-        );
-        const spots = this.authority.capacityUsage(descriptor, row.lifecycleGeneration, 'spot', '');
         return {
           ...row,
-          objectCapabilities,
-          populationCapacity: {
-            actors: { ...row.populationCapacity.actors, ...actors },
-            spots: { ...row.populationCapacity.spots, ...spots },
-            spotTypes
-          }
+          objectCapabilities: row.objectCapabilities.map((capability) => ({ ...capability })),
+          populationCapacity: this.authority.projectCapacity(row)
         };
       });
     return pageValues(rows, page ?? {}, (row) => meshNodeKey(row.meshName, row.rid));
@@ -894,146 +890,6 @@ export class ZLinkInMemoryLocationStore
     return pageRows(this.routes, (row) => matchesRouteLocation(row, filter), page);
   }
 
-  async prepareActorTransfer(
-    request: ZLinkActorTransferPrepareRequest,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferWriteResult> {
-    signal?.throwIfAborted();
-    validateTransferRequest(request);
-    const key = actorTransferKey(request.meshName, request.actorId);
-    let slot = this.actorTransfers.get(key);
-    if (slot === undefined) {
-      slot = { records: new Map() };
-      this.actorTransfers.set(key, slot);
-    }
-    if (slot.activeTransferId !== undefined) {
-      const existing = slot.records.get(slot.activeTransferId);
-      if (slot.activeTransferId === request.transferId && existing?.state === 'prepared') {
-        return transferStored(existing);
-      }
-      return transferResult('rejectedConflict');
-    }
-    const updatedAt = this.now();
-    const record: ZLinkActorTransferRecord = {
-      meshName: request.meshName,
-      actorId: request.actorId,
-      transferId: request.transferId,
-      source: request.source,
-      target: request.target,
-      expectedActorGeneration: request.expectedActorGeneration,
-      expectedMembershipEpoch: request.expectedMembershipEpoch,
-      participants: new Set(request.participants),
-      state: 'prepared',
-      recoveryOwnerId: request.recoveryOwnerId,
-      recoveryLeaseExpiresAt: new Date(updatedAt.getTime() + request.recoveryLeaseTtlMs),
-      updatedAt
-    };
-    slot.records.set(request.transferId, record);
-    slot.activeTransferId = request.transferId;
-    return transferStored(record);
-  }
-
-  async commitActorTransfer(
-    meshName: string,
-    actorId: string,
-    transferId: string,
-    recoveryOwnerId: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferWriteResult> {
-    signal?.throwIfAborted();
-    return this.transitionActorTransfer(
-      meshName,
-      actorId,
-      transferId,
-      recoveryOwnerId,
-      'prepared',
-      'committed',
-      false
-    );
-  }
-
-  async activateActorTransfer(
-    meshName: string,
-    actorId: string,
-    transferId: string,
-    recoveryOwnerId: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferWriteResult> {
-    signal?.throwIfAborted();
-    return this.transitionActorTransfer(
-      meshName,
-      actorId,
-      transferId,
-      recoveryOwnerId,
-      'committed',
-      'activated',
-      true
-    );
-  }
-
-  async abortActorTransfer(
-    meshName: string,
-    actorId: string,
-    transferId: string,
-    recoveryOwnerId: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferWriteResult> {
-    signal?.throwIfAborted();
-    return this.transitionActorTransfer(
-      meshName,
-      actorId,
-      transferId,
-      recoveryOwnerId,
-      'prepared',
-      'aborted',
-      true
-    );
-  }
-
-  async takeOverActorTransfer(
-    meshName: string,
-    actorId: string,
-    transferId: string,
-    successorOwnerId: string,
-    recoveryLeaseTtlMs: number,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferWriteResult> {
-    signal?.throwIfAborted();
-    validateTransferIdentity(meshName, actorId, transferId);
-    validateTransferLease(successorOwnerId, recoveryLeaseTtlMs);
-    const record = this.actorTransfers
-      .get(actorTransferKey(meshName, actorId))
-      ?.records.get(transferId);
-    if (record === undefined) return transferResult('notFound');
-    if (record.state !== 'prepared' && record.state !== 'committed') {
-      return transferResult('invalidState');
-    }
-    const updatedAt = this.now();
-    if (record.recoveryLeaseExpiresAt.getTime() > updatedAt.getTime()) {
-      return transferResult('rejectedConflict');
-    }
-    const updated: ZLinkActorTransferRecord = {
-      ...record,
-      recoveryOwnerId: successorOwnerId,
-      recoveryLeaseExpiresAt: new Date(updatedAt.getTime() + recoveryLeaseTtlMs),
-      updatedAt
-    };
-    this.actorTransfers.get(actorTransferKey(meshName, actorId))?.records.set(transferId, updated);
-    return transferStored(updated);
-  }
-
-  async resolveActorTransfer(
-    meshName: string,
-    actorId: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkActorTransferRecord | undefined> {
-    signal?.throwIfAborted();
-    const slot = this.actorTransfers.get(actorTransferKey(meshName, actorId));
-    return slot?.activeTransferId === undefined
-      ? undefined
-      : slot.records.get(slot.activeTransferId);
-  }
-
   async claimOwnerLease(
     ownerId: string,
     leaseTtlMs: number,
@@ -1119,49 +975,6 @@ export class ZLinkInMemoryLocationStore
     return this.authority.removeAllByOwner(owner, signal);
   }
 
-  private claimEntrySpotIdentity(
-    descriptor: ZLinkMeshNodeDescriptor,
-    descriptorKey: string
-  ): boolean {
-    if (descriptor.entrySpotId === undefined) return true;
-    const authorityKey = encodeAuthorityKey('user_spot', descriptor.entrySpotId).value;
-    const current = this.entrySpotClaims.get(authorityKey);
-    if (current !== undefined) {
-      if (
-        current.descriptorKey !== descriptorKey ||
-        current.ownerId !== descriptor.ownerId ||
-        current.lifecycleGeneration !== descriptor.lifecycleGeneration
-      ) {
-        return false;
-      }
-      this.entrySpotClaims.set(authorityKey, {
-        ...current,
-        leaseGeneration: descriptor.leaseGeneration
-      });
-      return true;
-    }
-    this.entrySpotClaims.set(authorityKey, {
-      descriptorKey,
-      ownerId: descriptor.ownerId,
-      leaseGeneration: descriptor.leaseGeneration,
-      lifecycleGeneration: descriptor.lifecycleGeneration
-    });
-    return true;
-  }
-
-  private releaseEntrySpotIdentity(descriptor: ZLinkMeshNodeDescriptor): void {
-    if (descriptor.entrySpotId === undefined) return;
-    const authorityKey = encodeAuthorityKey('user_spot', descriptor.entrySpotId).value;
-    const current = this.entrySpotClaims.get(authorityKey);
-    if (
-      current?.ownerId === descriptor.ownerId &&
-      current.leaseGeneration === descriptor.leaseGeneration &&
-      current.lifecycleGeneration === descriptor.lifecycleGeneration
-    ) {
-      this.entrySpotClaims.delete(authorityKey);
-    }
-  }
-
   async getChangeStamp(scope: ZLinkLocationChangeStampScope): Promise<bigint> {
     return this.stamps.get(stampKey(scope)) ?? 0n;
   }
@@ -1214,33 +1027,6 @@ export class ZLinkInMemoryLocationStore
     return ignoredStale();
   }
 
-  private transitionActorTransfer(
-    meshName: string,
-    actorId: string,
-    transferId: string,
-    recoveryOwnerId: string,
-    requiredState: ZLinkActorTransferState,
-    nextState: ZLinkActorTransferState,
-    clearActive: boolean
-  ): ZLinkActorTransferWriteResult {
-    validateTransferIdentity(meshName, actorId, transferId);
-    const slot = this.actorTransfers.get(actorTransferKey(meshName, actorId));
-    const record = slot?.records.get(transferId);
-    if (record === undefined || slot?.activeTransferId !== transferId) {
-      return transferResult('notFound');
-    }
-    if (record.state !== requiredState) return transferResult('invalidState');
-    if (record.recoveryOwnerId !== recoveryOwnerId) return transferResult('rejectedConflict');
-    const updated: ZLinkActorTransferRecord = {
-      ...record,
-      state: nextState,
-      updatedAt: this.now()
-    };
-    slot.records.set(transferId, updated);
-    if (clearActive) slot.activeTransferId = undefined;
-    return transferStored(updated);
-  }
-
   private remove<TRow>(
     table: RowTable<TRow>,
     key: string,
@@ -1287,13 +1073,6 @@ export class ZLinkInMemoryLocationStore
 class RowTable<TRow> {
   readonly rows = new Map<string, TRow>();
   readonly generations = new Map<string, bigint>();
-}
-
-interface InMemoryEntrySpotClaim {
-  readonly descriptorKey: string;
-  readonly ownerId: string;
-  readonly leaseGeneration: bigint;
-  readonly lifecycleGeneration: bigint;
 }
 
 function validateMeshNodeDescriptor(descriptor: ZLinkMeshNodeDescriptor): void {
@@ -1414,17 +1193,10 @@ function meshNodeDescriptorFingerprint(descriptor: ZLinkMeshNodeDescriptor): str
   });
 }
 
-interface InMemoryActorTransferSlot {
-  readonly records: Map<string, ZLinkActorTransferRecord>;
-  activeTransferId?: string;
-}
-
 interface InMemoryOwnerLease {
   readonly token: ZLinkLocationOwnerToken;
   readonly leaseExpiresAt: Date;
 }
-
-const TRANSFER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function meshNodeKey(meshName: string, rid: RoutingId): string {
   const value = typeof rid === 'string' ? rid : (rid as unknown as { toHex(): string }).toHex();
@@ -1537,46 +1309,6 @@ function fanoutPublisherDescriptorFingerprint(descriptor: ZLinkFanoutPublisherDe
     descriptorRevision: descriptor.descriptorRevision.toString(),
     state: descriptor.state
   });
-}
-
-function actorTransferKey(meshName: string, actorId: string): string {
-  return `${meshName.length}:${meshName}${actorId.length}:${actorId}`;
-}
-
-function validateTransferRequest(request: ZLinkActorTransferPrepareRequest): void {
-  validateTransferIdentity(request.meshName, request.actorId, request.transferId);
-  validateTransferLease(request.recoveryOwnerId, request.recoveryLeaseTtlMs);
-  if (request.expectedActorGeneration < 1n || request.expectedMembershipEpoch < 1n) {
-    throw new RangeError('Actor transfer generation and membership epoch must be positive.');
-  }
-  if (request.participants.size === 0) {
-    throw new TypeError('Actor transfer requires at least one participant.');
-  }
-}
-
-function validateTransferIdentity(meshName: string, actorId: string, transferId: string): void {
-  if (meshName.trim().length === 0 || actorId.trim().length === 0) {
-    throw new TypeError('Actor transfer meshName and actorId are required.');
-  }
-  if (!TRANSFER_ID_PATTERN.test(transferId)) {
-    throw new TypeError('Actor transferId must be a lowercase canonical UUID.');
-  }
-}
-
-function validateTransferLease(ownerId: string, ttlMs: number): void {
-  if (ownerId.trim().length === 0 || !Number.isFinite(ttlMs) || ttlMs <= 0) {
-    throw new TypeError('Actor transfer recovery owner and positive lease TTL are required.');
-  }
-}
-
-function transferStored(record: ZLinkActorTransferRecord): ZLinkActorTransferWriteResult {
-  return { status: 'stored', record };
-}
-
-function transferResult(
-  status: ZLinkActorTransferWriteResult['status']
-): ZLinkActorTransferWriteResult {
-  return { status };
 }
 
 function validateOwnerLeaseInput(ownerId: string, leaseTtlMs: number): void {

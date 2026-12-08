@@ -49,6 +49,20 @@ internal sealed class ZLinkRuntimeTaskRunner
     }
 
     private static readonly AsyncLocal<ExecutionLease?> AmbientExecution = new();
+    internal static ExecutionLease? CurrentExecution => AmbientExecution.Value;
+
+    internal static ExecutionScope EnterExecution(ExecutionLease? lease)
+    {
+        var previous = AmbientExecution.Value;
+        AmbientExecution.Value = lease ?? previous;
+        return new ExecutionScope(previous);
+    }
+
+    internal readonly struct ExecutionScope(ExecutionLease? previous) : IDisposable
+    {
+        public void Dispose() => AmbientExecution.Value = previous;
+    }
+
     private readonly HashSet<Task> _active = [];
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly object _executionOwner;
@@ -103,15 +117,21 @@ internal sealed class ZLinkRuntimeTaskRunner
         TryRunDetached(name, callback);
     }
 
-    public bool TryRunDetached(string name, Func<CancellationToken, ValueTask> callback)
+    public bool TryRunDetached(
+        string name,
+        Func<CancellationToken, ValueTask> callback,
+        object? tag = null
+    )
     {
-        return TryStart(name, callback, out _);
+        return TryStart(name, callback, out _, tag);
     }
 
     public Task Run(string name, Func<CancellationToken, ValueTask> callback)
     {
         return TryStart(name, callback, out var task) ? task : Task.CompletedTask;
     }
+
+    internal Task WaitForDetachedAsync(object tag) => _supervisor.WaitForDetachedAsync(this, tag);
 
     /// <summary>
     /// Creates one physical resource of the process execution pool.
@@ -141,9 +161,15 @@ internal sealed class ZLinkRuntimeTaskRunner
             .ConfigureAwait(false);
     }
 
-    private bool TryStart(string name, Func<CancellationToken, ValueTask> work, out Task task)
+    private bool TryStart(
+        string name,
+        Func<CancellationToken, ValueTask> work,
+        out Task task,
+        object? tag = null
+    )
     {
         var completion = new TaskCompletionSource(
+            tag,
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var state = new TaskState(this, name, work, completion);
@@ -243,16 +269,8 @@ internal sealed class ZLinkRuntimeTaskRunner
         TState state
     )
     {
-        var previous = AmbientExecution.Value;
-        AmbientExecution.Value = lease;
-        try
-        {
-            await callback(state, ShutdownToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            AmbientExecution.Value = previous;
-        }
+        using var scope = EnterExecution(lease);
+        await callback(state, ShutdownToken).ConfigureAwait(false);
     }
 
     private void RemoveCompletedTask(Task completed)
@@ -373,6 +391,16 @@ internal sealed class ZLinkRuntimeTaskSupervisor
             runner.ActiveOnSupervisorLane.Remove(completed);
             _active.Remove(completed);
         }
+    }
+
+    public Task WaitForDetachedAsync(ZLinkRuntimeTaskRunner runner, object tag)
+    {
+        Task[] accepted;
+        lock (_gate)
+            accepted = runner
+                .ActiveOnSupervisorLane.Where(task => ReferenceEquals(task.AsyncState, tag))
+                .ToArray();
+        return Task.WhenAll(accepted);
     }
 
     public async ValueTask StopRunnerAsync(ZLinkRuntimeTaskRunner runner, bool ownsSupervisor)

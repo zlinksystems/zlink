@@ -16,6 +16,7 @@ import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
+import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkTopologyState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -31,9 +32,9 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +44,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,7 +70,12 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     @Test
     void placementFollowsTheReportingMeshNode() throws Exception {
-        JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
+        JsonNode fixture =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.conformance(
+                                                "route-mesh-placement-v1.json")));
         assertEquals("zlink.framework.route-mesh-placement", fixture.path("fixture").asText());
         assertEquals(1, fixture.path("version").asInt());
         for (JsonNode scenario : fixture.path("scenarios")) {
@@ -135,14 +142,15 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                         new ZLinkProviderLocationRepository(
                                 store, monotonicNanos::get, fencingMargin));
         try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                        options,
-                        new ZLinkJavaBackendAdapterFactory(),
-                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-                                .reflection(),
-                        null,
-                        new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .locationStores(registeredStores))) {
+                        ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                                options,
+                                new ZLinkJavaBackendAdapterFactory(),
+                                systems.zlink.framework.runtime.internal.handlers
+                                        .ZLinkHandlerActivator.reflection(),
+                                null,
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .locationStores(registeredStores));
+                var readiness = new MeshReadiness(runtime, scenario)) {
             List<CompletableFuture<?>> held = new ArrayList<>();
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
             monotonicNanos.set(fencingMargin.multipliedBy(3).toNanos());
@@ -150,6 +158,7 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
                             .toCompletableFuture()
                             .join());
+            readiness.await();
             String lastActorId = null;
             String lastSpotId = null;
             int objectIndex = 0;
@@ -270,6 +279,74 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         }
     }
 
+    private static final class MeshReadiness implements AutoCloseable {
+        private final List<ReadyObservation> observations = new ArrayList<>();
+
+        MeshReadiness(ZLinkFrameworkRuntime runtime, JsonNode scenario) {
+            for (JsonNode node : scenario.path("meshNodes")) {
+                observations.add(
+                        new ReadyObservation(
+                                node.path("meshName").asText(),
+                                runtime.routeMeshRuntime()
+                                        .observe(node.path("meshName").asText(), 8)));
+            }
+        }
+
+        void await() throws Exception {
+            for (ReadyObservation observation : observations) {
+                observation.ready.get(10, TimeUnit.SECONDS);
+            }
+        }
+
+        @Override
+        public void close() {
+            observations.forEach(ReadyObservation::close);
+        }
+    }
+
+    private static final class ReadyObservation
+            implements Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>, AutoCloseable {
+        private final String meshName;
+        private final CompletableFuture<Void> ready = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        ReadyObservation(
+                String meshName,
+                Flow.Publisher<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>> publisher) {
+            this.meshName = meshName;
+            publisher.subscribe(this);
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(ZLinkObservedStatus<ZLinkMeshNodeSnapshot> value) {
+            if (meshName.equals(value.status().meshName())
+                    && value.status().state() == ZLinkTopologyState.READY) {
+                ready.complete(null);
+            }
+        }
+
+        @Override
+        public void onError(Throwable failure) {
+            ready.completeExceptionally(failure);
+        }
+
+        @Override
+        public void onComplete() {}
+
+        @Override
+        public void close() {
+            if (subscription != null) {
+                subscription.cancel();
+            }
+        }
+    }
+
     private static RoutingId nodeRid(String meshName, String suffix) {
         return RoutingId.from("placement-" + meshName + "-" + suffix);
     }
@@ -288,18 +365,6 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     private static Duration millis(JsonNode lease, String field) {
         return Duration.ofMillis(lease.path(field).asLong());
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/route-mesh-placement-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared RouteMesh placement fixture was not found");
     }
 
     public record JoinRequest(String spotId) {}

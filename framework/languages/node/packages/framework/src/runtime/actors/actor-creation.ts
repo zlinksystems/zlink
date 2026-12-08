@@ -53,8 +53,11 @@ export class ZLinkActorCreationCoordinator {
             return;
           }
           if (state.actor !== undefined) lifecycle.discardExecution(state.actor);
-          this.options.actorDestroyedCleanup?.(actorId);
-          state.clearAfterDestroy();
+          try {
+            await this.options.actorDestroyedCleanup?.(actorId);
+          } finally {
+            state.clearAfterDestroy();
+          }
         },
         () => this.createActorAfterClaim(actorId, actorType, state, createRequest, true, signal)
       );
@@ -65,9 +68,6 @@ export class ZLinkActorCreationCoordinator {
         }
         if (activation.generation !== undefined) {
           state.setLocationGeneration(activation.generation);
-        }
-        if (activation.ownerLeaseGeneration !== undefined) {
-          state.setOwnerLeaseGeneration(activation.ownerLeaseGeneration);
         }
         state.markLocationOwned();
         return activation.activated;
@@ -213,7 +213,7 @@ export class ZLinkActorCreationCoordinator {
         await this.options.locationLifecycle?.setActorRef(
           actorType,
           actorId,
-          { actorId, objectGeneration: 1n, meshName, nodeRid },
+          toFrameworkActorRef(state.currentActorRef(), meshName),
           0n
         );
       }

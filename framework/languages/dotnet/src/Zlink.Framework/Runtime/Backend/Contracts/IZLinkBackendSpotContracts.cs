@@ -1,3 +1,5 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 internal delegate void ZLinkBackendRequestCallback(
@@ -7,6 +9,8 @@ internal delegate void ZLinkBackendRequestCallback(
 
 internal interface IZLinkBackendSpotNode : IAsyncDisposable
 {
+    Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode RequestOperations { get; }
+
     ValueTask ForceStopAsync(CancellationToken cancellationToken) => DisposeAsync();
 
     // Observation-only: the existing tracer owns the live gate (spec 26/27).
@@ -83,6 +87,13 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         ulong expectedLifecycleGeneration
     );
 
+    bool TryConnectPeerAuto(
+        RoutingId? peerRid,
+        string endpoint,
+        string expectedSecurityIdentity,
+        ulong? expectedLifecycleGeneration
+    );
+
     void RemovePeerExpectation(RoutingId peerRid, string endpoint);
 
     void DisconnectPeer(string endpoint);
@@ -123,6 +134,15 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
 
     // Raw MeshNode status/peer snapshots (rid, generations, admission state)
     // backing the IZLinkRouteMeshRuntime monitoring surface (spec 50 §2).
+    ulong LifecycleGeneration { get; }
+
+    (
+        MeshNodeState State,
+        RoutingId RoutingId,
+        IReadOnlyList<MeshNodePeer> Peers,
+        IReadOnlyList<MeshPeerChannel>[] PeerChannels
+    ) MeshTopology();
+
     MeshNodeStatus MeshStatus();
 
     MeshOperationId AllocateOperationId();
@@ -148,9 +168,14 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        ReadOnlyMemory<byte> metadata,
+        Action<Exception>? failureObserver = null
     )
     {
+        if (failureObserver is not null)
+            throw new NotSupportedException(
+                "This MeshNode backend does not support node send failure observation."
+            );
         if (!metadata.IsEmpty)
             throw new NotSupportedException(
                 "This MeshNode backend does not support node metadata."
@@ -288,7 +313,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         Func<IReadOnlyList<Message>, TReply> decodeReply,
         Func<Exception, Exception> mapFailure,
         ZLinkRequestAdmission? requestAdmission = null,
-        Action<Exception>? physicalFailure = null
+        Action<Exception>? physicalFailure = null,
+        Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode.PendingOperation<TReply>? operation =
+            null,
+        Zlink.Framework.Runtime.Service.ZLinkManagedMeshNode? operationOwner = null
     );
 
     bool ReplyActorNoBind(
@@ -387,12 +415,11 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
-    ValueTask<bool> DestroyActorRemoteAsync(
+    ValueTask SendActorDestroyAsync(
         ZLinkBackendActorRef actor,
         ulong targetNodeGeneration,
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
-        TimeSpan timeout,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
@@ -404,6 +431,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         Func<IReadOnlyList<ZLinkBackendRouteReceived>, CancellationToken, ValueTask> handler,
         ZLinkRuntimeTaskRunner taskRunner
     );
+
+    void OnOrderedNodeRelay(
+        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
+    ) { }
 }
 
 internal interface IZLinkBackendRelocationReplyRelay
@@ -434,6 +465,12 @@ internal interface IZLinkBackendCanonicalRelocation
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
+        CancellationToken cancellationToken
+    );
+
+    ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
         CancellationToken cancellationToken
     );
 

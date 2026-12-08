@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 // §10.5 s2s-spot-to-channel-request-echo. Question: how the terminal (ordinary or Yield) and the number of Spots change
@@ -115,7 +115,7 @@ class s2s_spot_to_channel_request_echo_scenario_t
           _role, stopping,
           [&] {
               const auto status = _role.mesh.load ()->snapshot (*config.mesh_name);
-              return std::any_of (status.channels.begin (), status.channels.end (),
+              return std::any_of (status->channels.begin (), status->channels.end (),
                                   [&] (const auto &c) {
                                       return c.channel_name == config.channel_name && c.is_ready
                                              && c.ready_target_count > 0;

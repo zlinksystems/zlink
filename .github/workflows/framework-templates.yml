@@ -1,11 +1,14 @@
 name: Framework templates
 
 # Builds every Framework genre template and runs its Docker e2e (#1683). source=public
-# uses the published packages pinned in each template; source=local (manual runs only)
+# uses the published packages pinned in each template (manual runs after a release);
+# source=local (pull requests, nightly and manual runs)
 # builds the Framework packages of this commit at framework_version and links them into
 # a copy of each template (scripts/templates/use-local-packages.py). Pull requests run only
 # the templates they change. Not a required check.
 on:
+  schedule:
+    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       source:
@@ -30,7 +33,10 @@ on:
     branches: [main]
     paths:
       - 'framework/languages/*/templates/**'
+      - 'framework/templates/connector-examples/**'
+      - 'scripts/local-package/sync-version.py'
       - 'scripts/templates/**'
+      - 'scripts/ci/gradle/**'
       - '.github/workflows/framework-templates.yml'
 
 # A new commit on the same PR cancels the older run.
@@ -48,9 +54,9 @@ env:
   NODE_VERSION: '22'
   CONAN_VERSION: '2.32.0'
   CPP_PLATFORM: linux-x64
-  # GitHub-hosted runners have 4 cores; the self-hosted build PC is shared (framework-cpp.yml).
-  CMAKE_BUILD_PARALLEL_LEVEL: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
-  FRAMEWORK_VERSION: ${{ inputs.framework_version }}
+  # The self-hosted build PC is shared (framework-cpp.yml). The C++ jobs turn this into
+  # CMAKE_BUILD_PARALLEL_LEVEL for the runner they got.
+  CPP_BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
 jobs:
   plan:
@@ -64,8 +70,10 @@ jobs:
       cpp_matrix: ${{ steps.plan.outputs.cpp_matrix }}
       count: ${{ steps.plan.outputs.count }}
       cpp_count: ${{ steps.plan.outputs.cpp_count }}
+      connector_examples: ${{ steps.plan.outputs.connector_examples }}
       packages: ${{ steps.plan.outputs.packages }}
       source: ${{ steps.plan.outputs.source }}
+      framework_version: ${{ steps.plan.outputs.framework_version }}
       # A repository variable holding a JSON label list moves the C++ jobs to the
       # self-hosted build PC, but only for manual runs: pull request code (including
       # forks) never runs on the self-hosted build machine.
@@ -89,12 +97,24 @@ jobs:
       - id: plan
         shell: bash
         env:
-          # Pull requests have no inputs and always use the published packages.
+          # Manual runs choose the source. Pull requests and the nightly run build the
+          # packages of this commit: main templates follow the next release's API, which
+          # the published packages do not have yet (#5308). source=public runs after a
+          # release (doc/building/release-pipeline.md §6).
           SOURCE: ${{ inputs.source || 'public' }}
           LANGUAGES: ${{ inputs.languages }}
           TEMPLATES: ${{ inputs.templates }}
+          FRAMEWORK_VERSION: ${{ inputs.framework_version }}
         run: |
           set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] || [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+            SOURCE=local
+            FRAMEWORK_VERSION="$(python3 -c 'import json; print(json.load(open("framework/languages/node/packages/framework/package.json"))["version"])')"
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ]; then
+            LANGUAGES=node
+            TEMPLATES=''
+          fi
           case "${SOURCE}" in
             public) ;;
             local)
@@ -103,11 +123,19 @@ jobs:
             *) echo "::error::Invalid source: ${SOURCE}" >&2; exit 1 ;;
           esac
           echo "source=${SOURCE}" >>"${GITHUB_OUTPUT}"
+          echo "framework_version=${FRAMEWORK_VERSION}" >>"${GITHUB_OUTPUT}"
           args=("${LANGUAGES}" "${TEMPLATES}")
+          connector_examples=true
           if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
             git diff --name-only HEAD^1 HEAD >"${RUNNER_TEMP}/changed-paths.txt"
             args+=("${RUNNER_TEMP}/changed-paths.txt")
+            if ! grep -Eq '^(framework/templates/connector-examples/|scripts/templates/|scripts/local-package/sync-version\.py$|\.github/workflows/framework-templates\.yml$)' "${RUNNER_TEMP}/changed-paths.txt"; then
+              connector_examples=false
+            fi
+          elif [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ -n "${TEMPLATES}" ]; then
+            connector_examples=false
           fi
+          echo "connector_examples=${connector_examples}" >>"${GITHUB_OUTPUT}"
           plan="$(python3 scripts/templates/plan.py "${args[@]}")"
           for key in matrix cpp_matrix count cpp_count packages; do
             echo "${key}=$(jq -c ".${key}" <<<"${plan}")" >>"${GITHUB_OUTPUT}"
@@ -128,6 +156,7 @@ jobs:
         package: ${{ fromJSON(needs.plan.outputs.packages) }}
     env:
       PACKAGES_DIR: ${{ github.workspace }}/dist/template-packages
+      FRAMEWORK_VERSION: ${{ needs.plan.outputs.framework_version }}
     steps:
       - uses: actions/checkout@v5
 
@@ -138,13 +167,18 @@ jobs:
           for version_file in framework/languages/*/VERSION; do
             echo "ZLINK_FRAMEWORK_VERSION=${FRAMEWORK_VERSION}" >"${version_file}"
           done
-          bash scripts/local-package/build-wsl.sh --sync-versions
+          python3 scripts/local-package/sync-version.py --write --local-packages
+          python3 scripts/local-package/sync-version.py --check
 
       - uses: actions/setup-java@v5
         if: matrix.package == 'java'
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Fetch zlink-wire
+        if: matrix.package == 'java'
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Build the Java Maven file repository
         if: matrix.package == 'java'
@@ -162,6 +196,10 @@ jobs:
         if: matrix.package == 'dotnet'
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Fetch zlink-wire
+        if: matrix.package == 'dotnet'
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Build the .NET packages
         if: matrix.package == 'dotnet'
@@ -206,8 +244,10 @@ jobs:
             && cd "$(dirname "${pin#file:}")" && pwd -P)"
           npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
           test -f "${dest}/$(basename "${pin#file:}")"
+          python3 scripts/local-package/sync-version.py --write --local-packages
           mkdir -p "${PACKAGES_DIR}/npm"
           cd framework/languages/node
+          bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           for package_dir in \
@@ -234,10 +274,27 @@ jobs:
     name: Local cpp packages
     runs-on: ${{ fromJSON(needs.plan.outputs.cpp_runner) }}
     needs: plan
+    env:
+      FRAMEWORK_VERSION: ${{ needs.plan.outputs.framework_version }}
     steps:
+      # GitHub-hosted runners have 4 cores and 16 GB; the self-hosted value
+      # overruns their memory on large C++ translation units (#5177).
+      - name: Choose build parallelism for this runner
+        shell: bash
+        run: |
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=2" >> "${GITHUB_ENV}"
+          else
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=${CPP_BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
+          fi
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Set the Framework version (not committed)
         shell: bash
@@ -250,7 +307,8 @@ jobs:
           for version_file in framework/languages/*/VERSION; do
             echo "ZLINK_FRAMEWORK_VERSION=${FRAMEWORK_VERSION}" >"${version_file}"
           done
-          bash scripts/local-package/build-wsl.sh --sync-versions
+          python3 scripts/local-package/sync-version.py --write --local-packages
+          python3 scripts/local-package/sync-version.py --check
 
       - uses: actions/setup-node@v5
         with:
@@ -310,6 +368,13 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
+      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ env.CPP_PLATFORM }}
+
       - name: Build and verify the prebuilt archive
         shell: bash
         env:
@@ -317,6 +382,7 @@ jobs:
           CXX: ${{ steps.tools.outputs.cxx_compiler }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
+          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
         run: |
           set -euo pipefail
           mkdir -p "${WORK}/packages/cpp"
@@ -349,26 +415,57 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       TEMPLATE_SOURCE: ${{ needs.plan.outputs.source }}
+      FRAMEWORK_VERSION: ${{ needs.plan.outputs.framework_version }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Prepare the work directories
         shell: bash
         run: |
-          echo "TEMPLATE_WORK=${RUNNER_TEMP}/framework-templates" >>"${GITHUB_ENV}"
-          echo "PACKAGES_DIR=${RUNNER_TEMP}/framework-templates-packages" >>"${GITHUB_ENV}"
+          echo "TEMPLATE_WORK=${RUNNER_TEMP}/framework-templates-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}" >>"${GITHUB_ENV}"
+          echo "PACKAGES_DIR=${RUNNER_TEMP}/framework-templates-packages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}" >>"${GITHUB_ENV}"
 
-      # Two dozen Java and Kotlin templates resolving the same dependencies from Maven
-      # Central at once got HTTP 429 (merge queue draft #3637); reuse the Gradle cache.
       - uses: actions/setup-java@v5
         if: matrix.package == 'java'
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
-          cache: gradle
-          cache-dependency-path: |
-            ${{ matrix.path }}/**/*.gradle*
-            ${{ matrix.path }}/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Select CI Gradle home
+        if: matrix.package == 'java'
+        run: echo "GRADLE_USER_HOME=${RUNNER_TEMP}/template-gradle/host" >> "${GITHUB_ENV}"
+
+      # Fork code receives neither the trusted cache nor a save post step.
+      # Register cache save before cache dance so extraction runs before saving.
+      - name: Restore main-owned Gradle caches
+        if: matrix.package == 'java' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        id: gradle-cache
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ runner.temp }}/template-gradle/host/caches
+            ${{ runner.temp }}/template-gradle/host/wrapper
+            ${{ runner.temp }}/template-gradle/docker
+          key: template-gradle-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ matrix.lang }}-${{ hashFiles(format('{0}/**/*.gradle*', matrix.path), format('{0}/**/gradle-wrapper.properties', matrix.path), format('{0}/**/libs.versions.toml', matrix.path), 'scripts/ci/gradle/**') }}-v1
+          restore-keys: template-gradle-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ matrix.lang }}-
+
+      - name: Create isolated template builder
+        if: matrix.package == 'java'
+        id: gradle-builder
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          buildkitd-config-inline: |
+            [worker.oci]
+              max-parallelism = 1
+
+      - name: Import and export the Gradle cache mount
+        if: matrix.package == 'java'
+        uses: reproducible-containers/buildkit-cache-dance@e475a9cbcb5052f85fd3830f1266fa0c91ef8595
+        with:
+          builder: ${{ steps.gradle-builder.outputs.name }}
+          cache-map: '{"${{ runner.temp }}/template-gradle/docker": {"target": "/root/.gradle", "sharing": "locked"}}'
+          scratch-dir: ${{ runner.temp }}/gradle-cache-dance
+          skip-extraction: ${{ github.ref != 'refs/heads/main' || steps.gradle-cache.outputs.cache-hit == 'true' }}
 
       - uses: actions/setup-dotnet@v5
         if: matrix.package == 'dotnet'
@@ -393,6 +490,8 @@ jobs:
           TEMPLATE_NAME: ${{ matrix.template }}
           TEMPLATE_PATH: ${{ matrix.path }}
           PACKAGE_NAME: ${{ matrix.package }}
+          BUILDX_BUILDER: ${{ steps.gradle-builder.outputs.name }}
+          ZLINK_DEBUG_FRAMEWORK_RELOCATION: ${{ matrix.package == 'node' && '1' || '0' }}
         run: bash scripts/templates/run-template.sh "${LANG_NAME}" "${TEMPLATE_NAME}" "${TEMPLATE_PATH}" "${PACKAGE_NAME}"
 
       - uses: actions/upload-artifact@v6
@@ -403,7 +502,7 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
-        if: failure()
+        if: ${{ failure() || (always() && github.event_name == 'schedule') }}
         with:
           name: template-logs-${{ matrix.lang }}-${{ matrix.template }}
           path: ${{ env.TEMPLATE_WORK }}/${{ matrix.lang }}-${{ matrix.template }}/my-game/.logs/
@@ -423,7 +522,19 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.cpp_matrix) }}
     env:
       TEMPLATE_SOURCE: ${{ needs.plan.outputs.source }}
+      FRAMEWORK_VERSION: ${{ needs.plan.outputs.framework_version }}
     steps:
+      # GitHub-hosted runners have 4 cores and 16 GB; the self-hosted value
+      # overruns their memory on large C++ translation units (#5177).
+      - name: Choose build parallelism for this runner
+        shell: bash
+        run: |
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=2" >> "${GITHUB_ENV}"
+          else
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=${CPP_BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
+          fi
+
       - uses: actions/checkout@v5
 
       # A self-hosted runner keeps RUNNER_TEMP between jobs, so the work directories start empty.
@@ -431,9 +542,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "TEMPLATE_WORK=${RUNNER_TEMP}/framework-templates" >>"${GITHUB_ENV}"
-          echo "PACKAGES_DIR=${RUNNER_TEMP}/framework-templates-packages" >>"${GITHUB_ENV}"
-          rm -rf "${RUNNER_TEMP}/framework-templates" "${RUNNER_TEMP}/framework-templates-packages"
+          echo "TEMPLATE_WORK=${RUNNER_TEMP}/framework-templates-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}" >>"${GITHUB_ENV}"
+          echo "PACKAGES_DIR=${RUNNER_TEMP}/framework-templates-packages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}" >>"${GITHUB_ENV}"
+          rm -rf "${RUNNER_TEMP}/framework-templates-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}" "${RUNNER_TEMP}/framework-templates-packages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-${{ matrix.lang }}-${{ matrix.template }}"
 
       - name: Install Linux build tools
         shell: bash
@@ -490,6 +601,52 @@ jobs:
             docker image rm "${project}-node" "${project}-runner" 2>/dev/null || true
           done
           rm -rf "${TEMPLATE_WORK}" "${PACKAGES_DIR}"
+
+  connector-examples:
+    if: needs.plan.outputs.connector_examples == 'true'
+    name: Connector example (${{ matrix.client }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [typescript, csharp, java]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/setup-dotnet@v5
+        if: matrix.client == 'csharp'
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - uses: actions/setup-java@v5
+        if: matrix.client == 'java'
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Check published package pins
+        run: |
+          python3 scripts/local-package/sync-version.py --check
+          python3 -m unittest discover -s scripts/local-package/tests -p 'release_precheck_test.py'
+
+      - name: Run the connector against the common server
+        env:
+          CLIENT: ${{ matrix.client }}
+        run: python3 scripts/templates/run-connector-examples.py "${CLIENT}"
+
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: connector-example-logs-${{ matrix.client }}
+          path: framework/templates/connector-examples/server/.logs/
+          if-no-files-found: ignore
+          include-hidden-files: true
 
   summary:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LicenseRef-zlink-License-1.0 */
+/* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
 #include "runtime/protocol/relocation_envelope_codec.hpp"
@@ -7,6 +7,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 #include "runtime/locations/relocation_authority_payload.hpp"
+#include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 
@@ -25,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <tuple>
@@ -45,6 +47,8 @@ struct dispatch_options_t;
 
 namespace zlink::framework::runtime::stateful
 {
+authority_key_t relocation_authority_key (const object_ref_t &object);
+
 
 using relocation_session_binding_t =
   std::pair<protocol::actor_identity_t, protocol::relocation_envelope_session_binding_t>;
@@ -108,6 +112,7 @@ enum class authority_publish_status_t
 {
     published,
     conflict,
+    reply_batch_rejected,
     failed
 };
 
@@ -131,6 +136,13 @@ struct relocation_participant_identity_t
                             const relocation_participant_identity_t &) = default;
 };
 
+struct actor_relocation_spot_t
+{
+    std::string id;
+    std::uint64_t generation;
+    actor_authority_spot_kind_t kind;
+};
+
 /* The authority fence of one relocation unit (01 §6.1, §10): the primary
  * authority row, the StoreVersion the target NewOwner CAS expects, and the
  * two owner tokens. Source settlement and target CAS both read this row. */
@@ -142,6 +154,30 @@ struct relocation_authority_fence_t
     location_owner_token_t source_owner;
     location_owner_token_t target_owner;
     protocol::relocation_id_t relocation;
+    std::vector<std::uint8_t> source_node_routing_id{};
+    std::uint64_t source_node_generation = 0;
+    std::uint64_t target_attempt_generation = 0;
+    std::vector<std::uint8_t> target_node_routing_id{};
+    std::uint64_t target_node_generation = 0;
+
+    static relocation_authority_fence_t from_prepare (const object_ref_t &source,
+                                                      const protocol::relocation_prepare_t &prepare)
+    {
+        const auto &coordinator = prepare.coordinator;
+        const auto &target = prepare.target;
+        return {source.kind,
+                source.key,
+                coordinator.expected_authority_store_version,
+                {coordinator.owner_id, static_cast<std::int64_t> (coordinator.lease_generation)},
+                {target.target_owner_id,
+                 static_cast<std::int64_t> (target.target_owner_lease_generation)},
+                prepare.relocation,
+                coordinator.node_routing_id,
+                coordinator.node_generation,
+                prepare.target_attempt_generation,
+                target.target_node_routing_id,
+                target.target_node_generation};
+    }
 };
 
 /* Settled authority of one relocation unit as the Location Store shows it.
@@ -152,6 +188,7 @@ enum class relocation_authority_t
     unsettled,
     target_committed,
     source_preserved,
+    closed_before_relocation,
     source_lease_expired,
     data_lost
 };
@@ -171,6 +208,8 @@ struct source_relocation_settlement_t
     // Only current first-target tenures can receive Message Follow.
     std::map<std::pair<object_kind_t, std::string>, std::uint64_t, relocation_object_key_less_t>
       follow_generations;
+    // Set when the source read found the authority record Missing (01 §10).
+    bool authority_missing = false;
 };
 
 /* The primary participant whose authority row carries the unit's fence: the
@@ -230,38 +269,45 @@ class authority_relocation_port_t
              std::string relocation_reference,
              std::uint32_t checksum_crc32c,
              inventory_digest_t inventory_digest,
-             std::vector<std::byte> target_application_payload = {},
              /* The StoreVersion the relocation NewOwner CAS expects (the source
               * fence); empty for a publish that is not a relocation CAS. */
              std::string expected_store_version = {},
              protocol::relocation_id_t relocation = {},
-             location_owner_token_t source_owner = {}) = 0;
+             location_owner_token_t source_owner = {},
+             const protocol::relocation_prepare_t *prepare = nullptr,
+             const std::optional<actor_relocation_spot_t> &target_spot = {},
+             std::vector<std::byte> target_application_payload = {},
+             std::span<const store_put_t> replies = {}) = 0;
+    virtual task_t<std::optional<std::string>> begin_source_capture (
+      const std::vector<object_ref_t> &, const relocation_authority_fence_t &fence, std::uint64_t)
+    {
+        co_return std::optional{fence.expected_store_version};
+    }
+    virtual task_t<bool> capture_source (const object_ref_t &, const std::string &)
+    {
+        co_return true;
+    }
+    virtual task_t<void> verify_target_restore_source (const object_ref_t &,
+                                                       const protocol::relocation_prepare_t &)
+    {
+        co_return;
+    }
+    virtual task_t<bool> record_target_prepared (const object_ref_t &,
+                                                 const protocol::relocation_prepare_t &)
+    {
+        co_return true;
+    }
+    virtual relocation_completion::repository_t *relocation_replies () noexcept { return nullptr; }
+    virtual task_t<bool> cancel_source_capture (const relocation_authority_fence_t &)
+    {
+        co_return true;
+    }
+    virtual bool finish_relocation (const object_ref_t &, const protocol::relocation_prepare_t &)
+    {
+        return true;
+    }
     virtual std::optional<authority_relocation_reference_t> read (object_kind_t kind,
                                                                   const std::string &key) = 0;
-    virtual authority_publish_result_t publish_completion (object_kind_t,
-                                                           const std::string &,
-                                                           const std::string &,
-                                                           std::uint64_t,
-                                                           std::string,
-                                                           std::uint32_t)
-    {
-        return {};
-    }
-    virtual authority_publish_result_t replace_completion (object_kind_t,
-                                                           const std::string &,
-                                                           std::uint64_t,
-                                                           const std::string &,
-                                                           std::uint32_t,
-                                                           std::string,
-                                                           std::uint32_t)
-    {
-        return {};
-    }
-    virtual bool release_completion (
-      object_kind_t, const std::string &, std::uint64_t, const std::string &, std::uint32_t)
-    {
-        return false;
-    }
 };
 
 struct aggregate_relocation_fence_t
@@ -277,6 +323,7 @@ enum class aggregate_publish_status_t
     prepared,
     committed,
     conflict,
+    reply_batch_rejected,
     failed
 };
 
@@ -297,9 +344,8 @@ class aggregate_authority_port_t
                                                 std::string relocation_reference,
                                                 std::uint32_t checksum_crc32c,
                                                 inventory_digest_t inventory_digest,
-                                                /* The StoreVersion the unit primary row must
-                                                 * still carry (the source fence, 01 §6.1). */
-                                                std::string expected_primary_store_version) = 0;
+                                                relocation_authority_fence_t source_fence,
+                                                std::span<const store_put_t> replies = {}) = 0;
     virtual aggregate_publish_result_t commit (aggregate_relocation_fence_t fence) = 0;
     virtual void abort (aggregate_relocation_fence_t fence) = 0;
 };
@@ -312,6 +358,16 @@ struct relocation_unit_t
 };
 
 enum class relocation_reason_t;
+
+struct relocation_prepare_result_t
+{
+    relocation_reason_t reason;
+    std::optional<protocol::framework_error_code> failure_code;
+
+    relocation_prepare_result_t (
+      relocation_reason_t reason,
+      std::optional<protocol::framework_error_code> failure_code = std::nullopt) noexcept;
+};
 
 struct eligible_relocation_unit_t
 {
@@ -328,6 +384,7 @@ struct eligible_relocation_unit_t
         std::vector<std::uint8_t> target_node_routing_id;
         std::uint64_t target_node_generation = 0;
         std::uint64_t application_version = 0;
+        std::optional<actor_relocation_spot_t> actor_target_spot{};
         std::vector<relocation_session_binding_t> session_bindings;
         /* Join relocation appends its canonical ZLJR saved-work record to
          * the sealed Actor snapshot before the immutable envelope is
@@ -335,6 +392,7 @@ struct eligible_relocation_unit_t
         std::function<bool (std::vector<frozen_object_state_t> &)> augment_frozen;
         std::function<task_t<std::optional<std::vector<relocation_session_binding_t>>> ()>
           capture_session_bindings;
+        std::function<task_t<void> ()> abort_session_routes;
         /* Sends the Restore request carrying the payload manifest. The
          * request frame must be enqueued on the ordered mesh connection
          * before the first suspension so the relocationState chunks the
@@ -342,8 +400,8 @@ struct eligible_relocation_unit_t
          * once the target's relay-ready reply arrives (after the target
          * assembled, verified, and restored the payload). Sealed Session
          * identities are carried in the canonical envelope. */
-        std::function<task_t<relocation_reason_t> (const std::vector<frozen_object_state_t> &,
-                                                   const relocation_payload_manifest_t &)>
+        std::function<task_t<relocation_prepare_result_t> (
+          const std::vector<frozen_object_state_t> &, const relocation_payload_manifest_t &)>
           prepare_target;
         /* Sends one relocationState chunk on the same ordered mesh
          * connection as the Restore request and the relay lane. */
@@ -416,6 +474,7 @@ struct relocation_gate_snapshot_t
 enum class relocation_terminal_t
 {
     completed,
+    closed_before_relocation,
     blocked,
     conflict,
     store_failed,
@@ -438,8 +497,19 @@ enum class relocation_reason_t
     restore_failed,
     bound_session_fence_incomplete,
     /* The source owner lease expired before its Preserve fence (28 §4.4). */
-    owner_lease_expired
+    owner_lease_expired,
+    authority_unsettled_at_stop,
+    /* Location runtime §10: the authority record is Missing. Same expired-owner
+     * terminal as owner_lease_expired; only the diagnostic differs. */
+    authority_missing
 };
+
+inline relocation_prepare_result_t::relocation_prepare_result_t (
+  relocation_reason_t reason_value,
+  std::optional<protocol::framework_error_code> failure_code_value) noexcept :
+    reason (reason_value), failure_code (failure_code_value)
+{
+}
 
 struct target_only_cas_t
 {
@@ -463,6 +533,7 @@ struct relocation_result_t
      * source clock. Zero when the unit never reached the seal. */
     std::chrono::steady_clock::duration source_stall{};
     source_relocation_settlement_t settlement;
+    std::optional<protocol::framework_error_code> target_failure_code;
 };
 
 // Readiness transfers Join completion; the continuation owns source settlement only.
@@ -479,8 +550,6 @@ struct aggregate_relocation_result_t
     source_relocation_settlement_t settlement;
 };
 
-class raw_relocation_replay_coordinator_t;
-class raw_stateful_dispatch_t;
 
 class maintenance_runtime_t
 {
@@ -540,8 +609,6 @@ class maintenance_runtime_t
       std::stop_token cancellation = {},
       std::uint64_t advertised_receive_chunk_limit_bytes = 0);
 
-    void attach_relocation_wire (raw_relocation_replay_coordinator_t &wire,
-                                 std::function<raw_stateful_dispatch_t *()> dispatch = {}) noexcept;
     void bind_delay_owner (detail::delay_owner_t &owner) noexcept { _delay_owner = &owner; }
     /* Expired-owner terminal (28 §4.4): replies Unavailable once to each
      * pending request of the object and drops its accepted records. */
@@ -565,6 +632,10 @@ class maintenance_runtime_t
      * Message Follow route becomes removable (28 §4.4, §10). */
     bool relocation_units_settled () const noexcept;
 
+    static std::optional<std::uint64_t> committed_message_follow_target (
+      const decltype (source_relocation_settlement_t::follow_generations) &routes,
+      const object_ref_t &source,
+      std::chrono::steady_clock::time_point deadline);
     static std::uint32_t crc32c (const std::vector<std::uint8_t> &payload) noexcept;
     /* min(local_limit_bytes, advertised>0 ? advertised : local_limit_bytes)
      * — the direct-transfer chunk-plan cap applied when a target has
@@ -633,10 +704,13 @@ class maintenance_runtime_t
     relocate_prepare_ready (std::shared_ptr<relocation_terminal_state_t> state);
     task_t<relocation_result_t>
     relocate_source_cleanup (std::shared_ptr<relocation_terminal_state_t> state);
-    task_t<bool> relocate_seal (std::shared_ptr<relocation_terminal_state_t> state);
+    task_t<bool> relocate_capture (std::shared_ptr<relocation_terminal_state_t> state,
+                                   const std::vector<object_ref_t> &participants);
     task_t<bool> capture_relocation_session_bindings (
       eligible_relocation_unit_t::canonical_wire_context_t &context);
-    task_t<bool> relocate_encode (std::shared_ptr<relocation_terminal_state_t> state);
+    task_t<bool> relocate_encode (std::shared_ptr<relocation_terminal_state_t> state,
+                                  const std::string &preparing_version);
+    static relocation_authority_fence_t source_fence (const relocation_terminal_state_t &state);
     task_t<bool> relocate_prepare_target (std::shared_ptr<relocation_terminal_state_t> state);
     task_t<bool> relocate_send_state_chunks (std::shared_ptr<relocation_terminal_state_t> state,
                                              std::function<bool ()> target_failed = {});
@@ -647,7 +721,8 @@ class maintenance_runtime_t
     void release_transfer_budget (std::uint64_t bytes) noexcept;
     task_t<source_relocation_settlement_t>
     settle_relocation (std::shared_ptr<relocation_terminal_state_t> state,
-                       std::vector<object_ref_t> participants);
+                       std::vector<object_ref_t> participants,
+                       bool before_cutover = false);
     task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
     apply_relocation_settlement (const std::shared_ptr<relocation_terminal_state_t> &state,
                                  const std::vector<object_ref_t> &participants,
@@ -671,14 +746,13 @@ class maintenance_runtime_t
                             const eligible_relocation_unit_t::canonical_wire_context_t &context,
                             const relocation_ingress_batch_t &batch,
                             relocation_reason_t &failure_reason) const;
-    bool
-    register_terminal_source (const eligible_relocation_unit_t::canonical_wire_context_t &context,
-                              const object_ref_t &owner,
-                              std::uint64_t participant_id,
-                              const turn_record_t &turn) const;
     task_t<stateful_error_t>
-    abort_relocation_before_cutover (std::shared_ptr<relocation_terminal_state_t> state);
-    task_t<relocation_reason_t>
+    abort_relocation_before_cutover (std::shared_ptr<relocation_terminal_state_t> state,
+                                     bool before_ready,
+                                     std::span<const object_ref_t> before_capture = {});
+    task_t<stateful_error_t>
+    resume_preserved_source (const std::shared_ptr<relocation_terminal_state_t> &state);
+    task_t<relocation_prepare_result_t>
     prepare_target (const eligible_relocation_unit_t::canonical_wire_context_t &context,
                     const std::vector<frozen_object_state_t> &participants,
                     const relocation_payload_manifest_t &manifest);
@@ -699,8 +773,6 @@ class maintenance_runtime_t
     relocation_limits_t _limits;
     observer_t _observer;
     detail::delay_owner_t *_delay_owner = nullptr;
-    raw_relocation_replay_coordinator_t *_relocation_wire = nullptr;
-    std::function<raw_stateful_dispatch_t *()> _relocation_dispatch;
     std::function<void (const object_ref_t &)> _unavailable_terminal;
     committed_terminal_t _committed_terminal;
     /* route_convergence metric + SafeToShutdown obligation count, held

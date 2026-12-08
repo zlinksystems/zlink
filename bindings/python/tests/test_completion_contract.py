@@ -7,6 +7,7 @@ import socket as py_socket
 import struct
 import time
 import uuid
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
@@ -21,8 +22,10 @@ from zlink._native.ffi import (
     ZLINK_SEND_TIMED_OUT,
     ZlinkCompletion,
     ZlinkMsg,
+    lib,
 )
 from zlink._runtime.eventing.poller import NativePoller
+from zlink._runtime.handles.native_support import _native_extension
 from zlink._runtime.messaging.routed_async import (
     CompletionOwner,
     _CompletionEntry,
@@ -69,6 +72,41 @@ def _completion(
 def _native_routing_id_bytes(native):
     size = int(native.size)
     return None if size == 0 else bytes(native.data[:size])
+
+
+@pytest.mark.skipif(_native_extension is None, reason="native extension required")
+def test_native_completion_clone_closes_initialized_prefix_on_failure():
+    native = lib()
+    parts = (ZlinkMsg * 3)()
+    for part in parts:
+        assert native.zlink_msg_init_size(ctypes.byref(part), 128) == 0
+    completion = _completion(ZLINK_COMPLETION_REQUEST)
+    completion.reply_parts = parts
+    completion.reply_part_count = len(parts)
+    closed = []
+
+    class ReplyPart(zlink.Message):
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    storage = iter((ZlinkMsg(),))
+
+    def allocate_storage():
+        try:
+            return next(storage)
+        except StopIteration:
+            raise MemoryError("second reply part") from None
+
+    try:
+        with pytest.raises(MemoryError, match="second reply part"):
+            _native_extension.completion_messages(completion, ReplyPart, allocate_storage)
+        assert len(closed) == 1
+        assert closed[0].size() == 0
+        assert [native.zlink_msg_size(ctypes.byref(part)) for part in parts] == [128] * 3
+    finally:
+        for part in parts:
+            assert native.zlink_msg_close(ctypes.byref(part)) == 0
 
 
 async def _next_event_loop_turn():
@@ -130,11 +168,6 @@ def test_stream_packet_resets_closes_and_reuses_storage():
     assert first_body.closed == 1
     packet._finish_receive()
 
-    packet._begin_receive()
-    with pytest.raises(zlink.RecvError) as raised:
-        packet._begin_receive()
-    assert raised.value.result == zlink.RecvResult.BUSY
-    packet._finish_receive()
     packet.close()
     assert packet.is_empty
 
@@ -242,7 +275,8 @@ def test_cancelled_wait_keeps_native_operation_and_late_completion_cleans_once()
             patch("zlink._runtime.messaging.routed_async.lib", return_value=closer),
             patch("zlink._runtime.messaging.routed_async.Message", FakeMessage),
             patch("zlink._runtime.messaging.routed_async._clone_native_msg", side_effect=clone),
-            patch("zlink._runtime.messaging.routed_async._native_extension.completion_messages", side_effect=clone_completion),
+            patch.object(_native_extension, "completion_messages", side_effect=clone_completion)
+            if _native_extension is not None else nullcontext(),
         ):
             entry.capture(completion)
         await asyncio.sleep(0)
@@ -325,7 +359,7 @@ def test_writable_completion_rejects_mismatched_send_correlation(mismatch):
 
 
 @pytest.mark.parametrize(
-    ("send_result", "native_errno", "expected_result"),
+    ("send_result", "internal_errno", "expected_result"),
     (
         (ZLINK_SEND_NOT_FOUND, errno.ENOENT, zlink.SubmitResult.NOT_FOUND),
         (ZLINK_SEND_NOT_CONNECTED, errno.ENOTCONN, zlink.SubmitResult.NOT_CONNECTED),
@@ -334,7 +368,7 @@ def test_writable_completion_rejects_mismatched_send_correlation(mismatch):
     ),
 )
 def test_terminal_writable_is_typed_and_never_retried(
-    send_result, native_errno, expected_result
+    send_result, internal_errno, expected_result
 ):
     target = b"terminal-route"
     socket = type("Socket", (), {"_handle": 1})()
@@ -347,7 +381,7 @@ def test_terminal_writable_is_typed_and_never_retried(
         context=entry.context,
         peer_rid=target,
         send_result=send_result,
-        terminal_errno=native_errno,
+        terminal_errno=internal_errno,
     )
 
     closer = _CompletionCloser()
@@ -360,14 +394,14 @@ def test_terminal_writable_is_typed_and_never_retried(
     retry.assert_not_called()
     assert entry.settled
     assert entry._error.result == expected_result
-    assert entry._error.native_errno == (
-        errno.EPROTO if expected_result == zlink.SubmitResult.INTERNAL_ERROR else native_errno
+    assert entry._error.internal_errno == (
+        errno.EPROTO if expected_result == zlink.SubmitResult.INTERNAL_ERROR else internal_errno
     )
     assert closer.closed == 1
 
 
 @pytest.mark.parametrize(
-    ("send_result", "native_errno", "expected_result"),
+    ("send_result", "internal_errno", "expected_result"),
     (
         (ZLINK_SEND_NOT_FOUND, errno.ENOENT, zlink.SubmitResult.NOT_FOUND),
         (ZLINK_SEND_NOT_CONNECTED, errno.ENOTCONN, zlink.SubmitResult.NOT_CONNECTED),
@@ -376,7 +410,7 @@ def test_terminal_writable_is_typed_and_never_retried(
     ),
 )
 def test_request_terminal_writable_is_typed_and_never_retried(
-    send_result, native_errno, expected_result
+    send_result, internal_errno, expected_result
 ):
     target = b"terminal-request-route"
     socket = type("Socket", (), {"_handle": 1})()
@@ -391,7 +425,7 @@ def test_request_terminal_writable_is_typed_and_never_retried(
         context=entry.context,
         peer_rid=target,
         send_result=send_result,
-        terminal_errno=native_errno,
+        terminal_errno=internal_errno,
     )
 
     closer = _CompletionCloser()
@@ -405,8 +439,8 @@ def test_request_terminal_writable_is_typed_and_never_retried(
     assert entry.settled
     assert isinstance(entry._error, zlink.SubmitError)
     assert entry._error.result == expected_result
-    assert entry._error.native_errno == (
-        errno.EPROTO if expected_result == zlink.SubmitResult.INTERNAL_ERROR else native_errno
+    assert entry._error.internal_errno == (
+        errno.EPROTO if expected_result == zlink.SubmitResult.INTERNAL_ERROR else internal_errno
     )
     assert closer.closed == 1
 
@@ -454,7 +488,7 @@ def test_public_routed_send_without_route_has_no_wait_token():
                     router.send(missing).message(b"payload").submit()
 
                 assert raised.value.result == zlink.SubmitResult.NOT_CONNECTED
-                assert raised.value.native_errno == errno.EHOSTUNREACH
+                assert raised.value.internal_errno == errno.EHOSTUNREACH
                 assert submissions == [
                     (int(zlink.SubmitResult.NOT_CONNECTED), errno.EHOSTUNREACH, 0)
                 ]
@@ -619,7 +653,7 @@ def test_public_managed_routed_send_retries_after_exact_writable_completion():
 
                 assert len(writable_records) == 1
                 writable = writable_records[0]
-                assert writable["kind"] == int(zlink.CompletionKind.WRITABLE)
+                assert writable["kind"] == ZLINK_COMPLETION_WRITABLE
                 assert writable["completion_id"] == blocked["completion_id"]
                 assert writable["context"] == blocked["context"]
                 assert writable["target"] == blocked["target"]

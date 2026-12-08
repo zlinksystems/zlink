@@ -1,8 +1,5 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
-#include "perf_multi_client_helpers.hpp"
+#include "bench_zlink_multi.hpp"
 #include "perf_multi_metric_header.hpp"
-#include "bench_multi_resource.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -70,12 +67,10 @@ inline recv_result_t receive_one_message (void *server,
     if (!server)
         return recv_fatal;
 
-    zlink_routing_id_t source_rid;
-    source_rid.size = 0;
-    zlink_msg_t *parts = NULL;
+    zlink_msg_t part;
     size_t part_count = 0;
-    const zlink_recv_result_t rc = ::zlink_std_compat_recv (
-      server, &source_rid, &parts, &part_count, static_cast<zlink_send_flags_t> (flags));
+    const zlink_recv_result_t rc = ::zlink_recv (
+      server, NULL, &part, 1, &part_count, static_cast<zlink_recv_flags_t> (flags));
     if (rc != ZLINK_RECV_OK) {
         const int err = zlink_errno ();
         if (err == EAGAIN || err == EINTR || err == ETIMEDOUT)
@@ -83,36 +78,30 @@ inline recv_result_t receive_one_message (void *server,
         return recv_fatal;
     }
 
-    if (part_count < 1) {
-        if (parts) {
-            zlink_multipart_close (parts, part_count);
-        }
-        return recv_fatal;
-    }
-
     perf_multi_metric::header_t header;
-    const bool matched = decode_and_match_header (&parts[0], expected_msg_size, expected_run_id,
+    const bool matched = decode_and_match_header (&part, expected_msg_size, expected_run_id,
                                                   expected_phase, &header);
 
     if (matched && count_message && message_count)
         (*message_count)++;
 
     if (matched && collect_latency && lat_sum && lat_count) {
-        const uint64_t now_us = perf_multi_metric::now_us ();
-        if (header.sent_ts_us > 0 && now_us >= header.sent_ts_us) {
-            const double sample_us = static_cast<double> (now_us - header.sent_ts_us);
-            *lat_sum += sample_us;
+        const uint64_t now_ns = perf_multi_metric::now_ns ();
+        if (header.sent_ts_ns > 0 && now_ns >= header.sent_ts_ns) {
+            const double sample_ns = static_cast<double> (now_ns - header.sent_ts_ns);
+            *lat_sum += sample_ns;
             (*lat_count)++;
             if (lat_samples)
-                lat_samples->add (sample_us);
+                lat_samples->add (sample_ns);
         }
     }
 
-    zlink_multipart_close (parts, part_count);
+    zlink_msg_close (&part);
     return recv_ok;
 }
 
 inline bool drain_non_blocking_messages (void *server,
+                                         std::chrono::steady_clock::time_point deadline,
                                          size_t expected_msg_size,
                                          uint32_t expected_run_id,
                                          perf_multi_metric::phase_t expected_phase,
@@ -123,7 +112,8 @@ inline bool drain_non_blocking_messages (void *server,
                                          long *lat_count,
                                          bench_latency_sampler_t *lat_samples)
 {
-    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
+    while (!perf_stop_requested ().load (std::memory_order_acquire)
+           && std::chrono::steady_clock::now () < deadline) {
         const recv_result_t status = receive_one_message (
           server, ZLINK_DONTWAIT, expected_msg_size, expected_run_id, expected_phase, count_message,
           collect_latency, message_count, lat_sum, lat_count, lat_samples);
@@ -167,7 +157,7 @@ inline bool run_receive_window (void *server,
         if (status == recv_fatal)
             return false;
 
-        if (!drain_non_blocking_messages (server, expected_msg_size, expected_run_id,
+        if (!drain_non_blocking_messages (server, deadline, expected_msg_size, expected_run_id,
                                           expected_phase, count_message, collect_latency,
                                           message_count, lat_sum, lat_count, lat_samples)) {
             return false;
@@ -184,7 +174,7 @@ inline bool run_one_size_benchmark (void *server,
                                     const std::string &lib_name,
                                     const std::string &transport)
 {
-    const double warmup_s = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double warmup_s = static_cast<double> (resolve_comparison_warmup_seconds ());
     const double active_s = static_cast<double> (std::max (1, settings.duration_seconds));
     const bool warmup_ok =
       run_receive_window (server, msg_size, run_id, perf_multi_metric::phase_warmup, warmup_s,
@@ -214,8 +204,8 @@ inline bool run_one_size_benchmark (void *server,
     const double throughput = static_cast<double> (recv_count)
                               / static_cast<double> (std::max (1, settings.duration_seconds));
 
-    print_result (lib_name, k_pattern, transport, msg_size, throughput, latency.mean_us,
-                  latency.p95_us, latency.p99_us);
+    print_result (lib_name, k_pattern, transport, msg_size, throughput, latency.mean_ns,
+                  latency.p95_ns, latency.p99_ns);
 
     const server_queue_stats_t queue_stats = sample_server_queue_stats (server, server);
     print_server_queue_metrics (lib_name, k_pattern, transport, msg_size, queue_stats);
@@ -284,6 +274,10 @@ inline int run_server_benchmark (const std::string &lib_name, const std::string 
 
     const multi_bench_settings_t settings = resolve_multi_bench_settings ();
     apply_benchmark_socket_options (server, settings.hwm, transport);
+    if (!set_comparison_recv_timeout (server)) {
+        zlink_close (server);
+        return 1;
+    }
 
     if (!setup_tls_server (server, transport)) {
         zlink_close (server);
