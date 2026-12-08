@@ -14,6 +14,11 @@ from pathlib import Path
 
 
 DEFAULT_READY_TIMEOUT_MS = 1000
+SINGLE_REQREP_BATCH_BY_SIZE = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
+SINGLE_ONE_WAY_BATCH_HELP = "one-way default: min(1024, max(1, floor(4 MiB / message size)))"
+SINGLE_REQREP_BATCH_HELP = "REQREP default (bytes → batch): " + ", ".join(
+    f"{size}→{batch}" for size, batch in SINGLE_REQREP_BATCH_BY_SIZE.items()
+) + "; other sizes fail"
 HEADER_MAGIC = 0x5A4C4E4B
 HEADER_FORMAT = "<IIBIQq"
 _HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
@@ -201,18 +206,6 @@ def _write_header(payload, phase, run_id, seq, msg_size, sent_ts_ns):
         sent_ts_ns,
     )
     return payload
-
-
-def stamp_single_payload(payload, run_id, seq):
-    """Stamp a single-runner active message without wrapper defaults/kwargs."""
-    return _write_header(
-        payload,
-        1,
-        run_id,
-        seq,
-        len(payload),
-        time.monotonic_ns(),
-    )
 
 
 def new_payload(size):

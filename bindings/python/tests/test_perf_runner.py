@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import unittest
@@ -49,3 +50,28 @@ class PerfRunnerTests(unittest.TestCase):
         self.assertRegex(result.stdout, r"usage: run_benchmarks\.(sh|py)")
         self.assertIn("--msg-sizes", result.stdout)
         self.assertIn("--results-dir", result.stdout)
+
+        self.assertIn("--batch", result.stdout)
+        self.assertIn("--hwm", result.stdout)
+        self.assertNotIn("--auto-hwm-profile", result.stdout)
+
+    def test_single_runner_rejects_invalid_batch_and_unopted_socket_override(self):
+        env = os.environ.copy()
+        env.pop("PERF_SINGLE_BATCH", None)
+        env.pop("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", None)
+        runner = PERF_DIR / "single" / "run_benchmarks.py"
+        for options, expected_error in (
+            (["--batch", "0"], "integer greater than zero"),
+            (["--hwm", "12"], "manual socket options require"),
+        ):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    [sys.executable, str(runner), *options],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(expected_error, result.stderr)

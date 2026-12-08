@@ -64,6 +64,17 @@ if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
 fi
 export PERF_PART_COUNT="${PART_COUNT}"
 
+export PYTHONDONTWRITEBYTECODE="${PYTHONDONTWRITEBYTECODE:-1}"
+PYTHON_EXECUTABLE="${PYTHON_EXECUTABLE:-python3}"
+
+if [[ $show_help -eq 1 ]]; then
+  "$PYTHON_EXECUTABLE" -u "$ROOT_DIR/run_benchmarks.py" "$@"
+  printf '\n%s\n' 'Runtime: --core-version VERSION selects a released Core.'
+  printf '%s\n' 'The default is workspace Core. ZLINK_LIBRARY_PATH selects an explicit library.'
+  printf '%s\n' 'Wire format: --part-count N selects 1 or 2 application parts (default: 2).'
+  exit 0
+fi
+
 # An explicit ZLINK_LIBRARY_PATH (Core or wheel runtime) always wins, exactly
 # as before. Otherwise, use the current workspace Core by default; an explicit
 # --core-version selects the downloaded release package for that version instead.
@@ -90,30 +101,5 @@ fi
 export PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE:-explicit}"
 export PERF_CORE_VERSION="${ZLINK_CORE_VERSION:-$(awk -F= '/^LIBZLINK_VERSION=/{print $2}' "${REPO_DIR}/VERSION")}"
 export PERF_CORE_RUNTIME="$(readlink -f "${ZLINK_LIBRARY_PATH}" 2>/dev/null || printf '%s' "${ZLINK_LIBRARY_PATH}")"
-
-if [[ $show_help -eq 1 ]]; then
-    echo "Note: --core-version VERSION downloads and uses a released Core runtime."
-    echo "      Without it (and without an explicit ZLINK_LIBRARY_PATH), the current"
-    echo "      workspace Core (core/build) is used by default."
-    echo "      --part-count N selects 1 or 2 application frames (default: 2)."
-fi
-
-if [[ $show_help -eq 0 ]]; then
-    if [[ -z "${ZLINK_LIBRARY_PATH:-}" ]]; then
-        echo "Error: ZLINK_LIBRARY_PATH is required for Python perf" >&2
-        echo "Pass the approved Core or wheel runtime explicitly." >&2
-        exit 1
-    fi
-    if [[ ! -f "$ZLINK_LIBRARY_PATH" ]]; then
-        echo "Error: Python perf runtime is missing: $ZLINK_LIBRARY_PATH" >&2
-        exit 1
-    fi
-    export ZLINK_LIBRARY_PATH="$(realpath "$ZLINK_LIBRARY_PATH")"
-    echo "Perf runtime libzlink: $ZLINK_LIBRARY_PATH"
-    echo "Perf runtime sha256: $(sha256sum "$ZLINK_LIBRARY_PATH" | awk '{print $1}')"
-fi
-
-export PYTHONDONTWRITEBYTECODE="${PYTHONDONTWRITEBYTECODE:-1}"
-PYTHON_EXECUTABLE="${PYTHON_EXECUTABLE:-python3}"
 
 exec "$PYTHON_EXECUTABLE" -u "$ROOT_DIR/run_benchmarks.py" "$@"

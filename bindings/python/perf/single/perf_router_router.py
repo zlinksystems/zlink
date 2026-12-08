@@ -1,138 +1,34 @@
 import sys
-import threading
-import time
 
 import zlink
 
 from perf_common import (
-    STOP_TOKEN,
-    apply_single_socket_options,
-    benchmark_run_id,
-    configure_single_tls_client,
-    configure_single_tls_server,
-    new_payload,
+    connect_pair,
     parse_single_args,
     perf_context,
-    poll_idle_ms,
-    print_result_lines,
-    new_single_latency_sampler,
-    run_one_way_receiver,
-    result_metrics,
-    resolve_single_endpoint,
-    resolve_single_connect_ready_timeout_ms,
-    single_routing_probe,
-    stamp_single_payload,
-    send_one_way_sync,
-    wait_monitor_event,
+    run_one_way,
 )
 
 
-def _send_router_stop_token(router, dest_routing_id):
-    """PERF_SINGLE_TEST_POLICY § 1.4 wire-level shutdown signal.
-
-    Router-router uses the synchronous public send terminal; the stop token is a
-    single payload frame addressed to the peer.
-    """
-
-    deadline = time.perf_counter() + 10.0
-    while True:
-        try:
-            router.send(dest_routing_id).message(STOP_TOKEN).submit_sync()
-            return
-        except zlink.SubmitError as exc:
-            if exc.result not in (
-                zlink.SubmitResult.BACKPRESSURED,
-                zlink.SubmitResult.NOT_CONNECTED,
-            ):
-                raise
-            if time.perf_counter() >= deadline:
-                raise TimeoutError("router-router stop token send timed out") from exc
-            poll_idle_ms(1)
-
-
 def main(argv=None):
-    args = parse_single_args(argv or sys.argv[1:], pattern="router_router")
-    run_id = benchmark_run_id()
-    latency_sampler = new_single_latency_sampler()
-    received = 0
-    payload = new_payload(args.msg_size)
+    args = parse_single_args(sys.argv[1:] if argv is None else argv, pattern="ROUTER_ROUTER")
+    with (
+        perf_context() as ctx,
+        zlink.create_router_socket(ctx) as receiver,
+        zlink.create_router_socket(ctx) as sender,
+        zlink.create_received() as storage,
+    ):
+        receiver.set_routing_id(b"SERVER")
+        sender.set_routing_id(b"CLIENT")
+        sender.router_options.connect_routing_id = b"SERVER"
+        sender.router_options.mandatory = True
+        receiver.router_options.mandatory = True
+        connect_pair(receiver, sender, args, "router-router")
 
-    def send_loop(router, active_end):
-        # Core owns blocking HWM admission on this dedicated sender thread.
-        stamp = stamp_single_payload
-        perf_counter = time.perf_counter
-        seq = 1
-        while perf_counter() < active_end:
-            sent = send_one_way_sync(
-                router, stamp(payload, run_id, seq), routing_id=b"SERVER"
-            )
-            if sent:
-                seq += 1
-        _send_router_stop_token(router, b"SERVER")
+        def submit(parts):
+            sender.send(b"SERVER").messages(*parts).submit_sync()
 
-    with perf_context() as ctx:
-        with zlink.create_router_socket(ctx) as server:
-            with zlink.create_router_socket(ctx) as client:
-                server.set_routing_id(b"SERVER")
-                client.set_routing_id(b"CLIENT")
-                client.router_options.connect_routing_id = b"SERVER"
-                client.router_options.mandatory = True
-                server.router_options.mandatory = True
-                endpoint = resolve_single_endpoint(args.transport, "router-router")
-                apply_single_socket_options(server, client)
-                configure_single_tls_server(server, args.transport)
-                configure_single_tls_client(client, args.transport)
-                with client.monitor_open(zlink.MonitorEventMask.CONNECTION_READY) as monitor:
-                    server.bind(endpoint)
-                    client.connect(endpoint)
-                    wait_monitor_event(
-                        monitor,
-                        zlink.MonitorEventMask.CONNECTION_READY,
-                        timeout_ms=resolve_single_connect_ready_timeout_ms(),
-                    )
-
-                # C perf_router_router.cpp wait_for_router_router_ready:
-                # one-shot routed probe before phase=active.
-                if not single_routing_probe(
-                    client,
-                    server,
-                    payload,
-                    run_id=run_id,
-                    msg_size=args.msg_size,
-                    routing_id=b"SERVER",
-                ):
-                    raise RuntimeError(
-                        "router-router routing probe did not establish route"
-                    )
-
-                active_end = time.perf_counter() + args.duration
-                sender = threading.Thread(
-                    target=send_loop, args=(client, active_end), daemon=True
-                )
-                sender.start()
-                # C perf_router_router.cpp run_active_phase receiver.
-                received = run_one_way_receiver(
-                    server,
-                    method="recv",
-                    msg_size=args.msg_size,
-                    run_id=run_id,
-                    active_end=active_end,
-                    received=received,
-                    latency_sampler=latency_sampler,
-                )
-
-                sender.join()
-                if received == 0:
-                    raise RuntimeError(
-                        "router-router benchmark did not receive any active message"
-                    )
-                metrics = result_metrics(
-                    count=received,
-                    msg_size=args.msg_size,
-                    elapsed_s=args.duration,
-                    latency_sampler=latency_sampler,
-                )
-                print_result_lines("ROUTER_ROUTER", args.transport, args.msg_size, metrics)
+        run_one_way("ROUTER_ROUTER", args, submit, receiver.recv_into, storage, routing_probe=True)
 
 
 if __name__ == "__main__":
