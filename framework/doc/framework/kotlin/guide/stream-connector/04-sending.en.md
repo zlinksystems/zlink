@@ -146,16 +146,14 @@ name. The default codec is JSON; MessagePack and Protobuf are provided by option
 An integration that must forward already encoded bytes keeps the codec number recorded in the
 payload.
 
-## 7. Message Size
+## 7. Size Limits
 
-The connector imposes no per-message size limit. If the client sends a message that exceeds the
-server's `MaxMessageSize`, the server rejects the message and closes the connection. The connector
-observes the connection ending. [STREAM session](../../../common/spec/server/04-session/01-stream-session.en.md)
+A send payload over the limit fails with `validationFailed` **before the write to the transport**. The connection stays, so
+only that call fails and other packets are unaffected. A send that asked for compression is
+compared against the limit after compression.
 
-In the common contract, the UDP transport limits reliable messages to 64 KiB and unreliable
-messages to 890 bytes including the header and payload. A send over that limit fails with
-`ValidationFailed` before the transport write and the connection stays open.
-[Common connector specification §4.7](../../../common/spec/stream-connector/32-stream-connector.en.md)
+To exchange payloads larger than 64KB, raise the send limit explicitly in
+[Connector Options](03-connector-options.en.md).
 
 ## 8. Next Chapters
 
