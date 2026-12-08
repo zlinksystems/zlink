@@ -61,10 +61,15 @@ struct public_host_runtime_test_access_t
                          std::function<void ()> recovery_observed = {});
 
     enum class join_prepare_stage_t { received, accepted };
-    static void observe_actor_join_prepare (public_host_runtime_t &host,
-                                            std::string actor_id,
-                                            join_prepare_stage_t stage,
-                                            std::function<void ()> observe);
+    static void observe_actor_join_prepare (
+      public_host_runtime_t &host,
+      std::string actor_id,
+      join_prepare_stage_t stage,
+      std::function<task_t<void> (std::chrono::steady_clock::time_point)> pause,
+      std::shared_ptr<task_completion_source_t<std::optional<result_t<void>>>> verdict = {});
+
+    static task_t<void> expire_actor_join_source_deadline_during_assembly (
+      public_host_runtime_t &host, std::string actor_id);
 
     static task_t<zlink::submit_result_t> join (actor_handle_t &actor,
                                                 const zlink::routing_id_t &rid,

@@ -167,27 +167,67 @@ void public_host_runtime_test_access_t::observe_remote_join (
 }
 
 void public_host_runtime_test_access_t::observe_actor_join_prepare (
-  public_host_runtime_t &host, std::string actor_id, join_prepare_stage_t stage,
-  std::function<void ()> observe)
+  public_host_runtime_t &host,
+  std::string actor_id,
+  join_prepare_stage_t stage,
+  std::function<task_t<void> (std::chrono::steady_clock::time_point)> pause,
+  std::shared_ptr<task_completion_source_t<std::optional<result_t<void>>>> verdict)
 {
     lifecycle_turn (host, [&] {
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator),
-           actor_id = std::move (actor_id), stage, observe = std::move (observe)] (
+           actor_id = std::move (actor_id), stage, pause = std::move (pause),
+           verdict = std::move (verdict)] (
             const auto &prepare, auto received_at, auto deadline,
             auto ready) -> task_t<std::optional<result_t<void>>> {
               const bool matches = ready
                                    && prepare.object.kind == protocol::relocation_object_kind_t::actor
                                    && prepare.object.object_id == actor_id;
               if (matches && stage == join_prepare_stage_t::received)
-                  observe ();
+                  co_await pause (received_at);
               const auto valid =
                 co_await validate (prepare, received_at, deadline, std::move (ready));
               if (matches && stage == join_prepare_stage_t::accepted && valid && *valid)
-                  observe ();
+                  co_await pause (received_at);
+              if (matches && verdict)
+                  verdict->complete (result_t<std::optional<result_t<void>>>::success (valid));
               co_return valid;
           };
     });
+}
+
+task_t<void> public_host_runtime_test_access_t::expire_actor_join_source_deadline_during_assembly (
+  public_host_runtime_t &host, std::string actor_id)
+{
+    auto terminal = std::make_shared<task_completion_source_t<void>> ();
+    lifecycle_turn (host, [&] {
+        host._actor_join_recovery_consumer =
+          [&host, consume = std::move (host._actor_join_recovery_consumer),
+           actor_id = std::move (actor_id), terminal] (
+            auto &frozen, const auto &target, const auto &prepare, auto deadline,
+            auto cancellation) -> task_t<bool> {
+              if (target.key == actor_id) {
+                  const public_host_runtime_t::relocation_attempt_key_t key{
+                    prepare.relocation.high, prepare.relocation.low,
+                    prepare.target_attempt_generation};
+                  const auto ready = co_await host._relocation_session_terminal_lane.run_task (
+                    [&] { return host._relocation_target_attempts.at (key).pending->ready; });
+                  auto ready_task = ready->task ();
+                  detail::observe_task_terminal (
+                    ready_task,
+                    [terminal] (const result_t<void> &result) { terminal->complete (result); });
+
+                  // Shift the source deadline as seen by recovery after PREPARE
+                  // and State have been accepted. Keep the source request's timer
+                  // live so the target assembly determines its terminal result.
+                  const auto now = std::chrono::steady_clock::now ();
+                  EXPECT_GT (deadline, now);
+                  deadline = now;
+              }
+              co_return co_await consume (frozen, target, prepare, deadline, cancellation);
+          };
+    });
+    return terminal->task ();
 }
 
 task_t<zlink::submit_result_t>
