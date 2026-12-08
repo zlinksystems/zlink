@@ -11,6 +11,7 @@
 #include "runtime/host/runtime_failure_collector.hpp"
 #include <zlink.hpp>
 #include <array>
+#include <cstring>
 
 namespace zlink_cpp_bench::ladder
 {
@@ -156,13 +157,20 @@ inline std::vector<std::span<const std::byte>> application_views (
     return protocol::decode_application_part_views (protocol::message_bytes (parts[1]), false);
 }
 
-inline std::span<const std::byte> fixed_body (std::span<const std::byte> bytes)
+inline std::span<const std::byte> fixed_body (std::span<const std::byte> bytes,
+                                              std::uint32_t body_size)
 {
-    if ((bytes.size () != 1027 && bytes.size () != 4099)
-        || bytes[0] != std::byte{0x0a} || bytes[1] != std::byte{0x80}
-        || bytes[2] != (bytes.size () == 1027 ? std::byte{0x08} : std::byte{0x20}))
+    using google::protobuf::internal::WireFormatLite;
+    using google::protobuf::io::CodedOutputStream;
+    std::uint8_t prefix[1 + 5];
+    prefix[0] = WireFormatLite::MakeTag (payload_t::kBodyFieldNumber,
+                                        WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+    const auto prefix_size = static_cast<std::size_t> (
+      CodedOutputStream::WriteVarint32ToArray (body_size, prefix + 1) - prefix);
+    if (bytes.size () != prefix_size + body_size
+        || std::memcmp (bytes.data (), prefix, prefix_size) != 0)
         throw std::runtime_error ("unexpected fixed protobuf body");
-    return bytes.subspan (3);
+    return bytes.subspan (prefix_size);
 }
 
 inline void verify_wire ()
@@ -212,7 +220,7 @@ inline void verify_wire ()
             throw std::runtime_error ("malformed raw/framework envelope was accepted");
     }
     bool rejected = false;
-    try { (void) fixed_body (invalid.bytes ()); }
+    try { (void) fixed_body (invalid.bytes (), 5); }
     catch (const std::runtime_error &) { rejected = true; }
     if (!rejected)
         throw std::runtime_error ("invalid fixed protobuf view was accepted");
