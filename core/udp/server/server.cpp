@@ -5,6 +5,7 @@
 #include "netcode.h"
 #include <boost/asio.hpp>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,7 +65,8 @@ yojimbo::ClientServerConfig ServerConfig(uint64_t protocol) {
 }
 class UdpServer {
 public:
-    UdpServer(boost::asio::io_context &io, uint16_t port, const std::string &public_host, const std::string &bind_host, uint64_t protocol, const uint8_t *key, unsigned hz, bool amplification_probe)
+    UdpServer(boost::asio::io_context &io, uint16_t port, const std::string &public_host, const std::string &bind_host,
+              uint64_t protocol, const uint8_t *key, unsigned hz, int max_clients, bool amplification_probe)
         : io_(io), socket_(io_, udp::endpoint(boost::asio::ip::make_address_v4(bind_host), port)), timer_(io_), interval_(1000 / hz),
           adapter_([this](const yojimbo::Address &to, const uint8_t *data, int size){ Send(to,data,size); },
                    [this](int client) { OnDisconnect(client); }),
@@ -81,7 +83,8 @@ public:
         const std::string warning = zlink_udp::ReceiveBufferWarning(RequestedReceiveBufferBytes, actual);
         if (!warning.empty())
             std::fprintf(stderr, "%s", warning.c_str());
-        started_ = server_.Start(yojimbo::MaxClients); if(started_){
+        started_ = server_.Start(max_clients);
+        if (started_) {
             std::fprintf(stderr, "SERVER_OBJECT port=%u slots=%d reliable_bytes=%zu incoming_bytes=%zu outgoing_bytes=%zu latest_state_bytes=%zu\n",
                          port_, server_.GetMaxClients(), sizeof(reliable_), sizeof(incoming_), sizeof(outgoing_), sizeof(latest_state_sent_us_));
             if(SimulatorLatencyMs()>0.0 || SimulatorLossPercent()>0.0){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent()));}
@@ -379,6 +382,7 @@ int main(int argc,char **argv) {
     // Optional `--bind-host <ipv4>`: local interface for the UDP socket (default 0.0.0.0). Needed only
     // when replies must leave from the public address itself, e.g. a loopback alias in tests.
     std::string public_host="127.0.0.1", bind_host="0.0.0.0";
+    int max_clients = yojimbo::MaxClients;
 #ifdef ZLINK_UDP_SLOT_QUERY
     std::string slots_path;
 #endif
@@ -386,6 +390,14 @@ int main(int argc,char **argv) {
     for(int i=0;i<argc;i++) {
         if(i>=4 && std::strcmp(argv[i],"--public-host")==0) { if(i+1>=argc)return 64; public_host=argv[++i]; }
         else if(i>=4 && std::strcmp(argv[i],"--bind-host")==0) { if(i+1>=argc)return 64; bind_host=argv[++i]; }
+        else if (i >= 4 && std::strcmp(argv[i], "--max-clients") == 0) {
+            if (i + 1 >= argc) return 64;
+            const char *value = argv[++i];
+            const char *end = value + std::strlen(value);
+            const auto result = std::from_chars(value, end, max_clients);
+            if (result.ec != std::errc{} || result.ptr != end || max_clients < 1 || max_clients > yojimbo::MaxClients)
+                return 64;
+        }
 #ifdef ZLINK_UDP_SLOT_QUERY
         // The filesystem socket belongs in a directory accessible only to the server and issuers.
         else if (i >= 4 && std::strcmp(argv[i], "--slots-socket") == 0) {
@@ -448,7 +460,8 @@ int main(int argc,char **argv) {
     int status = 0;
     try {
         for (const auto port : ports) {
-            servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, amplification_probe));
+            servers.emplace_back(new UdpServer(io, port, public_host, bind_host, protocol, key, hz, max_clients,
+                                               amplification_probe));
             if (!servers.back()->Started())
                 throw std::runtime_error("server object failed to start on port " + std::to_string(port));
         }

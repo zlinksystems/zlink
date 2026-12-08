@@ -12,7 +12,7 @@ import time
 PROTOCOL = "0x11223344556677"
 KEY = "00" * 32
 SLOTS = "slots.sock"
-CAPACITY = 256
+CAPACITY = 64
 
 
 def wait_for(check, description, timeout=10):
@@ -100,7 +100,7 @@ def exercise(server, issuer, probe, directory, baseline):
     ports = free_ports()
     first, second = (f"127.0.0.1:{port}" for port in ports)
     selection = ["--slots-socket", SLOTS]
-    command = [server, ",".join(map(str, ports)), PROTOCOL, KEY]
+    command = [server, ",".join(map(str, ports)), PROTOCOL, KEY, "--max-clients", str(CAPACITY)]
     if not baseline:
         command += selection
     clients = []
@@ -129,6 +129,9 @@ def exercise(server, issuer, probe, directory, baseline):
                 return group
 
             wait_for(server_started, "both server objects")
+            startup_log = (directory / "server.log").read_text()
+            for port in ports:
+                assert f"SERVER_OBJECT port={port} slots={CAPACITY} " in startup_log, startup_log
             first_group = fill(first, CAPACITY - 1)
             if not baseline:
                 assert snapshot(directory) == {first: (CAPACITY - 1, CAPACITY), second: (0, CAPACITY)}
