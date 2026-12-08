@@ -126,17 +126,27 @@ namespace = main.__globals__
 runtime = next(line.split(",", 2)[2] for line in (root / "one-way-default.log").read_text().splitlines()
                if line.startswith("META,core_runtime,"))
 report = root / "windows-ipc.txt"
-environment = {"PERF_TRANSPORTS": "ipc", "PERF_MSG_SIZES": "64,256", "ZLINK_LIBRARY_PATH": runtime}
+environment = {
+    "PERF_TRANSPORTS": "",
+    "PERF_MSG_SIZES": "64,256",
+    "ZLINK_LIBRARY_PATH": runtime,
+    "PERF_CORE_RUNTIME": "unused-runtime",
+}
 arguments = [str(emitter), "PAIR", "--result-file", str(report)]
 benchmark = Mock()
 with (patch.dict(os.environ, environment), patch.object(sys, "argv", arguments),
       patch.dict(namespace, {"IS_WINDOWS": True,
                              "resolve_dotnet_binary": lambda *_: str(emitter),
                              "run_command_with_metrics": benchmark})):
-    assert main() == 2
+    assert namespace["select_transports"]() == ["tcp", "tls", "ws", "wss", "inproc"]
+    os.environ["PERF_TRANSPORTS"] = "ipc"
+    assert main() == 1
 benchmark.assert_not_called()
-report_text = report.read_text()
-assert report_text.count("| SKIP | SKIP | SKIP | SKIP | SKIP |") == 2
-assert "RESULT,current," not in report_text
-print("PASS Windows IPC keeps SKIP rows and rejects a run with no valid RESULT")
+report_lines = report.read_text().splitlines()
+assert sum("| SKIP | SKIP | SKIP | SKIP | SKIP |" in line for line in report_lines) == 2
+assert f"META,core_runtime,{runtime}" in report_lines
+assert "- status: partial" in report_lines
+assert "- reason: no measured case" in report_lines
+assert not any(line.startswith("RESULT,current,") for line in report_lines)
+print("PASS Windows defaults omit IPC and explicit IPC yields SKIP with renderer rc 1")
 PY

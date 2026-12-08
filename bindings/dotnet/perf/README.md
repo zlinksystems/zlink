@@ -34,7 +34,7 @@ for CLI names, defaults, result file naming, and the
 - single:
   - patterns: `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER`, `ROUTER_ROUTER_REQREP`
   - public receive surface: `recv` for one-way patterns and request/reply completion for `*_REQREP`
-  - default transports: `tcp,tls,ws,wss,inproc,ipc`. Windows records IPC cases as skipped.
+  - default transports: `tcp,tls,ws,wss,inproc,ipc`. On Windows, the default list omits IPC and explicitly requested IPC cases are skipped.
   - default sizes: `64,256,1024,4096,16384,65536`
 - multi:
   - entrypoint: `./perf/run_benchmarks_multi.sh`

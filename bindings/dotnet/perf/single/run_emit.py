@@ -182,7 +182,8 @@ def enforce_file_retention(report_dir: str) -> None:
 def select_transports() -> List[str]:
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return list(DEFAULT_SOCKET_TRANSPORTS)
+        return [transport for transport in DEFAULT_SOCKET_TRANSPORTS
+                if not IS_WINDOWS or transport != "ipc"]
     return [transport for transport in DEFAULT_SOCKET_TRANSPORTS if transport in env_transports]
 
 
@@ -428,7 +429,7 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
     recv_timeout = read_positive_timeout("PERF_SINGLE_RCVTIMEO_MS", default_timeout)
     pubsub_recv_timeout = read_positive_timeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", recv_timeout)
     core_runtime = env_get("ZLINK_LIBRARY_PATH")
-    if not core_runtime:
+    if core_runtime.strip().lower() in ("", "unknown"):
         raise ValueError("ZLINK_LIBRARY_PATH must identify the Core runtime used by the benchmark.")
 
     options = [
@@ -459,10 +460,9 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
 
 
 def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
-                  pin_cpu, metrics_writer, cases_writer, sockets_writer) -> bool:
+                  pin_cpu, metrics_writer, cases_writer, sockets_writer) -> None:
     transition_ms = max(0, parse_env_int("PERF_TRANSPORT_TRANSITION_MS", 3000))
     abort = False
-    measured = False
     for pattern in patterns:
         for transport_index, transport in enumerate(transports):
             samples = {size: [] for size in sizes}
@@ -481,7 +481,6 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
                     for row in outcome.socket_options:
                         sockets_writer.writerow((pattern, transport, size, run, *row))
                     if outcome.status == "success":
-                        measured = True
                         samples[size].append(outcome.metrics)
                         continue
                     outcomes[size] = outcome.status, outcome.reason
@@ -511,7 +510,6 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
                 if cooldown_ms > 0:
                     print(f"    [transport cooldown {cooldown_ms}ms]", file=sys.stderr, flush=True)
                     time.sleep(cooldown_ms / 1000.0)
-    return measured
 
 
 def parse_args() -> argparse.Namespace:
@@ -600,7 +598,7 @@ def main() -> int:
         with (metrics.open("w", encoding="utf-8", newline="") as metrics_file,
               cases.open("w", encoding="utf-8", newline="") as cases_file,
               sockets.open("w", encoding="utf-8", newline="") as sockets_file):
-            measured = collect_cases(
+            collect_cases(
                 binary_path, patterns, transports, sizes, args.runs, timeout_sec, pin_cpu,
                 csv.writer(metrics_file), csv.writer(cases_file), csv.writer(sockets_file),
             )
@@ -620,9 +618,6 @@ def main() -> int:
 
     if status in (0, 1):
         enforce_file_retention(str(result_file.parent))
-    if status == 0 and not measured:
-        print("Error: no benchmark case produced a valid RESULT.", file=sys.stderr)
-        return 2
     return status
 
 
