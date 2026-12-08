@@ -60,6 +60,10 @@ struct public_host_runtime_test_access_t
                          std::function<void ()> restoring,
                          std::function<void ()> recovery_observed = {});
 
+    static void after_actor_join_prepare (public_host_runtime_t &host,
+                                          std::string actor_id,
+                                          std::function<void ()> received);
+
     static task_t<zlink::submit_result_t> join (actor_handle_t &actor,
                                                 const zlink::routing_id_t &rid,
                                                 const std::string &spot,

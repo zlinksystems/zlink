@@ -165,6 +165,21 @@ void public_host_runtime_test_access_t::observe_remote_join (
     });
 }
 
+void public_host_runtime_test_access_t::after_actor_join_prepare (
+  public_host_runtime_t &host, std::string actor_id, std::function<void ()> received)
+{
+    lifecycle_turn (host, [&] {
+        host._actor_join_relocation_prepare_validator =
+          [validate = std::move (host._actor_join_relocation_prepare_validator),
+           actor_id = std::move (actor_id), received = std::move (received)] (const auto &prepare) {
+              const auto valid = validate (prepare);
+              if (valid && *valid && prepare.object.object_id == actor_id)
+                  received ();
+              return valid;
+          };
+    });
+}
+
 task_t<zlink::submit_result_t>
 public_host_runtime_test_access_t::join (actor_handle_t &actor,
                                          const zlink::routing_id_t &rid,
