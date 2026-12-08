@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 import math
 import os
 import platform
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
 # Go and Rust load this renderer by file path, so its own directory is not on
 # sys.path; resolve the sibling perf_metrics module from here.
@@ -385,6 +387,98 @@ def _single_effective_options(args, section):
     ]
 
 
+def resolve_core_runtime_meta(path) -> tuple[str, str]:
+    """Read the build type and source revision for the selected Core runtime."""
+    unknown = "unknown"
+    try:
+        runtime = Path(path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return unknown, unknown
+    is_directory = runtime.is_dir()
+    runtime_dir = runtime if is_directory else runtime.parent
+    build_types = {kind.upper(): kind for kind in ("Debug", "Release", "RelWithDebInfo", "MinSizeRel")}
+    build_type = unknown
+    ancestors = (runtime_dir, *runtime_dir.parents)
+    workspace_core = next(
+        (directory for directory in ancestors
+         if directory.name == "core" and (directory.parent / ".git").exists()),
+        None,
+    )
+    source_dir = workspace_core
+
+    for directory in ancestors:
+        manifest = directory / "share" / "zlink" / "core-package-provenance.json"
+        if manifest.is_file():
+            revision = unknown
+            try:
+                recorded = json.loads(manifest.read_text(encoding="utf-8"))["source"]["revision"]
+                if isinstance(recorded, str):
+                    revision = recorded.strip() or unknown
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+
+            configurations = set()
+            for export_dir in (directory / "lib" / "cmake" / "zlink", directory / "CMake"):
+                for targets in export_dir.glob("zlinkTargets-*.cmake"):
+                    try:
+                        contents = targets.read_text(encoding="utf-8")
+                        for config, location in re.findall(
+                            r'\bIMPORTED_LOCATION_(\w+) "\$\{_IMPORT_PREFIX\}/([^"]+)"', contents
+                        ):
+                            installed_runtime = (directory / location).resolve()
+                            if is_directory and installed_runtime.suffix in (".a", ".lib"):
+                                continue
+                            selected = installed_runtime.parent if is_directory else installed_runtime
+                            if selected == runtime:
+                                configurations.add(config)
+                    except (OSError, UnicodeError, RuntimeError):
+                        continue
+            if len(configurations) == 1:
+                config = configurations.pop()
+                if config != "NOCONFIG":
+                    build_type = build_types.get(config, config)
+            elif not configurations and runtime_dir.parent in (directory / "bin", directory / "lib"):
+                build_type = build_types.get(runtime_dir.name.upper(), unknown)
+            return build_type, revision
+
+        cache = directory / "CMakeCache.txt"
+        if cache.is_file():
+            try:
+                contents = cache.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                contents = ""
+            values = dict(re.findall(
+                r"^(CMAKE_BUILD_TYPE|CMAKE_HOME_DIRECTORY):[^=]+=(.*)$", contents, re.MULTILINE
+            ))
+            build_type = values.get("CMAKE_BUILD_TYPE", "").strip() or unknown
+            cmake_source = values.get("CMAKE_HOME_DIRECTORY", "").strip()
+            if cmake_source and Path(cmake_source).is_dir():
+                source_dir = Path(cmake_source)
+            break
+        if directory == workspace_core:
+            break
+
+    if source_dir is None:
+        return build_type, unknown
+
+    git = ["git", "--no-optional-locks", "-C", str(source_dir)]
+    try:
+        repo = subprocess.check_output(
+            [*git, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        git = ["git", "--no-optional-locks", "-C", repo]
+        revision = subprocess.check_output(
+            [*git, "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        dirty = subprocess.check_output(
+            [*git, "status", "--porcelain", "--", "core"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return build_type, unknown
+    revision = f"{revision}-dirty" if revision and dirty else revision
+    return build_type, revision or unknown
+
+
 def render_single_report(args):
     rows, cases, patterns, pattern_transports, pattern_sizes = _read_metric_case_files(
         args.metrics, args.cases
@@ -405,16 +499,17 @@ def render_single_report(args):
     result_lines = []
     failures = {}
 
+    build_type, core_revision = resolve_core_runtime_meta(args.core_runtime)
     lines.extend(
         [
             f"META,os,{platform.system()} {platform.release()}",
             f"META,cpu,{_cpu_name()}",
             f"META,cores,{os.cpu_count() or 0}",
-            f"META,build,{args.build_type}",
+            f"META,build,{build_type}",
             f"META,commit,{_git_commit()}",
             f"META,core_source,{os.environ.get('PERF_CORE_SOURCE', 'unknown')}",
             f"META,core_version,{os.environ.get('PERF_CORE_VERSION', 'unknown')}",
-            f"META,core_revision,{args.core_revision}",
+            f"META,core_revision,{core_revision}",
             f"META,core_runtime,{os.environ.get('PERF_CORE_RUNTIME', 'unknown')}",
             f"META,timestamp,{datetime.now().astimezone().isoformat(timespec='seconds')}",
             f"META,runs,{runs}",
@@ -1015,10 +1110,9 @@ def main(argv=None):
     render_single.add_argument("--warmup-ms", type=int, required=True)
     # The runner computes the case timeout from the policy formula; the renderer only shows it.
     render_single.add_argument("--timeout-seconds", type=int, required=True)
-    # Core repository HEAD with a "-dirty" suffix when the Core worktree has changes.
-    render_single.add_argument("--core-revision", required=True)
-    # The actual Core build type the runner linked against (for example Release).
-    render_single.add_argument("--build-type", required=True)
+    render_single.add_argument(
+        "--core-runtime", type=Path, required=True, help="linked Core library or its directory"
+    )
     render_single.add_argument("--pubsub-rcvtimeo-ms", type=int, required=True)
     _add_single_socket_options_args(render_single)
 

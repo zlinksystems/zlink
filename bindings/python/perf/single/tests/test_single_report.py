@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -54,8 +56,110 @@ EFFECTIVE_OPTIONS = """- lang: rust
 - msg_sizes: 64,4096"""
 
 
+CORE_REVISION = "76c75d2f82a275335ba3e0f193b8c16657e1c0c4"
+
+
 @pytest.fixture
-def single_report_inputs(tmp_path):
+def release_core(tmp_path):
+    prefix = tmp_path / "cache" / "release" / "1.29.0" / "linux-x64" / "2d2386b5169a4c14"
+    runtime = prefix / "lib" / "libzlink.so.1.29.0"
+    exports = runtime.parent / "cmake" / "zlink"
+    exports.mkdir(parents=True)
+    runtime.touch()
+    (exports / "zlinkTargets-release.cmake").write_text(
+        '  IMPORTED_LOCATION_RELEASE "${_IMPORT_PREFIX}/lib/libzlink.so.1.29.0"\n',
+        encoding="utf-8",
+    )
+    (exports / "zlinkTargets-debug.cmake").write_text(
+        '  IMPORTED_LOCATION_DEBUG "${_IMPORT_PREFIX}/lib/libzlink.a"\n',
+        encoding="utf-8",
+    )
+    manifest = prefix / "share" / "zlink" / "core-package-provenance.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        json.dumps({"source": {"revision": CORE_REVISION, "dirty": True}}),
+        encoding="utf-8",
+    )
+    return runtime, exports, manifest
+
+
+@pytest.mark.parametrize("use_directory", [False, True])
+def test_release_core_runtime_metadata(release_core, use_directory):
+    runtime, _, _ = release_core
+    selected = runtime.parent if use_directory else runtime
+    assert perf_report.resolve_core_runtime_meta(selected) == ("Release", CORE_REVISION)
+
+
+def test_release_core_runtime_without_matching_export(release_core):
+    runtime, exports, _ = release_core
+    (exports / "zlinkTargets-release.cmake").unlink()
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("unknown", CORE_REVISION)
+
+
+def test_release_core_runtime_without_revision(release_core):
+    runtime, _, manifest = release_core
+    manifest.write_text("{}", encoding="utf-8")
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("Release", "unknown")
+
+
+def test_release_core_runtime_with_config_directory(release_core):
+    runtime, exports, _ = release_core
+    (exports / "zlinkTargets-release.cmake").unlink()
+    config_dir = runtime.parent / "RelWithDebInfo"
+    config_dir.mkdir()
+    runtime = runtime.rename(config_dir / runtime.name)
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("RelWithDebInfo", CORE_REVISION)
+
+
+@pytest.mark.parametrize("out_of_tree", [False, True])
+def test_workspace_core_runtime_uses_only_core_changes(tmp_path, monkeypatch, out_of_tree):
+    workspace = tmp_path / "workspace"
+    core = workspace / "core"
+    core.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+
+    # Supply a HEAD without creating a commit. Git still resolves the repository
+    # and reports real workspace changes for the requested pathspec.
+    check_output = subprocess.check_output
+
+    def git_output(command, **kwargs):
+        if command[-2:] == ["rev-parse", "HEAD"]:
+            assert Path(command[command.index("-C") + 1]) == workspace.resolve()
+            return CORE_REVISION + "\n"
+        return check_output(command, **kwargs)
+
+    monkeypatch.setattr(perf_report.subprocess, "check_output", git_output)
+    build = (tmp_path if out_of_tree else core) / "build"
+    runtime = build / "install" / "lib" / "libzlink.so"
+    runtime.parent.mkdir(parents=True)
+    runtime.touch()
+    (workspace / ".git" / "info" / "exclude").write_text("/core/build/\n", encoding="utf-8")
+    cache = build / "CMakeCache.txt"
+    source = f"CMAKE_HOME_DIRECTORY:INTERNAL={core}\n" if out_of_tree else ""
+    cache.write_text(source + "CMAKE_BUILD_TYPE:STRING=Debug\n", encoding="utf-8")
+
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("Debug", CORE_REVISION)
+    (workspace / "outside.txt").touch()
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("Debug", CORE_REVISION)
+    (core / "changed.c").touch()
+    assert perf_report.resolve_core_runtime_meta(runtime.parent) == (
+        "Debug", f"{CORE_REVISION}-dirty"
+    )
+    cache.write_text(source + "CMAKE_BUILD_TYPE:STRING=\n", encoding="utf-8")
+    assert perf_report.resolve_core_runtime_meta(runtime) == (
+        "unknown", f"{CORE_REVISION}-dirty"
+    )
+
+
+def test_core_runtime_metadata_without_sources(tmp_path):
+    runtime = tmp_path / "libzlink.so"
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("unknown", "unknown")
+    runtime.touch()
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("unknown", "unknown")
+
+
+@pytest.fixture
+def single_report_inputs(tmp_path, release_core):
     socket_options = tmp_path / "socket-options.csv"
     socket_options.write_text(SOCKET_OPTIONS_CSV, encoding="utf-8")
     metrics = tmp_path / "metrics.csv"
@@ -85,8 +189,7 @@ def single_report_inputs(tmp_path):
         "--duration", "5",
         "--warmup-ms", "1234",
         "--timeout-seconds", "77",
-        "--core-revision", "abc123-dirty",
-        "--build-type", "Debug",
+        "--core-runtime", str(release_core[0]),
         "--socket-options", str(socket_options),
         "--lang", "rust",
         "--sndtimeo-ms", "200",
@@ -113,8 +216,8 @@ def test_render_single_report_v3_golden(single_report_inputs, capsys):
         f"## Effective Options (result)\n{EFFECTIVE_OPTIONS}\n"
     )
     assert "auto-hwm" not in rendered.lower()
-    assert "META,build,Debug" in rendered.splitlines()
-    assert "META,core_revision,abc123-dirty" in rendered.splitlines()
+    assert "META,build,Release" in rendered.splitlines()
+    assert f"META,core_revision,{CORE_REVISION}" in rendered.splitlines()
 
 
 def test_render_single_socket_options_section(single_report_inputs, capsys):
