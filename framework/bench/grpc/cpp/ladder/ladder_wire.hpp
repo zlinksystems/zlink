@@ -2,6 +2,8 @@
 #pragma once
 #include "../common/bench_common.hpp"
 #include <zlink/codecs/protobuf.hpp>
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
 #include "ablation_ladder.hpp"
 #include "runtime/dispatch/application_job_queue_capacity.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
@@ -11,6 +13,7 @@
 #include "runtime/host/runtime_failure_collector.hpp"
 #include <zlink.hpp>
 #include <array>
+#include <cstring>
 
 namespace zlink_cpp_bench::ladder
 {
@@ -156,13 +159,21 @@ inline std::vector<std::span<const std::byte>> application_views (
     return protocol::decode_application_part_views (protocol::message_bytes (parts[1]), false);
 }
 
-inline std::span<const std::byte> fixed_body (std::span<const std::byte> bytes)
+inline std::span<const std::byte> fixed_body (std::span<const std::byte> bytes,
+                                              std::uint32_t body_size)
 {
-    if ((bytes.size () != 1027 && bytes.size () != 4099)
-        || bytes[0] != std::byte{0x0a} || bytes[1] != std::byte{0x80}
-        || bytes[2] != (bytes.size () == 1027 ? std::byte{0x08} : std::byte{0x20}))
+    using google::protobuf::internal::WireFormatLite;
+    using google::protobuf::io::CodedOutputStream;
+    // BenchPayload is one bytes field. Its length prefix grows with the payload.
+    std::uint8_t prefix[1 + 5];
+    prefix[0] = WireFormatLite::MakeTag (payload_t::kBodyFieldNumber,
+                                        WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+    const auto prefix_size = static_cast<std::size_t> (
+      CodedOutputStream::WriteVarint32ToArray (body_size, prefix + 1) - prefix);
+    if (bytes.size () != prefix_size + body_size
+        || std::memcmp (bytes.data (), prefix, prefix_size) != 0)
         throw std::runtime_error ("unexpected fixed protobuf body");
-    return bytes.subspan (3);
+    return bytes.subspan (prefix_size);
 }
 
 inline void verify_wire ()
@@ -178,12 +189,14 @@ inline void verify_wire ()
         }
     };
     for (int level : {-1, 0, 1, 2, 3, 4}) {
-        for (size_t size : {1024, 4096}) {
+        for (size_t size : {64, 1024, 4096, 65536}) {
             for (bool command : {true, false}) {
                 encoder_t encoder (level);
                 auto parts = encoder.encode (size, 123, phase_active, 456, command);
                 auto views = application_views (parts);
                 validate_envelope (level, views[0]);
+                if (level == 3 && fixed_body (views[1], size).size () != size)
+                    throw std::runtime_error ("invalid L3 protobuf body size");
                 auto payload = serializer ().deserialize (fw::detail::encoded_payload_from_raw (views[1]));
                 decoded_header_t header;
                 if (payload.body ().size () != size
@@ -201,7 +214,7 @@ inline void verify_wire ()
                 }
             }
         }
-        std::printf ("wire L%d: 1K/4K send/request roundtrip valid\n", level);
+        std::printf ("wire L%d: 64B/1K/4K/64K send/request roundtrip valid\n", level);
     }
     const auto invalid = message ("{broken");
     for (int level : {0, 2}) {
@@ -212,7 +225,7 @@ inline void verify_wire ()
             throw std::runtime_error ("malformed raw/framework envelope was accepted");
     }
     bool rejected = false;
-    try { (void) fixed_body (invalid.bytes ()); }
+    try { (void) fixed_body (invalid.bytes (), 5); }
     catch (const std::runtime_error &) { rejected = true; }
     if (!rejected)
         throw std::runtime_error ("invalid fixed protobuf view was accepted");
