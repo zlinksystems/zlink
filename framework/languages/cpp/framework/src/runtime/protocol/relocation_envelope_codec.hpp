@@ -2,7 +2,7 @@
 #pragma once
 
 /* Canonical relocation-envelope-v1 logical stream (28-relocation-flow §4.2,
- * framework/runtime/protocol/golden/relocation-envelope-v1.json).
+ * framework/runtime/wire/golden/relocation-envelope-v1.json).
  *
  * The direct-transfer payload is this schema stream and nothing else: a
  * big-endian field stream with no provider envelope, in declaration order

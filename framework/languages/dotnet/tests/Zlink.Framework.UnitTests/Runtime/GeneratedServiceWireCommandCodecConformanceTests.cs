@@ -17,6 +17,87 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     );
 
     [Fact]
+    public void Canonical_wire_regressions_preserve_target_version_and_capture_phases()
+    {
+        using var fixture = ReadRegressionJson();
+        var root = fixture.RootElement;
+        var target = root.GetProperty("A");
+        var bytes = Convert.FromHexString(target.GetProperty("hex").GetString()!);
+        var decoded = ServiceWireCodec.DecodeRelocationPrepare40(bytes, Context);
+        Assert.Equal(8L, decoded.ApplicationVersion.Value);
+        Assert.Equal(
+            bytes,
+            Assert.Single(ServiceWireCodec.EncodeRelocationPrepare40(decoded, Context))
+        );
+
+        var records = root.GetProperty("B").GetProperty("records");
+        Assert.Equal(2, records.GetArrayLength());
+        ServiceWireCodec.AuthorityRelocationStateCase1? preparing = null;
+        for (var index = 0; index < records.GetArrayLength(); index++)
+        {
+            var record = records[index];
+            var encoded = Convert.FromHexString(record.GetProperty("payloadHex").GetString()!);
+            var state = Assert.IsType<ServiceWireCodec.AuthorityRelocationStateCase1>(
+                ServiceWireCodec.DecodeAuthorityRelocationState(encoded, Context)
+            );
+            Assert.Equal(index == 0 ? ServiceWireCodec.RelocationPhase.Preparing : ServiceWireCodec.RelocationPhase.Captured, state.Phase);
+            Assert.Equal(root.GetProperty("B").GetProperty("expected").GetProperty("relocationChecksumCrc32c").GetUInt32(), state.RelocationChecksumCrc32c.Value);
+            if (preparing is null)
+                preparing = state;
+            else
+            {
+                Assert.Equal(preparing.Relocation, state.Relocation);
+                Assert.Equal(preparing.AggregateGeneration, state.AggregateGeneration);
+                Assert.Equal(preparing.RelocationChecksumCrc32c, state.RelocationChecksumCrc32c);
+            }
+            Assert.Equal(encoded, ServiceWireCodec.EncodeAuthorityRelocationState(state, Context));
+        }
+    }
+
+    [Fact]
+    public void Cutover_checksum_uses_only_ordered_frozen_records()
+    {
+        using var fixture = ReadRegressionJson();
+        var vector = fixture.RootElement.GetProperty("H");
+        var records = vector.GetProperty("frozenRecordHex")
+            .EnumerateArray()
+            .Select(value => Convert.FromHexString(value.GetString()!))
+            .ToArray();
+        var input = records.SelectMany(value => value).ToArray();
+        Assert.Equal(Convert.FromHexString(vector.GetProperty("checksumInputHex").GetString()!), input);
+        Assert.Equal(vector.GetProperty("expected").GetProperty("boundaryRecordCount").GetInt32(), records.Length);
+        Assert.Equal(
+            vector.GetProperty("expected").GetProperty("boundaryChecksumCrc32c").GetUInt32(),
+            Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(input)
+        );
+        var rejected = vector.GetProperty("rejected");
+        Assert.NotEqual(
+            Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(input),
+            Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(
+                Convert.FromHexString(rejected.GetProperty("reorderedChecksumInputHex").GetString()!)
+            )
+        );
+    }
+
+    // Golden H through the production boundary checksum: every .NET cutover sender
+    // (Spot retire, remote Actor join, standalone Actor) and the standalone Actor
+    // target compute boundaryChecksumCrc32c with ZLinkRelocationBoundaryBatch.
+    [Fact]
+    public void Cutover_boundary_batch_checksum_matches_golden()
+    {
+        using var fixture = ReadRegressionJson();
+        var vector = fixture.RootElement.GetProperty("H");
+        var records = vector.GetProperty("frozenRecordHex")
+            .EnumerateArray()
+            .Select(value => (ReadOnlyMemory<byte>)Convert.FromHexString(value.GetString()!))
+            .ToArray();
+        Assert.Equal(
+            vector.GetProperty("expected").GetProperty("boundaryChecksumCrc32c").GetUInt32(),
+            Zlink.Framework.Runtime.Locations.ZLinkRelocationBoundaryBatch.ComputeChecksum(records)
+        );
+    }
+
+    [Fact]
     public void Bounded_generation_rejects_high_bit_after_optimized_decode()
     {
         using var fixture = ReadJson("golden/stateful-message-v1.json");
@@ -1316,6 +1397,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static JsonDocument ReadJson(string relativePath)
     {
         var path = Common.FrameworkTestEnvironment.GetWirePath(relativePath);
+        return JsonDocument.Parse(File.ReadAllText(path));
+    }
+
+    private static JsonDocument ReadRegressionJson()
+    {
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/canonical-wire-regressions-v1.json"
+        );
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 

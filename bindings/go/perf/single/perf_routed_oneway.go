@@ -19,8 +19,8 @@ func runSingleRoutedOneWay(
 	cfg benchmarkConfig,
 	receiver routedRecvSocket,
 	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
+	sendActive func([]byte) (zlink.SendSubmission, error),
+	sendStop func([]byte) (zlink.SendSubmission, error),
 ) perfcommon.Result {
 	return runSingleRoutedOneWayWithTransient(cfg, receiver, sender, sendActive, sendStop, perfcommon.IsTransient)
 }
@@ -29,8 +29,8 @@ func runSingleRoutedOneWayWithTransient(
 	cfg benchmarkConfig,
 	receiver routedRecvSocket,
 	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
+	sendActive func([]byte) (zlink.SendSubmission, error),
+	sendStop func([]byte) (zlink.SendSubmission, error),
 	isTransient func(error) bool,
 ) perfcommon.Result {
 	if isTransient == nil {
@@ -49,13 +49,12 @@ func runSingleRoutedOneWayWithTransient(
 		payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 		sequence := perfcommon.NextMetricSequence()
 		for time.Now().Before(window.StopAt) {
-			message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
-			submission, err := sendActive(message)
+			perfcommon.StampActivePayload(payload, sequence)
+			submission, err := sendActive(payload)
 			if err == nil {
 				err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 			}
 			if err != nil {
-				_ = message.Close()
 				if isTransient(err) {
 					perfcommon.PollIdle(time.Millisecond)
 					continue
@@ -68,8 +67,8 @@ func runSingleRoutedOneWayWithTransient(
 			}
 			sequence = perfcommon.NextMetricSequence()
 		}
-		if !sendStopTokenSingle(func(message *zlink.Message) error {
-			submission, err := sendStop(message)
+		if !sendStopTokenSingle(func(payload []byte) error {
+			submission, err := sendStop(payload)
 			if err != nil {
 				return err
 			}

@@ -23,6 +23,9 @@ reference.
 | Document | Scope |
 |---|---|
 | [Per-Feature Interfaces](interfaces/README.en.md) | signature for runtime, configuration, Channel, Spot, Actor, STREAM, Location/maintenance, and monitoring |
+| [01 System structure](01-system-structure.en.md) | Location of the common runtime, configuration and host, Channel messaging, and monitoring interfaces |
+| [02 Handler interfaces](02-handler-interfaces.en.md) | Location of the Channel messaging, Spot, Actor, STREAM session, and monitoring interfaces |
+| [03 Location Store](03-location-store.en.md) | Location of the Location Store and maintenance interfaces |
 | [Stream Connector](../../../stream-connector/languages/java/03-stream-connector.en.md) | The client connector's public surface |
 
 **The meaning and behavioral rules of a feature are owned by the

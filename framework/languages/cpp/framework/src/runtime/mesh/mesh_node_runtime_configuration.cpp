@@ -133,6 +133,15 @@ object_role_t mesh_node_runtime_t::object_role () const
     return _state->lane.run ([&] { return _state->object_role; }).get ();
 }
 
+void mesh_node_runtime_t::visit_channel_names (
+  const std::function<void (const std::string &)> &visit) const
+{
+    _state->lane.run_sync_result ([&] {
+        for (const auto &[name, _] : _state->channels)
+            visit (name);
+    });
+}
+
 std::vector<std::string> mesh_node_runtime_t::channel_names () const
 {
     return _state->lane.run_checked ([state = _state] { return channel_names_on_lane (*state); })
@@ -179,7 +188,7 @@ std::int32_t mesh_node_runtime_t::spot_limit () const
 
 std::uint64_t mesh_node_runtime_t::active_actor_count () const
 {
-    return spot_node_runtime_t (_state->spot_state).local_actor_refs ().size ();
+    return spot_node_runtime_t (_state->spot_state).local_actor_count ();
 }
 
 std::uint64_t mesh_node_runtime_t::active_spot_count () const

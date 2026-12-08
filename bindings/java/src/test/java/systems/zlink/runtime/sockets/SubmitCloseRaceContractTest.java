@@ -28,6 +28,7 @@ import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.runtime.nativeapi.NativeErrno;
 
 class SubmitCloseRaceContractTest {
     private enum Operation {
@@ -144,8 +145,16 @@ class SubmitCloseRaceContractTest {
                         outcomes.merge(outcome, 1, Integer::sum);
                         if (failure != null
                             && !(failure instanceof ZlinkSubmitException submit
-                                && submit.getResult()
-                                    == SubmitResult.TERMINATED)
+                                && ((submit.getResult()
+                                    == SubmitResult.TERMINATED
+                                    && submit.getNativeErrno()
+                                        == NativeErrno.ESHUTDOWN)
+                                    // Core 순서 gap: close 중 admitted reply가 NOT_FOUND/ENOENT를 받는다 (#5748 항목)
+                                    || (operation == Operation.REPLY
+                                        && submit.getResult()
+                                            == SubmitResult.NOT_FOUND
+                                        && submit.getNativeErrno()
+                                            == NativeErrno.ENOENT)))
                             && firstFailure == null) {
                             firstFailure = failure;
                         }

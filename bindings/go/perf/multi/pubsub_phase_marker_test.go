@@ -42,19 +42,18 @@ func TestPubSubPhaseMarkerPublish(t *testing.T) {
 				sendTimeout = timeout
 				return nil
 			}
-			err := publishMultiPubSubPhaseMarker(64, perfcommon.PhaseActive, setSendTimeout, func(marker *zlink.Message) (bool, error) {
+			err := publishMultiPubSubPhaseMarker(64, perfcommon.PhaseActive, setSendTimeout, func(marker []byte) (bool, error) {
 				attempts++
 				if sendTimeout != 2*time.Second {
 					t.Errorf("attempt %d send timeout = %s, want 2s", attempts, sendTimeout)
 				}
-				header, ok := perfcommon.DecodeMetricHeader(marker.Data())
+				header, ok := perfcommon.DecodeMetricHeader(marker)
 				if !ok || header.Phase != perfcommon.PhaseActive || header.MsgSize != 64 || header.Sequence != 0 || header.SentTsNs != 0 {
 					t.Fatalf("invalid phase marker on attempt %d: %+v", attempts, header)
 				}
 				if attempts == 1 || tc.neverAdmitted {
 					return false, tc.firstErr
 				}
-				_ = marker.Close()
 				return true, nil
 			})
 			if !errors.Is(err, tc.wantErr) || attempts != tc.attempts {

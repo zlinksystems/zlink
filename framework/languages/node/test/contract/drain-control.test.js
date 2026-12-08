@@ -378,12 +378,10 @@ test('client-only RouteMesh Channel reports remote ready targets', () => {
           descriptorRevision: 3n,
           endpoint: 'tcp://channel-server',
           state: 3,
-          lastError: 0
+          lastError: 0,
+          channels: [{ name: 'orders', weight: 50 }]
         }
       ];
-    },
-    peerChannels() {
-      return { names: ['orders'], weights: [50] };
     }
   };
   const runtime = createRuntime(gate, {
@@ -1084,11 +1082,18 @@ function fakeMeshNode() {
         pendingInfrastructureMessages: 0n
       };
     },
+    routeMeshState() {
+      return this.status().state;
+    },
+    visitRouteMeshPeers(_order, visit) {
+      const peers = this.peers();
+      for (const [index, peer] of peers.entries()) {
+        if (!visit(index, String(peer.routingId ?? ''), peer.state, peer.channels)) return -1;
+      }
+      return peers.length;
+    },
     peers() {
       return [];
-    },
-    peerChannels() {
-      return { names: [], weights: [] };
     }
   };
 }

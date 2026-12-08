@@ -115,3 +115,62 @@ public ValueTask<T> Fetch<T>(
 
 `Zlink.HttpClient.UnitTests`의 `HttpClientContractTests`가 전송 계약 시나리오를 검증한다. chunked 업로드는 managed Linux `HttpListener`가 chunked 요청
 본문을 못 받으므로 raw-socket 서버(`RawCaptureServer`)로 검증한다.
+
+## 8. 실행 turn과 추가 호출 표면
+
+`IZLinkHttpExecutionScheduler`는 현재 framework 실행 turn을 캡처하며, turn 밖에서는 `null`을 반환한다. 서버 요청의 `Yield<T>`만 `YieldAsync`를 호출해 HTTP 응답 대기 중 turn을 반납하고 같은 실행 줄에서 이어서 실행한다. `AsyncRaw`, `DownloadAsync`, `Async<T>`, `Fetch<T>`는 turn을 반납하지 않는다. callback형 `Async<T>(ZLinkHttpCallback<T>)`는 작업 실패를 callback의 `error` 인자로 전달한다. 캡처한 turn이 있으면 `Post`로 callback을 새 turn에 예약하고, callback 또는 `Post`의 예외는 `ReportError`로 전달한다. turn이 없으면 callback을 바로 실행하며, callback 예외는 반환한 task를 실패시킨다.
+
+```csharp
+public interface IZLinkHttpExecutionScheduler
+{
+    IZLinkHttpExecutionTurn? Capture();
+}
+
+public interface IZLinkHttpExecutionTurn
+{
+    ValueTask<TResult> YieldAsync<TResult>(
+        Func<CancellationToken, ValueTask<TResult>> operation,
+        CancellationToken cancellationToken = default);
+    void Post(Action callback);
+    void ReportError(Exception exception);
+}
+```
+
+Builder의 fluent 설정 메서드는 `ZLinkHttpClientBuilder`를 반환한다. `Build`와 `BuildServer`는 각각 client와 server client를 만든다. 기본값과 공통 의미는 [client builder 계약](../../02-client-builder.ko.md)이 정한다.
+
+```csharp
+BaseUrl(string value)
+Codecs(Action<IZLinkCodecRegistryBuilder> configure)
+Timeout(TimeSpan value)
+DefaultHeader(string name, string value)
+BasicAuth(string user, string password)
+BearerToken(string token)
+MaxResponseBodySize(long bytes)
+TrustCertificateFile(string path)
+ClientCertificateFile(string certificatePath, string keyPath)
+FollowRedirects(int maxRedirects = 5)
+Retry(int attempts)
+Cookies()
+Proxy(string url)
+ProxyBasicAuth(string user, string password)
+Compression()
+Build()
+BuildServer(IZLinkHttpExecutionScheduler scheduler)
+Get(string path) / Post(string path) / Put(string path) / Delete(string path)
+Patch(string path) / Head(string path) / Options(string path)
+```
+
+`AsyncRaw`는 원시 응답을, `DownloadAsync`는 body chunk를 sink에 전달하고 빈 body의 status·header 응답을 반환한다. `Fetch<T>`는 decoded body만 반환한다. 다운로드 chunk는 받은 그대로 전달하며 content-encoding 압축 해제를 하지 않는다.
+
+```csharp
+using var client = new ZLinkHttpClientBuilder()
+    .BaseUrl("https://api.example.com")
+    .Build();
+
+RawHttpResponse raw = await client.Get("/health").AsyncRaw();
+RawHttpResponse downloaded = await client.Get("/archive")
+    .DownloadAsync(_ => { });
+string reply = await client.Get("/item").Fetch<string>();
+```
+
+위 호출은 `ZLinkHttpRequestBuilder`의 실제 비동기 시그니처를 사용한다.

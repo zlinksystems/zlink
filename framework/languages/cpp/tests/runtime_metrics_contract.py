@@ -7,14 +7,6 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[3]
 fixture = json.loads((root / "runtime/protocol/fixtures/runtime-metrics-v1.json").read_text(encoding="utf-8"))
 contract = {item["name"]: item for item in fixture["metrics"]}
-# Temporary until the shared fixture lists it (#6533): the other languages add this same
-# entry inside their own contract tests.
-contract["zlink.stream.connect_token.validations"] = {
-    "name": "zlink.stream.connect_token.validations",
-    "kind": "counter",
-    "unit": "{validation}",
-    "labels": ["result"],
-}
 expected = set(contract)
 sources = root / "languages/cpp/framework/src/runtime"
 actual = set()

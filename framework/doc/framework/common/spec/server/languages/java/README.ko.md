@@ -18,6 +18,9 @@ Framework-issued reference에 immutable blob을 저장한다.
 | 문서 | 범위 |
 |---|---|
 | [기능별 interfaces](interfaces/README.ko.md) | runtime, 구성, Channel, Spot, Actor, STREAM, Location·maintenance와 monitoring의 정확한 signature |
+| [01 시스템 구조](01-system-structure.ko.md) | 공통 runtime, 구성과 host, Channel messaging, monitoring interface의 위치 |
+| [02 handler interface](02-handler-interfaces.ko.md) | Channel messaging, Spot, Actor, STREAM session, monitoring interface의 위치 |
+| [03 Location Store](03-location-store.ko.md) | Location Store와 maintenance interface의 위치 |
 | [Stream Connector](../../../stream-connector/languages/java/03-stream-connector.ko.md) | client connector의 public 표면 |
 
 **기능의 의미와 동작 규칙은 [공통 스펙](../../README.ko.md)이 소유한다.** 이 디렉토리는 그 의미가

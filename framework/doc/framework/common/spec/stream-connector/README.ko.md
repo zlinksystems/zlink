@@ -21,6 +21,7 @@ session 동작은 Framework 공통 계약을 따른다.
 | C++ | [03 Stream Connector](languages/cpp/03-stream-connector.ko.md)은 일반 C++, Unreal, Godot와 Cocos/Axmol의 정확한 public interface를 정의한다. |
 | `.NET` | [03 Stream Connector](languages/dotnet/03-stream-connector.ko.md)은 .NET, Unity와 Godot의 정확한 public interface를 정의한다. |
 | Java | [03 Stream Connector](languages/java/03-stream-connector.ko.md)는 Java의 정확한 public interface를 정의한다. |
+| Kotlin | [03 Stream Connector](languages/java/03-stream-connector.ko.md)는 Java/Kotlin 공용 문서이며 Kotlin의 coroutine wrapper와 `Flow` 표면의 정확한 public interface를 정의한다. |
 | TypeScript | [languages/typescript](languages/typescript/README.ko.md)는 browser connector의 정확한 public interface를 정의한다. |
 
 Browser connector와 Node.js Framework는 서로 다른 package다. Browser connector는 Node.js host의 public interface가 아니다

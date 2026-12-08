@@ -10,9 +10,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 
 final class ZLinkCompletionTerminalConformanceTest {
     @Test
@@ -76,18 +76,9 @@ final class ZLinkCompletionTerminalConformanceTest {
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(sharedFixture()));
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/completion-terminal-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared completion terminal fixture was not found");
+        return new ObjectMapper()
+                .readTree(
+                        Files.readString(
+                                ZLinkWireFiles.conformance("completion-terminal-v1.json")));
     }
 }

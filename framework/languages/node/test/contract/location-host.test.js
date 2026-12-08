@@ -3311,6 +3311,8 @@ function fakeBackendAdapterFactory(calls, nodeRid) {
               };
             },
             peers() { return []; },
+            routeMeshState() { return this.status().state; },
+            visitRouteMeshPeers: () => 0,
             async shutdown() {},
             async close() {
               calls.push('spot:dispose');

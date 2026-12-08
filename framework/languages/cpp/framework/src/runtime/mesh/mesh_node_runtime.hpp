@@ -511,6 +511,8 @@ class mesh_node_runtime_t
     task_t<std::pair<std::string, std::optional<zlink::routing_id_t>>> identity_async () const;
     std::string listen_endpoint () const;
     object_role_t object_role () const;
+    // The visitor borrows each name only for the duration of the config turn.
+    void visit_channel_names (const std::function<void (const std::string &)> &visit) const;
     std::vector<std::string> channel_names () const;
     std::map<std::string, int> channel_weights () const;
     void set_channel_weight (const std::string &channel_name, int weight);

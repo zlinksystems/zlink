@@ -544,13 +544,18 @@ public sealed class MaintenanceRuntimeTests
 
     [Theory]
     [InlineData(ZLinkFrameworkRelocationMode.PlannedMaintenance, null, 7L)]
-    [InlineData(ZLinkFrameworkRelocationMode.RollingUpdate, 9L, 9L)]
+    [InlineData(ZLinkFrameworkRelocationMode.RollingUpdate, 8L, 8L)]
     public async Task Preflight_receives_mode_and_exact_effective_target_version(
         ZLinkFrameworkRelocationMode mode,
         long? requestedVersion,
         long expectedVersion
     )
     {
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/canonical-wire-regressions-v1.json");
+        using var wireFixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
+        var target = wireFixture.RootElement.GetProperty("A");
+        var fixtureSourceVersion = long.Parse(target.GetProperty("sourceApplicationVersion").GetString()!);
+        var fixtureTargetVersion = long.Parse(target.GetProperty("targetApplicationVersion").GetString()!);
         ZLinkFrameworkRelocationMode? observedMode = null;
         long? observedVersion = null;
         using var fixture = Create(
@@ -562,7 +567,7 @@ public sealed class MaintenanceRuntimeTests
                     ZLinkFrameworkRelocationReason.TargetUnavailable
                 );
             },
-            sourceApplicationVersion: 7
+            sourceApplicationVersion: fixtureSourceVersion
         );
         fixture.Runtime.MarkServing();
 
@@ -576,6 +581,8 @@ public sealed class MaintenanceRuntimeTests
 
         Assert.Equal(mode, observedMode);
         Assert.Equal(expectedVersion, observedVersion);
+        if (mode == ZLinkFrameworkRelocationMode.RollingUpdate)
+            Assert.Equal(fixtureTargetVersion, observedVersion);
         Assert.Equal(ZLinkFrameworkRelocationReason.TargetUnavailable, result.Reason);
     }
 

@@ -3636,8 +3636,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         public Func<bool>? BeforeRecvPacket { get; set; }
         public Action? PollWaitStarted { get; set; }
         public Action? PollReceiveTurn { get; set; }
-        public Action? AfterRecvPacket { get; set; }
-        public Action<byte[]>? FrameSent { get; set; }
+        public Action<RoutingId, byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
 
@@ -3675,7 +3674,6 @@ public sealed partial class StreamSessionForcedCleanupTests
                     packet.Header,
                     packet.Payload
                 );
-                AfterRecvPacket?.Invoke();
                 return true;
             }
 
@@ -3711,14 +3709,13 @@ public sealed partial class StreamSessionForcedCleanupTests
             CancellationToken cancellationToken
         )
         {
-            _ = routingId;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var frame = payload.ToArray();
                 SentFrames.Enqueue(frame);
                 SentFrame.TrySetResult(frame);
-                FrameSent?.Invoke(frame);
+                FrameSent?.Invoke(routingId, frame);
                 SendAsyncStarted.TrySetResult();
                 if (BlockSendAsync)
                     await AllowSendAsync.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

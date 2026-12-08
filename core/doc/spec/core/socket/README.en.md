@@ -1172,7 +1172,10 @@ with `errno == EINVAL`. `completion_id_out_` is optional; when non-NULL it is se
 other validation. `user_context_` may be non-NULL only under `DONTWAIT`; a non-NULL context under
 `NONE` returns `ZLINK_SUBMIT_INVALID_ARGUMENT` with `errno == EINVAL`. Core neither reads nor
 frees the context pointer. The caller keeps its pointee alive until it receives
-and closes the completion or discards the socket.
+and closes the completion or discards the socket. If a `DONTWAIT` SEND submission fails and both
+`user_context_` and `completion_id_out_` are NULL, Core registers no wait token: the call still returns
+`ZLINK_SUBMIT_BACKPRESSURED` with `errno == EAGAIN`, makes no completion reservation, and produces
+no WRITABLE record. A REQUEST keeps its wait token and WRITABLE record in the same situation.
 
 | Call result | Submit return | Completion ID | Later completion |
 |---|---|---:|---|
@@ -1204,7 +1207,8 @@ follows [ROUTER options §5](07-router.en.md#5-router-options).
 REQUEST completions and wait tokens share 65,536 unified completion
 reservations per socket. SEND reserves a slot only when a DONTWAIT call
 returns a wait token; a REQUEST reserves one when it is admitted with a
-nonzero REQUEST ID and when it returns a wait token. A slot remains reserved from
+nonzero REQUEST ID and when it returns a wait token. A `DONTWAIT` SEND whose `user_context_` and
+`completion_id_out_` are both NULL never reserves a slot. A slot remains reserved from
 reservation until `zlink_completion_recv()` removes its record from the queue.
 Socket close also releases slots for unread records. At the limit, Core does
 not accept the operation and consumes every input slot: both a SEND

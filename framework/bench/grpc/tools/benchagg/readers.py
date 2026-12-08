@@ -189,6 +189,11 @@ def cells_from_cell_json(payload: dict[str, Any], run: str, source: str = "") ->
     raw_cells = payload.get("cells", [])
     if not isinstance(raw_cells, list):
         raise ReportError(f"{source or run}: cells must be an array")
+    metadata = payload.get("metadata", {})
+    quick = isinstance(metadata, dict) and metadata.get("measurementMode") == "quick"
+    repetitions = metadata.get("repetitions") if quick else None
+    if quick and (type(repetitions) is not int or repetitions <= 0):
+        raise ReportError(f"{source or run}: quick measurement requires positive recorded repetitions")
     cells = []
     for index, raw in enumerate(raw_cells):
         origin = f"{source or run}:cells[{index}]"
@@ -211,6 +216,7 @@ def cells_from_cell_json(payload: dict[str, Any], run: str, source: str = "") ->
             cell_id=None if role is None else str(trigger["cellId"]),
             trigger=trigger,
             warmup_seconds=_warmup_seconds(payload, raw, trigger),
+            quick_repetitions=repetitions,
             submit_concurrency=_submit_concurrency(payload.get("metadata", {}), trigger, origin),
         )
         for name in ("throughput_per_second", "bandwidth_mb_s"):
@@ -261,6 +267,19 @@ def _complete_from_target_stats(source: Cell) -> None:
                 f"runId={source.run_id} cellId={source.cell_id}: "
                 "server_received_at_close is required for send-saturation"
             )
+
+
+def discover_run_dirs(root: str) -> list[str]:
+    """A run is a directory that holds ``<cell directory>/results.json``."""
+    if not os.path.isdir(root):
+        raise ReportError(f"{root}: not a measurement directory")
+    found: list[str] = []
+    for current, dirs, _files in os.walk(root):
+        dirs.sort()
+        if any(os.path.isfile(os.path.join(current, name, CELL_FILE)) for name in dirs):
+            found.append(current)
+            dirs[:] = []
+    return found
 
 
 def read_run(run_dir: str) -> tuple[list[Cell], list[str]]:
