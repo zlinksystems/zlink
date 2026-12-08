@@ -10,7 +10,8 @@ const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
   createMetricCollector, createPayload, createRunId,
-  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs, stampPayload, summarizeMetrics
+  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs,
+  summarizeMetrics, writeMetricHeaderFields, writeMetricHeaderTiming
 } = require('../common/perf_metrics');
 const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
 const { benchmarkEndpoint } = require('../common/perf_endpoint');
@@ -230,13 +231,14 @@ async function runBatchPhases(
 ) {
   const runId = createRunId();
   const payload = createPayload(msgSize);
-  const header = { runId, msgSize, phase: 0, seq: 0n };
+  writeMetricHeaderFields(payload, { runId, msgSize, phase: 0 });
+  let seq = 0n;
   let collector: ReturnType<typeof createMetricCollector> | undefined;
   const batch: Batch = {
     size,
     nextPayload() {
-      header.seq += 1n;
-      stampPayload(payload, header);
+      seq += 1n;
+      writeMetricHeaderTiming(payload, seq, currentEpochNs());
       return payload;
     },
     record(parts) {
@@ -255,7 +257,7 @@ async function runBatchPhases(
     }
   }
   await runUntil(currentEpochNs() + BigInt(SINGLE_WARMUP_MS) * NS_PER_MS);
-  header.phase = 1;
+  writeMetricHeaderFields(payload, { runId, msgSize, phase: 1 });
   const activeStartNs = currentEpochNs();
   const activeStopNs = activeStartNs + BigInt(Math.round(options.duration * 1_000_000_000));
   collector = createMetricCollector({ runId, msgSize, activeStartNs, activeStopNs });

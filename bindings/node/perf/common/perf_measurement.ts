@@ -44,12 +44,20 @@ function createPayload(size) {
 
 function stampPayload(buffer, values) {
   const sentTsNs = values.sentTsNs ?? currentEpochNs();
+  writeMetricHeaderFields(buffer, values);
+  writeMetricHeaderTiming(buffer, BigInt(values.seq ?? 0), BigInt(sentTsNs));
+}
+
+function writeMetricHeaderFields(buffer, values) {
   buffer.writeUInt32LE(METRIC_MAGIC, 0);
   buffer.writeUInt32LE(values.runId >>> 0, 4);
   buffer.writeUInt8(values.phase & 0xff, 8);
   buffer.writeUInt32LE(values.msgSize >>> 0, 9);
-  buffer.writeBigUInt64LE(BigInt(values.seq ?? 0), 13);
-  buffer.writeBigInt64LE(BigInt(sentTsNs), 21);
+}
+
+function writeMetricHeaderTiming(buffer, seq, sentTsNs) {
+  buffer.writeBigUInt64LE(seq, 13);
+  buffer.writeBigInt64LE(sentTsNs, 21);
 }
 
 function decodeMetricHeader(buffer) {
@@ -413,5 +421,7 @@ module.exports = {
   sleepImmediate,
   sleepMillis,
   stampPayload,
+  writeMetricHeaderFields,
+  writeMetricHeaderTiming,
   summarizeMetrics
 };
