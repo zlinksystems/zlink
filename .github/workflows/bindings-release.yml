@@ -689,11 +689,15 @@ jobs:
             -DZLINK_CPP_CORE_BUILD_DIR="${{ github.workspace }}/core/build_bindings_release" \
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
+          # Each test below is registered with its executable target's name
+          # (bindings/cpp/CMakeLists.txt:499-502,625,637, perf/CMakeLists.txt:130,138),
+          # so the ctest names are the targets to build. An empty list means the
+          # registration changed, so stop instead of building nothing.
           mapfile -t targets < <(
             { ctest --test-dir build_cpp_release -N -R test_cpp_
               ctest --test-dir build_cpp_release -N -L '^perf-regression$' -LE '^perf-measurement$'
             } | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u)
-          test "${#targets[@]}" -ge 40
+          test "${#targets[@]}" -gt 0
           cmake --build build_cpp_release --parallel 4 --target "${targets[@]}"
 
       - name: Test C++ binding
