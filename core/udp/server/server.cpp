@@ -5,7 +5,7 @@
 #include "netcode.h"
 #include <boost/asio.hpp>
 #include <array>
-#include <charconv>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +23,6 @@
 #include <iomanip>
 #include <boost/asio/signal_set.hpp>
 #ifdef ZLINK_UDP_SLOT_QUERY
-#include <cerrno>
 #include <dirent.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -393,10 +392,13 @@ int main(int argc,char **argv) {
         else if (i >= 4 && std::strcmp(argv[i], "--max-clients") == 0) {
             if (i + 1 >= argc) return 64;
             const char *value = argv[++i];
-            const char *end = value + std::strlen(value);
-            const auto result = std::from_chars(value, end, max_clients);
-            if (result.ec != std::errc{} || result.ptr != end || max_clients < 1 || max_clients > yojimbo::MaxClients)
+            if (*value < '0' || *value > '9') return 64;
+            char *end = nullptr;
+            errno = 0;
+            const long parsed = std::strtol(value, &end, 10);
+            if (errno != 0 || *end != '\0' || parsed < 1 || parsed > yojimbo::MaxClients)
                 return 64;
+            max_clients = static_cast<int>(parsed);
         }
 #ifdef ZLINK_UDP_SLOT_QUERY
         // The filesystem socket belongs in a directory accessible only to the server and issuers.

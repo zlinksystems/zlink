@@ -90,7 +90,8 @@ def accept_error(command, directory, expected):
 if __name__ == "__main__":
     scenario, executable = sys.argv[1:]
     port, _ = free_ports()
-    command = [str(pathlib.Path(executable).resolve()), str(port), PROTOCOL, KEY, "--slots-socket", SLOTS]
+    command = [str(pathlib.Path(executable).resolve()), str(port), PROTOCOL, KEY,
+               "--max-clients", str(CAPACITY), "--slots-socket", SLOTS]
     with tempfile.TemporaryDirectory(prefix="slots-", dir=".") as temp:
         directory = pathlib.Path(temp)
         expected = {f"127.0.0.1:{port}": (0, CAPACITY)}
