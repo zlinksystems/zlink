@@ -190,8 +190,10 @@ private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
     Send send_; Disconnect disconnect_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
 };
+inline constexpr int ChannelCount = 2;
+
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
-    yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;
+    yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = ChannelCount;
     c.clientMemory = 1024 * 1024;
     c.serverGlobalMemory = 10 * 1024 * 1024;
     c.serverPerClientMemory = 1024 * 1024;

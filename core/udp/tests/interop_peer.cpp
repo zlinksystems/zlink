@@ -48,7 +48,7 @@ int timeout_seconds = 8;
 // 16 ms with a bandwidth cap (else 2 ms), and a 1 ms polling wait.
 int tick_ms = 0;                  // --tick-ms: override the tick period of this peer
 bool server_product_order = false; // --server-product-order: advance -> receive -> app -> send (server.cpp Tick)
-int server_fast_tick_ms = 0;      // --server-fast-tick-ms: adaptive fast tick to busy clients (needs product order)
+int server_fast_tick_ms = 0;      // --server-fast-tick-ms: ACK recent uploads sooner (needs product order)
 bool server_timer_wait = false;   // --server-timer-wait: sleep until the next tick like the asio timer
 int idle_ms = 0;                  // --idle-ms: client waits after connecting; server reports idle CPU
 int idle_probe_ms = 0;
@@ -542,7 +542,7 @@ int server_main() {
     struct OneClient {
         TestServer &server;
         zlink_udp::FastTickPolicy &policy;
-        void SendPackets() { policy.SendFast(server, 0); }
+        void SendPackets() { policy.SendFast(server, 0, Now()); }
     } fast_peer{server, fast_tick};
     uint64_t ticks = 0, fast_ticks = 0, fast_sends = 0;
     auto send_all = [&] {
@@ -553,9 +553,9 @@ int server_main() {
         if (server_fast_tick_ms && server.IsClientConnected(0)) fast_tick.NoteSent(server, 0);
     };
     auto send_fast = [&] {
-        if (!server.IsClientConnected(0) || !fast_tick.Busy(server, 0, Now())) return;
+        if (!server.IsClientConnected(0)) return;
         const auto before = adapter.sent_packets;
-        if (test_throughput) adapter.link.SendPacedTick(fast_peer, server.HasMessagesToSend(0, ReliableChannel));
+        if (test_throughput) adapter.link.SendPacedTick(fast_peer, false);
         else fast_peer.SendPackets();
         if (adapter.sent_packets != before) ++fast_sends;
     };
@@ -660,7 +660,7 @@ int server_main() {
                 server.Stop(); return 6;
             }
         }
-        if (server_fast_tick_ms && fast_tick.AnyBusy(server, 1, Now()))
+        if (server_fast_tick_ms && server.IsClientConnected(0) && fast_tick.RecentUpload(0, Now()))
             next_tick = std::min(next_tick + fast_period, next_base);
         else
             next_tick = next_base;

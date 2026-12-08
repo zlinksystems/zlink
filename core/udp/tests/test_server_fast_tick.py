@@ -4,6 +4,7 @@ import csv
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -76,16 +77,21 @@ def main(server, client):
     idle_end = idle_start + 0.8
     idle = [row for row in connected if idle_start <= float(row["monotonic_s"]) < idle_end]
     print(f"idle ticks in 800 ms: {len(idle)}")
-    busy = [row for row in connected if float(row["monotonic_s"]) >= idle_end]
-    fast = [row for row in busy if int(row.get("fast_sends", 0))]
-    fast_sends = sum(int(row["fast_sends"]) for row in fast)
-    assert fast_sends > 0, "no fast-tick sends during fixed-loss block transfer"
-    print(f"fast-tick sends during block transfer: {fast_sends}")
+    timing = re.search(r"reliable_started=([\d.]+) reliable_finished=([\d.]+)", output)
+    assert timing, "client did not report the block transfer interval"
+    start, end = map(float, timing.groups())
+    assert idle_end <= start, "idle sample overlaps the block transfer"
+    busy = [row for row in connected if start <= float(row["monotonic_s"]) < end]
+    fast_sends = sum(int(row.get("fast_sends", 0)) for row in busy)
+    assert fast_sends > 0, "no fast ACKs during fixed-loss block upload"
+    data_sends = sum(int(row["fast_data_sends"]) for row in busy)
+    print(f"fast ACKs during block upload: {fast_sends - data_sends}")
+    print(f"fast data packets during block echo: {data_sends}")
+    assert data_sends == 0, f"fast ticks sent {data_sends} data packets during block echo"
     assert all(row["tick_kind"] == "base" for row in idle), "extra tick during idle"
     # 800 ms spans 50 base deadlines. Allow the two boundary deadlines to straddle the sample.
     assert 49 <= len(idle) <= 51, f"expected 50 idle ticks in 800 ms, observed {len(idle)}"
-    start, end = (float(fast[i]["monotonic_s"]) for i in (0, -1))
-    base_ticks = sum(row["tick_kind"] == "base" and start <= float(row["monotonic_s"]) < end for row in busy)
+    base_ticks = sum(row["tick_kind"] == "base" for row in busy)
     idle_payloads = sum(start <= packet < end for packet in idle_packets)
     # The idle peer receives two base rounds per tick. Allow one base tick at each boundary.
     assert base_ticks >= 20, f"expected sustained block transfer, got {base_ticks} base ticks"
