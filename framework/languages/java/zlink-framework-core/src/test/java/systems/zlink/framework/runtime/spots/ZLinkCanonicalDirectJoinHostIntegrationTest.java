@@ -373,12 +373,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         runCanonicalJoin(scenario, scheduler, latePrepare, false);
     }
 
-    private static Object readField(Object owner, String name) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-
     private static void raceExpirySubmission(ZLinkStateLane lane, FutureTask<Void> expiration) {
         var releaseLane = new CompletableFuture<Void>();
         var occupied = new CompletableFuture<Void>();
@@ -950,14 +944,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             targetJoin.admitCanonical(admission);
             var expiry = scheduler == null ? null : scheduler.due.remove();
             var expiryRace = raceExpiry ? new FutureTask<Void>(expiry, null) : null;
+            ZLinkStateLane prepareLane = targetJoin.preparationLane();
             if (raceExpiry) {
-                var prewarm = readField(targetJoin, "prewarm");
-                var lane = (ZLinkStateLane) readField(prewarm, "stateLane");
                 targetNow.set(preparationDeadline.minusNanos(1));
                 raceAtArrival.set(
                         () -> {
                             targetNow.set(preparationDeadline);
-                            raceExpirySubmission(lane, expiryRace);
+                            raceExpirySubmission(prepareLane, expiryRace);
                         });
             }
             var expired = new CompletableFuture<Void>();
@@ -1098,7 +1091,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                             .thenApply(ignored -> submission))
                             .toCompletableFuture();
             assertFalse(moved.isDone(), "the source turn boundary must own capture admission");
-            ZLinkStateLane prepareLane = (ZLinkStateLane) readField(targetMachine, "stateLane");
             if (delayTargetLane) {
                 targetNow.set(preparationDeadline.minusNanos(1));
                 var occupied = new CompletableFuture<Void>();
