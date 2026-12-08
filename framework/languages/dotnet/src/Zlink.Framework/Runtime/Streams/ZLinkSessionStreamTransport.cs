@@ -25,14 +25,16 @@ internal sealed class ZLinkSessionStreamTransport(
     public Task SubmitAsync(Message payload, CancellationToken cancellationToken) =>
         SubmitAsync(stream, payload, cancellationToken);
 
-    internal Task SubmitReplyAsync(
-        ZlinkStreamHeader header,
+    internal Task SubmitAsync(
+        ZlinkStreamHeader? header,
         Message frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null,
+        ushort bindingGeneration = 0
     )
     {
-        if (header.Kind is not (ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error))
-            return SubmitAsync(frame, cancellationToken);
+        if (header?.Kind is not (ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error))
+            return SubmitAsync(stream, frame, cancellationToken, unreliableChannel, bindingGeneration);
 
         var authentication = context.AuthenticationAdmissionForReply(header);
         var submission = context.Runtime.SubmitStreamReplyAsync(
@@ -75,11 +77,15 @@ internal sealed class ZLinkSessionStreamTransport(
     internal static Task SubmitAsync(
         IZLinkStream stream,
         Message payload,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null,
+        ushort bindingGeneration = 0
     )
     {
         if (stream is ZLinkManagedStream managedStream)
-            return managedStream.SubmitRawAsync(payload, cancellationToken);
+            return managedStream.SubmitRawAsync(
+                payload, cancellationToken, unreliableChannel, bindingGeneration
+            );
 
         try
         {
@@ -150,7 +156,7 @@ internal sealed class ZLinkSessionStreamTransport(
         ZlinkStreamHeader responseHeader
     )
     {
-        await SubmitReplyAsync(responseHeader, frame, cancellationToken).ConfigureAwait(false);
+        await SubmitAsync(responseHeader, frame, cancellationToken).ConfigureAwait(false);
         traceWritten(responseHeader);
     }
 }

@@ -72,9 +72,22 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
 
     public void Bind(string endpoint)
     {
-        _socket.Options.ReceiveMode = StreamReceiveMode.Packet;
+        // Core fixes the receive mode on the first successful bind.
+        if (_socket.Options.ReceiveMode != StreamReceiveMode.Packet)
+            _socket.Options.ReceiveMode = StreamReceiveMode.Packet;
         _socket.Bind(endpoint);
     }
+
+    public void ConfigureUdp(ZLinkConnectTokenVerificationOptions options) =>
+        _socket.Options.ConfigureUdp(options.Key!, options.PreviousKey, options.ProtocolId!.Value);
+
+    public bool TrySendUnreliable(
+        RoutingId routingId,
+        byte channel,
+        ushort bindingGeneration,
+        ushort headerLength,
+        ReadOnlySpan<byte> body
+    ) => _socket.TrySendUnreliable(routingId, channel, bindingGeneration, headerLength, body);
 
     public void SetTlsServer(string certPath, string keyPath, bool requireClientCert)
     {

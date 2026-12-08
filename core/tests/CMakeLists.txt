@@ -174,6 +174,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_zmp_ws_wss
   ${INTEGRATION_TEST_ROOT}/test_stream_socket
   ${INTEGRATION_TEST_ROOT}/test_stream_packet_progress
+  ${INTEGRATION_TEST_ROOT}/test_stream_udp_contract
   ${INTEGRATION_TEST_ROOT}/test_stream_threadsafe
   ${INTEGRATION_TEST_ROOT}/test_stream_multiclient_delivery
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send
@@ -1326,6 +1327,24 @@ if(TARGET test_request_reply_part_count_boundary)
   set_tests_properties(
     test_request_reply_part_count_boundary
     PROPERTIES TIMEOUT 300)
+endif()
+
+if(WITH_UDP)
+  set(UDP_DIR "${ZLINK_CORE_SOURCE_DIR}/udp")
+  include("${UDP_DIR}/cmake/client.cmake")
+  zlink_udp_add_client(stream_udp_test_client STATIC "${UDP_DIR}")
+  target_sources(stream_udp_test_client PRIVATE "${UDP_DIR}/issuer/issuer.c")
+  target_include_directories(stream_udp_test_client PUBLIC
+    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
+
+  add_executable(test_stream_udp integration/test_stream_udp.cpp)
+  target_link_libraries(test_stream_udp PRIVATE libzlink unity stream_udp_test_client
+    ${CMAKE_THREAD_LIBS_INIT})
+  if(WIN32)
+    target_link_libraries(test_stream_udp PRIVATE ws2_32 iphlpapi)
+  endif()
+  add_test(NAME test_stream_udp COMMAND test_stream_udp)
+  set_tests_properties(test_stream_udp PROPERTIES TIMEOUT 45)
 endif()
 
 # Applied last so that every deadline set above is scaled.

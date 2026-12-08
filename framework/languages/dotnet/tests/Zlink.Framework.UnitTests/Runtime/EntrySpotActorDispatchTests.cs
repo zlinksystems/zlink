@@ -954,8 +954,10 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(ZLinkRetryAdvice.DoNotRetry, error.RetryAdvice);
     }
 
-    [Fact]
-    public async Task BoundSessionAsyncSend_UsesCommittedRelocationRouteBeforeAck()
+    [Theory]
+    [InlineData(null)]
+    [InlineData((byte)17)]
+    public async Task BoundSessionAsyncSend_UsesCommittedRelocationRouteBeforeAck(byte? unreliableChannel)
     {
         var localNode = new CapturingSpotNode();
         localNode.SetRoutingId(RoutingId.From("target-node"));
@@ -1001,8 +1003,9 @@ public sealed partial class EntrySpotActorDispatchTests
             () => CancellationToken.None
         )
         {
-            RemotePushRelayAsync = (_, session, _, _) =>
+            RemotePushRelayAsync = (_, session, frame, _) =>
             {
+                Assert.Equal("join-notify", System.Text.Encoding.UTF8.GetString(frame));
                 relays++;
                 selected = session;
                 return ValueTask.FromResult(
@@ -1016,7 +1019,8 @@ public sealed partial class EntrySpotActorDispatchTests
             "actor-1",
             "binding-1",
             [frame],
-            CancellationToken.None
+            CancellationToken.None,
+            unreliableChannel
         );
 
         Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);

@@ -147,6 +147,15 @@ internal static class SocketOptions
     public static SocketOptionKey<int> StreamReceiveMode { get; } =
         Int(SocketOption.StreamReceiveMode);
 
+    public static SocketOptionKey<byte[]> StreamUdpPrivateKey { get; } =
+        Bytes(SocketOption.StreamUdpPrivateKey);
+
+    public static SocketOptionKey<byte[]> StreamUdpPreviousPrivateKey { get; } =
+        Bytes(SocketOption.StreamUdpPreviousPrivateKey);
+
+    public static SocketOptionKey<ulong> StreamUdpProtocolId { get; } =
+        UInt64(SocketOption.StreamUdpProtocolId);
+
     public static SocketOptionKey<int> InvertMatching { get; } =
         Int(SocketOption.InvertMatching);
 

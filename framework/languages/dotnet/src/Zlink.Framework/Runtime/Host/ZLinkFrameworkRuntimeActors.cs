@@ -4850,6 +4850,10 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkSessionContext context
     ) => _actorBoundSessionCoordinator.SnapshotSessionActors(context);
 
+    internal ZLinkSessionActor? FindUnreliableSessionActor(
+        ZLinkSessionContext context, ushort slot, ushort wireGeneration
+    ) => _actorBoundSessionCoordinator.FindUnreliableSessionActor(context, slot, wireGeneration);
+
     internal ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         _actorBoundSessionCoordinator.FindSessionActor(context, actorId);
 
@@ -5026,13 +5030,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null
     ) =>
         _actorBoundSessionCoordinator.SendIfBoundToAsync(
             actorId,
             expectedBindingToken,
             parts,
-            cancellationToken
+            cancellationToken,
+            unreliableChannel
         );
 
     internal async ValueTask ReplyActorNoBindAsync(

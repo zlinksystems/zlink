@@ -12,7 +12,6 @@
 #include <chrono>
 
 namespace zlink_udp {
-static const uint32_t MaxPayloadBytes = 65536;
 static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
 static constexpr int BlockFragmentBytes = 1024;
 
@@ -32,6 +31,7 @@ public:
     ReliableSendBudget() = default;
     ReliableSendBudget(const ReliableSendBudget &) = delete;
     ReliableSendBudget &operator=(const ReliableSendBudget &) = delete;
+    bool Empty() const { return bytes_ == 0; }
 
     template <typename Create, typename Send>
     Result Submit(size_t size, Create create, Send send);
@@ -95,8 +95,6 @@ YOJIMBO_MESSAGE_FACTORY_START(PayloadFactory, PayloadMessageCount);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
-// Leave room for the message, connection and reliable headers in a 1200-byte packet.
-static constexpr size_t InlinePayloadBytes = 900;
 inline int PayloadType(int channel, size_t size) {
     if (size > MaxPayloadBytes) return -1;
     if (channel != 0 && size > InlinePayloadBytes) return -1;
@@ -146,7 +144,10 @@ inline yojimbo::Message *CreatePayload(yojimbo::Server &server, int client, int 
         return message;
     }
     auto *message = static_cast<PayloadMessage *>(server.CreateMessage(client, PayloadMessageType));
-    if (message && size) message->bytes.assign(data, data + size);
+    if (message && size) {
+        try { message->bytes.assign(data, data + size); }
+        catch (...) { server.ReleaseMessage(client, message); throw; }
+    }
     return message;
 }
 class Adapter : public yojimbo::Adapter {
@@ -155,8 +156,11 @@ public:
     static constexpr size_t MaxDatagramBytes = yojimbo::MaxAdapterPacketBytes;
     using Send = std::function<void(const yojimbo::Address &, const uint8_t *, int)>;
     using Disconnect = std::function<void(int)>;
-    explicit Adapter(Send send, Disconnect disconnect = {})
-        : send_(std::move(send)), disconnect_(std::move(disconnect)) {}
+    using TokenRejected = std::function<void(const yojimbo::Address &)>;
+    explicit Adapter(Send send, Disconnect disconnect = {},
+                     Disconnect connected = {}, TokenRejected rejected = {})
+        : send_(std::move(send)), disconnect_(std::move(disconnect)),
+          connected_(std::move(connected)), rejected_(std::move(rejected)) {}
     yojimbo::MessageFactory *CreateMessageFactory(yojimbo::Allocator &a) override {
         return YOJIMBO_NEW(a, PayloadFactory, a);
     }
@@ -182,13 +186,19 @@ public:
     uint64_t DroppedPackets() const { return dropped_packets_; }
     size_t PeakQueueDepth() const { return peak_queue_depth_; }
     uint64_t ConnectedEvents() const { return connected_events_; }
-    void OnServerClientConnected(int) override { ++connected_events_; }
+    void OnServerClientConnected(int index) override {
+        ++connected_events_;
+        if (connected_) connected_(index);
+    }
+    void OnServerTokenRejected(const yojimbo::Address &from) override {
+        if (rejected_) rejected_(from);
+    }
     void OnServerClientDisconnected(int client) override {
         if (disconnect_) disconnect_(client);
     }
 private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
-    Send send_; Disconnect disconnect_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
+    Send send_; Disconnect disconnect_; Disconnect connected_; TokenRejected rejected_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
 };
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;

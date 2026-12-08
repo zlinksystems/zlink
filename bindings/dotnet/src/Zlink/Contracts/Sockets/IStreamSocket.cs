@@ -19,6 +19,14 @@ public interface IStreamSocket : IReceivingMessageSocket
     /// </summary>
     new StreamSocketOptions Options { get; }
 
+    /// <summary>
+    ///     Submits a UDP packet on a logical unreliable channel. The body consists of the
+    ///     encoded STREAM header and payload. Core copies it during submission.
+    /// </summary>
+    /// <returns>False when the peer uses a transport without unreliable sends.</returns>
+    bool TrySendUnreliable(RoutingId routingId, byte channel, ushort bindingGeneration,
+        ushort headerLength, ReadOnlySpan<byte> body);
+
     /// <summary>Receives one decoded packet into reusable output storage.</summary>
     bool RecvPacket(StreamPacket result,
         RecvFlags flags = RecvFlags.None);

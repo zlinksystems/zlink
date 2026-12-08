@@ -75,6 +75,9 @@ internal enum SocketOption
     XPubRejectSubscribe = 0x3309,
     StreamNotify = 0x3501,
     StreamReceiveMode = 0x3502,
+    StreamUdpPrivateKey = 0x3503,
+    StreamUdpPreviousPrivateKey = 0x3504,
+    StreamUdpProtocolId = 0x3505,
     SubTopicsCount = 0x3400,
     UseFd = 0x7F000005
 }

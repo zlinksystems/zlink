@@ -7,6 +7,15 @@ namespace Systems.Zlink;
 /// </summary>
 public sealed partial class StreamSocketOptions : CommonSocketOptions
 {
+    /// <summary>Sets the UDP token keys and protocol ID before binding a UDP endpoint.</summary>
+    public void ConfigureUdp(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> previousPrivateKey,
+        ulong protocolId)
+    {
+        Socket.SetOption(SocketOptions.StreamUdpPrivateKey, privateKey);
+        Socket.SetOption(SocketOptions.StreamUdpPreviousPrivateKey, previousPrivateKey);
+        Socket.SetOption(SocketOptions.StreamUdpProtocolId, protocolId);
+    }
+
     /// <summary>Gets or sets the STREAM receive mode.</summary>
     public StreamReceiveMode ReceiveMode
     {

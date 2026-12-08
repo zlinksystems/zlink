@@ -83,6 +83,12 @@ internal sealed class ZLinkStreamNodeBuilder(ZLinkStreamNodeRegistration registr
         return this;
     }
 
+    public IZLinkStreamNodeBuilder SetFallbackEndpoint(string endpoint)
+    {
+        registration.FallbackEndpoint = ZLinkEndpointNotation.Normalize(endpoint);
+        return this;
+    }
+
     public IZLinkStreamNodeBuilder Bind(int port = 0)
     {
         if (port is < System.Net.IPEndPoint.MinPort or > System.Net.IPEndPoint.MaxPort)

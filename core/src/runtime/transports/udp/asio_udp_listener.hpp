@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+#ifndef ZLINK_ASIO_UDP_LISTENER_HPP_INCLUDED
+#define ZLINK_ASIO_UDP_LISTENER_HPP_INCLUDED
+
+#include "core/own.hpp"
+#include "server/message.hpp"
+
+#include <array>
+#include <boost/asio/ip/udp.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <memory>
+#include <string>
+
+namespace zlink
+{
+class udp_stream_engine_t;
+class socket_base_t;
+
+class asio_udp_listener_t final : public own_t
+{
+  public:
+    asio_udp_listener_t (io_thread_t *io_thread_, socket_base_t *socket_,
+                         const options_t &options_);
+    ~asio_udp_listener_t () override;
+
+    int set_local_address (const char *address_);
+    const std::string &local_address () const { return _endpoint; }
+
+  private:
+    friend class udp_stream_engine_t;
+
+    void process_plug () override;
+    void process_release_endpoint () override;
+    void process_term (int linger_) override;
+    void schedule_tick ();
+    void wait_for_datagrams ();
+    void receive_datagrams ();
+    void tick ();
+    void send_datagram (const yojimbo::Address &to_, const uint8_t *data_,
+                        int size_);
+    void connected (int index_);
+    void disconnected (int index_);
+    void token_rejected (const yojimbo::Address &from_);
+
+    io_thread_t *const _io_thread;
+    socket_base_t *const _socket;
+    boost::asio::ip::udp::socket _datagrams;
+    boost::asio::steady_timer _timer;
+    std::string _endpoint;
+    zlink_udp::Adapter _adapter;
+    std::array<udp_stream_engine_t *, yojimbo::MaxClients> _peers{};
+    // yojimbo resets a slot's queued messages after the disconnect callback.
+    std::array<zlink_udp::ReliableSendBudget, yojimbo::MaxClients> _budget;
+    // Each listener has one allocator owner, including in yojimbo debug builds.
+    yojimbo::DefaultAllocator _allocator;
+    std::unique_ptr<yojimbo::Server> _server;
+    bool _stopped = false;
+};
+}
+
+#endif

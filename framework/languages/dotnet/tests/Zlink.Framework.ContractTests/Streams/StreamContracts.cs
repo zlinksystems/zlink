@@ -6,6 +6,15 @@ namespace Zlink.Framework.ContractTests.Streams;
 public sealed class StreamContracts
 {
     [Fact]
+    public void Stream_send_calls_return_the_builder_after_selecting_a_channel()
+    {
+        IZLinkSessionSendCall session = new SessionSendCall();
+        IZLinkBoundSessionSendCall bound = new BoundSessionSendCall();
+        Assert.Same(session, session.Unreliable(0));
+        Assert.Same(bound, bound.Unreliable(byte.MaxValue));
+    }
+
+    [Fact]
     [ContractExample(typeof(ZLinkStreamError), typeof(ZLinkDisconnectReason))]
     public void Stream_error_preserves_optional_core_reason_and_positional_constructor()
     {
@@ -408,6 +417,8 @@ public sealed class StreamContracts
 
     private sealed class SessionSendCall : IZLinkSessionSendCall
     {
+        public IZLinkSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkSessionSendCall Metadata(string key, string value)
         {
             return this;
@@ -438,6 +449,8 @@ public sealed class StreamContracts
 
     private sealed class BoundSessionSendCall : IZLinkBoundSessionSendCall
     {
+        public IZLinkBoundSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkBoundSessionSendCall Metadata(string key, string value)
         {
             return this;

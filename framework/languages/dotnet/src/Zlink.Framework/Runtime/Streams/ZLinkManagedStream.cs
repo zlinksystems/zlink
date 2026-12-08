@@ -51,8 +51,40 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         return true;
     }
 
-    internal Task SubmitRawAsync(Message payload, CancellationToken cancellationToken)
+    internal Task SubmitRawAsync(
+        Message payload,
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null,
+        ushort bindingGeneration = 0
+    )
     {
+        if (unreliableChannel is { } channel && Transport == "udp")
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var frame = payload.AsReadOnlySpan();
+                if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _))
+                    throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
+
+                if (_socket.TrySendUnreliable(
+                    _routingId,
+                    channel,
+                    bindingGeneration,
+                    checked((ushort)header.Length),
+                    frame[ZLinkStreamFrameCodec.PrefixSize..]
+                ))
+                {
+                    payload.Dispose();
+                    return Task.CompletedTask;
+                }
+            }
+            catch
+            {
+                payload.Dispose();
+                throw;
+            }
+        }
         return _socket.SendAsync(_routingId, payload, cancellationToken);
     }
 

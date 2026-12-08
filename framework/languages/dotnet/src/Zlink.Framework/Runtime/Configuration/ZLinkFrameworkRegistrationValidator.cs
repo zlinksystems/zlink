@@ -208,6 +208,39 @@ internal static partial class ZLinkFrameworkRegistrationValidator
     )
     {
         var tokens = streamNode.ConnectTokenVerification;
+        if (streamNode.BindsUdp)
+        {
+            if (
+                !Uri.TryCreate(streamNode.BindEndpoint?.Trim(), UriKind.Absolute, out var udp)
+                || udp.Host.Length == 0
+                || udp.Port < 0
+                || udp.AbsolutePath != "/"
+                || udp.UserInfo.Length != 0
+                || udp.Query.Length != 0
+                || udp.Fragment.Length != 0
+            )
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' requires a UDP host and port."
+                );
+            if (
+                !Uri.TryCreate(streamNode.FallbackEndpoint, UriKind.Absolute, out var fallback)
+                || fallback.Scheme is not ("tls" or "wss")
+                || fallback.Host.Length == 0
+                || fallback.Port <= 0
+            )
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' requires a TLS or WSS fallback endpoint."
+                );
+            if (!tokens.Enabled)
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' requires connect token verification for UDP."
+                );
+        }
+        else if (streamNode.FallbackEndpoint is not null)
+            throw new ZLinkConfigurationException(
+                $"STREAM node '{streamNode.StreamNodeName}' requires a UDP bind endpoint to configure fallback."
+            );
+
         if (tokens.Enabled)
         {
             if (

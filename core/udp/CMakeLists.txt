@@ -32,16 +32,8 @@ if(NOT ZLINK_UDP_CRYPTO STREQUAL "openssl" AND NOT ZLINK_UDP_CRYPTO STREQUAL "so
 endif()
 
 set(YOJIMBO_DIR "${ZLINK_UDP_EXTERNAL_DIR}/yojimbo")
-set(YOJIMBO_INCLUDES
-    "${YOJIMBO_DIR}" "${YOJIMBO_DIR}/include" "${YOJIMBO_DIR}/netcode"
-    "${YOJIMBO_DIR}/reliable" "${YOJIMBO_DIR}/serialize" "${YOJIMBO_DIR}/tlsf")
-add_library(yojimbo STATIC)
-file(GLOB YOJIMBO_CPP CONFIGURE_DEPENDS "${YOJIMBO_DIR}/source/*.cpp")
-target_sources(yojimbo PRIVATE ${YOJIMBO_CPP} "${YOJIMBO_DIR}/tlsf/tlsf.c"
-    "${YOJIMBO_DIR}/netcode/netcode.c" "${YOJIMBO_DIR}/reliable/reliable.c")
-target_include_directories(yojimbo PUBLIC ${YOJIMBO_INCLUDES})
-target_compile_features(yojimbo PUBLIC cxx_std_11)
-target_compile_definitions(yojimbo PRIVATE NETCODE_ENABLE_TESTS=0 RELIABLE_ENABLE_TESTS=0)
+include(cmake/yojimbo.cmake)
+zlink_add_yojimbo(yojimbo STATIC "${YOJIMBO_DIR}")
 if(WIN32)
     target_link_libraries(yojimbo PUBLIC ws2_32)
 else()

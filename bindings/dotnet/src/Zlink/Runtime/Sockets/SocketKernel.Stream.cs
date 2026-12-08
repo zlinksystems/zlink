@@ -6,6 +6,29 @@ namespace Systems.Zlink.Runtime.Sockets.Internal;
 
 internal sealed partial class SocketKernel
 {
+    internal unsafe bool TrySendStreamUnreliable(RoutingId routingId, byte channel,
+        ushort bindingGeneration, ushort headerLength, ReadOnlySpan<byte> body)
+    {
+        var handle = _handle.SubmitHandle(out var context);
+        ZlinkRoutingId fallback = default;
+        ref var nativeRoutingId = ref routingId.ToNativeRef(ref fallback);
+        int rc;
+        fixed (byte* bytes = body)
+            rc = NativeMethods.zlink_stream_send_unreliable(handle, ref nativeRoutingId,
+                channel, bindingGeneration, headerLength, bytes, (nuint)body.Length);
+
+        GC.KeepAlive(context);
+        GC.KeepAlive(_handle);
+        if ((SubmitResult)rc == SubmitResult.NotSupported)
+            return false;
+        if ((SubmitResult)rc == SubmitResult.InvalidArgument
+            && NativeMethods.GetLastPInvokeError() == ErrorCode.EMsgSize)
+            throw new ArgumentOutOfRangeException(nameof(body), body.Length,
+                "The unreliable STREAM header and payload exceed the packet size limit.");
+        ZlinkException.ThrowSubmitIfError(rc);
+        return true;
+    }
+
     internal bool ReceiveStreamPacket(StreamPacket result, RecvFlags flags)
     {
         ArgumentNullException.ThrowIfNull(result);
