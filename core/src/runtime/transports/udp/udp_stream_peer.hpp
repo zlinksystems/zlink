@@ -54,7 +54,7 @@ class udp_stream_peer_t
   private:
     std::mutex _mutex;
     bool _connected = true;
-    zlink_udp::ChannelLayer _outgoing;
+    zlink_udp::ChannelLayer _outgoing{zlink_udp::ChannelClockMilliseconds, 0};
 };
 }
 

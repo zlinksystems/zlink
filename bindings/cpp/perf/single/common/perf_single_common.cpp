@@ -1,489 +1,316 @@
 #include "perf_single_common.hpp"
+#include "perf_single_report.hpp"
 
+#include <algorithm>
+#include <array>
+#include <charconv>
 #include <cctype>
-#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <limits>
+#include <string_view>
+#include <thread>
 
-namespace perf
+namespace perf::single
 {
-namespace single
-{
-
 namespace
 {
 
-bool wait_socket_monitor_event_with_activity (zlink::socket_monitor_t &monitor_,
-                                               perf_socket_t *activity_socket_,
-                                               uint64_t success_event_,
-                                               int timeout_ms_)
+template <typename Int>
+Int env_number (const char *name, Int fallback)
 {
-    for (;;) {
-        const std::optional<zlink::monitor_event_t> event =
-          monitor_.recv (static_cast<int> (zlink::send_flags_t::dontwait));
-        if (!event)
-            break;
-        if (static_cast<uint64_t> (event->event) == success_event_)
-            return true;
-    }
-
-    zlink::poller_t poller;
-    constexpr std::uintptr_t monitor_slot = 1;
-    constexpr std::uintptr_t activity_slot = 2;
-    try {
-        poller.add (monitor_, zlink::poll_event_flag_t::pollin, monitor_slot);
-        if (activity_socket_)
-            activity_socket_->poller_add (poller, zlink::poll_event_flag_t::pollin,
-                                           activity_slot);
-    }
-    catch (const zlink::binding_error_t &) {
-        return false;
-    }
-
-    const auto deadline = std::chrono::steady_clock::now ()
-                          + std::chrono::milliseconds (timeout_ms_ > 0 ? timeout_ms_ : 1);
-    while (std::chrono::steady_clock::now () < deadline) {
-        const auto remaining = deadline - std::chrono::steady_clock::now ();
-        long wait_ms = std::chrono::duration_cast<std::chrono::milliseconds> (remaining).count ();
-        if (wait_ms < 1)
-            wait_ms = 1;
-
-        zlink::poll_event_t event;
-        if (poller.wait (&event, 1, std::chrono::milliseconds (wait_ms)) == 0)
-            continue;
-        if (event.slot != monitor_slot)
-            continue;
-
-        for (;;) {
-            const std::optional<zlink::monitor_event_t> monitor_event =
-              monitor_.recv (static_cast<int> (zlink::send_flags_t::dontwait));
-            if (!monitor_event)
-                break;
-            if (static_cast<uint64_t> (monitor_event->event) == success_event_)
-                return true;
-        }
-    }
-    return false;
-}
-
-} // namespace
-
-ctx_guard_t::ctx_guard_t () : _ctx ()
-{
-    if (_ctx.valid ())
-        apply_ctx_options (_ctx);
-}
-
-ctx_guard_t::~ctx_guard_t ()
-{
-    if (_ctx.valid ())
-        (void) _ctx.shutdown ();
-}
-
-int parse_positive_env (const char *name_, int default_value_)
-{
-    if (!name_)
-        return default_value_;
-
-    const char *env = std::getenv (name_);
-    if (!env || !*env)
-        return default_value_;
-
-    errno = 0;
-    char *end = NULL;
-    const long parsed = std::strtol (env, &end, 10);
-    if (errno != 0 || end == env || parsed <= 0)
-        return default_value_;
-
-    if (parsed > INT_MAX)
-        return INT_MAX;
-    return static_cast<int> (parsed);
-}
-
-uint64_t parse_positive_uint64_env (const char *name_, uint64_t default_value_)
-{
-    if (!name_)
-        return default_value_;
-
-    const char *env = std::getenv (name_);
-    if (!env || !*env || *env == '-')
-        return default_value_;
-
-    errno = 0;
-    char *end = NULL;
-    const unsigned long long parsed = std::strtoull (env, &end, 10);
-    if (errno != 0 || end == env || *end != '\0' || parsed == 0)
-        return default_value_;
-    return static_cast<uint64_t> (parsed);
-}
-
-int parse_nonnegative_env (const char *name_, int default_value_)
-{
-    if (!name_)
-        return default_value_;
-
-    const char *env = std::getenv (name_);
-    if (!env || !*env)
-        return default_value_;
-
-    errno = 0;
-    char *end = NULL;
-    const long parsed = std::strtol (env, &end, 10);
-    if (errno != 0 || end == env || *end != '\0')
-        return default_value_;
-
-    if (parsed < 0)
-        return 0;
-    if (parsed > INT_MAX)
-        return INT_MAX;
-    return static_cast<int> (parsed);
-}
-
-int resolve_single_duration_seconds ()
-{
-    return parse_positive_env ("PERF_SINGLE_DURATION_SECONDS", 5);
-}
-
-size_t resolve_single_latency_sample_cap ()
-{
-    const char *value = std::getenv ("PERF_SINGLE_LATENCY_SAMPLE_CAP");
-    if (!value || !*value || *value == '-')
-        return 1000000;
-
-    char *end = nullptr;
-    errno = 0;
-    const unsigned long long parsed = std::strtoull (value, &end, 10);
-    if (errno != 0 || end == value || !end || *end != '\0'
-        || parsed
-             > static_cast<unsigned long long> (std::numeric_limits<size_t>::max ()))
-        return 1000000;
-    return static_cast<size_t> (parsed);
-}
-
-int resolve_single_send_timeout_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_SNDTIMEO_MS", 200);
-}
-
-int resolve_single_recv_timeout_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_RCVTIMEO_MS", 200);
-}
-
-int resolve_single_stop_retry_timeout_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_STOP_RETRY_TIMEOUT_MS", 10000);
-}
-
-int resolve_single_pubsub_recv_timeout_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", resolve_single_recv_timeout_ms ());
-}
-
-int resolve_single_pubsub_ready_settle_ms ()
-{
-    return parse_positive_env ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000);
-}
-
-int resolve_single_connect_ready_timeout_ms ()
-{
-    return parse_positive_env ("PERF_CONNECT_READY_TIMEOUT_MS", 1000);
-}
-
-uint64_t resolve_single_socket_hwm (bool send_)
-{
-    const uint64_t base_hwm = parse_positive_uint64_env ("PERF_SINGLE_HWM", 1000);
-    return send_ ? parse_positive_uint64_env ("PERF_SINGLE_SNDHWM", base_hwm)
-                 : parse_positive_uint64_env ("PERF_SINGLE_RCVHWM", base_hwm);
-}
-
-namespace
-{
-// Mirrors bindings/c/perf single parse_single_byte_size_token(): accepts an
-// optional case-insensitive b/k/m/g[b] suffix. Returns default_value_ on any
-// parse failure or overflow, matching the C reference byte-for-byte.
-int parse_single_byte_size_token (const char *value_, int default_value_)
-{
-    if (!value_ || !*value_)
-        return default_value_;
-
-    errno = 0;
-    char *end = nullptr;
-    const unsigned long long parsed = std::strtoull (value_, &end, 10);
-    if (errno != 0 || end == value_)
-        return default_value_;
-
-    unsigned long long multiplier = 1;
-    if (end && *end) {
-        char suffix[3] = {0, 0, 0};
-        size_t suffix_len = 0;
-        while (end[suffix_len] != '\0' && suffix_len < 2) {
-            suffix[suffix_len] =
-              static_cast<char> (std::tolower (static_cast<unsigned char> (end[suffix_len])));
-            ++suffix_len;
-        }
-        if (end[suffix_len] != '\0')
-            return default_value_;
-
-        if (suffix[0] == 'b' && suffix[1] == '\0')
-            multiplier = 1;
-        else if (suffix[0] == 'k' && (suffix[1] == '\0' || suffix[1] == 'b'))
-            multiplier = 1024ULL;
-        else if (suffix[0] == 'm' && (suffix[1] == '\0' || suffix[1] == 'b'))
-            multiplier = 1024ULL * 1024ULL;
-        else if (suffix[0] == 'g' && (suffix[1] == '\0' || suffix[1] == 'b'))
-            multiplier = 1024ULL * 1024ULL * 1024ULL;
-        else
-            return default_value_;
-    }
-
-    const unsigned long long bytes = parsed * multiplier;
-    if (bytes == 0)
-        return default_value_;
-    if (bytes > static_cast<unsigned long long> (INT_MAX))
-        return INT_MAX;
-    return static_cast<int> (bytes);
-}
-} // namespace
-
-int resolve_single_socket_buffer (bool send_)
-{
-    if (!single_manual_socket_overrides_enabled ())
-        return -1;
-    return parse_single_byte_size_token (
-      std::getenv (send_ ? "PERF_SINGLE_SNDBUF" : "PERF_SINGLE_RCVBUF"), -1);
-}
-
-zlink::auto_hwm_profile resolve_single_ctx_auto_hwm_profile ()
-{
-    const char *value = std::getenv ("PERF_CTX_AUTO_HWM_PROFILE");
+    const char *value = std::getenv (name);
     if (!value || !*value)
-        return zlink::auto_hwm_profile::balanced;
-    if (std::strcmp (value, "compact") == 0)
-        return zlink::auto_hwm_profile::compact;
-    if (std::strcmp (value, "low_latency") == 0 || std::strcmp (value, "low-latency") == 0)
-        return zlink::auto_hwm_profile::low_latency;
-    if (std::strcmp (value, "throughput") == 0)
-        return zlink::auto_hwm_profile::throughput;
-    return zlink::auto_hwm_profile::balanced;
+        return fallback;
+    std::string_view input (value);
+    Int parsed;
+    const auto result = std::from_chars (input.data (), input.data () + input.size (), parsed);
+    if (result.ec != std::errc () || result.ptr != input.data () + input.size ()
+        || input.front () == '-')
+        throw std::invalid_argument (name);
+    return parsed;
 }
 
-bool single_manual_socket_overrides_enabled ()
+int socket_buffer (const char *name)
 {
-    return parse_positive_env ("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0
-           || parse_positive_env ("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0;
+    const char *value = std::getenv (name);
+    if (!value || !*value)
+        return -1;
+
+    std::string_view input (value);
+    if (input == "-1")
+        return -1;
+    unsigned int bytes;
+    const auto result = std::from_chars (input.data (), input.data () + input.size (), bytes);
+    if (result.ec != std::errc ())
+        throw std::invalid_argument (name);
+    std::string suffix (result.ptr, input.data () + input.size ());
+    for (char &ch : suffix)
+        ch = static_cast<char> (std::tolower (static_cast<unsigned char> (ch)));
+    size_t multiplier = 1;
+    if (suffix == "k" || suffix == "kb")
+        multiplier = 1024;
+    else if (suffix == "m" || suffix == "mb")
+        multiplier = 1024 * 1024;
+    else if (suffix == "g" || suffix == "gb")
+        multiplier = 1024 * 1024 * 1024;
+    else if (!suffix.empty () && suffix != "b")
+        throw std::invalid_argument (name);
+    if (bytes > static_cast<size_t> (std::numeric_limits<int>::max ()) / multiplier)
+        throw std::invalid_argument (name);
+    return static_cast<int> (bytes * multiplier);
 }
 
-bool bench_debug_enabled ()
+bool manual_socket_overrides_enabled ()
 {
-    static const bool enabled = std::getenv ("PERF_DEBUG") != NULL;
-    return enabled;
+    const char *value = std::getenv ("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES");
+    return value && std::string_view (value) == "1";
 }
 
-void apply_ctx_options (zlink::context_t &ctx_)
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_MAX = 1024;
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3, as amended by #6743.
+constexpr std::array<std::pair<size_t, size_t>, 6> SINGLE_REQREP_BATCH{{
+  {64, 1024}, {256, 1024}, {1024, 1024}, {4096, 466}, {16384, 7}, {65536, 1}
+}};
+
+size_t default_batch_size (size_t size, measurement_kind kind)
 {
-    zlink::context_options_t options = ctx_.options ();
-    const int io_threads = parse_positive_env ("PERF_IO_THREADS", 1);
-    if (io_threads > 0)
-        (void) options.io_threads (zlink::io_thread_count_t::value (io_threads));
+    if (kind == measurement_kind::one_way)
+        return std::clamp<size_t> (SINGLE_BATCH_BYTE_BUDGET / size, 1, SINGLE_BATCH_MAX);
 
-    const int max_sockets = parse_positive_env ("PERF_MAX_SOCKETS", 0);
-    if (max_sockets > 0)
-        (void) options.max_sockets (zlink::socket_count_t::value (max_sockets));
-
-    (void) options.blocky (parse_nonnegative_env ("PERF_CTX_BLOCKY", 0) != 0);
-    (void) options.auto_hwm_enabled (parse_nonnegative_env ("PERF_CTX_AUTO_HWM_ENABLE", 1) != 0);
-    (void) options.core_hwm_profile (resolve_single_ctx_auto_hwm_profile ());
-}
-
-bool set_sockopt_int (perf_socket_t &socket_,
-                      perf::options::socket_option_key_t<int> option_,
-                      int value_,
-                      const char *name_)
-{
-    const int rc = socket_.set (option_, value_);
-    if (rc != 0 && bench_debug_enabled ()) {
-        std::cerr << "setsockopt(" << (name_ ? name_ : "?")
-                  << ") failed: " << zlink::last_error ().what () << std::endl;
+    for (const auto &[payload_size, batch] : SINGLE_REQREP_BATCH) {
+        if (size == payload_size)
+            return batch;
     }
-    return rc == 0;
+    throw std::invalid_argument ("no REQREP batch size for payload " + std::to_string (size));
 }
 
-bool set_sockopt_hwm (perf_socket_t &socket_,
-                      perf::options::socket_option_key_t<uint64_t> option_,
-                      uint64_t value_,
-                      const char *name_)
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2: SNDTIMEO and RCVTIMEO must be at
+// least 1 ms. Zero is a usage error.
+constexpr int SINGLE_SOCKET_TIMEOUT_MS = 200;
+
+int socket_timeout_ms (const char *name, int fallback = SINGLE_SOCKET_TIMEOUT_MS)
 {
-    const int rc = socket_.set (option_, value_);
-    if (rc != 0 && bench_debug_enabled ()) {
-        std::cerr << "setsockopt(" << (name_ ? name_ : "?")
-                  << ") failed: " << zlink::last_error ().what () << std::endl;
-    }
-    return rc == 0;
+    const int timeout = env_number (name, fallback);
+    if (timeout == 0)
+        throw std::invalid_argument (std::string (name) + " must be at least 1 ms");
+    return timeout;
 }
 
-void apply_single_hwm (perf_socket_t &socket_)
+struct socket_options_t
 {
-    if (!single_manual_socket_overrides_enabled ())
-        return;
-    const uint64_t sndhwm = resolve_single_socket_hwm (true);
-    const uint64_t rcvhwm = resolve_single_socket_hwm (false);
-    (void) set_sockopt_hwm (socket_, perf::options::socket_options::sndhwm, sndhwm, "sndhwm");
-    (void) set_sockopt_hwm (socket_, perf::options::socket_options::rcvhwm, rcvhwm, "rcvhwm");
-}
+    zlink::byte_count_t send_hwm = zlink::byte_count_t::bytes (0);
+    zlink::byte_count_t recv_hwm = zlink::byte_count_t::bytes (0);
+    int send_buffer = -1;
+    int recv_buffer = -1;
+    std::chrono::milliseconds send_timeout = single_send_timeout ();
 
-bool recalculate_single_auto_hwm (ctx_guard_t &ctx_)
-{
-    try {
-        ctx_.ctx ().recalculate_auto_hwm ();
-        return true;
-    }
-    catch (const zlink::config_error_t &err) {
-        errno = err.internal_errno ();
-        return false;
-    }
-}
-
-void apply_single_benchmark_socket_options (perf_socket_t &socket_, const std::string &)
-{
-    const int linger_ms = 0;
-    const int sndtimeo_ms = resolve_single_send_timeout_ms ();
-    const int rcvtimeo_ms = resolve_single_recv_timeout_ms ();
-    const int sndbuf = resolve_single_socket_buffer (true);
-    const int rcvbuf = resolve_single_socket_buffer (false);
-    (void) set_sockopt_int (socket_, perf::options::socket_options::linger, linger_ms, "linger");
-    if (sndbuf > 0)
-        (void) set_sockopt_int (socket_, perf::options::socket_options::sndbuf, sndbuf, "sndbuf");
-    if (rcvbuf > 0)
-        (void) set_sockopt_int (socket_, perf::options::socket_options::rcvbuf, rcvbuf, "rcvbuf");
-    (void) set_sockopt_int (socket_, perf::options::socket_options::sndtimeo, sndtimeo_ms,
-                            "sndtimeo");
-    (void) set_sockopt_int (socket_, perf::options::socket_options::rcvtimeo, rcvtimeo_ms,
-                            "rcvtimeo");
-}
-
-std::string make_endpoint (const std::string &transport, const std::string &id)
-{
-    if (transport == "inproc")
-        return std::string ("inproc://") + id;
-    if (transport == "ipc")
-        return "ipc://*";
-    if (transport == "ws")
-        return "ws://127.0.0.1:*";
-    if (transport == "wss")
-        return "wss://127.0.0.1:*";
-    if (transport == "tls")
-        return "tls://127.0.0.1:*";
-    return "tcp://127.0.0.1:*";
-}
-
-std::string make_fixed_endpoint (const std::string &transport, int port)
-{
-    const std::string host = "127.0.0.1";
-    const std::string port_str = std::to_string (port);
-    if (transport == "ws")
-        return "ws://" + host + ":" + port_str;
-    if (transport == "wss")
-        return "wss://" + host + ":" + port_str;
-    if (transport == "tls")
-        return "tls://" + host + ":" + port_str;
-    return "tcp://" + host + ":" + port_str;
-}
-
-std::string bind_and_resolve_endpoint (perf_socket_t &socket_,
-                                       const std::string &transport,
-                                       const std::string &id)
-{
-    std::string endpoint = make_endpoint (transport, id);
-    if (endpoint.empty ())
-        return std::string ();
-    try {
-        socket_.bind (endpoint);
-    }
-    catch (const zlink::binding_error_t &) {
-        return std::string ();
-    }
-
-    if (transport != "inproc") {
-        std::string last_endpoint;
-        if (socket_.get (perf::options::socket_options::last_endpoint, last_endpoint) != 0)
-            return std::string ();
-        endpoint = last_endpoint;
-
-        const std::string any_v4 = "://0.0.0.0:";
-        const std::string any_v6 = "://[::]:";
-        size_t pos = endpoint.find (any_v4);
-        if (pos != std::string::npos) {
-            endpoint.replace (pos, any_v4.size (), "://127.0.0.1:");
-        } else {
-            pos = endpoint.find (any_v6);
-            if (pos != std::string::npos)
-                endpoint.replace (pos, any_v6.size (), "://127.0.0.1:");
+    socket_options_t ()
+    {
+        if (manual_socket_overrides_enabled ()) {
+            const auto hwm = env_number<uint64_t> ("PERF_SINGLE_HWM", 0);
+            send_hwm = zlink::byte_count_t::bytes (
+              env_number ("PERF_SINGLE_SNDHWM", hwm));
+            recv_hwm = zlink::byte_count_t::bytes (
+              env_number ("PERF_SINGLE_RCVHWM", hwm));
+            send_buffer = socket_buffer ("PERF_SINGLE_SNDBUF");
+            recv_buffer = socket_buffer ("PERF_SINGLE_RCVBUF");
         }
     }
 
-    return endpoint;
+    void apply (zlink::socket_t &socket) const
+    {
+        auto options = socket.options ();
+        options.send_hwm (send_hwm);
+        options.recv_hwm (recv_hwm);
+        options.linger (0ms);
+        options.send_timeout (send_timeout);
+        if (send_buffer >= 0)
+            options.send_buffer (send_buffer);
+        if (recv_buffer >= 0)
+            options.recv_buffer (recv_buffer);
+    }
+};
+
+void wait_ready (zlink::socket_monitor_t &monitor, zlink::socket_t *router)
+{
+    zlink::poller_t poller;
+    poller.add (monitor, zlink::poll_event_flag_t::pollin, 0);
+    // ROUTER command processing may need socket activity to publish READY.
+    if (router)
+        poller.add (*router, zlink::poll_event_flag_t::pollin, 1);
+
+    const auto timeout = std::chrono::milliseconds (
+      env_number ("PERF_CONNECT_READY_TIMEOUT_MS", 1000));
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    while (std::chrono::steady_clock::now () < deadline) {
+        zlink::poll_event_t event;
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
+          deadline - std::chrono::steady_clock::now ());
+        if (poller.wait (&event, 1, std::max (0ms, remaining)) && event.slot == 0) {
+            const auto ready = monitor.recv (zlink::recv_flags_t::dontwait);
+            if (ready && ready->event == zlink::monitor_event::connection_ready)
+                return;
+        }
+    }
+    throw std::runtime_error ("CONNECTION_READY timed out");
 }
 
-bool transport_available (const std::string &transport)
+std::string bind_endpoint (zlink::socket_t &socket, const std::string &transport, const char *id)
 {
-    if (transport == "tcp" || transport == "inproc")
-        return true;
-    if (transport == "ipc")
-        return zlink::has ("ipc");
-    if (transport == "tls")
-        return zlink::has ("tls");
-    if (transport == "ws")
-        return zlink::has ("ws");
-    if (transport == "wss")
-        return zlink::has ("wss");
-    return false;
+    if (transport == "inproc") {
+        std::string endpoint = std::string ("inproc://") + id;
+        socket.bind (endpoint);
+        return endpoint;
+    }
+    socket.bind (transport == "ipc" ? "ipc://*" : transport + "://127.0.0.1:*");
+    return socket.options ().last_endpoint ();
 }
 
-bool setup_connected_pair (perf_socket_t &bind_socket_,
-                           perf_socket_t &connect_socket_,
-                           const std::string &transport_,
-                           const std::string &id_)
+} // namespace
+
+void configure_context (zlink::context_t &context)
 {
-    if (!setup_tls_server (bind_socket_, transport_)
-        || !setup_tls_client (connect_socket_, transport_)) {
-        return false;
-    }
+    auto options = context.options ();
+    options.io_threads (zlink::io_thread_count_t::value (
+      std::max (1, env_number ("PERF_IO_THREADS", 1))));
+    const int max_sockets = env_number ("PERF_MAX_SOCKETS", 0);
+    if (max_sockets > 0)
+        options.max_sockets (zlink::socket_count_t::value (max_sockets));
+    options.blocky (false);
+    options.auto_hwm_enabled (false);
+}
 
-    apply_single_hwm (bind_socket_);
-    apply_single_hwm (connect_socket_);
+std::chrono::milliseconds single_send_timeout ()
+{
+    return std::chrono::milliseconds (socket_timeout_ms ("PERF_SINGLE_SNDTIMEO_MS"));
+}
 
-    zlink::socket_monitor_t bind_monitor =
-      bind_socket_.monitor_open (zlink::monitor_event::connection_ready);
-    zlink::socket_monitor_t connect_monitor =
-      connect_socket_.monitor_open (zlink::monitor_event::connection_ready);
-    if (!bind_monitor.valid () || !connect_monitor.valid ())
-        return false;
+std::chrono::milliseconds batch_receive_timeout (bool pubsub)
+{
+    const int timeout = socket_timeout_ms ("PERF_SINGLE_RCVTIMEO_MS");
+    return std::chrono::milliseconds (
+      pubsub ? socket_timeout_ms ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout) : timeout);
+}
 
-    const std::string endpoint = bind_and_resolve_endpoint (bind_socket_, transport_, id_);
-    if (endpoint.empty ())
-        return false;
-    try {
-        connect_socket_.connect (endpoint);
-    }
-    catch (const zlink::binding_error_t &) {
-        return false;
-    }
+void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
+                           const std::string &transport, const char *id,
+                           bool binder_is_router, bool connector_is_router)
+{
+    require (setup_tls_server (binder, transport) && setup_tls_client (connector, transport),
+             "TLS configuration failed");
+    const socket_options_t options;
+    options.apply (binder);
+    options.apply (connector);
+    auto bind_monitor = binder.monitor_open (zlink::monitor_event::connection_ready);
+    auto connect_monitor = connector.monitor_open (zlink::monitor_event::connection_ready);
+    connector.connect (bind_endpoint (binder, transport, id));
+    wait_ready (bind_monitor, binder_is_router ? &binder : nullptr);
+    wait_ready (connect_monitor, connector_is_router ? &connector : nullptr);
+}
 
-    apply_single_benchmark_socket_options (bind_socket_, transport_);
-    apply_single_benchmark_socket_options (connect_socket_, transport_);
-    const int connect_ready_timeout_ms = resolve_single_connect_ready_timeout_ms ();
-    const bool bind_ready = wait_socket_monitor_event_with_activity (
-          bind_monitor, &bind_socket_,
-          static_cast<uint64_t> (zlink::monitor_event::connection_ready),
-          connect_ready_timeout_ms);
-    const bool connect_ready = wait_socket_monitor_event_with_activity (
-          connect_monitor, &connect_socket_,
-          static_cast<uint64_t> (zlink::monitor_event::connection_ready),
-          connect_ready_timeout_ms);
-    if (!bind_ready || !connect_ready) {
-        return false;
-    }
+zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id)
+{
+    const auto rid = zlink::routing_id_t::from (std::string (id));
+    socket.set_routing_id (rid);
+    socket.options ().mandatory (true);
+    return rid;
+}
+
+bool pubsub_no_drop ()
+{
+    return env_number ("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1) != 0;
+}
+
+void settle_pubsub ()
+{
+    std::this_thread::sleep_for (std::chrono::milliseconds (
+      env_number ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)));
+}
+
+measurement_t::measurement_t (size_t size, measurement_kind kind) :
+    batch_size (env_number ("PERF_SINGLE_BATCH", default_batch_size (size, kind))),
+    multipart ([] {
+        const int count = env_number ("PERF_PART_COUNT", 2);
+        require (count == 1 || count == 2, "PERF_PART_COUNT must be 1 or 2");
+        return count == 2;
+    } ()),
+    message_size (size),
+    duration (env_number ("PERF_SINGLE_DURATION_SECONDS", 5)),
+    latency (env_number<size_t> ("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1000000))
+{
+    require (batch_size > 0, "PERF_SINGLE_BATCH must be positive");
+    require (duration > 0, "PERF_SINGLE_DURATION_SECONDS must be positive");
+}
+
+zlink::message_t measurement_t::make_payload ()
+{
+    zlink::message_t payload (message_size);
+    require (payload.valid (), "payload allocation failed");
+    auto *data = payload.data ();
+    std::memset (data, 'a', message_size);
+    metric::stamp_payload (data, message_size, run_id, current_phase, message_size,
+                           ++sequence, metric::now_ns ());
+    return payload;
+}
+
+void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t received_at)
+{
+    if (current_phase != metric::phase_active || received_at >= deadline)
+        return;
+    metric::header_t header;
+    if (parts.size () != (multipart ? 2u : 1u) || (multipart && parts[1].size () != 0)
+        || parts.front ().size () != message_size
+        || !metric::decode_header (parts.front ().data (), message_size, &header)
+        || !metric::is_expected (header, run_id, metric::phase_active, message_size))
+        return;
+    latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
+}
+
+std::chrono::milliseconds measurement_t::active_wait_timeout () const
+{
+    if (current_phase != metric::phase_active)
+        return -1ms;
+
+    // Bound the poll by the phase transition, then apply the batch finish budget.
+    const auto remaining = std::chrono::nanoseconds (deadline - metric::now_ns ());
+    return std::chrono::ceil<std::chrono::milliseconds> (std::max (remaining, 0ns));
+}
+
+bool measurement_t::wait_for_batch_finish_input (
+  zlink::poller_t &poller, std::chrono::milliseconds timeout) const
+{
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
+      timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
+    zlink::poll_event_t event;
+    return remaining > 0ms && poller.wait (&event, 1, remaining) != 0;
+}
+
+void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const
+{
+    auto options = socket.options ();
+    const auto send_hwm = options.send_hwm ().bytes ();
+    const auto recv_hwm = options.recv_hwm ().bytes ();
+    std::cerr << "SOCKET_OPTIONS," << role << ',' << send_hwm << ',' << recv_hwm << ','
+              << batch_size << '\n';
+    require ((send_hwm == 0 && recv_hwm == 0) || manual_socket_overrides_enabled (),
+             "socket HWM readback must be (0,0)");
+}
+
+bool measurement_t::report (const char *pattern, const std::string &transport,
+                            const std::string &lib)
+{
+    require (latency.count () > 0, "no valid messages in active window");
+    const auto stats = latency.snapshot ();
+    print_result (lib, pattern, transport, message_size, static_cast<double> (latency.count ()) / duration,
+                  stats.mean_ns, stats.p95_ns, stats.p99_ns);
     return true;
 }
 
-} // namespace single
-} // namespace perf
+} // namespace perf::single

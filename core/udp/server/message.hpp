@@ -19,10 +19,10 @@ static constexpr int BlockFragmentBytes = 1024;
 // Two send rounds let reliable blocks use a 1 Mbps link at a 16 ms tick.
 inline constexpr int MaxSendRoundsPerTick = 2;
 
-template <typename Peer>
-void SendPacketsForTick(Peer &peer) {
-    for (int round = 0; round < MaxSendRoundsPerTick; ++round)
-        peer.SendPackets();
+template <typename SendRound>
+void SendPacketsForTick(SendRound send_round, bool first_packet_sent = false) {
+    for (int round = first_packet_sent ? 1 : 0; round < MaxSendRoundsPerTick; ++round)
+        send_round();
 }
 
 class PendingReliableBytes;
@@ -208,8 +208,10 @@ private:
     struct Packet { yojimbo::Address from; std::vector<uint8_t> data; };
     Send send_; Disconnect disconnect_; Disconnect connected_; TokenRejected rejected_; std::deque<Packet> received_; uint64_t dropped_packets_=0, connected_events_=0; size_t peak_queue_depth_=0;
 };
+inline constexpr int ChannelCount = 2;
+
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
-    yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = 2;
+    yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = ChannelCount;
     c.clientMemory = 1024 * 1024;
     c.serverGlobalMemory = 10 * 1024 * 1024;
     c.serverPerClientMemory = 1024 * 1024;
@@ -223,5 +225,11 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     c.channel[0].blockFragmentSize = BlockFragmentBytes;
     c.networkSimulator = false; return c;
 }
-inline double Now() { using C=std::chrono::steady_clock; static auto start=C::now(); return 100.0+std::chrono::duration<double>(C::now()-start).count(); }
+inline double Now() {
+    using Clock = std::chrono::steady_clock;
+    // Use the same nonzero starting time as the yojimbo/reliable fixtures for relative timers.
+    constexpr double InitialTransportTimeSeconds = 100.0;
+    static const auto start = Clock::now();
+    return InitialTransportTimeSeconds + std::chrono::duration<double>(Clock::now() - start).count();
+}
 }

@@ -18,7 +18,7 @@ class PerfMultiPubSubMeasurementTest {
     private static final PerfUtil.Config CONFIG =
             new PerfUtil.Config(
                     "multi", "PUBSUB", "tcp", 64, 1, "", 2, 1, 0, 0, 0, 0, 200, 200, 1_000, 1_000,
-                    128);
+                    128, 0);
 
     @Test
     void samplesOnlyAfterAFullWindowWithAtMostOneScheduledMessageMissing() {

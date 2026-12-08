@@ -444,7 +444,7 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
     ASSERT_NO_FATAL_FAILURE (start_target ());
     auto services = target.app.advanced ().services ().build_provider ();
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
     auto &authority = services.get_required<fw::runtime::store_location_resolvers_t> ();
     auto ready = authority.resolve_spot_address ({}, spot_id, true).result ().value ();
     ASSERT_TRUE (ready);

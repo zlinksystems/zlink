@@ -30,7 +30,8 @@ void LatestOnlyWhileBlocked() {
 }
 
 void PacketCommitRetainsSuffixAndRotates() {
-    zlink_udp::ChannelLayer layer;
+    uint64_t now = 0;
+    zlink_udp::ChannelLayer layer([&] { return now; }, 0);
     uint8_t body = 1;
     for (const uint8_t channel : {0, 5, 255})
         CHECK(layer.QueueUnreliable(channel, 0, 1, &body, 1));
@@ -46,6 +47,7 @@ void PacketCommitRetainsSuffixAndRotates() {
 
     // Replace the unaccepted channel 5 and refill 0 before the next tick.
     body = 2;
+    now = 10000;
     CHECK(layer.QueueUnreliable(5, 0, 1, &body, 1));
     CHECK(layer.QueueUnreliable(0, 0, 1, &body, 1));
     CHECK(layer.SendFromPending([&](auto next) {

@@ -31,23 +31,23 @@ int main(int argc, char **argv) {
     auto *first = zlink_udp_client_create(protocol, std::stoull(argv[4], nullptr, 0));
     auto *second = zlink_udp_client_create(protocol, std::stoull(argv[4], nullptr, 0) + 1);
     if (!first || !second) { zlink_udp_client_destroy(first); zlink_udp_client_destroy(second); return 66; }
-    if (zlink_udp_client_send(first, 0, reinterpret_cast<const uint8_t *>("x"), 1) == 0 ||
-        zlink_udp_client_send(second, 0, reinterpret_cast<const uint8_t *>("x"), 1) == 0 ||
+    if (zlink_udp_client_send(first, reinterpret_cast<const uint8_t *>("x"), 1) == 0 ||
+        zlink_udp_client_send(second, reinterpret_cast<const uint8_t *>("x"), 1) == 0 ||
         zlink_udp_client_connect(first, a.data(), a.size()) != 0 ||
         zlink_udp_client_connect(second, b.data(), b.size()) != 0) return 67;
-    auto start = std::chrono::steady_clock::now(); bool first_connected=false, second_connected=false, echo=false;
+    bool first_connected=false, second_connected=false, echo=false;
     for (int i=0; i<3000 && (!first_connected || !second_connected); ++i) {
-        double now=100.0+std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+        double now=zlink_udp_client_now();
         if (!update(first,now,&first_connected,&echo)||!update(second,now,&second_connected,&echo)) return 68;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (!first_connected || !second_connected) return 69;
     const uint8_t payload[]={'l','i','f','e'};
-    if (zlink_udp_client_send(second,0,payload,sizeof payload)!=0) return 70;
+    if (zlink_udp_client_send(second,payload,sizeof payload)!=0) return 70;
     zlink_udp_client_destroy(first);
     first=nullptr;
     for (int i=0; i<2000 && !echo; ++i) {
-        double now=100.0+std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+        double now=zlink_udp_client_now();
         if (!update(second,now,&second_connected,&echo)) return 71;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

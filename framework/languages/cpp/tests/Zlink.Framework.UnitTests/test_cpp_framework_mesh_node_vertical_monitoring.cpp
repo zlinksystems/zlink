@@ -65,9 +65,10 @@ struct route_mesh_runtime_service_test_access_t
         inspect (runtime.query_projection (mesh_name).value ());
     }
 
-    static mesh_node_snapshot_t complete_query (const route_mesh_runtime_service_t &runtime,
-                                                const std::string &mesh_name,
-                                                route_mesh_snapshot_projection_t projection)
+    static std::shared_ptr<const mesh_node_snapshot_t>
+    complete_query (const route_mesh_runtime_service_t &runtime,
+                    const std::string &mesh_name,
+                    route_mesh_snapshot_projection_t projection)
     {
         return runtime.complete_query (mesh_name, std::move (projection));
     }
@@ -279,8 +280,8 @@ void verify_unchanged_snapshot_allocations ()
         const auto public_query = measure_allocations ([&] {
             for (std::size_t i = 0; i < queries; ++i) {
                 const auto value = runtime.snapshot (mesh_name);
-                assert (value.sequence == published.sequence);
-                assert (value.observed_at == published.observed_at);
+                assert (value->sequence == published->sequence);
+                assert (value->observed_at == published->observed_at);
             }
         }).bytes / queries;
         assert (projection >= activation_inventory);
@@ -397,28 +398,30 @@ void verify_snapshot_location_order ()
         }
     };
     const auto first = runtime.snapshot (mesh_name);
-    check (first, true);
-    assert (first.sequence == 1);
+    check (*first, true);
+    assert (first->sequence == 1);
     const auto unchanged = runtime.snapshot (mesh_name);
-    assert (unchanged.sequence == first.sequence && unchanged.observed_at == first.observed_at);
+    assert (unchanged->sequence == first->sequence && unchanged->observed_at == first->observed_at);
 
     draining.state = state::serving;
     publish_locations ();
-    fw::mesh_node_snapshot_t changed;
+    std::shared_ptr<const fw::mesh_node_snapshot_t> changed;
     assert (fw::test::host_lifecycle::wait_until (
       [&] {
           changed = runtime.snapshot (mesh_name);
-          return changed.sequence != first.sequence;
+          return changed->sequence != first->sequence;
       }, 2s));
-    check (changed, false);
-    assert (changed.sequence == first.sequence + 1);
+    check (*changed, false);
+    assert (changed->sequence == first->sequence + 1);
     const auto repeated = runtime.snapshot (mesh_name);
-    assert (repeated.sequence == changed.sequence && repeated.observed_at == changed.observed_at);
-    std::fprintf (stderr,
-                  "Location snapshot order, first visible duplicate, and local RID exclusion passed "
-                  "(Sequence %llu -> %llu)\n",
-                  static_cast<unsigned long long> (first.sequence),
-                  static_cast<unsigned long long> (changed.sequence));
+    assert (repeated->sequence == changed->sequence
+            && repeated->observed_at == changed->observed_at);
+    std::fprintf (
+      stderr,
+      "Location snapshot order, first visible duplicate, and local RID exclusion passed "
+      "(Sequence %llu -> %llu)\n",
+      static_cast<unsigned long long> (first->sequence),
+      static_cast<unsigned long long> (changed->sequence));
     runtime.stop ();
     node->stop ();
 }
@@ -444,21 +447,29 @@ void verify_snapshot_peer_changes ()
     const std::vector<std::uint8_t> connection{1};
     assert (topology.admit (peer, connection) == mesh::peer_admission_result_t::admitted);
     const auto first = runtime.snapshot (mesh_name);
-    assert (first.peers.size () == 1 && first.ready_peer_count == 1);
-    assert (first.peers.front ().node_rid == zlink::routing_id_t::from (peer.node_routing_id));
-    assert (first.channels.size () == 1 && first.channels.front ().is_ready);
-    assert (first.channels.front ().ready_target_count == 1);
+    assert (first);
+    assert (first->peers.size () == 1 && first->ready_peer_count == 1);
+    assert (first->peers.front ().node_rid == zlink::routing_id_t::from (peer.node_routing_id));
+    assert (first->channels.size () == 1 && first->channels.front ().is_ready);
+    assert (first->channels.front ().ready_target_count == 1);
+    const auto first_sequence = first->sequence;
+    const auto original_peer = first->peers.front ();
+    const auto unchanged = runtime.snapshot (mesh_name);
+    assert (unchanged && unchanged->sequence == first_sequence);
 
     assert (topology.disconnect (peer.node_routing_id, connection));
     const auto replacement_rid = zlink::routing_id_t::from ("projection-replacement");
     peer.node_routing_id = replacement_rid.to_bytes ();
     assert (topology.admit (peer, connection) == mesh::peer_admission_result_t::admitted);
     const auto replacement = runtime.snapshot (mesh_name);
-    assert (replacement.sequence == first.sequence + 1);
-    assert (replacement.peers.size () == 1 && replacement.ready_peer_count == 1);
-    assert (replacement.peers.front ().node_rid == replacement_rid);
-    assert (replacement.peers.front ().state == first.peers.front ().state);
-    assert (replacement.channels.front ().ready_target_count == 1);
+    assert (replacement);
+    assert (replacement->sequence == first->sequence + 1);
+    assert (replacement->peers.size () == 1 && replacement->ready_peer_count == 1);
+    assert (replacement->peers.front ().node_rid == replacement_rid);
+    assert (replacement->peers.front ().state == first->peers.front ().state);
+    assert (replacement->channels.front ().ready_target_count == 1);
+    assert (first->sequence == first_sequence);
+    assert (first->peers.size () == 1 && first->peers.front ().node_rid == original_peer.node_rid);
     std::fprintf (stderr, "Same-count peer RID replacement passed\n");
 
     const auto set_weight = [&] (int weight) {
@@ -470,31 +481,39 @@ void verify_snapshot_peer_changes ()
         return runtime.snapshot (mesh_name);
     };
     const auto zero = set_weight (0);
-    assert (zero.sequence == replacement.sequence + 1);
-    assert (zero.peers.front ().node_rid == replacement_rid && zero.ready_peer_count == 1);
-    assert (!zero.channels.front ().is_ready && zero.channels.front ().ready_target_count == 0);
+    assert (zero->sequence == replacement->sequence + 1);
+    assert (zero->peers.front ().node_rid == replacement_rid && zero->ready_peer_count == 1);
+    assert (!zero->channels.front ().is_ready && zero->channels.front ().ready_target_count == 0);
     const auto positive = set_weight (1);
-    assert (positive.sequence == zero.sequence + 1);
-    assert (positive.peers.front ().node_rid == replacement_rid && positive.ready_peer_count == 1);
-    assert (positive.channels.front ().is_ready && positive.channels.front ().ready_target_count == 1);
+    assert (positive->sequence == zero->sequence + 1);
+    assert (positive->peers.front ().node_rid == replacement_rid
+            && positive->ready_peer_count == 1);
+    assert (positive->channels.front ().is_ready
+            && positive->channels.front ().ready_target_count == 1);
     const auto same = set_weight (2);
-    assert (same.sequence == positive.sequence && same.observed_at == positive.observed_at);
+    assert (same->sequence == positive->sequence && same->observed_at == positive->observed_at);
     std::fprintf (stderr, "Remote channel weight boundaries and equivalent positive weight passed\n");
 
     host_state = fw::framework_runtime_state_t::stopped;
     const auto terminal = runtime.snapshot (mesh_name);
-    assert (terminal.state == fw::topology_state_t::stopped);
-    assert (terminal.sequence == positive.sequence + 1);
+    assert (terminal->state == fw::topology_state_t::stopped);
+    assert (terminal->sequence == positive->sequence + 1);
     host_state = fw::framework_runtime_state_t::serving;
     assert (topology.disconnect (peer.node_routing_id, connection));
     const auto after_terminal = runtime.snapshot (mesh_name);
-    assert (after_terminal.state == terminal.state && after_terminal.sequence == terminal.sequence);
-    assert (after_terminal.observed_at == terminal.observed_at);
-    assert (after_terminal.peers.size () == 1
-            && after_terminal.peers.front ().node_rid == replacement_rid);
+    assert (after_terminal->state == terminal->state
+            && after_terminal->sequence == terminal->sequence);
+    assert (after_terminal->observed_at == terminal->observed_at);
+    assert (after_terminal->peers.size () == 1
+            && after_terminal->peers.front ().node_rid == replacement_rid);
     std::fprintf (stderr, "Terminal publication remains fixed after host and membership changes\n");
     runtime.stop ();
     node->stop ();
+    assert (first->sequence == first_sequence);
+    assert (first->peers.size () == 1);
+    assert (first->peers.front ().node_rid == original_peer.node_rid);
+    assert (first->peers.front ().state == original_peer.state);
+    assert (first->peers.front ().unavailable_reason == original_peer.unavailable_reason);
 }
 
 void verify_snapshot_activation_counts ()
@@ -543,9 +562,11 @@ void verify_snapshot_activation_counts ()
     auto services = app.advanced ().services ().build_provider ();
     auto &runtime = services.get_required<fw::route_mesh_runtime_t> ();
     const auto initial = runtime.snapshot (mesh_name);
-    assert (initial.peers.empty () && initial.channels.size () == 1);
-    assert (initial.channels.front ().is_ready && initial.channels.front ().ready_target_count == 1);
-    assert (initial.placement.active_actor_count == 0 && initial.placement.active_spot_count == 0);
+    assert (initial->peers.empty () && initial->channels.size () == 1);
+    assert (initial->channels.front ().is_ready
+            && initial->channels.front ().ready_target_count == 1);
+    assert (initial->placement.active_actor_count == 0
+            && initial->placement.active_spot_count == 0);
 
     const auto actor = services.get_required<fw::actor_manager_t> ()
                          .get_or_create (fw::actor_id_t ("projection-actor-id"), "projection-actor")
@@ -554,9 +575,9 @@ void verify_snapshot_activation_counts ()
                          .value ();
     assert (std::holds_alternative<fw::actor_create_created_t> (actor));
     const auto with_actor = runtime.snapshot (mesh_name);
-    assert (with_actor.sequence > initial.sequence);
-    assert (with_actor.placement.active_actor_count == 1);
-    assert (with_actor.placement.active_spot_count == 0);
+    assert (with_actor->sequence > initial->sequence);
+    assert (with_actor->placement.active_actor_count == 1);
+    assert (with_actor->placement.active_spot_count == 0);
 
     const auto spot = services.get_required<fw::spot_manager_t> ()
                         .get_or_create (fw::spot_id_t ("projection-spot-id"), "projection-room")
@@ -565,12 +586,12 @@ void verify_snapshot_activation_counts ()
                         .value ();
     assert (spot.state == fw::spot_create_state_t::created);
     const auto with_spot = runtime.snapshot (mesh_name);
-    assert (with_spot.sequence > with_actor.sequence);
-    assert (with_spot.placement.active_actor_count == 1);
-    assert (with_spot.placement.active_spot_count == 1);
-    for (const auto *value : {&with_actor, &with_spot}) {
+    assert (with_spot->sequence > with_actor->sequence);
+    assert (with_spot->placement.active_actor_count == 1);
+    assert (with_spot->placement.active_spot_count == 1);
+    for (const auto *value : {with_actor.get (), with_spot.get ()}) {
         assert (value->peers.empty () && value->channels.size () == 1);
-        assert (value->channels.front ().channel_name == initial.channels.front ().channel_name);
+        assert (value->channels.front ().channel_name == initial->channels.front ().channel_name);
         assert (value->channels.front ().is_ready && value->channels.front ().ready_target_count == 1);
     }
 
@@ -620,37 +641,37 @@ void verify_public_runtime_surface ()
 
     const auto first = runtime->snapshot ("vertical-mesh");
     const auto second = runtime->snapshot ("vertical-mesh");
-    assert (first.mesh_name == "vertical-mesh");
-    assert (first.state == zlink::framework::topology_state_t::ready);
-    assert (first.is_ready);
+    assert (first->mesh_name == "vertical-mesh");
+    assert (first->state == zlink::framework::topology_state_t::ready);
+    assert (first->is_ready);
     // Status counts come from this MeshNode's activation records, not from the
     // Location Store projection (runtime monitoring §5): nothing is active here.
-    assert (first.placement.active_actor_count == 0);
-    assert (first.placement.active_spot_count == 0);
-    assert (first.placement.is_available);
-    assert (first.channels.size () == 2);
+    assert (first->placement.active_actor_count == 0);
+    assert (first->placement.active_spot_count == 0);
+    assert (first->placement.is_available);
+    assert (first->channels.size () == 2);
     const auto client_only_initial =
-      std::find_if (first.channels.begin (), first.channels.end (),
+      std::find_if (first->channels.begin (), first->channels.end (),
                     [] (const auto &channel) { return channel.channel_name == "client-only"; });
-    assert (client_only_initial != first.channels.end ());
+    assert (client_only_initial != first->channels.end ());
     assert (!client_only_initial->is_ready);
     assert (client_only_initial->ready_target_count == 0);
     const auto work_initial =
-      std::find_if (first.channels.begin (), first.channels.end (),
+      std::find_if (first->channels.begin (), first->channels.end (),
                     [] (const auto &channel) { return channel.channel_name == "work"; });
-    assert (work_initial != first.channels.end ());
+    assert (work_initial != first->channels.end ());
     assert (work_initial->ready_target_count == 1);
     assert (work_initial->is_ready);
-    assert (first.sequence == 1);
-    assert (second.sequence == first.sequence);
-    assert (second.observed_at == first.observed_at);
+    assert (first->sequence == 1);
+    assert (second->sequence == first->sequence);
+    assert (second->observed_at == first->observed_at);
     auto &channel_options = runtime_options.channel ("work");
     channel_options.weight (0);
     assert (channel_options.weight () == 0);
     const auto without_work = runtime->snapshot ("vertical-mesh");
-    assert (!without_work.channels.front ().is_ready);
-    assert (without_work.sequence == second.sequence + 1);
-    assert (runtime->snapshot ("vertical-mesh").sequence == without_work.sequence);
+    assert (!without_work->channels.front ().is_ready);
+    assert (without_work->sequence == second->sequence + 1);
+    assert (runtime->snapshot ("vertical-mesh")->sequence == without_work->sequence);
     channel_options.weight (100);
     assert (channel_options.weight () == 100);
     runtime_options.mesh ("vertical-mesh").placement_weight (0);
@@ -666,19 +687,20 @@ void verify_public_runtime_surface ()
         const auto base = runtime->snapshot ("vertical-mesh");
         auto older = access::query_projection (*runtime, "vertical-mesh");
         auto newer = access::query_projection (*runtime, "vertical-mesh");
-        assert (older.value ().sequence == base.sequence);
-        assert (newer.value ().sequence == base.sequence);
+        assert (older.value ().sequence == base->sequence);
+        assert (newer.value ().sequence == base->sequence);
         older.changed = older.value ();
-        older.changed->ready_peer_count = base.ready_peer_count + 1;
+        older.changed->ready_peer_count = base->ready_peer_count + 1;
         const auto older_published =
           access::complete_query (*runtime, "vertical-mesh", std::move (older));
-        assert (older_published.ready_peer_count == base.ready_peer_count + 1);
-        assert (older_published.sequence == base.sequence + 1);
+        assert (older_published->ready_peer_count == base->ready_peer_count + 1);
+        assert (older_published->sequence == base->sequence + 1);
         const auto returned = access::complete_query (*runtime, "vertical-mesh", std::move (newer));
-        if (returned.ready_peer_count != base.ready_peer_count
-            || returned.sequence != base.sequence + 2) {
+        if (returned->ready_peer_count != base->ready_peer_count
+            || returned->sequence != base->sequence + 2) {
             std::cerr << "status query returned the older projection: sequence "
-                      << returned.sequence << " ready peers " << returned.ready_peer_count << '\n';
+                      << returned->sequence << " ready peers " << returned->ready_peer_count
+                      << '\n';
             std::abort ();
         }
     }
@@ -746,9 +768,9 @@ void verify_public_runtime_surface ()
     {
         const auto current = runtime->snapshot ("vertical-mesh");
         const auto client_only =
-          std::find_if (current.channels.begin (), current.channels.end (),
+          std::find_if (current->channels.begin (), current->channels.end (),
                         [] (const auto &channel) { return channel.channel_name == "client-only"; });
-        assert (client_only != current.channels.end ());
+        assert (client_only != current->channels.end ());
         assert (client_only->is_ready);
         assert (client_only->ready_target_count == 1);
     }
@@ -867,15 +889,15 @@ void verify_public_runtime_surface ()
                                });
     }));
     assert (!runtime->is_ready ("vertical-mesh"));
-    assert (runtime->snapshot ("vertical-mesh").state
+    assert (runtime->snapshot ("vertical-mesh")->state
             == zlink::framework::topology_state_t::stopped);
     const auto terminal = runtime->snapshot ("vertical-mesh");
-    assert (runtime->snapshot ("vertical-mesh").sequence == terminal.sequence);
-    assert (runtime->snapshot ("vertical-mesh").observed_at == terminal.observed_at);
+    assert (runtime->snapshot ("vertical-mesh")->sequence == terminal->sequence);
+    assert (runtime->snapshot ("vertical-mesh")->observed_at == terminal->observed_at);
     {
         std::lock_guard lock (event_mutex);
-        assert (received.back ().sequence == terminal.sequence);
-        assert (received.back ().observed_at == terminal.observed_at);
+        assert (received.back ().sequence == terminal->sequence);
+        assert (received.back ().observed_at == terminal->observed_at);
     }
     observation->close ();
     node->stop ();
@@ -929,17 +951,17 @@ void verify_manual_peer_public_status ()
 
     const auto status = public_runtime.snapshot ("vertical-mesh");
     const auto channel =
-      std::find_if (status.channels.begin (), status.channels.end (),
+      std::find_if (status->channels.begin (), status->channels.end (),
                     [] (const auto &value) { return value.channel_name == "manual-channel"; });
     const auto ready_target_count =
-      channel == status.channels.end () ? 0 : channel->ready_target_count;
-    if (status.peers.size () != 1 || status.ready_peer_count != 1 || ready_target_count != 1) {
+      channel == status->channels.end () ? 0 : channel->ready_target_count;
+    if (status->peers.size () != 1 || status->ready_peer_count != 1 || ready_target_count != 1) {
         std::fprintf (stderr,
                       "[manual-status] peerCount=%zu readyPeerCount=%u readyTargetCount=%u\n",
-                      status.peers.size (), status.ready_peer_count, ready_target_count);
+                      status->peers.size (), status->ready_peer_count, ready_target_count);
     }
-    assert (status.peers.size () == 1);
-    assert (status.ready_peer_count == 1);
+    assert (status->peers.size () == 1);
+    assert (status->ready_peer_count == 1);
     assert (ready_target_count == 1);
 
     runtime->stop ();

@@ -26,12 +26,6 @@ namespace
 {
 using boost::asio::ip::udp;
 using clock_type = std::chrono::steady_clock;
-const auto test_start = clock_type::now ();
-
-double client_time ()
-{
-    return 100.0 + std::chrono::duration<double> (clock_type::now () - test_start).count ();
-}
 constexpr uint64_t protocol_id = 0x6533;
 using key_t = std::array<uint8_t, ZLINK_UDP_TOKEN_KEY_BYTES>;
 const key_t current_key = {1};
@@ -112,15 +106,14 @@ void set_failpoint (const char *name_, bool enabled_)
 struct fixture_t
 {
     explicit fixture_t (loss_link_t *loss_ = nullptr,
-                        const char *failpoint_ = nullptr) :
+                        const char *failpoint_ = nullptr, int linger_ = 0) :
         ctx (zlink_ctx_new ()), stream (zlink_socket (ctx, ZLINK_SOCKET_STREAM)),
         loss (loss_)
     {
         TEST_ASSERT_NOT_NULL (ctx);
         TEST_ASSERT_NOT_NULL (stream);
-        const int linger = 0;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_option (
-          stream, ZLINK_OPT_LINGER, &linger, sizeof linger));
+          stream, ZLINK_OPT_LINGER, &linger_, sizeof linger_));
         set_mode (ZLINK_STREAM_RECV_MODE_RAW);
         TEST_ASSERT_EQUAL_INT (ZLINK_BIND_NOT_SUPPORTED,
                                zlink_bind (stream, "udp://127.0.0.1:*"));
@@ -185,7 +178,7 @@ struct fixture_t
     }
 
     std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> token (
-      uint64_t id_, const key_t &key_, int issued_offset_ = 0, int lifetime_ = 30) const
+      uint64_t id_, const key_t &key_, int issued_offset_ = 0) const
     {
         const std::string address = loss ? loss->endpoint () : endpoint.substr (6);
         const char *addresses[] = {address.c_str ()};
@@ -197,7 +190,7 @@ struct fixture_t
         size_t length = 0;
         TEST_ASSERT_EQUAL_INT (ZLINK_UDP_ISSUE_OK, zlink_udp_issue_connect_token (
           protocol_id, id_, addresses, 1, authenticated_data.data (),
-          authenticated_data.size (), lifetime_, key_.data (), key_.size (),
+          authenticated_data.size (), 30, key_.data (), key_.size (),
           encoded.data (), encoded.size (), &length));
         TEST_ASSERT_EQUAL_UINT (encoded.size (), length);
         return encoded;
@@ -244,7 +237,7 @@ struct fixture_t
         const auto end = clock_type::now () + std::chrono::seconds (8);
         do {
             if (client_) {
-                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (client_, client_time ()));
+                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update_now (client_));
             }
             if (loss)
                 loss->pump ();
@@ -317,7 +310,7 @@ void test_udp_reliable (loss_link_t *loss_)
       make_frame (17, 1), make_frame (65536 - 7, 2)};
     for (const auto &frame : frames)
         TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (
-          client.get (), 0, frame.data (), frame.size ()));
+          client.get (), frame.data (), frame.size ()));
 
     zlink_msg_t header, body;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&header));
@@ -385,6 +378,41 @@ void test_reliable_frames_and_disconnect ()
     test_udp_reliable (nullptr);
 }
 
+void test_disconnect_drains_accepted_frames ()
+{
+    fixture_t fixture (nullptr, nullptr, 5000);
+    auto client = connect (1, fixture.token (1, current_key));
+    const auto ready = fixture.event (client.get (), ZLINK_EVENT_CONNECTION_READY);
+    fixture.await_client_connected (client.get ());
+
+    const auto frame = make_frame (65536 - 7, 0x55);
+    send_reliable (fixture, ready.routing_id, frame);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_disconnect_rid (fixture.stream, &ready.routing_id));
+
+    bool received = false;
+    bool disconnected = false;
+    fixture.while_until (client.get (), [&] {
+        zlink_udp_event event;
+        while (zlink_udp_client_poll (client.get (), &event, 1)) {
+            if (event.type == ZLINK_UDP_MESSAGE) {
+                TEST_ASSERT_FALSE (received);
+                TEST_ASSERT_EQUAL_INT (0, event.channel);
+                TEST_ASSERT_EQUAL_UINT (frame.size (), event.len);
+                TEST_ASSERT_EQUAL_MEMORY (frame.data (), event.data, frame.size ());
+                received = true;
+            } else if (event.type == ZLINK_UDP_DISCONNECTED) {
+                TEST_ASSERT_TRUE (received);
+                disconnected = true;
+            }
+            zlink_udp_event_release (&event);
+        }
+        return disconnected;
+    });
+    const auto closed = fixture.event (nullptr, ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (ready.connection_id, closed.connection_id);
+}
+
 void test_reliable_frames_under_five_percent_loss ()
 {
     loss_link_t loss;
@@ -436,33 +464,37 @@ void test_token_reject_and_replay ()
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
 }
 
-void test_token_lifetime_limit ()
+// Build a token whose observed lifetime (expiry minus the signed issue time) is exact.
+std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> observed_lifetime_token (
+  const fixture_t &fixture_, uint64_t id_, int lifetime_)
 {
-    fixture_t fixture;
-    std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> valid;
+    std::array<uint8_t, NETCODE_USER_DATA_BYTES> claims{};
+    std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> token{};
+    const std::string address = fixture_.endpoint.substr (6);
+    const char *addresses[] = {address.c_str ()};
     std::time_t issued;
     do {
         issued = std::time (nullptr);
-        valid = fixture.token (1, current_key, 0, 3600);
+        for (size_t i = 0; i < 8; ++i)
+            claims[i] = static_cast<uint8_t> (static_cast<uint64_t> (issued) >> (8 * i));
+        TEST_ASSERT_EQUAL_INT (NETCODE_OK, netcode_generate_connect_token (
+          1, addresses, addresses, lifetime_, 10, id_, protocol_id,
+          current_key.data (), claims.data (), token.data ()));
     } while (std::time (nullptr) != issued);
-    auto client = connect (1, valid);
+    return token;
+}
+
+void test_token_lifetime_limit ()
+{
+    fixture_t fixture;
+    // Fixed 60 s maximum plus one second of clock difference (02-udp-transport.md:97,112).
+    auto client = connect (1, observed_lifetime_token (fixture, 1, 61));
     fixture.await_client_connected (client.get ());
     fixture.event (client.get (), ZLINK_EVENT_CONNECTION_READY);
     client.reset ();
     fixture.event (nullptr, ZLINK_EVENT_DISCONNECTED);
 
-    // Construct the out-of-contract lifetime without the production issuer's guard.
-    std::array<uint8_t, NETCODE_USER_DATA_BYTES> claims{};
-    std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> invalid{};
-    const std::string address = fixture.endpoint.substr (6);
-    const char *addresses[] = {address.c_str ()};
-    issued = std::time (nullptr);
-    for (size_t i = 0; i < 8; ++i)
-        claims[i] = static_cast<uint8_t> (static_cast<uint64_t> (issued) >> (8 * i));
-    TEST_ASSERT_EQUAL_INT (NETCODE_OK, netcode_generate_connect_token (
-      1, addresses, addresses, 3601, 10, 2, protocol_id, current_key.data (),
-      claims.data (), invalid.data ()));
-    client = connect (2, invalid);
+    client = connect (2, observed_lifetime_token (fixture, 2, 62));
     const auto rejected = fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
     TEST_ASSERT_EQUAL_UINT (0, rejected.routing_id.size);
 }
@@ -473,7 +505,7 @@ void test_auth_rejection_events_are_bounded ()
     std::vector<client_t> clients;
     for (uint64_t id = 1; id <= 12; ++id) {
         clients.push_back (connect (id, fixture.token (id, wrong_key)));
-        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (clients.back ().get (), client_time ()));
+        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update_now (clients.back ().get ()));
     }
 
     size_t auth_events = 0;
@@ -509,8 +541,8 @@ void test_udp_inbound_allocation_failure_is_peer_local ()
     fixture.await_client_connected (healthy.get ());
 
     const uint8_t body[] = {'H', 'B'};
-    TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (
-      affected.get (), 1, body, sizeof body));
+    TEST_ASSERT_EQUAL_INT (ZLINK_UDP_SUBMIT_OK, zlink_udp_client_send_unreliable (
+      affected.get (), 1, 0, 1, body, sizeof body));
     const auto disconnected = fixture.event (affected.get (), ZLINK_EVENT_DISCONNECTED);
     TEST_ASSERT_EQUAL_UINT64 (affected_ready.connection_id, disconnected.connection_id);
 
@@ -747,6 +779,7 @@ int main (int argc, char **argv)
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     UNITY_BEGIN ();
     RUN_UDP_TEST (test_reliable_frames_and_disconnect);
+    RUN_UDP_TEST (test_disconnect_drains_accepted_frames);
     RUN_UDP_TEST (test_token_reject_and_replay);
     RUN_UDP_TEST (test_token_lifetime_limit);
     RUN_UDP_TEST (test_auth_rejection_events_are_bounded);

@@ -1485,7 +1485,7 @@ TEST (RequestCallAllocations, AppClassifiedNodeFailureAddsNoTransportReplyState)
     const auto peer_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     while (std::chrono::steady_clock::now () < peer_deadline) {
         const auto snapshot = source_host.capture->mesh->snapshot ("m");
-        if (std::any_of (snapshot.peers.begin (), snapshot.peers.end (), [&] (const auto &peer) {
+        if (std::any_of (snapshot->peers.begin (), snapshot->peers.end (), [&] (const auto &peer) {
                 return peer.node_rid == target && peer.state == fw::peer_state_t::ready;
             })) {
             known_client = true;

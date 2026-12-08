@@ -1,110 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 
-'use strict';
+import {
+  appendMeasurement, connectSockets, runCase, runOneWay, withSockets, type SingleOptions
+} from './perf_single_common';
 
-const zlink = require('@zlink-systems/zlink');
-const {
-  createMetricCollector,
-  createRunId,
-  currentEpochNs,
-  summarizeMetrics,
-} = require('../common/perf_metrics');
-const {
-  applyContextPolicy,
-  applySocketPolicy,
-  benchmarkEndpoint,
-  closeSenderWorker,
-  configureTlsServer,
-  drainRouterRecvInto,
-  emitSingleSocketHwmDetail,
-  parseSingleBinaryArgs,
-  spawnSenderWorker,
-  waitForWorkerStatus,
-} = require('./perf_single_common');
+const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 
-async function runDealerRouterBenchmark(msgSize, options) {
-  const ctx = options.transport === 'inproc' ? zlink.sharedContext() : zlink.createContext();
-  applyContextPolicy(ctx);
-  const router = zlink.createRouterSocket(ctx);
-  const routerMonitor = router.monitorOpen([zlink.MonitorEventType.ConnectionReady]);
-  const endpoint = await benchmarkEndpoint(options.transport, `dealer-router-${msgSize}`);
-  let worker = null;
-
-  try {
-    applySocketPolicy(router, options);
-    ctx.recalculateAutoHwm();
-    configureTlsServer(router, options.transport);
-    router.bind(endpoint);
-    worker = spawnSenderWorker({
-      kind: 'dealer_router',
-      transport: options.transport,
-      endpoint,
-      duration: options.duration,
-      msgSize,
-      runId: options.runId ?? 1,
-      options,
-    });
-    waitForWorkerStatus(worker, 3);
-    // The worker reports ready only after its CONNECTION_READY monitor has
-    // completed. A second ROUTER-side monitor wait requires recv activity to
-    // progress and would deadlock before the active receive loop starts.
-
-    const activeStartNs = currentEpochNs();
-    const activeStopNs = activeStartNs
-      + BigInt(Math.floor(options.duration * 1_000_000_000));
-    const runId = createRunId(options.runId ?? 1);
-    const collector = createMetricCollector({
-      runId,
-      msgSize,
-      activeStartNs,
-      activeStopNs,
-    });
-
-    // PERF_SINGLE_TEST_POLICY § 1.4 / § 2.0.1: no start/stop control
-    // channel. The worker connection-ready gate above is the only cross-thread
-    // sync; the receiver uses blocking recv + drain and exits on the wire
-    // stop token (C perf_dealer_router.cpp recv-until-stop-token model).
-    drainRouterRecvInto(
-      router,
-      msgSize,
-      Object.assign(collector, { runId, activeStartNs }),
-      { recordUntilNs: activeStopNs }
-    );
-    waitForWorkerStatus(worker, 4);
-    const result = collector.finish();
-    emitSingleSocketHwmDetail(
-      routerMonitor, router, 'DEALER_ROUTER', options.transport, 'receiver', msgSize
-    );
-    return result;
-  } finally {
-    await closeSenderWorker(worker);
-    routerMonitor.close();
-    router.close();
-    if (options.transport !== 'inproc') ctx.close();
-  }
-}
-
-module.exports = { runDealerRouterBenchmark };
-
-if (require.main === module) {
-  (async () => {
-    const options = parseSingleBinaryArgs(process.argv.slice(2));
-    const result = await runDealerRouterBenchmark(options.msgSize, options);
-
-    for (const line of summarizeMetrics(
-      'DEALER_ROUTER',
-      options.transport,
-      options.msgSize,
-      result.latenciesNs,
-      options.duration,
-      options.libName,
-      result.accepted,
-      result.latencyMeanNs
-    )) {
-      console.log(line);
+export function runDealerRouterBenchmark(msgSize: number, options: SingleOptions) {
+  return withSockets(zlink.createDealerSocket, zlink.createRouterSocket, async (sender, receiver) => {
+    await connectSockets(receiver, sender, options.transport, 'dealer-router', [receiver]);
+    const message = new zlink.Received();
+    try {
+      return await runOneWay(msgSize, options, sender, receiver, message,
+        payload => appendMeasurement(sender.send(), payload).submit_sync(),
+        flags => receiver.recv(message, flags));
+    } finally {
+      message.close();
     }
-  })().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
   });
 }
+
+if (require.main === module) void runCase('DEALER_ROUTER', runDealerRouterBenchmark);

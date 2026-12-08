@@ -210,6 +210,8 @@ def _msg_data_ptr(msg):
 
 
 def _msg_size(msg):
+    if _native_extension is not None:
+        return _native_extension.msg_size(msg)
     return int(lib().zlink_msg_size(ctypes.byref(msg)))
 
 

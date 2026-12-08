@@ -284,16 +284,16 @@ class _RequestOp:
     """Builder exposing awaitable and blocking request terminals."""
 
     __slots__ = (
-        "_op_submit",
-        "_op_submit_sync",
+        "_socket",
+        "_target",
         "_parts",
         "_timeout",
         "_submitted",
     )
 
-    def __init__(self, op_submit, op_submit_sync):
-        self._op_submit = op_submit
-        self._op_submit_sync = op_submit_sync
+    def __init__(self, socket, target):
+        self._socket = socket
+        self._target = target
         self._parts = []
         self._timeout = 0
         self._submitted = False
@@ -322,9 +322,11 @@ class _RequestOp:
         if not self._parts:
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, 0)
         self._submitted = True
-        result, admitted, reply = self._op_submit(
+        timeout_ms = _timeout_to_ms(self._timeout)
+        result, admitted, reply = self._socket._completion_owner.submit_request(
+            self._target,
             self._parts,
-            _timeout_to_ms(self._timeout),
+            timeout_ms,
         )
         return RequestSubmission(result, admitted, reply)
 
@@ -334,9 +336,11 @@ class _RequestOp:
         if not self._parts:
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, 0)
         self._submitted = True
-        return self._op_submit_sync(
+        timeout_ms = _timeout_to_ms(self._timeout)
+        return self._socket._completion_owner.submit_request_sync(
+            self._target,
             self._parts,
-            _timeout_to_ms(self._timeout),
+            timeout_ms,
         )
 
 
@@ -438,14 +442,7 @@ class DealerSocket(
         self._init_completion_socket()
 
     def request(self):
-        return _RequestOp(
-            lambda parts, timeout_ms: self._completion_owner.submit_request(
-                None, parts, timeout_ms
-            ),
-            lambda parts, timeout_ms: (
-                self._completion_owner.submit_request_sync(None, parts, timeout_ms)
-            ),
-        )
+        return _RequestOp(self, None)
 
 class RouterSocket(
     _CompletionSocket,
@@ -469,14 +466,7 @@ class RouterSocket(
         return self._send_to(routing_id)
 
     def request(self, peer_rid):
-        return _RequestOp(
-            lambda parts, timeout_ms: self._completion_owner.submit_request(
-                peer_rid, parts, timeout_ms
-            ),
-            lambda parts, timeout_ms: (
-                self._completion_owner.submit_request_sync(peer_rid, parts, timeout_ms)
-            ),
-        )
+        return _RequestOp(self, peer_rid)
 
     def reply(self, routing_id, token):
         if not _reply_token_owner_matches(token, self._reply_owner):

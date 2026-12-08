@@ -1,115 +1,29 @@
 import sys
-import threading
-import time
 
 import zlink
 
 from perf_common import (
-    STOP_TOKEN,
-    apply_single_socket_options,
-    benchmark_run_id,
-    configure_single_tls_client,
-    configure_single_tls_server,
-    new_payload,
+    connect_pair,
     parse_single_args,
     perf_context,
-    poll_idle_ms,
-    print_result_lines,
-    new_single_latency_sampler,
-    run_one_way_receiver_public_recv,
-    result_metrics,
-    resolve_single_endpoint,
-    resolve_single_connect_ready_timeout_ms,
-    stamp_single_payload,
-    send_one_way_sync,
-    wait_monitor_event,
+    run_one_way,
 )
 
 
-def _send_stop_token(sock):
-    """Send wire-level stop token once with bounded backpressure attempts.
-
-    PERF_SINGLE_TEST_POLICY § 1.4: phase end is signalled on the wire by
-    sending ``__zlink_perf_stop__`` once. The send is allowed to block
-    through transient backpressure (no deadline) so that the receiver
-    always observes the terminator after every in-flight payload.
-    """
-
-    deadline = time.perf_counter() + 10.0
-    while True:
-        try:
-            sock.send().message(STOP_TOKEN).submit_sync()
-            return
-        except zlink.SubmitError as exc:
-            if exc.result != zlink.SubmitResult.BACKPRESSURED:
-                raise
-            if time.perf_counter() >= deadline:
-                raise TimeoutError("dealer-dealer stop token send timed out") from exc
-            poll_idle_ms(1)
-
-
 def main(argv=None):
-    args = parse_single_args(argv or sys.argv[1:], pattern="dealer_dealer")
-    run_id = benchmark_run_id()
-    latency_sampler = new_single_latency_sampler()
-    received = 0
-    payload = new_payload(args.msg_size)
+    args = parse_single_args(sys.argv[1:] if argv is None else argv, pattern="DEALER_DEALER")
+    with (
+        perf_context() as ctx,
+        zlink.create_dealer_socket(ctx) as receiver,
+        zlink.create_dealer_socket(ctx) as sender,
+        zlink.create_received() as storage,
+    ):
+        connect_pair(receiver, sender, args, "dealer-dealer")
 
-    def send_loop(dealer, active_end):
-        # Preserve C's fresh timestamp per synchronous admission attempt.
-        seq = 1
-        perf_counter = time.perf_counter
-        stamp = stamp_single_payload
-        while perf_counter() < active_end:
-            sent = send_one_way_sync(dealer, stamp(payload, run_id, seq))
-            if sent:
-                seq += 1
-        # PERF_SINGLE_TEST_POLICY § 1.4: signal phase end on the wire.
-        _send_stop_token(dealer)
+        def submit(parts):
+            sender.send().messages(*parts).submit_sync()
 
-    with perf_context() as ctx:
-        with zlink.create_dealer_socket(ctx) as server:
-            with zlink.create_dealer_socket(ctx) as client:
-                endpoint = resolve_single_endpoint(args.transport, "dealer-dealer")
-                apply_single_socket_options(server, client)
-                configure_single_tls_server(server, args.transport)
-                configure_single_tls_client(client, args.transport)
-                with client.monitor_open(zlink.MonitorEventMask.CONNECTION_READY) as monitor:
-                    server.bind(endpoint)
-                    client.connect(endpoint)
-                    wait_monitor_event(
-                        monitor,
-                        zlink.MonitorEventMask.CONNECTION_READY,
-                        timeout_ms=resolve_single_connect_ready_timeout_ms(),
-                    )
-
-                active_end = time.perf_counter() + args.duration
-                sender = threading.Thread(
-                    target=send_loop, args=(client, active_end), daemon=True
-                )
-                sender.start()
-                # C perf_single_one_way.hpp run_active_phase receiver.
-                received = run_one_way_receiver_public_recv(
-                    server,
-                    msg_size=args.msg_size,
-                    run_id=run_id,
-                    active_end=active_end,
-                    received=received,
-                    latency_sampler=latency_sampler,
-                )
-
-                sender.join()
-                if received == 0:
-                    raise RuntimeError(
-                        "dealer-dealer benchmark did not receive any active message"
-                    )
-                metrics = result_metrics(
-                    count=received,
-                    msg_size=args.msg_size,
-                    elapsed_s=args.duration,
-                    latency_sampler=latency_sampler,
-                )
-                print_result_lines("DEALER_DEALER", args.transport, args.msg_size, metrics)
+        run_one_way("DEALER_DEALER", args, submit, receiver.recv_into, storage, receiver.options)
 
 
 if __name__ == "__main__":
