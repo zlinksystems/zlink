@@ -23,3 +23,16 @@ the provider implementation module loaded until callback removal and host destru
 The Linux package consumer tests for this change use the installed vcpkg OpenTelemetry
 1.28.0 API and SDK with ABI namespace v1. Compatibility with other versions or Windows CRT
 combinations requires separate validation.
+
+## STREAM connect token verification (UDP issuer)
+
+Verification needs the shared `zlink_udp_issuer` library (`libzlink_udp_issuer.so` on
+Linux, `zlink_udp_issuer.dll` on Windows). Core's packages do not carry it, so the
+`linux-x64` and `windows-x64` Framework archives do: `scripts/package-prebuilt.sh` takes
+an install of `core/udp` (`-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl`; Windows uses
+static OpenSSL) from `ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX`, installs the one library into
+`lib/` (Linux) or `bin/` (Windows), and fails when the archive does not hold exactly one.
+A source build finds it as `zlink::udp_issuer` through `find_package(zlink_udp_issuer
+CONFIG)` in `CMAKE_PREFIX_PATH` or `ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX`; without it,
+registrations that enable verification fail at startup with `not_configured`.
+

@@ -14,6 +14,15 @@ DRAIN_BOUND_MS=30000
 REQUEST_TIMEOUT_MS=30000
 ROUTE_READY_MS=30000
 LATENCY_SAMPLE_LIMIT=200000
+BENCH_STANDARD_PAYLOADS=1024,4096
+BENCH_SMALL_PAYLOAD=64
+BENCH_LARGE_PAYLOAD=65536
+# README §8.4 quick-measurement profile (QUICK_MEASURE=1).
+BENCH_QUICK_WARMUP_SECONDS=3
+BENCH_QUICK_ACTIVE_SECONDS=5
+BENCH_QUICK_RUNS=1
+BENCH_QUICK_CELL_WAIT_SECONDS=3
+BENCH_QUICK_PAYLOADS="${BENCH_SMALL_PAYLOAD},1024,${BENCH_LARGE_PAYLOAD}"
 
 bench_fail_input() {
   echo "$1" >&2
@@ -33,21 +42,38 @@ bench_check_list() {
   done
 }
 
-# bench_init <lang> <implementations csv> <allowed patterns csv> <allowed payloads csv>
+# bench_init <lang> <implementations csv> <allowed patterns csv>
 #            [default patterns csv] [default payloads csv]
-# Reads the README §11 environment variables, applies the defaults, and validates them.
+# Reads and validates the README §8.4 and §11 inputs.
 # Exits 2 before any measurement when a value is out of range. Call it before the runner
 # changes directory: a relative OUTPUT_DIR is resolved against the current directory.
-# Sets: OUTPUT_DIR (absolute), RUN_STAMP, DURATION_SECONDS, RUNS, SKIP_BUILD, and the arrays
+# Sets: OUTPUT_DIR (absolute), RUN_STAMP, DURATION_SECONDS, RUNS, SKIP_BUILD,
+# BENCH_CELL_WAIT_SECONDS, and the arrays
 # implementations, patterns, payloads (in the order given).
 bench_init() {
-  local lang="$1" all_impls="$2" allowed_patterns="$3" allowed_payloads="$4"
-  local default_patterns="${5:-$3}" default_payloads="${6:-$4}"
+  local lang="$1" all_impls="$2" allowed_patterns="$3"
+  local default_patterns="${4:-$3}" default_payloads="${5:-${BENCH_STANDARD_PAYLOADS}}"
+  local allowed_payloads="${BENCH_STANDARD_PAYLOADS},${BENCH_SMALL_PAYLOAD},${BENCH_LARGE_PAYLOAD}"
+  local default_warmup=30 default_runs=3
+
+  BENCH_CELL_WAIT_SECONDS=0
+  QUICK_MEASURE="${QUICK_MEASURE-0}"
+  case "${QUICK_MEASURE}" in
+    0) ;;
+    1)
+      default_warmup="${BENCH_QUICK_WARMUP_SECONDS}"
+      default_runs="${BENCH_QUICK_RUNS}"
+      default_payloads="${BENCH_QUICK_PAYLOADS}"
+      BENCH_CELL_WAIT_SECONDS="${BENCH_QUICK_CELL_WAIT_SECONDS}"
+      ;;
+    *) bench_fail_input "QUICK_MEASURE must be 0 or 1" ;;
+  esac
+  BENCH_CELL_STARTED=0
 
   RUN_STAMP="${RUN_STAMP:-$(date +%Y%m%d_%H%M%S)}"
   DURATION_SECONDS="${DURATION_SECONDS-5}"
-  WARMUP_SECONDS="${WARMUP_SECONDS-30}"
-  RUNS="${RUNS-3}"
+  WARMUP_SECONDS="${WARMUP_SECONDS-${default_warmup}}"
+  RUNS="${RUNS-${default_runs}}"
   SKIP_BUILD="${SKIP_BUILD-0}"
   local payload_sizes="${PAYLOAD_SIZES-${default_payloads}}"
   local pattern_list="${PATTERNS-${default_patterns}}"
@@ -58,6 +84,10 @@ bench_init() {
   [[ "${WARMUP_SECONDS}" =~ ^[1-9][0-9]*$ ]] || bench_fail_input "WARMUP_SECONDS must be a positive integer"
   [[ "${RUNS}" =~ ^[1-9][0-9]*$ ]] || bench_fail_input "RUNS must be a positive integer"
   [[ "${SKIP_BUILD}" == 0 || "${SKIP_BUILD}" == 1 ]] || bench_fail_input "SKIP_BUILD must be 0 or 1"
+  if [[ "${QUICK_MEASURE}" == 1 && ( "${WARMUP_SECONDS}" != "${BENCH_QUICK_WARMUP_SECONDS}" ||
+      "${DURATION_SECONDS}" != "${BENCH_QUICK_ACTIVE_SECONDS}" || "${RUNS}" != "${BENCH_QUICK_RUNS}" ) ]]; then
+    bench_fail_input "QUICK_MEASURE requires WARMUP_SECONDS=${BENCH_QUICK_WARMUP_SECONDS}, DURATION_SECONDS=${BENCH_QUICK_ACTIVE_SECONDS} and RUNS=${BENCH_QUICK_RUNS}"
+  fi
   bench_check_list PAYLOAD_SIZES "${payload_sizes}" "${allowed_payloads}"
   bench_check_list PATTERNS "${pattern_list}" "${allowed_patterns}"
   bench_check_list IMPLEMENTATIONS "${impl_list}" "${all_impls}"
@@ -75,9 +105,38 @@ bench_cell_dir() {
   printf '%s/run%s/%s-%s-%s\n' "${OUTPUT_DIR}" "$1" "$2" "$3" "$4"
 }
 
-# gRPC has no admission signal, so request-backpressure is not a runnable cell.
+# gRPC has no admission signal. The mixed game JSON fixture covers the standard sizes.
 bench_skip_cell() {
+  if [[ "$1" == *-json && ",${BENCH_STANDARD_PAYLOADS}," != *",$3,"* ]]; then
+    printf '[bench] skipping %s/%s: game JSON has no %s-byte fixture\n' "$1" "$2" "$3" >&2
+    return 0
+  fi
   [[ "$1" == grpc-* && "$2" == request-backpressure ]]
+}
+
+bench_begin_cell() {
+  if [[ "${BENCH_CELL_STARTED}" == 1 && "${BENCH_CELL_WAIT_SECONDS}" != 0 ]]; then
+    sleep "${BENCH_CELL_WAIT_SECONDS}"
+  fi
+  BENCH_CELL_STARTED=1
+}
+
+bench_record_quick_cell() {
+  [[ "${QUICK_MEASURE}" == 1 ]] || return 0
+  python3 - "$1" "${RUNS}" <<'PYTHON'
+import json, os, sys
+
+path, runs = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    result = json.load(handle)
+metadata = result.setdefault("metadata", {})
+metadata.update(measurementMode="quick", repetitions=int(runs))
+temporary = path + ".quick"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(result, handle, indent=2)
+    handle.write("\n")
+os.replace(temporary, path)
+PYTHON
 }
 
 # bench_require_low_load: refuses to build while the machine is busy.

@@ -10,6 +10,7 @@
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
+#include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Eventing/events.hpp>
 
 #include <boost/asio/io_context.hpp>
@@ -83,7 +84,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
       std::map<std::string, std::optional<std::string>> advertise_hosts = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
       std::shared_ptr<application_job_queue_t> application_jobs = {},
-      std::shared_ptr<host_capacity_runtime_t> host_capacity = {});
+      std::shared_ptr<host_capacity_runtime_t> host_capacity = {},
+      std::shared_ptr<zlink::context_t> core_context = {});
     ~stream_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
@@ -171,6 +173,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     std::map<std::string, std::optional<std::string>> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
     std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    // The Core context of the STREAM socket: the mesh node's when present, else this one.
+    std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     std::shared_ptr<stream_host_ingress_t> _ingress;
     detail::delay_owner_t *_delay_owner = nullptr;

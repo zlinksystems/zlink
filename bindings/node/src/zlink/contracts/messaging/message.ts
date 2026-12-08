@@ -15,6 +15,7 @@ type MutableMessageState = {
   _metadata: Readonly<Map<number, Buffer>>;
   _nativeMessage?: unknown;
   _nativeReadOnly: boolean;
+  _nativeReceiveSize: number | undefined;
   _lifecycle: MessageLifecycle;
 };
 
@@ -78,6 +79,7 @@ export class Message {
   private _nativeMessage?: unknown;
   /** True when a received frame remains movable until data() exposes it. */
   private _nativeReadOnly!: boolean;
+  private _nativeReceiveSize!: number | undefined;
   private _lifecycle!: MessageLifecycle;
 
   /**
@@ -186,6 +188,11 @@ export class Message {
       return this._buffer.length;
     }
     if (this._nativeMessage !== undefined) {
+      if (this._nativeReadOnly) {
+        // The cached value is also the read signal for empty parts.
+        return this._nativeReceiveSize ??=
+          requireMessageNativeOperations().size(this._nativeMessage);
+      }
       return requireMessageNativeOperations().size(this._nativeMessage);
     }
     return 0;
@@ -327,6 +334,7 @@ export function acquireMessageWrapper(
   state._metadata = metadata ?? EMPTY_METADATA;
   state._nativeMessage = nativeMessage;
   state._nativeReadOnly = nativeReadOnly;
+  state._nativeReceiveSize = undefined;
   state._lifecycle = 'open';
   return message;
 }
@@ -376,13 +384,22 @@ export function canShareNativeMessage(message: Message): boolean {
   return state._nativeMessage !== undefined;
 }
 
-/** @internal True when receive data was observed and remains in managed storage. */
-export function hasObservedManagedReceiveData(message: Message): boolean {
+/**
+ * @internal True when the caller has finished with this received part, so a
+ * managed receive would avoid a later native read. Payload access through
+ * data() counts. size() counts only when it returned zero: an empty part has
+ * nothing left to expose, for any caller. A nonempty part that was only sized,
+ * or never touched, stays eligible for native forwarding. The rule is
+ * conservative: a caller that skips a part only misses the eager copy.
+ */
+export function hasReadReceivePart(message: Message): boolean {
   const state = message as unknown as MutableMessageState;
-  return state._buffer !== undefined
-    && state._nativeMessage === undefined
-    && state._refCount > 0
-    && isMessageOpen(message);
+  return state._nativeReadOnly
+    ? state._nativeReceiveSize === 0
+    : state._buffer !== undefined
+      && state._nativeMessage === undefined
+      && state._refCount > 0
+      && isMessageOpen(message);
 }
 
 /** @internal Mark a message whose ownership transferred to an operation empty. */

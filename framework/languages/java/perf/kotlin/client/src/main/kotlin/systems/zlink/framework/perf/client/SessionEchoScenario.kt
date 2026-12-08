@@ -64,8 +64,6 @@ class SessionEchoScenario(
                 defaults.waitTimeout(),
                 defaults.maxReconnectAttempts(),
                 Duration.ofMillis(workload.setupTimeoutMs().toLong()),
-                defaults.maxSendPayloadSize(),
-                defaults.maxReceivePayloadSize(),
                 defaults.heartbeatEnabled(),
                 defaults.heartbeatInterval(),
                 defaults.heartbeatTimeout(),

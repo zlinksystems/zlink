@@ -7,6 +7,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 
 namespace
 {
@@ -37,14 +38,21 @@ class status_event_handler_t
 template <class Runtime>
 bool same_publication (Runtime &runtime, const std::string &name, fw::topology_state_t expected)
 {
-    const auto snapshot = runtime.snapshot (name);
+    const auto status_value = [] (const auto &current) -> const auto & {
+        if constexpr (std::is_same_v<Runtime, fw::route_mesh_runtime_t>)
+            return *current;
+        else
+            return current;
+    };
+    const auto current = runtime.snapshot (name);
+    const auto &snapshot = status_value (current);
     if (snapshot.state != expected || snapshot.is_ready || snapshot.sequence == 0) {
         std::cerr << name << " state=" << static_cast<int> (snapshot.state)
                   << " expected=" << static_cast<int> (expected) << " ready=" << snapshot.is_ready
                   << " sequence=" << snapshot.sequence << '\n';
         return false;
     }
-    using status_t = decltype (runtime.snapshot (name));
+    using status_t = std::remove_cvref_t<decltype (snapshot)>;
     std::promise<status_t> first;
     auto result = first.get_future ();
     std::once_flag once;
@@ -55,7 +63,7 @@ bool same_publication (Runtime &runtime, const std::string &name, fw::topology_s
     const bool delivered = result.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
     const bool same = delivered && result.get ().sequence == snapshot.sequence;
     observation->close ();
-    return same && runtime.snapshot (name).sequence == snapshot.sequence;
+    return same && status_value (runtime.snapshot (name)).sequence == snapshot.sequence;
 }
 }
 
@@ -96,9 +104,9 @@ int main ()
         return 7;
     }
     const auto configured_mesh = mesh.snapshot ("mesh");
-    if (configured_mesh.channels.size () != 1
-        || configured_mesh.channels.front ().channel_name != "registered"
-        || configured_mesh.channels.front ().is_ready)
+    if (configured_mesh->channels.size () != 1
+        || configured_mesh->channels.front ().channel_name != "registered"
+        || configured_mesh->channels.front ().is_ready)
         return 9;
     const auto initial = runtime.status ();
     if (initial.sequence == 0) {

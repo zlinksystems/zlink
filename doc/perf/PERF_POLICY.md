@@ -10,6 +10,9 @@
 > 않는다 (D-BP4). 러너를 개정에 맞춘 뒤의 값과 그 이전 값을 한 표에서 비교할
 > 때는 어느 쪽인지 표기한다.
 >
+> 2026-12-08 개정 요약: single을 한 프로세스·한 스레드·역압 끔·묶음 송수신의 바인딩 비용 측정으로
+> 바꿨다(#6740, 대표님 08:56·08:57). multi는 그대로다.
+>
 > 2026-09-07 개정 요약: single 실행 모델을 명확화(D-BP6 — 동기 모델은 in-flight 1을
 > 뜻하지 않으며 admission과 reply는 별개 사건이다),
 > one-way active 유효 메시지 시각 기준·wire 길이 검증 확정, latency 통계 경계
@@ -120,7 +123,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   전용 API를 추가해 perf가 그 경로를 타게 하는 것도 우회로 본다. 공개 API
   누락이 별도 버그로 확인되지 않는 한, 성능 개선은 기존 바인딩 공개 API의
   내부 구현을 고치는 방식으로 수행한다.
-- single/multi 기본 경로는 모두 context auto-HWM 을 사용한다. `PERF_*_HWM`,
+- single은 모든 소켓에 `SNDHWM 0`·`RCVHWM 0`(역압 끔)을 쓰고, multi 기본 경로는 context auto-HWM 을 사용한다
+  ([PERF_SINGLE_TEST_POLICY.md § 1](PERF_SINGLE_TEST_POLICY.md#1-single-핵심-정책)). `PERF_*_HWM`,
   `PERF_*_SNDHWM`, `PERF_*_RCVHWM`, `PERF_*_SNDBUF`, `PERF_*_RCVBUF`
   override 는 debug 예외 경로이며 allow flag 가 켜진 경우에만 허용한다.
 - OOM을 피하려고 공식 성능 시험의 전송률, 동시 요청 수, payload 크기, client 수,
@@ -178,18 +182,11 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   - RESULT line 확정 위치
 - bindings perf는 측정 anchor와 결과 의미를 C perf 기준과 동일하게 유지한다.
   실행 모델은 suite별로 고정하며 언어별 편의에 따라 바꾸지 않는다.
-  - single: sender와 receiver/progress 역할을 전용 OS thread에서 실행하고 측정
-    구간에는 synchronous public API만 사용한다. raw send는 blocking terminal을,
-    request/reply는 public request terminal과 completion poller를 사용한다.
-    request submit과 completion progress는 같은 전용 requester thread가 교대로
-    구동하거나 별도 OS thread로 나눌 수 있지만 async runtime에는 맡기지 않는다.
-    **동기 실행 모델은 in-flight를 1로 묶는다는 뜻이 아니다.** admission과 reply는
-    별개의 사건이므로 requester는 backpressure 경계까지 연속 제출하고 completion을
-    drain한다. 제출이 ownership 이전의 backpressure를 돌려주면 같은 thread가
-    completion progress를 구동한 뒤 같은 logical request를 다시 제출한다. 이는
-    thread 안의 flow-control 진행이며 async terminal이나 benchmark case 재시도가
-    아니다. 실행 형태는 [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이
-    소유한다.
+  - single: 한 프로세스·한 스레드가 송신·수신 소켓을 모두 쥐고 묶음(N개 보내고 N개 받기)을
+    반복한다. 역압을 끈다(`SNDHWM 0`·`RCVHWM 0`). 측정 구간에는 공개 API만 쓰고, 진행을
+    그 스레드가 아닌 주체(공유 executor·다른 스레드의 event loop)에 맡기지 않는다. 바인딩이
+    메시지 하나를 보내고 받는 비용을 언어 간 같은 조건으로 재는 것이 목적이다. 실행 형태는
+    [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이 소유한다.
   - multi: C reference는 nonblocking API와 poller로 진행한다. 다른 binding의
     HWM-managed send/request는 coroutine/async runtime 또는 그 언어의 동등한
     비동기 실행 모델로 진행한다. 다만 public 계약이 synchronous로 분류한
@@ -207,12 +204,10 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   같은 stdout/stdin token, 같은 전송 방향, 같은 start/stop 의미, 같은 timeout
   실패 의미를 사용해야 한다. 언어별 runner가 편의를 위해 별도 token을 추가하거나
   C runner가 요구하지 않는 보정 phase를 측정 조건으로 만들면 안 된다.
-- **bindings ↔ C 성능 비교는 multi suite로 한정한다.** single suite는 sender와
-  receiver를 같은 프로세스의 전용 thread에서 실행하므로, 언어 runtime의 thread
-  scheduling, JIT와 GC가 양쪽 역할에 함께 영향을 준다. single 결과는 각 binding의
-  synchronous path와 lifecycle을 검증하는 데 사용하고 cross-binding ratio에는
-  사용하지 않는다. **single·multi runner는 모두 유지**하며, C reference는
-  single과 multi를 모두 측정한다.
+- **bindings ↔ C 비교의 두 축.** single은 바인딩 호출 비용(한 스레드, 역압 끔, 묶음 송수신)을,
+  multi는 실사용 처리량과 역압 동작을 비교한다. 두 결과를 섞어 한 비율로 읽지 않는다.
+  **single·multi runner는 모두 유지**하며, C reference는 single과 multi를 모두 측정한다
+  (결정: 대표님 2026-12-08 08:56·08:57, #6740).
 - bindings perf는 아래 비교 가능성 체크리스트를 함께 만족해야 한다.
   - 같은 pattern/transport 의미를 측정한다.
   - 같은 metric header / wire protocol contract를 사용한다.
@@ -256,17 +251,13 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       [async-execution-model](../../bindings/doc/spec/async-execution-model.ko.md)을
       따른다. single raw send는 sync terminal `NONE`, C multi는 C ABI `DONTWAIT`,
       binding multi는 async terminal을 사용한다.
-  - send (single): **전용 thread + synchronous terminal**. raw send는 blocking
-    terminal을 사용하며 HWM 도달 시 Core가 sender thread를 대기시킨다.
-    Single REQREP는 [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의
-    전용 completion 모델을 따른다. raw send 측정 구간에는 coroutine, async task,
-    Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
-    goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
-    goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
-    `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
-    poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
-    goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
-    `threading.Thread`에서 synchronous terminal을 호출한다.
+  - send (single): **한 스레드 + 공개 송신 terminal, 역압 끔**. 묶음의 N개를 차례로 제출하고
+    같은 스레드가 받는다. 역압이 꺼져 있어 제출은 대기하지 않는다. Go는 그 goroutine을
+    active 구간 전체에서 하나의 OS thread에 고정한다. 공개 송신 terminal의 `SubmitOK`는 즉시
+    수락이고 `BACKPRESSURED`는 실패다(admission 대기 없음). REQREP의 reply completion만 같은
+    goroutine이 그 소켓의 `PollCompletion` poller `Wait()`로 진행한다. Single REQREP는
+    [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의 묶음 순서(request N개 →
+    replier N개 → reply 완료 N개)를 따른다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
     소켓은 계속 진행한다"는 같은 목표를 이루지만 **admission 처리 의미가 다르다.**
@@ -437,11 +428,8 @@ total: 29 bytes (고정)
   progress를 구동하거나 cooperative thread/task yield 또는 public readiness를
   기다린 뒤 재제출할 수 있다. 고정 retry budget, sleep timer, 별도 `POLLOUT` 우회
   경로를 추가해서는 안 된다.
-- transient 오류 예외: single one-way 송신이 `EAGAIN`/`EINTR`/`ETIMEDOUT`으로
-  되돌아온 경우의 **1 ms 대기 + 새 `sent_ts_ns` 재stamp 후 재제출**은
-  [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이 고정한 절차이며
-  위 sleep 금지의 명시적 예외다. 이 경로 밖에서 sleep을 쓰거나, 1 ms를 넘는
-  backoff 또는 sleep 없는 busy retry를 쓰면 정책 위반이다.
+- single은 역압을 끄므로 송신 재시도 절차가 없다. 제출이 거절되면(`BACKPRESSURED` 등) 실패로
+  기록한다([PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)).
 - 예외: `bindings/c/perf` 기준 코드가 같은 위치에서
   `perf_socket_poll(NULL, 0, N)`을 사용하는 경우에는, binding perf도 같은 의미의
   bounded idle wait를 둘 수 있다. 우선 public empty-poll API를 사용하고, 해당
@@ -577,13 +565,9 @@ sequenceDiagram
   - `quiet`
   - `quiescent`
   - `idle drain`
-    - 예외: `single` recv one-way 패턴은 active 종료 후 bounded idle drain을
-      반드시 수행한다. 이 절차의 의미는 "deadline 이전에 송신되어
-      queue/in-flight에 남아 있던 메시지를 추가 recv로 비운다"는 운영 절차다.
-      active 결과 집계는 suite/pattern 문서가 정의한 active 유효 메시지 규칙에만
-      종속된다. 이 idle drain은 single recv one-way 공통 계약으로 C 기준과 bindings
-      전체에 동일하게 적용해야 하며, 다른 ad-hoc drain/settle 단계로 확장하면
-      안 된다.
+    - 예외: `single`은 active 종료 후 진행 중 묶음의 남은 메시지를 받는다(batch finish).
+      집계는 active 유효 메시지 규칙에만 종속되며, 다른 drain/settle 단계로 확장하면
+      안 된다([PERF_SINGLE_TEST_POLICY.md § 1.4](PERF_SINGLE_TEST_POLICY.md)).
   - `completion drain`
     - 예외: `multi`의 send/request 경로는 active 종료 후 bounded drain을 수행할 수
       있다. 이 절차는 deadline 이전에 제출된 operation의 admission/completion만
@@ -591,10 +575,8 @@ sequenceDiagram
       별도 phase가 아니다. 한도는
       [PERF_MULTI_TEST_POLICY.md § 12.3](PERF_MULTI_TEST_POLICY.md)의
       `PERF_MULTI_SEND_DRAIN_TIMEOUT_MS`다.
-    - 예외: `single` request-reply 패턴은 active 종료 후 bounded completion drain을
-      반드시 수행한다. 이 절차는 deadline 이전에 제출된 request의 reply completion만
-      정리하는 운영 절차이며, active deadline 이후 새 request를 제출하거나 완료 수를
-      늘리는 별도 phase가 아니다.
+    - 예외: `single` request-reply 패턴의 batch finish는 진행 중 묶음의 reply completion만
+      정리한다. active deadline 이후 새 request를 제출하거나 완료 수를 늘리지 않는다.
 - 위 단계가 이미 존재하지만 실제로는 “ready 이벤트 하나 기다리기” 또는
   “phase 종료 후 남은 메시지 정리”를 우회적으로 표현한 것뿐이라면, 새 단계로
   유지하지 말고 삭제하거나 기존 `ready -> active` 흐름에 흡수한다.
@@ -638,9 +620,10 @@ perf 구조는 다음 두 책임으로 분리한다. 이 분리는 `bindings/c/p
   - median/최종 report 저장
 - 바이너리 내부에서 측정 hot path를 흐리게 하는 report formatting, 문자열 조합,
   동적 집계 컨테이너 orchestration 로직을 추가하면 안 된다.
-- perf 기본 HWM sizing은 context auto-HWM 을 따른다. perf가 여는 benchmark
+- multi perf 기본 HWM sizing은 context auto-HWM 을 따른다. multi가 여는 benchmark
   socket은 역할별 예외 없이 같은 context budget 아래에서 core 계산값을 사용한다.
-  기본 경로에서 `SNDHWM`, `RCVHWM`을 숫자로 직접 고정하지 않는다.
+  multi 기본 경로에서 `SNDHWM`, `RCVHWM`을 숫자로 직접 고정하지 않는다. single은
+  모든 소켓에 `SNDHWM 0`·`RCVHWM 0`을 쓴다([PERF_SINGLE_TEST_POLICY.md](PERF_SINGLE_TEST_POLICY.md) §1).
 - perf 기본 OS socket buffer sizing은 `SNDBUF=-1`, `RCVBUF=-1`이다.
   기본 경로는 OS 기본 buffer와 TCP 자동 조정에 맡기며, `SNDBUF`, `RCVBUF`를
   숫자로 직접 고정하지 않는다.
@@ -1017,6 +1000,8 @@ PERF_TRANSPORTS=tcp,wss \
   함께 `unsupported`로 제외할 수 있다.
 - smoke 통과 기준: 공식 pattern/transport 조합이 `fail` 없이 완료
   (`status=complete`)되고 유효 RESULT를 출력한다.
+- single 보고서는 측정된 case가 1개 이상이어야 `complete`다(전부 `skip`·`unsupported`이면 실패).
+  이 판정과 종료 코드는 공유 렌더러 `bindings/python/perf/perf_report.py` 한 곳이 낸다. 언어 runner는 따로 검사하지 않는다.
 - smoke는 측정(격리 필요)과 달리 **crash/fail 확인**이 목적이라 부하 격리가 필수는 아니나, 진짜 실패와 일시적 포트 충돌을 구분한다.
 - 리팩토링 단계마다 single/multi smoke를 실행하여 기본 경로를 검증한다.
 - 모든 리팩토링이 마무리된 뒤 최종 성능 검증 단계에서 full perf를 실행한다.
@@ -1091,7 +1076,11 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
   벗어나면 측정하지 않는다. 확인 전에 `taskset -pc $$`가 모든 CPU(예: 0-15)인지 본다. 셸이 일부 CPU로
   제한되어 있으면(측정 guard의 CPU 분리가 풀리지 않은 경우 등) busy loop이 일부 CPU에서만 돌아
   나머지 CPU가 유휴 주파수(400 MHz)로 읽혀 고정이 실패한 것처럼 보인다.
-- 시작 직전 1분 load가 1.0 미만이 되도록 기다린다. 기록에 시작 load와 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
+- 시작 직전 다른 프로세스가 쓰는 CPU가 1코어 미만이 되도록 기다린다. 직전 측정 실행이 끝난 직후 3초 `/proc/stat`
+  표본으로 busy 코어 수를 재고, 다른 측정 프로세스(`run_benchmarks`·`perf_*`·`pyzmq_bench`)와
+  빌드 프로세스(`cc1plus`·`rustc`·`ninja`·`javac` 등)가 0개일 때만 시작한다(`bindings/tools/baseline_campaign.py`의 `gated_run`).
+  이전 정의였던 '1분 load 평균'은 직전 자기 실행이 만든 load가 가라앉을 때까지 기다려 측정이 대기에 시간을 많이 썼으므로 쓰지 않는다(근거 로그는 PR #6617 본문).
+  기록에 시작 busy 코어 수와 load, 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
 - 끝나면 governor와 min/max를 원래 값으로 복구한다.
 - 기록에 머신(CPU 모델·코어·RAM·OS·커널), 측정 commit, Core 버전, 고정 주파수를 적는다.
 
@@ -1103,6 +1092,26 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
   CPU 배치를 계속 제한한다. 측정 전에 `dotnet build-server shutdown`을 하고, 측정 wrapper는
   `DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false MSBUILDDISABLENODEREUSE=1`을 설정한다.
 - 빌드·시험이 필요하면 측정이 없는 시간이나 다른 머신에서 한다.
+
+**2.1 병렬 측정 줄 (같은 머신, 두 줄까지)**
+
+같은 머신에서 측정 줄(A/B 한 벌)을 동시에 둘까지 돌릴 수 있다. 위 '측정 중 금지'는 측정 줄 밖의 빌드·시험·
+다른 작업에 그대로 적용되고, 아래 조건을 모두 지킨 두 측정 줄 사이에만 예외다.
+
+- 두 줄의 cpuset은 물리 코어와 L3 캐시가 겹치지 않게 잡고(`thread_siblings_list`·`cache/index3/shared_cpu_list`로
+  확인), 각 줄은 `taskset -c`로 고정해 자식 프로세스가 같은 집합을 상속하게 한다. 각 코어의 SMT 짝 스레드는 비워 둔다.
+  줄 하나가 한 L3 안에 들어가게 한다. ws1(Ryzen 9 8945HX, 32스레드)의 예: 줄 A `0-7`(L3 #0, 짝 16-23 비움), 줄 B `8-15`(L3 #1, 짝 24-31 비움).
+- 게이트는 줄마다 `BASELINE_GATE_IGNORE_CPUS`에 다른 줄의 cpuset과 그 SMT 짝을 적어
+  다른 줄을 무시하되, 그 밖의 측정·빌드 프로세스와 줄 밖 코어의 busy는 그대로 확인한다. 세 줄 이상은 새 검증 전에는 하지 않는다.
+- 판정은 6회 이상 교대 측정의 중앙값으로 한다. 개별 회차 값으로 판정하지 않는다.
+- 근거(ws1, 2026-12-06): 같은 A/B(Go PUBSUB 64B tcp, base/new 12회 교대, 줄 A=`0-7`)를 단독으로 돌릴 때와 줄 B(`8-15`,
+  Python Multi DEALER_ROUTER_REQREP 1024B)가 같은 시간에 도는 동시일 때 new/base 중앙값이 105.45%와 104.10%(차 −1.35%p, ±3% 이내),
+  base/C 중앙값 38.10 대 38.25, new/C 중앙값 40.25 대 40.25였다. 같은 칸을 6회씩 돌린 첫 대조는 106.45%와 104.15%(차 −2.3%p)였다.
+  동시일 때 개별 회차의 폭은 3.9%p(103.7~107.6)에서 7.0%p(102.0~109.0)로 커졌다. 그래서 병렬 줄의 값은 중앙값으로만 판정한다.
+- 검증 범위는 ws1 한 머신에서 Go PUBSUB 64B(줄 A)와 Python Multi DEALER_ROUTER_REQREP 1024B(줄 B) 한 쌍뿐이다. 다른 머신이나
+  두 줄 모두 큰 payload·네트워크 집약인 조합은 먼저 같은 A/B를 단독과 동시로 6회 이상 돌려 중앙값 차가 ±3% 이내인 것을 확인한
+  뒤에 병렬로 쓴다.
+- 병렬 줄에서 얻은 PR 근거에는 '병렬 줄', 이 정책의 PR 번호, 줄의 cpuset을 적는다. 이 정책이 바뀌면 그 값은 재판정 대상이다.
 
 **3. 작업 폴더 표준 경로**
 
@@ -1346,7 +1355,7 @@ Saved result file: ... (status=partial)
 | 항목 | 규칙 |
 |------|------|
 | 스크립트 레벨 재시도 | 금지 — 실패한 pattern/transport/size 조합을 자동으로 다시 실행하지 않는다 |
-| 바이너리 내부 재시도 | 금지 — send/recv의 실제 실패나 benchmark case를 자동 재시도하지 않는다. C multi의 `EAGAIN`은 pending 상태로 기록하고 `PollOut` readiness에서 재개한다. suite가 허용한 binding async terminal의 ownership 이전 backpressure는 같은 logical operation의 flow-control continuation으로 처리한다. single one-way 송신의 transient 오류 재시도는 § 1.1.2가 고정한 1 ms 절차만 허용한다. 고정 횟수 retry와 무조건 즉시 반복은 금지한다 |
+| 바이너리 내부 재시도 | 금지 — send/recv의 실제 실패나 benchmark case를 자동 재시도하지 않는다. C multi의 `EAGAIN`은 pending 상태로 기록하고 `PollOut` readiness에서 재개한다. suite가 허용한 binding async terminal의 ownership 이전 backpressure는 같은 logical operation의 flow-control continuation으로 처리한다. single은 제출 거절(`BACKPRESSURED`)을 재시도하지 않고 실패로 끝낸다([PERF_SINGLE_TEST_POLICY.md](PERF_SINGLE_TEST_POLICY.md) §1.1.2). 고정 횟수 retry와 무조건 즉시 반복은 금지한다 |
 | 환경 변수 | `PERF_MULTI_ATTEMPTS`, `PERF_MULTI_STREAM_ATTEMPTS` 및 레거시 `PERF_MULTI_ATTEMPTS`, `PERF_MULTI_STREAM_ATTEMPTS`는 **삭제 대상**이다. 구현에 존재하면 제거해야 한다 |
 
 - **이유**: 재시도는 실패 원인을 숨긴다. 벤치마크 실패는 라이브러리 또는 환경의 실제 문제를 반영하며, 재시도로 통과시키면 회귀가 감지되지 않는다.

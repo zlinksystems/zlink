@@ -3,6 +3,7 @@
 import ctypes
 import errno as _errno
 import operator
+from functools import partial
 
 from ...contracts.core.routing_id import RoutingId
 from ...contracts.errors.codes import (
@@ -209,22 +210,26 @@ def _msg_data_ptr(msg):
 
 
 def _msg_size(msg):
+    if _native_extension is not None:
+        return _native_extension.msg_size(msg)
     return int(lib().zlink_msg_size(ctypes.byref(msg)))
 
 
-def _read_native_msg_into(msg, buffer, offset):
-    view = memoryview(buffer)
-    if view.readonly:
-        raise TypeError("read_into requires a writable buffer")
-    offset = operator.index(offset)
-    size = _msg_size(msg)
-    if offset < 0 or offset > size:
-        raise ValueError("offset is outside the message")
-    count = min(view.nbytes, size - offset)
-    if count:
-        destination = ctypes.addressof(ctypes.c_char.from_buffer(view))
-        ctypes.memmove(destination, _msg_data_ptr(msg) + offset, count)
-    return count
+def _read_native_msg_into(get_msg, buffer, offset):
+    with memoryview(buffer) as view:
+        if view.readonly:
+            raise TypeError("read_into requires a writable buffer")
+        offset = operator.index(offset)
+        # Buffer export and offset conversion can run code that closes the part.
+        msg = get_msg()
+        size = _msg_size(msg)
+        if offset < 0 or offset > size:
+            raise ValueError("offset is outside the message")
+        count = min(view.nbytes, size - offset)
+        if count:
+            destination = ctypes.addressof(ctypes.c_char.from_buffer(view))
+            ctypes.memmove(destination, _msg_data_ptr(msg) + offset, count)
+        return count
 
 
 def _msg_refcnt(msg):
@@ -320,7 +325,8 @@ class _ReceivedPartsOwner:
         return _msg_to_bytes(self.msg(index))
 
     def read_into(self, index, buffer, offset):
-        return _read_native_msg_into(self.msg(index), buffer, offset)
+        # Check the indexed part after the buffer exporter has run.
+        return _read_native_msg_into(partial(self.msg, index), buffer, offset)
 
     def close_part(self, index):
         if self._closed or not self._open_parts[index]:

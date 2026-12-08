@@ -8,7 +8,7 @@ title: "Service wire protocol"
 
 > **이 장이 답하는 것** — node 사이에 오가는 byte 형식과 command 목록.
 >
-> **계약 소유** — `framework/runtime/protocol/service-wire-v1.schema.json`이 command ID, frame
+> **계약 소유** — `framework/runtime/wire/schema/service-wire-v1.schema.json`이 command ID, frame
 > 배치, field 관계와 검증 순서를 정하는 유일한 기준이다. 다른 구현이 상호운용을 위해 의존하는
 > byte 배치(frame 순서, field 순서, 크기 상한, enum 값)는 이 장에서 **계약 서술**이다 — schema와
 > 다르면 schema에 맞춰 이 장을 고친다. 그 byte를 만드는 절차(어느 함수가 buffer를 재사용하고
@@ -46,7 +46,7 @@ title: "Service wire protocol"
 
 ### 규범 생성 기준
 
-`framework/runtime/protocol/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
+`framework/runtime/wire/schema/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
 기준이다. 이 schema가 command ID, frame·logical stream layout, enum 값, field bound, durable format과
 semantic constraint를 고정한다. C++·.NET·JVM·Node.js의 각 codec과 상수 surface는 이 schema에서
 생성해야 한다. surface별로 생성된 구현으로 교체를 끝낼 때까지는 기존에 손으로 작성한 codec을
@@ -59,7 +59,7 @@ self-test, generated-asset check, decoder-fixture check와 schema의 golden fixt
 수단이다. 생성된 모든 codec과 교체 전의 전환 손작성 codec은 선언한 같은 bytes와 failure를 만들고
 받아들여야 한다.
 
-Channel envelope header는 service wire schema가 아니라 `framework/runtime/protocol/channel-header-v1.proto`가
+Channel envelope header는 service wire schema가 아니라 `framework/runtime/wire/schema/channel-header-v1.proto`가
 규범 기준이다. 네 runtime의 header codec은 이 `.proto`에서 공식 protobuf 생성기로 만들며 손으로 쓴
 encode/decode 경로를 두지 않는다. Header의 값 검증과 형식 변경 규칙은
 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 소유한다.
@@ -128,8 +128,8 @@ codec 예외를 도입하지 않는다 — schema를 확장하고 generator를 �
 생성기와 fixture builder는 파일을 만들기 전에 validator를 실행한다.
 
 ```bash
-node framework/runtime/protocol/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/protocol/service-wire-v1.schema.json
+node framework/runtime/wire/gen/validate-service-wire-schema.mjs \
+  --self-test framework/runtime/wire/schema/service-wire-v1.schema.json
 ```
 
 Wire major는 `1`이고 required capability는 `framework-service-v14`이다. Schema와 golden fixture가 다르거나
@@ -715,7 +715,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
 - Target의 유효 수신 chunk-byte 상한은 admission-accept reply의 `receiveChunkLimitBytes`
   field로 협상하거나, 그 reply가 없으면 host preflight로 협상한다. 이 형태와 상한은
   `actor-join-reply-tail` golden fixture
-  (`framework/runtime/protocol/golden/actor-join-reply-v1.json`)가 고정하며 네 runtime(cpp,
+  (`framework/runtime/wire/golden/actor-join-reply-v1.json`)가 고정하며 네 runtime(cpp,
   dotnet, java, node) 모두 동일하게 decode한다. **네 runtime 모두** 다른 node에 있는 target의 canonical
   capability(observed authority fence + 그 generation에 admitted된 peer)가 확인되면 canonical
   `actorJoin`(28)을 `[request]`로 originate하고, command 20 reply — 이 request의 `[reply]`

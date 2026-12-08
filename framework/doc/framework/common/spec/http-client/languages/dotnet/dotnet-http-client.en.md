@@ -150,3 +150,62 @@ retry indicator.
 transport contract scenario. Chunked upload is verified with a
 raw-socket server (`RawCaptureServer`), since the managed Linux
 `HttpListener` can't receive a chunked request body.
+
+## 8. Execution Turns And Additional Call Surfaces
+
+`IZLinkHttpExecutionScheduler` captures the current framework execution turn and returns `null` outside a turn. Only `Yield<T>` on a server request calls `YieldAsync` to release the turn while awaiting the HTTP response, then resumes on the same execution line. `AsyncRaw`, `DownloadAsync`, `Async<T>`, and `Fetch<T>` do not release the turn. Callback-form `Async<T>(ZLinkHttpCallback<T>)` passes an operation failure as the callback's `error` argument. With a captured turn, `Post` queues the callback as a new turn, and `ReportError` handles exceptions from the callback or `Post`. Without a turn, the callback runs directly, and a callback exception faults the returned task.
+
+```csharp
+public interface IZLinkHttpExecutionScheduler
+{
+    IZLinkHttpExecutionTurn? Capture();
+}
+
+public interface IZLinkHttpExecutionTurn
+{
+    ValueTask<TResult> YieldAsync<TResult>(
+        Func<CancellationToken, ValueTask<TResult>> operation,
+        CancellationToken cancellationToken = default);
+    void Post(Action callback);
+    void ReportError(Exception exception);
+}
+```
+
+The builder’s fluent configuration methods return `ZLinkHttpClientBuilder`. `Build` and `BuildServer` create the client and server client, respectively. Defaults and common semantics are defined by the [client builder contract](../../02-client-builder.en.md).
+
+```csharp
+BaseUrl(string value)
+Codecs(Action<IZLinkCodecRegistryBuilder> configure)
+Timeout(TimeSpan value)
+DefaultHeader(string name, string value)
+BasicAuth(string user, string password)
+BearerToken(string token)
+MaxResponseBodySize(long bytes)
+TrustCertificateFile(string path)
+ClientCertificateFile(string certificatePath, string keyPath)
+FollowRedirects(int maxRedirects = 5)
+Retry(int attempts)
+Cookies()
+Proxy(string url)
+ProxyBasicAuth(string user, string password)
+Compression()
+Build()
+BuildServer(IZLinkHttpExecutionScheduler scheduler)
+Get(string path) / Post(string path) / Put(string path) / Delete(string path)
+Patch(string path) / Head(string path) / Options(string path)
+```
+
+`AsyncRaw` returns the raw response. `DownloadAsync` sends body chunks to a sink and returns a response with status and headers and an empty body. `Fetch<T>` returns only the decoded body. Download chunks are delivered as received, without content-encoding decompression.
+
+```csharp
+using var client = new ZLinkHttpClientBuilder()
+    .BaseUrl("https://api.example.com")
+    .Build();
+
+RawHttpResponse raw = await client.Get("/health").AsyncRaw();
+RawHttpResponse downloaded = await client.Get("/archive")
+    .DownloadAsync(_ => { });
+string reply = await client.Get("/item").Fetch<string>();
+```
+
+These calls use the implemented asynchronous signatures of `ZLinkHttpRequestBuilder`.

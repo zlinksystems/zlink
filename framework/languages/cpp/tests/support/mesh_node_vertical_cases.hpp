@@ -19,7 +19,11 @@ void LocalPlacementIgnoresStaleStoreResult ();
 void LocalLifecycleIgnoresStaleStoreResult ();
 void verify_local_host_lifecycle_uses_runtime_owner ();
 void verify_observation_starts_with_weight_changed_before_subscription ();
+void verify_snapshot_peer_changes ();
+void verify_snapshot_location_order ();
+void verify_snapshot_activation_counts ();
 void verify_public_runtime_surface ();
+void verify_unchanged_snapshot_allocations ();
 void verify_automatic_intent_respects_manual_peer ();
 void verify_manual_peer_public_status ();
 void verify_location_store_blocks_placement ();
@@ -41,3 +45,5 @@ int run_cross_process_delivery ();
 void verify_peer_intent_ids_and_callback_lifetime ();
 void verify_repeated_mesh_connect_keeps_one_physical_connection ();
 } // namespace framework_mesh_node_vertical_tests
+
+namespace framework_mesh_node_vertical_tests { void verify_active_actor_inventory_filter (); }

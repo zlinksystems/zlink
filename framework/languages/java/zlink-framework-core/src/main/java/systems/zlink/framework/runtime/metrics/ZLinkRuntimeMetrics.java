@@ -29,6 +29,7 @@ public final class ZLinkRuntimeMetrics {
         MEMBER("{member}"),
         REQUEST("{request}"),
         MESSAGE("{message}"),
+        PACKET("{packet}"),
         SPOT("{spot}"),
         ACTOR("{actor}"),
         OBJECT("{object}"),
@@ -247,6 +248,8 @@ public final class ZLinkRuntimeMetrics {
                 Unit.CONNECTION,
                 Tag.TRANSPORT,
                 Tag.CLOSE_REASON),
+        STREAM_UNRELIABLE_DROPPED(
+                "zlink.stream.unreliable.dropped", Kind.COUNTER, Unit.PACKET, Tag.REASON),
         INSTANCE_SPOT_ACTIVATIONS(
                 "zlink.instance_spot.activations",
                 Kind.COUNTER,
@@ -714,6 +717,10 @@ public final class ZLinkRuntimeMetrics {
 
     public static boolean enabled() {
         return sink != NOOP;
+    }
+
+    public static void recordUnreliableStreamDrop(String reason) {
+        increment("zlink.stream.unreliable.dropped", Map.of(Tag.REASON.wire(), reason));
     }
 
     public static void increment(String name, Map<String, String> tags) {

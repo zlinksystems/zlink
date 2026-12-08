@@ -23,11 +23,20 @@ type Stats struct {
 	count        uint64
 	latencyCount uint64
 	mu           sync.Mutex
-	latNs        []float64
-	sumNs        float64
-	latencySeen  uint64
-	latencyRng   uint64
-	latencyCap   int
+	latencySamples
+}
+
+// SingleStats belongs to the single benchmark thread.
+type SingleStats struct {
+	latencySamples
+}
+
+type latencySamples struct {
+	latNs       []float64
+	sumNs       float64
+	latencySeen uint64
+	latencyRng  uint64
+	latencyCap  int
 }
 
 type Result struct {
@@ -46,14 +55,14 @@ type Result struct {
 	Valid bool
 }
 
-func NewStats() *Stats {
+func NewSingleStats() *SingleStats {
 	latencyCap := 1_000_000
 	if raw := os.Getenv("PERF_SINGLE_LATENCY_SAMPLE_CAP"); raw != "" {
 		if value, err := strconv.Atoi(raw); err == nil && value >= 0 {
 			latencyCap = value
 		}
 	}
-	return newStats(latencyCap)
+	return &SingleStats{latencySamples: newLatencySamples(latencyCap)}
 }
 
 func NewMultiStats() *Stats {
@@ -67,7 +76,11 @@ func NewMultiStats() *Stats {
 }
 
 func newStats(latencyCap int) *Stats {
-	return &Stats{
+	return &Stats{latencySamples: newLatencySamples(latencyCap)}
+}
+
+func newLatencySamples(latencyCap int) latencySamples {
+	return latencySamples{
 		latNs:      make([]float64, 0, latencyCap),
 		latencyRng: 0xA341316C,
 		latencyCap: latencyCap,
@@ -82,8 +95,7 @@ func (s *Stats) AddLatencyNs(latencyNs float64) {
 	atomic.AddUint64(&s.count, 1)
 	atomic.AddUint64(&s.latencyCount, 1)
 	s.mu.Lock()
-	s.sumNs += latencyNs
-	s.addLatencyReservoir(latencyNs)
+	s.latencySamples.add(latencyNs)
 	s.mu.Unlock()
 }
 
@@ -101,12 +113,16 @@ func (s *Stats) AddCountBy(delta uint64) {
 func (s *Stats) AddLatencySampleNs(latencyNs float64) {
 	atomic.AddUint64(&s.latencyCount, 1)
 	s.mu.Lock()
-	s.sumNs += latencyNs
-	s.addLatencyReservoir(latencyNs)
+	s.latencySamples.add(latencyNs)
 	s.mu.Unlock()
 }
 
-func (s *Stats) addLatencyReservoir(latencyNs float64) {
+func (s *SingleStats) AddLatencyNs(latencyNs float64) {
+	s.latencySamples.add(latencyNs)
+}
+
+func (s *latencySamples) add(latencyNs float64) {
+	s.sumNs += latencyNs
 	s.latencySeen++
 	if len(s.latNs) < s.latencyCap {
 		s.latNs = append(s.latNs, latencyNs)
@@ -122,9 +138,15 @@ func (s *Stats) addLatencyReservoir(latencyNs float64) {
 func (s *Stats) Snapshot(duration time.Duration, msgSize int) Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.latencySamples.snapshot(duration, msgSize, atomic.LoadUint64(&s.count), atomic.LoadUint64(&s.latencyCount))
+}
+
+func (s *SingleStats) Snapshot(duration time.Duration, msgSize int) Result {
+	return s.latencySamples.snapshot(duration, msgSize, s.latencySeen, s.latencySeen)
+}
+
+func (s *latencySamples) snapshot(duration time.Duration, msgSize int, count, latencyCount uint64) Result {
 	sort.Float64s(s.latNs)
-	count := atomic.LoadUint64(&s.count)
-	latencyCount := atomic.LoadUint64(&s.latencyCount)
 	latencyMean := 0.0
 	if latencyCount > 0 {
 		latencyMean = s.sumNs / float64(latencyCount)
@@ -165,17 +187,6 @@ func PrintResult(pattern, transport string, msgSize int, result Result) {
 	fmt.Printf("RESULT,current,%s,%s,%d,latency,%.6f\n", pattern, transport, msgSize, result.LatencyNs/1_000_000.0)
 	fmt.Printf("RESULT,current,%s,%s,%d,latency_p95,%.6f\n", pattern, transport, msgSize, result.LatencyP95Ns/1_000_000.0)
 	fmt.Printf("RESULT,current,%s,%s,%d,latency_p99,%.6f\n", pattern, transport, msgSize, result.LatencyP99Ns/1_000_000.0)
-}
-
-func PrintSingleAutoHWMDetail(
-	monitor *zlink.SocketMonitor,
-	pattern string,
-	transport string,
-	component string,
-	socketType zlink.SocketType,
-	msgSize int,
-) {
-	PrintSocketAutoHWMDetail(monitor, pattern, transport, component, socketType, msgSize)
 }
 
 func PrintMultiSocketAutoHWMDetail(
@@ -289,66 +300,6 @@ func autoHWMRecalcReasonName(reason zlink.AutoHwmRecalcReason) string {
 	}
 }
 
-func PrintSocketAutoHWMDetail(
-	monitor *zlink.SocketMonitor,
-	pattern string,
-	transport string,
-	component string,
-	socketType zlink.SocketType,
-	msgSize int,
-) {
-	if monitor == nil || pattern == "" || component == "" {
-		return
-	}
-	snapshot, err := monitor.Status()
-	if err != nil || !autoHWMStatusVisible(snapshot) {
-		return
-	}
-	printAutoHWMDetail(pattern, transport, component, msgSize, "socket", 0, component, socketType, snapshot)
-}
-
-func autoHWMStatusVisible(snapshot *zlink.MonitorStatus) bool {
-	return snapshot != nil &&
-		(snapshot.AutoHwmAppliedSndHwmBytes > 0 ||
-			snapshot.AutoHwmAppliedRcvHwmBytes > 0 ||
-			snapshot.SndPendingBytes > 0 ||
-			snapshot.RcvPendingBytes > 0)
-}
-
-func printAutoHWMDetail(
-	pattern string,
-	transport string,
-	component string,
-	msgSize int,
-	owner string,
-	ownerID uint64,
-	socketName string,
-	socketType zlink.SocketType,
-	snapshot *zlink.MonitorStatus,
-) {
-	if socketName == "" {
-		socketName = component
-	}
-	fmt.Printf(
-		"AUTO_HWM_DETAIL,pattern=%s,transport=%s,component=%s,msg_size=%d,owner=%s,owner_id=%d,socket=%s,socket_type=%s,role=%s,sndhwm=%d,rcvhwm=%d,snd_pending_bytes=%d,rcv_pending_bytes=%d,effective_sndbuf=%d,effective_rcvbuf=%d\n",
-		pattern,
-		transport,
-		component,
-		msgSize,
-		owner,
-		ownerID,
-		socketName,
-		socketTypeName(socketType),
-		autoHWMRoleName(snapshot.AutoHwmRole),
-		snapshot.AutoHwmAppliedSndHwmBytes,
-		snapshot.AutoHwmAppliedRcvHwmBytes,
-		snapshot.SndPendingBytes,
-		snapshot.RcvPendingBytes,
-		snapshot.AutoHwmEffectiveSndBuf,
-		snapshot.AutoHwmEffectiveRcvBuf,
-	)
-}
-
 func autoHWMRoleName(role uint32) string {
 	switch role {
 	case 1:
@@ -409,26 +360,11 @@ func ValidateCommon(transport string, msgSize int) {
 
 const BenchmarkSocketTimeout = 200 * time.Millisecond
 
-func singleSocketTimeout(send bool) time.Duration {
-	if send {
-		return durationFromEnv("PERF_SINGLE_SNDTIMEO_MS", BenchmarkSocketTimeout)
-	}
-	return durationFromEnv("PERF_SINGLE_RCVTIMEO_MS", BenchmarkSocketTimeout)
-}
-
 func multiSocketTimeout(send bool) time.Duration {
 	if send {
 		return durationFromEnv("PERF_MULTI_SNDTIMEO_MS", BenchmarkSocketTimeout)
 	}
 	return durationFromEnv("PERF_MULTI_RCVTIMEO_MS", BenchmarkSocketTimeout)
-}
-
-func SingleSendTimeout() time.Duration {
-	return singleSocketTimeout(true)
-}
-
-func SingleReceiveTimeout() time.Duration {
-	return singleSocketTimeout(false)
 }
 
 func MultiSendTimeout() time.Duration {
@@ -439,10 +375,8 @@ func MultiReceiveTimeout() time.Duration {
 	return multiSocketTimeout(false)
 }
 
-// bench_common_runtime.hpp bench_single_manual_socket_overrides_allowed /
-// perf_multi_runtime.hpp bench_manual_socket_overrides_allowed: numeric
-// HWM only applies when the manual-override env flag is "1"; otherwise
-// context auto-HWM stays in effect.
+// manualSocketOverridesAllowed enables numeric HWM for multi when the scoped
+// flag or its global fallback is "1". Otherwise multi uses context auto-HWM.
 func manualSocketOverridesAllowed(scopedEnv string) bool {
 	value := os.Getenv(scopedEnv)
 	if value == "" {
@@ -451,9 +385,8 @@ func manualSocketOverridesAllowed(scopedEnv string) bool {
 	return value == "1"
 }
 
-// resolveManualSocketHWM mirrors resolve_single_socket_hwm /
-// bench_hwm_from_env: base default is 0 (auto-HWM); send/recv envs
-// override. Returns 0 when no numeric HWM should be set.
+// resolveManualSocketHWM resolves multi's per-direction HWM over the base
+// override. A result of 0 keeps context auto-HWM.
 func resolveManualSocketHWM(baseEnv, sendEnv, recvEnv string, send bool) int {
 	base := resolveIntEnv(baseEnv, 0)
 	if send {
@@ -485,24 +418,6 @@ type benchmarkSocket interface {
 	SetReceiveTimeout(time.Duration) error
 }
 
-// ApplySingleHWM mirrors bench_common_runtime.hpp apply_single_hwm:
-// numeric SNDHWM/RCVHWM are only set when the manual-override flag is
-// enabled; otherwise context auto-HWM stays in effect.
-func ApplySingleHWM(socket hwmSocket) {
-	if socket == nil {
-		return
-	}
-	if !manualSocketOverridesAllowed("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") {
-		return
-	}
-	if sndhwm := resolveManualSocketHWM("PERF_SINGLE_HWM", "PERF_SINGLE_SNDHWM", "PERF_SINGLE_RCVHWM", true); sndhwm > 0 {
-		Must(socket.SetSendHighWaterMark(uint64(sndhwm)))
-	}
-	if rcvhwm := resolveManualSocketHWM("PERF_SINGLE_HWM", "PERF_SINGLE_SNDHWM", "PERF_SINGLE_RCVHWM", false); rcvhwm > 0 {
-		Must(socket.SetReceiveHighWaterMark(uint64(rcvhwm)))
-	}
-}
-
 // ApplyMultiHWM mirrors perf_multi_runtime.hpp apply_benchmark_hwm:
 // numeric HWM only with manual override; otherwise auto-HWM stays.
 func ApplyMultiHWM(socket hwmSocket, pattern string) {
@@ -518,15 +433,6 @@ func ApplyMultiHWM(socket hwmSocket, pattern string) {
 	if rcvhwm := resolveManualSocketHWM("PERF_MULTI_HWM", "PERF_MULTI_SNDHWM", "PERF_MULTI_RCVHWM", false); rcvhwm > 0 {
 		Must(socket.SetReceiveHighWaterMark(uint64(rcvhwm)))
 	}
-}
-
-func ApplySingleBenchmarkSocketOptions(socket benchmarkSocket, _ string) {
-	if socket == nil {
-		return
-	}
-	Must(socket.SetLinger(0))
-	Must(socket.SetSendTimeout(singleSocketTimeout(true)))
-	Must(socket.SetReceiveTimeout(singleSocketTimeout(false)))
 }
 
 func ApplyMultiBenchmarkSocketOptions(socket benchmarkSocket, _ string) {
@@ -575,17 +481,12 @@ func FinalizeResult(suite Suite, pattern string, msgSize int, result Result) Res
 }
 
 func isEchoPattern(suite Suite, pattern string) bool {
-	if suite == SuiteMulti {
-		switch pattern {
-		case "DEALER_ROUTER", "DEALER_ROUTER_SENDSEND", "DEALER_ROUTER_REQREP",
-			"ROUTER_ROUTER", "ROUTER_ROUTER_SENDSEND", "ROUTER_ROUTER_REQREP", "STREAM":
-			return true
-		default:
-			return false
-		}
+	if suite != SuiteMulti {
+		return false
 	}
 	switch pattern {
-	case "DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP":
+	case "DEALER_ROUTER", "DEALER_ROUTER_SENDSEND", "DEALER_ROUTER_REQREP",
+		"ROUTER_ROUTER", "ROUTER_ROUTER_SENDSEND", "ROUTER_ROUTER_REQREP", "STREAM":
 		return true
 	default:
 		return false
@@ -686,66 +587,22 @@ func PrepareMeasurementPayload(size int) []byte {
 	return payload
 }
 
-func NewMessage(payload []byte) *zlink.Message {
-	msg, err := zlink.NewMessage(payload)
-	Must(err)
-	return msg
-}
-
 func NewMessageWithSize(size int) *zlink.Message {
 	msg, err := zlink.NewMessageWithSize(size)
 	Must(err)
 	return msg
 }
 
-func NewWindowMessageFromBuffer(payload []byte, activeAt time.Time) *zlink.Message {
-	StampWindowPayload(payload, activeAt)
-	return NewMessage(payload)
-}
-
-func NewActiveMessageFromBuffer(payload []byte, sequence uint64) *zlink.Message {
-	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), sequence)
-	return NewMessage(payload)
-}
-
-func SubmitMessage(
-	message *zlink.Message,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	if message == nil {
-		return false, fmt.Errorf("nil perf message")
-	}
-	sent, err := submit(message)
-	if err != nil || !sent {
-		_ = message.Close()
-	}
-	return sent, err
-}
-
-func SubmitRoutedMessage(
-	message *zlink.Message,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	if message == nil {
-		return false, fmt.Errorf("nil perf message")
-	}
-	err := submit(message)
-	if err != nil {
-		_ = message.Close()
-		return false, err
-	}
-	return true, nil
-}
-
-func SubmitRoutedPayload(
-	payload []byte,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	return SubmitRoutedMessage(NewMessage(payload), submit)
-}
-
 func NewSingleContext() (*zlink.Context, error) {
-	return newContextWithIOThreads(1, "PERF_IO_THREADS")
+	ctx, err := newContextWithIOThreads(1, "PERF_IO_THREADS")
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Options().SetAutoHwmEnabled(false); err != nil {
+		_ = ctx.Close()
+		return nil, err
+	}
+	return ctx, nil
 }
 
 func NewMultiContext() (*zlink.Context, error) {
@@ -824,11 +681,6 @@ func IsReadyProbeTransient(err error) bool {
 	default:
 		return false
 	}
-}
-
-func IsSubmitNotConnected(err error) bool {
-	var submitErr *zlink.SubmitError
-	return errors.As(err, &submitErr) && submitErr.Result == zlink.SubmitNotConnected
 }
 
 // IsStaleRoute identifies a routed destination that disappeared after a

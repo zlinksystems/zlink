@@ -86,6 +86,7 @@ export class Measurement {
   private startUnix: string | null = null;
   private endUnix: string | null = null;
   private currentPhase = 'setup';
+  private sendProbeRecorded = false;
   private currentResetSeq = '0';
   private sealedResults = false;
   private resetAck: ResetReply | undefined;
@@ -140,6 +141,13 @@ export class Measurement {
   }
   get errorEvidence(): unknown[] {
     return [...this.errors];
+  }
+
+  recordFirstSendProbe(correlationId: string): void {
+    if (this.sendProbeRecorded) return;
+    this.sendProbeRecorded = true;
+    this.setupEvidence = [{ kind: 'typedProbeSend',
+      source: 'ZLinkSendHandler<PerfEchoRequest>', observedValue: correlationId }];
   }
 
   callDeadlineTicks(): bigint {

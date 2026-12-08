@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -44,6 +45,7 @@ public final class Measurement {
                     });
 
     private final Object gate = new Object();
+    private final AtomicBoolean firstSendProbeRecorded = new AtomicBoolean();
     private final RoleConfig config;
     private final boolean primary;
     private final ProcessSampler sampler = new ProcessSampler();
@@ -231,6 +233,13 @@ public final class Measurement {
 
     public void setupEvidence(List<Object> evidence) {
         setupEvidence = List.copyOf(evidence);
+    }
+
+    public void recordFirstSendProbe(String correlationId) {
+        if (firstSendProbeRecorded.get() || !firstSendProbeRecorded.compareAndSet(false, true)) {
+            return;
+        }
+        setupEvidence(List.of(Evidence.of("typedProbeSend", "Channel send handler", correlationId)));
     }
 
     public void samplePublicState(Supplier<Object> sampler) {

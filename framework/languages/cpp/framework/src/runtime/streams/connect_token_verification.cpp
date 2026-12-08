@@ -71,7 +71,9 @@ connect_token_verification_t::start (const stream_snapshot_t &stream,
     (void) monitoring;
     throw framework_exception_t (
       framework_error_kind_t::not_configured,
-      "STREAM connect token verification requires zlink_udp_issuer in the Core prefix");
+      "STREAM connect token verification requires " ZLINK_FRAMEWORK_CPP_UDP_ISSUER_FILE
+      " (" ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PLATFORM "), which this Framework build did not link; "
+      "rebuild it with the zlink_udp_issuer package (ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX)");
 #else
     return std::shared_ptr<connect_token_verification_t> (
       new connect_token_verification_t (stream, dispatch, monitoring));

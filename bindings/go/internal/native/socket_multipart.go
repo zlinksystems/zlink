@@ -8,6 +8,27 @@ package native
 #include <string.h>
 #include "zlink.h"
 
+#cgo noescape go_msg_init_bytes
+#cgo nocallback go_msg_init_bytes
+#cgo noescape zlink_msg_close
+
+// Initialize empty destination storage before copying into it. These slots
+// stay with the caller, and a failed copy leaves no message to close there.
+#cgo nocallback go_msg_init_copy
+static inline zlink_config_result_t go_msg_init_copy(
+    zlink_msg_t *dest, zlink_msg_t *src) {
+    zlink_config_result_t result = zlink_msg_init(dest);
+    if (result != ZLINK_CONFIG_OK)
+        return result;
+    result = zlink_msg_copy(dest, src);
+    if (result != ZLINK_CONFIG_OK) {
+        const int saved_errno = errno;
+        zlink_msg_close(dest);
+        errno = saved_errno;
+    }
+    return result;
+}
+
 static inline zlink_config_result_t go_msg_init_bytes(
     zlink_msg_t *msg, const void *data, size_t size) {
     zlink_config_result_t result = zlink_msg_init_size(msg, size);
@@ -36,7 +57,7 @@ func closeMessageSlice(parts []*Message) {
 }
 
 type multipartSubmitFunc func(*C.zlink_msg_t, C.size_t) error
-type multipartRecvFunc func(*C.zlink_msg_t, C.size_t, *C.size_t, C.zlink_recv_flags_t) (C.zlink_recv_result_t, error)
+type multipartRecvFunc func(*C.zlink_msg_t, C.size_t, C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error)
 
 func restoreMultipartPreparation(native []C.zlink_msg_t, prepared []sendBuilderPart, cause error) error {
 	for i, part := range prepared {
@@ -79,14 +100,9 @@ func submitMultipartFromClones(parts []*Message, consumeOriginal bool, submit mu
 			closeNativeMultipart(native, i)
 			return err
 		}
-		rc58, errno58 := C.zlink_msg_init(&native[i])
-		if err := configErrorFromCall(rc58, errno58); err != nil {
+		result, cerr := C.go_msg_init_copy(&native[i], &part.msg)
+		if err := configErrorFromCall(result, cerr); err != nil {
 			closeNativeMultipart(native, i)
-			return err
-		}
-		rc59, errno59 := C.zlink_msg_copy(&native[i], &part.msg)
-		if err := configErrorFromCall(rc59, errno59); err != nil {
-			closeNativeMultipart(native, i+1)
 			return err
 		}
 	}
@@ -104,19 +120,13 @@ func submitSinglePartFromCopy(part *Message, submit multipartSubmitFunc) error {
 		return err
 	}
 	var native C.zlink_msg_t
-	rc60, errno60 := C.zlink_msg_init(&native)
-	if err := configErrorFromCall(rc60, errno60); err != nil {
-		return err
-	}
 	// HOT PATH: public Send/Publish(...).Message(message).Submit(...) reaches
 	// this helper for every single-part send. Keep the copy before native submit:
 	// Go promises that Message(...) preserves the caller message when submit
 	// fails, and the native send call may not leave enough payload state to move
 	// the frame back after a failure.
-	rc61, errno61 := C.zlink_msg_copy(&native, &part.msg)
-	if err := configErrorFromCall(rc61, errno61); err != nil {
-		rc62, errno62 := C.zlink_msg_close(&native)
-		_ = configErrorFromCall(rc62, errno62)
+	result, cerr := C.go_msg_init_copy(&native, &part.msg)
+	if err := configErrorFromCall(result, cerr); err != nil {
 		return err
 	}
 	err := submit(&native, 1)

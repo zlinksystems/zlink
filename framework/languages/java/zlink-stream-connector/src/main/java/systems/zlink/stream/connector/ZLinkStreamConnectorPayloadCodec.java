@@ -24,7 +24,6 @@ final class ZLinkStreamConnectorPayloadCodec {
     byte[] encode(ZLinkStreamEncodedPayload payload, boolean compress) {
         byte[] body = drainPayload(payload);
         if (!compress) {
-            requireWithinSendLimit(body);
             return body;
         }
         ZLinkStreamCompressionCodec codec = configuration.transport().compressionCodec();
@@ -35,9 +34,8 @@ final class ZLinkStreamConnectorPayloadCodec {
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.COMPRESSION_FAILED, "compression codec is not configured");
         }
-        byte[] compressed;
         try {
-            compressed = codec.compress(body);
+            return codec.compress(body);
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;
         } catch (RuntimeException failure) {
@@ -46,8 +44,6 @@ final class ZLinkStreamConnectorPayloadCodec {
                     "stream payload compression failed",
                     failure);
         }
-        requireWithinSendLimit(compressed);
-        return compressed;
     }
 
     byte[] decode(ZLinkStreamWireProtocol.Header header, byte[] payload) {
@@ -63,26 +59,17 @@ final class ZLinkStreamConnectorPayloadCodec {
                     ZLinkStreamErrorCode.DECOMPRESSION_FAILED,
                     "compression codec is not configured");
         }
-        byte[] decoded;
         try {
-            decoded = codec.decompress(payload, configuration.limits().receivePayload());
+            return codec.decompress(payload);
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;
         } catch (RuntimeException failure) {
+            // The connector contract sets no decompression size limit, so OutOfMemoryError propagates.
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.DECOMPRESSION_FAILED,
                     "stream payload decompression failed",
                     failure);
         }
-        //  Spec 32 4.7, 9: the decompressed payload is compared with the
-        //  receive limit too, and over it is FrameTooLarge. A custom codec
-        //  may not apply the limit it is given, so the result is checked here.
-        if (decoded.length > configuration.limits().receivePayload()) {
-            throw ZLinkStreamException.of(
-                    ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                    "decompressed stream payload exceeds maximum stream payload size");
-        }
-        return decoded;
     }
 
     static int toWireCodec(ZLinkStreamCodec codec) {
@@ -116,15 +103,6 @@ final class ZLinkStreamConnectorPayloadCodec {
             return payload.payload().toByteArray();
         } finally {
             payload.payload().close();
-        }
-    }
-
-    private void requireWithinSendLimit(byte[] payload) {
-        if (payload.length > configuration.limits().sendPayload()) {
-            //  Common connector spec §9: exceeding the send payload limit is
-            //  pre-send validation, so it is ValidationFailed, not
-            //  FrameTooLarge (which is the receive-side limit).
-            throw ZLinkStreamException.validationFailed("payload exceeds max payload size");
         }
     }
 }

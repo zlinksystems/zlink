@@ -33,6 +33,12 @@ public final class ZLinkOneWayCalls {
 
     private ZLinkOneWayCalls() {}
 
+    public static void validateUnreliableChannel(int channel) {
+        if (channel < 0 || channel > 255) {
+            throw new IllegalArgumentException("Unreliable channel must be in [0, 255]");
+        }
+    }
+
     public static <T> CompletionStage<T> beginOneWay(AtomicBoolean submitted) {
         if (submitted.compareAndSet(false, true)) {
             return null;

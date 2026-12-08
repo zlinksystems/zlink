@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../runner_common.sh
 source "${ROOT_DIR}/../runner_common.sh"
 bench_init dotnet "grpc-dotnet,zlink-dotnet,zlink-framework-dotnet,zlink-dotnet-json,zlink-framework-dotnet-json" \
-  "request-serial,request-backpressure,send-saturation" "1024,4096"
+  "request-serial,request-backpressure,send-saturation"
 
 CONFIGURATION=Release
 
@@ -72,8 +72,9 @@ for run in $(seq 1 "${RUNS}"); do
     esac
 
     for pattern in "${patterns[@]}"; do
-      bench_skip_cell "${impl}" "${pattern}" && continue
       for payload in "${payloads[@]}"; do
+        bench_skip_cell "${impl}" "${pattern}" "${payload}" && continue
+        bench_begin_cell
         cell_id="${impl}-${pattern}-${payload}"
         cell_dir="$(bench_cell_dir "${run}" "${impl}" "${pattern}" "${payload}")"
         mkdir -p "${cell_dir}"
@@ -116,6 +117,7 @@ for run in $(seq 1 "${RUNS}"); do
           "${run_id}" "${cell_id}" "${impl}" "${pattern}" "${payload}" \
           "$((WARMUP_SECONDS * 1000))" "${cell_dir}/results.json" "${target_stats_file}"
 
+        bench_record_quick_cell "${cell_dir}/results.json"
         cleanup_cell
         wait_for_ports_free 5200 5219
       done

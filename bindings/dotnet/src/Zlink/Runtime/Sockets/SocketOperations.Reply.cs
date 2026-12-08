@@ -4,17 +4,16 @@ using System.Runtime.CompilerServices;
 
 namespace Systems.Zlink;
 
-internal abstract class RouterReplyOperation : ReplyOperation,
+internal abstract class RouterReplyOperation : MultipartOperation, ReplyOperation,
     ReplySubmitOperation
 {
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReplySubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -22,14 +21,14 @@ internal abstract class RouterReplyOperation : ReplyOperation,
     public void Submit()
     {
         EnsureReady();
-        SubmitCore(_parts.Parts);
+        SubmitCore(this);
         _submission.MarkSubmittedAfterValidation();
     }
 
     private void EnsureReady()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
     }
 
     private void EnsureNotSubmitted()
@@ -62,11 +61,10 @@ internal sealed class RouterPeerReplyOperation : RouterReplyOperation
     }
 }
 
-internal sealed class ReceivedReplyOperationImpl : ReplyOperation,
+internal sealed class ReceivedReplyOperationImpl : MultipartOperation, ReplyOperation,
     ReplySubmitOperation
 {
     private readonly ReceivedReplyContext _replyContext;
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
 
     internal ReceivedReplyOperationImpl(ReceivedReplyContext replyContext)
@@ -78,7 +76,7 @@ internal sealed class ReceivedReplyOperationImpl : ReplyOperation,
     public ReplySubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -86,7 +84,7 @@ internal sealed class ReceivedReplyOperationImpl : ReplyOperation,
     public void Submit()
     {
         EnsureReady();
-        _replyContext.Reply(_parts.Parts);
+        _replyContext.Reply(this);
         _submission.MarkSubmittedAfterValidation();
     }
 
@@ -94,7 +92,7 @@ internal sealed class ReceivedReplyOperationImpl : ReplyOperation,
     private void EnsureReady()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

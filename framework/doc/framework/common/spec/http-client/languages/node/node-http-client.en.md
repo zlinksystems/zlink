@@ -78,6 +78,12 @@ mapping:
   default root), mTLS→`connect.cert/key`.
 - **proxy**: `ProxyAgent` — auth is delivered as `token`, not a header,
   so it isn't exposed to the target in the CONNECT tunnel.
+- **Browser build**: `dist/browser/index.mjs`, selected by the `browser` condition in `package.json`, sends
+  with `fetch`. Because a browser cannot control certificate files or a proxy, `build()` throws
+  `ZLinkFrameworkException` (`ProtocolError`, message `Browser HTTP clients cannot configure certificate files
+  or a transport proxy.`). The rejected options are `trustCertificateFile`, `clientCertificateFile` (mTLS), and
+  `proxy` (`runtime/browser-runtime.ts:23,138`). `proxyBasicAuth` is not checked and the browser transport
+  does not read it.
 - **Decompression**: `node:zlib`.
 - Prototype-pollution defense (removes `__proto__`/`constructor`/
   `prototype`) on typed JSON decode — a Node-specific security rule.

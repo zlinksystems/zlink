@@ -63,6 +63,7 @@ import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -421,7 +422,9 @@ final class ZLinkSpotCloseConformanceTest {
         java.util.List<org.junit.jupiter.params.provider.Arguments> cases =
                 new java.util.ArrayList<>();
         for (JsonNode row :
-                new ObjectMapper().readTree(sharedFixture().toFile()).path("joinFailureCases"))
+                new ObjectMapper()
+                        .readTree(ZLinkWireFiles.conformance("spot-close-v1.json").toFile())
+                        .path("joinFailureCases"))
             cases.add(
                     org.junit.jupiter.params.provider.Arguments.of(
                             row.path("name").asText(),
@@ -936,7 +939,10 @@ final class ZLinkSpotCloseConformanceTest {
 
     @Test
     void runsEverySpotCloseFixtureScenario() throws Exception {
-        JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
+        JsonNode fixture =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(ZLinkWireFiles.conformance("spot-close-v1.json")));
         assertEquals("zlink.framework.spot-close", fixture.path("fixture").asText());
         assertEquals(1, fixture.path("version").asInt());
         fixture.path("invariants")
@@ -1404,22 +1410,6 @@ final class ZLinkSpotCloseConformanceTest {
         joinCallbackEntered = new CompletableFuture<>();
         joinCallbackRelease = new CompletableFuture<>();
         joinCompleted = new CompletableFuture<>();
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/spot-close-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            candidate = current.resolve("framework/runtime/conformance/spot-close-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("spot-close-v1.json fixture was not found");
     }
 
     private static final class Outcome {

@@ -98,7 +98,6 @@ final class LoginAdmissionQueue {
                         TIMEOUT,
                         defaults.maxReconnectAttempts(),
                         defaults.connectTimeout(),
-                        defaults.maxSendPayloadSize(),
                         false,
                         defaults.heartbeatInterval(),
                         defaults.heartbeatTimeout(),

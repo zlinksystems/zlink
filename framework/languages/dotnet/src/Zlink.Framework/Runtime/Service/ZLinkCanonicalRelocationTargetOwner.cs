@@ -44,6 +44,18 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         CancellationToken cancellationToken
     ) => targetRuntime?.ConfirmSpotIngress(localNodeRid, request, cancellationToken);
 
+    public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
+    )
+    {
+        ValidateAttempt(prepare, authenticatedSourceNodeRid);
+        return prepare.Object.Kind == 1 && standaloneActorRuntime is not null
+            ? standaloneActorRuntime.ClaimJoinPreparationAsync(prepare, captureArrival)
+            : ValueTask.FromResult<Func<ValueTask>?>(null);
+    }
+
     public async ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,

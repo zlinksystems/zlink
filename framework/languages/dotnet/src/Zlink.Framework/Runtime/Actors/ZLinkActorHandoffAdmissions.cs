@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Actors;
 
@@ -41,16 +42,12 @@ internal sealed class ZLinkActorHandoffAdmissions(
     )
     {
         ArgumentNullException.ThrowIfNull(admit);
-        var start = await _lane
-            .RunAsync(() =>
+        var start = await RunPreparationTurnAsync(now =>
             {
                 AdmissionExecution execution;
                 if (_pending.TryGetValue(request.HandoffId, out var pending))
                 {
-                    if (
-                        pending.Deadline
-                        <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
-                    )
+                    if (pending.IsPreparationExpired(now))
                     {
                         RemovePendingLocked(request.HandoffId, pending);
                     }
@@ -130,14 +127,11 @@ internal sealed class ZLinkActorHandoffAdmissions(
         ZLinkRemoteActorAdmissionRequest request,
         string targetSpotId
     ) =>
-        _lane.RunAsync(() =>
+        RunPreparationTurnAsync<ZLinkRemoteActorAdmissionReply?>(now =>
         {
             if (_pending.TryGetValue(request.HandoffId, out var pending))
             {
-                if (
-                    pending.Deadline
-                    <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
-                )
+                if (pending.IsPreparationExpired(now))
                 {
                     RemovePendingLocked(request.HandoffId, pending);
                     return null;
@@ -180,11 +174,9 @@ internal sealed class ZLinkActorHandoffAdmissions(
             await prepareAccepted(deadline, cancellationToken).ConfigureAwait(false);
 
         var pending = new PendingAdmission(request, targetSpotId, deadline, reply);
-        var added = await _lane
-            .RunAsync(() =>
+        var added = await RunPreparationTurnAsync(now =>
             {
-                var now = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
-                if (deadline <= now)
+                if (deadline <= ReadPreparationClock(_timeProvider))
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.DeadlineExceeded,
                         $"Actor '{request.ActorId}' handoff admission deadline has expired."
@@ -196,7 +188,7 @@ internal sealed class ZLinkActorHandoffAdmissions(
                     );
                 if (_pending.TryGetValue(request.HandoffId, out var existing))
                 {
-                    if (existing.Deadline <= now)
+                    if (existing.IsPreparationExpired(now))
                     {
                         RemovePendingLocked(request.HandoffId, existing);
                     }
@@ -250,7 +242,7 @@ internal sealed class ZLinkActorHandoffAdmissions(
         _lane.RunAsync(() =>
         {
             var discarded = _pending
-                .Values.Where(pending => pending.Reply.Accepted && !pending.Committing)
+                .Values.Where(pending => pending.Reply.Accepted && pending.Committing is null)
                 .ToArray();
             foreach (var pending in discarded)
             {
@@ -264,31 +256,113 @@ internal sealed class ZLinkActorHandoffAdmissions(
         {
             foreach (
                 var pending in _pending
-                    .Values.Where(item => item.TargetSpotId == spotId && !item.Committing)
+                    .Values.Where(item => item.TargetSpotId == spotId && item.Committing is null)
                     .ToArray()
             )
                 _pending.Remove(pending.HandoffId);
             TryCompleteDrainSafeLocked();
         });
 
-    public ValueTask BeginCommitAsync(ZLinkRemoteActorJoinRequest request, string targetSpotId) =>
-        BeginCommitAsync(request, targetSpotId, unavailable: null);
-
-    public ValueTask BeginRestoreAsync(ZLinkRemoteActorJoinRequest request, string targetSpotId) =>
-        BeginCommitAsync(
-            request,
-            targetSpotId,
-            static message => new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                message
-            )
+    internal ValueTask<Func<ValueTask>?> ReceiveRestoreAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Action<string> releasePrewarm,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) =>
+        RunPreparationTurnAsync(
+            arrival => ClaimRestore(prepare, releasePrewarm, arrival),
+            captureArrival
         );
 
-    private ValueTask BeginCommitAsync(
+    private Func<ValueTask>? ClaimRestore(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Action<string> releasePrewarm,
+        TimeSpan arrival
+    )
+    {
+        var handoffId = HandoffId(prepare);
+        if (!_pending.TryGetValue(handoffId, out var pending) || !pending.IsCanonical)
+            return null;
+
+        pending.ValidatePrepare(prepare);
+        if (pending.Committing is { } attempt)
+        {
+            if (attempt != prepare.TargetAttemptGeneration)
+                throw RestoreUnavailable(handoffId);
+            return null;
+        }
+
+        if (pending.IsPreparationExpired(arrival) || !pending.Reply.Accepted)
+            throw RestoreUnavailable(handoffId);
+        if (prepare.DeadlineUnixMs <= (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                "Actor Restore arrived after the source deadline."
+            );
+
+        pending.Committing = prepare.TargetAttemptGeneration;
+        return () =>
+            _lane.RunAsync(() =>
+            {
+                if (RemovePendingLocked(handoffId, pending))
+                    releasePrewarm(handoffId);
+            });
+    }
+
+    internal ValueTask<bool> ReleaseExpiredPrewarmAsync(
+        string handoffId,
+        TimeSpan deadline,
+        Action<string> releasePrewarm
+    ) =>
+        RunPreparationTurnAsync(_ =>
+        {
+            if (
+                !_pending.TryGetValue(handoffId, out var pending)
+                || pending.Deadline == deadline
+                    && (!pending.IsCanonical || TryExpirePreparationLocked(handoffId, pending))
+            )
+            {
+                releasePrewarm(handoffId);
+                return true;
+            }
+            return false;
+        });
+
+    internal ValueTask ValidateRestoreAsync(
         ZLinkRemoteActorJoinRequest request,
         string targetSpotId,
-        Func<string, Exception>? unavailable
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
     ) =>
+        _lane.RunAsync(() =>
+        {
+            if (
+                !string.Equals(request.HandoffId, HandoffId(prepare), StringComparison.Ordinal)
+                || !_pending.TryGetValue(request.HandoffId, out var pending)
+                || !pending.Matches(request, targetSpotId)
+            )
+                throw RestoreUnavailable(request.HandoffId);
+
+            if (!pending.IsCanonical)
+            {
+                // Router-channel admission already uses the source deadline.
+                BeginCommitLocked(request, targetSpotId, pending, restore: true);
+                return;
+            }
+
+            if (pending.Committing != prepare.TargetAttemptGeneration)
+                throw RestoreUnavailable(request.HandoffId);
+            pending.ValidateCommit(request, targetSpotId);
+        });
+
+    private static string HandoffId(ZLinkServiceWireCodec.RelocationPrepareRecord prepare) =>
+        $"{prepare.RelocationId.High:x16}{prepare.RelocationId.Low:x16}";
+
+    private static ZLinkFrameworkException RestoreUnavailable(string handoffId) =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor handoff admission '{handoffId}' has no preparation for this Restore."
+        );
+
+    public ValueTask BeginCommitAsync(ZLinkRemoteActorJoinRequest request, string targetSpotId) =>
         _lane.RunAsync(() =>
         {
             if (
@@ -298,29 +372,37 @@ internal sealed class ZLinkActorHandoffAdmissions(
             {
                 var missing =
                     $"Actor '{request.ActorId}' does not have a matching pending handoff admission '{request.HandoffId}'.";
-                throw (pending is null ? unavailable?.Invoke(missing) : null)
-                    ?? new InvalidOperationException(missing);
+                throw new InvalidOperationException(missing);
             }
-            if (pending.Deadline <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()))
-            {
-                RemovePendingLocked(request.HandoffId, pending);
-                var expired =
-                    $"Actor '{request.ActorId}' handoff admission '{request.HandoffId}' has expired.";
-                throw unavailable?.Invoke(expired)
-                    ?? new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.DeadlineExceeded,
-                        expired
-                    );
-            }
-
-            if (!pending.Reply.Accepted)
-                throw new InvalidOperationException(
-                    $"Actor '{request.ActorId}' handoff admission '{request.HandoffId}' was rejected."
-                );
-
-            pending.ValidateCommit(request, targetSpotId);
-            pending.Committing = true;
+            BeginCommitLocked(request, targetSpotId, pending, restore: false);
         });
+
+    private void BeginCommitLocked(
+        ZLinkRemoteActorJoinRequest request,
+        string targetSpotId,
+        PendingAdmission pending,
+        bool restore
+    )
+    {
+        if (pending.Deadline <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()))
+        {
+            RemovePendingLocked(request.HandoffId, pending);
+            if (restore)
+                throw RestoreUnavailable(request.HandoffId);
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DeadlineExceeded,
+                $"Actor '{request.ActorId}' handoff admission '{request.HandoffId}' has expired."
+            );
+        }
+
+        if (!pending.Reply.Accepted)
+            throw new InvalidOperationException(
+                $"Actor '{request.ActorId}' handoff admission '{request.HandoffId}' was rejected."
+            );
+
+        pending.ValidateCommit(request, targetSpotId);
+        pending.Committing = request.TargetAttemptGeneration;
+    }
 
     public ValueTask RollbackCommitAsync(
         ZLinkRemoteActorJoinRequest request,
@@ -331,12 +413,15 @@ internal sealed class ZLinkActorHandoffAdmissions(
             if (!_pending.TryGetValue(request.HandoffId, out var pending))
                 return;
             pending.ValidateCommit(request, targetSpotId);
-            if (pending.Deadline <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()))
+            if (
+                pending.IsCanonical
+                || pending.Deadline <= _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+            )
             {
                 RemovePendingLocked(request.HandoffId, pending);
                 return;
             }
-            pending.Committing = false;
+            pending.Committing = null;
         });
 
     public ValueTask CompleteAsync(string handoffId) =>
@@ -665,6 +750,26 @@ internal sealed class ZLinkActorHandoffAdmissions(
             execution.Fail(failure);
     }
 
+    // Receipt and every expiration producer submit through the same FIFO boundary.
+    // A queued lookup must use its submission time so it cannot expire a later receipt.
+    private ValueTask<T> RunPreparationTurnAsync<T>(
+        Func<TimeSpan, T> work,
+        Func<TimeProvider, TimeSpan>? captureTime = null
+    ) =>
+        _lane.EnqueueOrderedAsync(() => (captureTime ?? ReadPreparationClock)(_timeProvider), work);
+
+    private static TimeSpan ReadPreparationClock(TimeProvider clock) =>
+        clock.GetElapsedTime(0, clock.GetTimestamp());
+
+    internal TimeSpan RemainingPreparationDelay(TimeSpan deadline)
+    {
+        var remaining = deadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
+        // Task.Delay rounds to whole milliseconds. Expiry must never run before the deadline.
+        return remaining > TimeSpan.Zero
+            ? TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
+            : TimeSpan.Zero;
+    }
+
     private async Task ExpireAsync(
         string handoffId,
         PendingAdmission pending,
@@ -673,8 +778,7 @@ internal sealed class ZLinkActorHandoffAdmissions(
     {
         try
         {
-            var delay =
-                pending.Deadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
+            var delay = RemainingPreparationDelay(pending.Deadline);
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
@@ -683,18 +787,14 @@ internal sealed class ZLinkActorHandoffAdmissions(
             return;
         }
 
-        var expired = await _lane
-            .RunAsync(() =>
-            {
-                if (pending.Committing || !RemovePendingLocked(handoffId, pending))
-                    return null;
-                return pending;
-            })
+        var expired = await RunPreparationTurnAsync(_ =>
+                TryExpirePreparationLocked(handoffId, pending)
+            )
             .ConfigureAwait(false);
-        if (expired is not null)
+        if (expired)
         {
             diagnostic?.Invoke(
-                $"pending_admission_expired actor={expired.ActorId} handoff_id={handoffId}"
+                $"pending_admission_expired actor={pending.ActorId} handoff_id={handoffId}"
             );
         }
     }
@@ -729,6 +829,9 @@ internal sealed class ZLinkActorHandoffAdmissions(
             _drainSafe.TrySetResult();
         }
     }
+
+    private bool TryExpirePreparationLocked(string handoffId, PendingAdmission pending) =>
+        pending.Committing is null && RemovePendingLocked(handoffId, pending);
 
     private bool RemovePendingLocked(string handoffId, PendingAdmission pending)
     {
@@ -777,7 +880,31 @@ internal sealed class ZLinkActorHandoffAdmissions(
 
         public ZLinkRemoteActorAdmissionReply Reply { get; } = reply;
 
-        public bool Committing { get; set; }
+        // A canonical claim carries the wire target attempt that owns the preparation.
+        public ulong? Committing { get; set; }
+
+        public bool IsCanonical => request.Canonical is not null;
+
+        public bool IsPreparationExpired(TimeSpan now) =>
+            (!IsCanonical || Committing is null) && Deadline <= now;
+
+        public void ValidatePrepare(ZLinkServiceWireCodec.RelocationPrepareRecord prepare)
+        {
+            var admission = request.Canonical!.Request;
+            if (
+                prepare.Object.ObjectId != request.ActorId
+                || prepare.Object.ObjectGeneration != request.ActorGeneration
+                || prepare.Object.ExpectedAuthorityOwnerGeneration
+                    != request.ActorAuthorityOwnerGeneration
+                || prepare.SourceNodeRid != admission.Actor.NodeRid
+                || prepare.SourceNodeGeneration != admission.ActorNodeGeneration
+                || prepare.Coordinator.LeaseGeneration != admission.ActorOwnerLeaseGeneration
+                || prepare.Target.NodeRid != admission.TargetNodeRid
+                || prepare.Target.NodeGeneration != admission.TargetNodeGeneration
+                || prepare.Target.OwnerLeaseGeneration != admission.TargetOwnerLeaseGeneration
+            )
+                throw RestoreUnavailable(HandoffId);
+        }
 
         public void ValidateCommit(
             ZLinkRemoteActorJoinRequest candidate,

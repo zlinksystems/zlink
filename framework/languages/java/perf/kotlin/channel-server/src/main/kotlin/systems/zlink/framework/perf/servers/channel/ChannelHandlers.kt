@@ -23,6 +23,7 @@ import systems.zlink.framework.perf.RoleConfig
 import systems.zlink.framework.perf.SendSendCorrelation
 
 internal const val BASELINE_GROUP = "perf-kotlin-channel-baseline"
+internal const val COMPARISON_SEND_GROUP = "perf-kotlin-channel-comparison-send"
 internal const val RETURN_GROUP = "perf-kotlin-channel-return"
 internal const val SPOT_RETURN_GROUP = "perf-kotlin-channel-spot-return"
 
@@ -47,6 +48,23 @@ class KotlinChannelEchoHandler(private val measurement: Measurement) :
                 measurement.setupEvidence(listOf(Evidence.of("typedProbeReply", "Kotlin suspending Channel request handler", request.correlationId())))
             }
             return reply
+        } catch (error: RuntimeException) {
+            measurement.recordDiagnostic(error)
+            throw error
+        } finally {
+            measurement.handlerExit()
+        }
+    }
+}
+
+@ZLinkHandlerGroup(COMPARISON_SEND_GROUP)
+class KotlinChannelSendHandler(private val measurement: Measurement) : ZLinkSuspendingSendHandler<PerfEchoRequest> {
+
+    override suspend fun handle(message: PerfEchoRequest, context: ZLinkMessageContext) {
+        measurement.handlerEnter()
+        try {
+            measurement.validateRequest(message)
+            measurement.recordFirstSendProbe(message.correlationId())
         } catch (error: RuntimeException) {
             measurement.recordDiagnostic(error)
             throw error
