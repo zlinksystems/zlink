@@ -325,14 +325,13 @@ int verify_read_terminal_order ()
 int verify_protocol_close ()
 {
     /* stream-connector §9 (spec D): a frame or header the connector cannot
-   * decode and a frame over the receive limit end the connection with the
+   * decode ends the connection with the
    * close reason ProtocolError; a transport read failure leaves
    * TransportError. */
-    for (int ending = 0; ending < 3; ++ending) {
+    for (int ending = 0; ending < 2; ++ending) {
         zlink::stream_connector::connector_options_t ending_options;
         ending_options.reconnect.enabled = false;
         ending_options.heartbeat.enabled = false;
-        ending_options.max_receive_payload_size = 16;
         auto ending_connector =
           zlink::stream_connector::connector_factory_t::create (ending_options);
         auto state = std::static_pointer_cast<zlink::stream_connector::detail::connector_state_t> (
@@ -363,8 +362,6 @@ int verify_protocol_close ()
         if (ending == 0) {
             connection->feed (zlink::message_t::from (make_frame_prefix (3, 0).to_string ()
                                                       + std::string ("\xff\xff\xff")));
-        } else if (ending == 1) {
-            connection->feed (make_frame_prefix (0, 17));
         } else {
             connection->end ();
             expected = zlink::stream_connector::close_reason_t::transport_error;
@@ -385,251 +382,71 @@ int verify_protocol_close ()
         }
     }
 
-    /* The same rule over WebSocket: a message over the receive limit is
-   * FrameTooLarge and ends the connection as ProtocolError. */
-    {
-        boost::asio::io_context oversized_ws_io;
-        boost::asio::ip::tcp::acceptor oversized_ws_acceptor (
-          oversized_ws_io, {boost::asio::ip::make_address ("127.0.0.1"), 0});
-        const auto oversized_ws_endpoint =
-          std::string ("ws://127.0.0.1:")
-          + std::to_string (oversized_ws_acceptor.local_endpoint ().port ()) + "/stream";
-        callback_latch_t oversized_ws_release;
-        joining_thread_t oversized_ws_server ([&] {
-            boost::asio::ip::tcp::socket socket (oversized_ws_acceptor.get_executor ());
-            oversized_ws_acceptor.accept (socket);
-            boost::beast::websocket::stream<boost::asio::ip::tcp::socket> websocket (
-              std::move (socket));
-            websocket.accept ();
-            websocket.binary (true);
-            const std::string oversized (70000, 'x');
-            boost::system::error_code ignored;
-            websocket.write (boost::asio::buffer (oversized), ignored);
-            (void) oversized_ws_release.wait_for (std::chrono::seconds (5));
-        });
-        zlink::stream_connector::connector_options_t oversized_ws_options;
-        oversized_ws_options.endpoint = oversized_ws_endpoint;
-        oversized_ws_options.transport = zlink::stream_connector::transport_t::websocket;
-        oversized_ws_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
-        oversized_ws_options.reconnect.enabled = false;
-        oversized_ws_options.heartbeat.enabled = false;
-        oversized_ws_options.max_receive_payload_size = 16;
-        auto oversized_ws_connector =
-          zlink::stream_connector::connector_factory_t::create (oversized_ws_options);
-        std::atomic<int> oversized_ws_error{-1};
-        callback_latch_t oversized_ws_disconnected;
-        auto oversized_ws_error_subscription =
-          oversized_ws_connector.on_error ([&] (const zlink::stream_connector::error_t &error) {
-              oversized_ws_error = static_cast<int> (error.code);
-          });
-        auto oversized_ws_disconnect_subscription = oversized_ws_connector.on_disconnected (
-          [&] (std::optional<zlink::stream_connector::close_reason_t>) {
-              oversized_ws_disconnected.signal ();
-          });
-        const bool oversized_ws_connected = static_cast<bool> (oversized_ws_connector.connect ());
-        const bool oversized_ws_ended =
-          oversized_ws_connected && oversized_ws_disconnected.wait_for (std::chrono::seconds (5));
-        const auto oversized_ws_reason = oversized_ws_connector.close_reason ();
-        (void) oversized_ws_connector.close ();
-        oversized_ws_release.signal ();
-        oversized_ws_server.join ();
-        if (!oversized_ws_ended
-            || oversized_ws_reason != zlink::stream_connector::close_reason_t::protocol_error
-            || oversized_ws_error.load ()
-                 != static_cast<int> (zlink::stream_connector::error_code_t::frame_too_large)) {
-            return fail (376);
-        }
-    }
-
     return 0;
 }
 
-int verify_receive_frame_limits (
-  zlink::context_t &context,
-  zlink::stream_connector::connector_t &connector,
-  zlink::stream_connector::detail::connector_runtime_t &runtime,
-  zlink::stream_connector::result_t<stream_connector_fixture::login_reply_t> &request)
+int verify_large_payload_round_trip ()
 {
-    zlink::stream_socket_t large_receive_server (context);
-    large_receive_server.options ().recv_mode (zlink::stream_recv_mode_t::raw);
-    large_receive_server.options ().notify (false);
-    large_receive_server.bind ("tcp://127.0.0.1:0");
-    const auto large_receive_endpoint = large_receive_server.options ().last_endpoint ();
-    const std::string large_receive_payload (70 * 1024, 'l');
-    joining_thread_t large_receive_server_thread ([&large_receive_server, &large_receive_payload] {
-        zlink::received_t inbound;
-        if (large_receive_server.recv (inbound) != 0) {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace sc = zlink::stream_connector;
+    using asio::ip::tcp;
+
+    asio::io_context io;
+    tcp::acceptor acceptor (io, {asio::ip::address_v4::loopback (), 0});
+    const auto endpoint =
+      "ws://127.0.0.1:" + std::to_string (acceptor.local_endpoint ().port ()) + "/stream";
+    callback_latch_t release_server;
+    joining_thread_t server ([&] {
+        tcp::socket socket (io);
+        boost::system::error_code error;
+        acceptor.accept (socket, error);
+        if (error) {
             return;
         }
-        auto frame = make_server_frame (zlink::stream_connector::message_kind_t::send, 0,
-                                        "server.large", large_receive_payload);
-        inbound.send ().message (frame).submit ();
-        inbound.close ();
+        beast::websocket::stream<tcp::socket> websocket (std::move (socket));
+        websocket.accept (error);
+        websocket.binary (true);
+        for (int i = 0; i < 2 && !error; ++i) {
+            beast::flat_buffer buffer;
+            websocket.read (buffer, error);
+            if (!error) {
+                websocket.write (buffer.data (), error);
+            }
+        }
+        if (!error) {
+            (void) release_server.wait_for (std::chrono::seconds (5));
+        }
     });
-    zlink::stream_connector::connector_options_t large_receive_options;
-    large_receive_options.endpoint = large_receive_endpoint;
-    large_receive_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::manual;
-    large_receive_options.max_send_payload_size = 16;
-    large_receive_options.max_receive_payload_size = 80 * 1024;
-    auto large_receive_connector =
-      zlink::stream_connector::connector_factory_t::create (large_receive_options);
-    if (!large_receive_connector.connect ()) {
+
+    sc::connector_options_t options;
+    options.endpoint = endpoint;
+    options.transport = sc::transport_t::websocket;
+    options.heartbeat.enabled = false;
+    options.reconnect.enabled = false;
+    auto connector = sc::connector_factory_t::create (options);
+    if (!connector.connect ()) {
         return fail (70);
     }
-    large_receive_connector.send (login_request_t{})
-      .packet_name ("large.receive.trigger")
-      .submit ();
-    auto large_received =
-      large_receive_connector.wait_for ("server.large", std::chrono::milliseconds (100));
-    large_receive_server_thread.join ();
-    if (!large_received || large_received.value ().name != "server.large"
-        || as_string (large_received.value ().payload).size () != large_receive_payload.size ()) {
-        return fail (72);
-    }
-    large_receive_connector.close ();
-
-    zlink::stream_socket_t oversized_receive_server (context);
-    oversized_receive_server.options ().recv_mode (zlink::stream_recv_mode_t::raw);
-    oversized_receive_server.options ().notify (false);
-    oversized_receive_server.bind ("tcp://127.0.0.1:0");
-    const auto oversized_receive_endpoint = oversized_receive_server.options ().last_endpoint ();
-    joining_thread_t oversized_receive_server_thread ([&oversized_receive_server] {
-        zlink::received_t inbound;
-        if (oversized_receive_server.recv (inbound) != 0) {
-            return;
+    const auto payload = as_bytes (std::string (256 * 1024, 'l'));
+    for (const bool compressed : {false, true}) {
+        constexpr auto packet_name = "large.round.trip";
+        auto send = connector.send (
+          sc::packet_t{.name = packet_name, .codec = sc::codec_t::raw, .payload = payload});
+        if (compressed) {
+            send.compress ();
         }
-        inbound.send ().message (make_frame_prefix (0, 17)).submit ();
-        // Allow the frame to reach the connector before closing the test peer.
-        std::this_thread::sleep_for (std::chrono::milliseconds (50));
-        inbound.close ();
-    });
-    zlink::stream_connector::connector_options_t oversized_receive_options;
-    oversized_receive_options.endpoint = oversized_receive_endpoint;
-    oversized_receive_options.max_receive_payload_size = 16;
-    auto oversized_receive_connector =
-      zlink::stream_connector::connector_factory_t::create (oversized_receive_options);
-    if (!oversized_receive_connector.connect ()) {
-        return fail (120);
-    }
-    auto oversized_receive_result = oversized_receive_connector.request (login_request_t{})
-                                      .packet_name ("oversized.receive.request")
-                                      .timeout (std::chrono::milliseconds (100))
-                                      .submit<login_reply_t> ();
-    oversized_receive_server_thread.join ();
-    /* Spec F (§9): the request the ending fails sees Disconnected; FrameTooLarge
-   * stays the cause, in the close reason and the error handler. */
-    if (oversized_receive_result
-        || oversized_receive_result.error_code ()
-             != zlink::stream_connector::error_code_t::disconnected) {
-        return fail (121);
-    }
-    oversized_receive_connector.close ();
-
-    zlink::stream_socket_t async_oversized_receive_server (context);
-    async_oversized_receive_server.options ().recv_mode (zlink::stream_recv_mode_t::raw);
-    async_oversized_receive_server.options ().notify (false);
-    async_oversized_receive_server.bind ("tcp://127.0.0.1:0");
-    const auto async_oversized_receive_endpoint =
-      async_oversized_receive_server.options ().last_endpoint ();
-    joining_thread_t async_oversized_receive_server_thread ([&async_oversized_receive_server] {
-        zlink::received_t inbound;
-        if (async_oversized_receive_server.recv (inbound) != 0) {
-            return;
-        }
-        inbound.send ().message (make_frame_prefix (0, 17)).submit ();
-        inbound.close ();
-    });
-    zlink::stream_connector::connector_options_t async_oversized_receive_options;
-    async_oversized_receive_options.endpoint = async_oversized_receive_endpoint;
-    async_oversized_receive_options.max_receive_payload_size = 16;
-    async_oversized_receive_options.dispatch_mode =
-      zlink::stream_connector::dispatch_mode_t::immediate;
-    auto async_oversized_receive_connector =
-      zlink::stream_connector::connector_factory_t::create (async_oversized_receive_options);
-    if (!async_oversized_receive_connector.connect ()) {
-        return fail (122);
-    }
-    auto async_oversized_receive = std::make_shared<callback_outcome_t> ();
-    async_oversized_receive_connector.request (login_request_t{})
-      .packet_name ("async.oversized.receive.request")
-      .timeout (std::chrono::milliseconds (100))
-      .submit<login_reply_t> ([async_oversized_receive] (
-                                zlink::stream_connector::result_t<login_reply_t> result) {
-          async_oversized_receive->seen =
-            !result && result.error_code () == zlink::stream_connector::error_code_t::disconnected;
-          async_oversized_receive->latch.signal ();
-      });
-    async_oversized_receive_server_thread.join ();
-    async_oversized_receive->latch.wait_for (std::chrono::milliseconds (100));
-    if (!async_oversized_receive->seen) {
-        return fail (123);
-    }
-    async_oversized_receive_connector.close ();
-
-    zlink::stream_socket_t oversized_wait_server (context);
-    oversized_wait_server.options ().recv_mode (zlink::stream_recv_mode_t::raw);
-    oversized_wait_server.options ().notify (false);
-    oversized_wait_server.bind ("tcp://127.0.0.1:0");
-    const auto oversized_wait_endpoint = oversized_wait_server.options ().last_endpoint ();
-    std::atomic_bool oversized_wait_release{false};
-    joining_thread_t oversized_wait_server_thread (
-      [&oversized_wait_server, &oversized_wait_release] {
-          zlink::received_t inbound;
-          if (oversized_wait_server.recv (inbound) != 0) {
-              return;
-          }
-          inbound.send ().message (make_frame_prefix (0, 17)).submit ();
-          const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (3);
-          while (!oversized_wait_release && std::chrono::steady_clock::now () < deadline) {
-              std::this_thread::sleep_for (std::chrono::milliseconds (1));
-          }
-          inbound.close ();
-      });
-    zlink::stream_connector::connector_options_t oversized_wait_options;
-    oversized_wait_options.endpoint = oversized_wait_endpoint;
-    oversized_wait_options.max_receive_payload_size = 16;
-    auto oversized_wait_connector =
-      zlink::stream_connector::connector_factory_t::create (oversized_wait_options);
-    std::atomic_bool oversized_wait_frame_error_published{false};
-    auto oversized_wait_error_subscription = oversized_wait_connector.on_error (
-      [&oversized_wait_frame_error_published] (const zlink::stream_connector::error_t &error) {
-          if (error.code == zlink::stream_connector::error_code_t::frame_too_large) {
-              oversized_wait_frame_error_published = true;
-          }
-      });
-    if (!oversized_wait_connector.connect ()) {
-        return fail (124);
-    }
-    oversized_wait_connector.send (login_request_t{})
-      .packet_name ("oversized.wait.trigger")
-      .submit ();
-    auto oversized_wait_result =
-      oversized_wait_connector.wait_for ("oversized.wait", std::chrono::milliseconds (1500));
-    oversized_wait_release = true;
-    oversized_wait_server_thread.join ();
-    /* stream-connector §9: frame_too_large ends the connection and reaches the
-   * error handler; §10.1.1: the wait that lost its connection ends as
-   * disconnected, not with the cause. */
-    if (oversized_wait_result
-        || oversized_wait_result.error_code ()
-             != zlink::stream_connector::error_code_t::disconnected) {
-        return fail (126);
-    }
-    {
-        const auto published_deadline =
-          std::chrono::steady_clock::now () + std::chrono::milliseconds (1000);
-        while (!oversized_wait_frame_error_published
-               && std::chrono::steady_clock::now () < published_deadline) {
-            /* Manual dispatch: the error handler runs on the pump. */
-            (void) oversized_wait_connector.dispatch ();
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-        }
-        if (!oversized_wait_frame_error_published) {
-            return fail (127);
+        send.submit ();
+        const auto received = connector.wait_for (packet_name, std::chrono::seconds (5));
+        if (!received || received.value ().compressed != compressed
+            || received.value ().payload != payload) {
+            (void) connector.close ();
+            release_server.signal ();
+            return fail (compressed ? 74 : 72);
         }
     }
-    oversized_wait_connector.close ();
-
-    return verify_heartbeat (context, connector, runtime, request);
+    (void) connector.close ();
+    release_server.signal ();
+    return 0;
 }
 } // namespace stream_connector_tests

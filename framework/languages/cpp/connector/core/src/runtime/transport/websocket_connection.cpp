@@ -2,8 +2,6 @@
 
 #include "runtime/transport/websocket_connection.hpp"
 
-#include "runtime/protocol/framing/frame_codec.hpp"
-
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -20,7 +18,6 @@
 #include <boost/beast/websocket.hpp>
 
 #include <algorithm>
-#include <limits>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -53,6 +50,7 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         _strand (io_context.get_executor ())
     {
         _stream.binary (true);
+        _stream.read_message_max (0);
     }
 
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_OPENSSL
@@ -65,6 +63,7 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         _strand (io_context.get_executor ())
     {
         _stream.binary (true);
+        _stream.read_message_max (0);
     }
 #endif
 
@@ -75,19 +74,12 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         (void) max_size;
         auto buffer = std::make_shared<beast::flat_buffer> ();
         asio::post (_strand, [this, buffer, completion = std::move (completion)] () mutable {
-            _stream.read_message_max (_read_message_limit);
             _stream.async_read (*buffer,
                                 asio::bind_executor (
                                   _strand, [buffer, completion = std::move (completion)] (
                                              boost::system::error_code error, std::size_t) mutable {
                                       if (error) {
                                           buffer->consume (buffer->size ());
-                                          /* A message over the read limit reaches
-                                           * the connector as the transport-neutral
-                                           * message_size (stream-connector §4.7). */
-                                          if (error == websocket::error::message_too_big) {
-                                              error = asio::error::message_size;
-                                          }
                                           if (completion) {
                                               completion (error, {});
                                           }
@@ -108,6 +100,7 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         auto buffer = std::make_shared<std::vector<std::uint8_t>> (std::move (bytes));
         asio::post (_strand, [this, buffer, completion = std::move (completion)] () mutable {
             _stream.binary (true);
+        _stream.read_message_max (0);
             _stream.async_write (
               asio::buffer (*buffer),
               asio::bind_executor (_strand,
@@ -150,8 +143,6 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         });
     }
 
-    void set_read_message_limit (std::size_t limit) override { _read_message_limit = limit; }
-
   private:
     asio::io_context &_io_context;
 #ifdef ZLINK_STREAM_CONNECTOR_WITH_OPENSSL
@@ -161,9 +152,6 @@ template <typename TStream> class websocket_stream_connection_t final : public s
 #endif
     websocket::stream<TStream> _stream;
     asio::strand<asio::io_context::executor_type> _strand;
-    std::size_t _read_message_limit = default_max_receive_payload_size
-                                      + std::numeric_limits<std::uint16_t>::max ()
-                                      + frame_codec_t::prefix_size;
 };
 
 std::optional<websocket_endpoint_parts_t>

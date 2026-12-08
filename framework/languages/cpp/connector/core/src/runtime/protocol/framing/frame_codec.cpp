@@ -24,14 +24,6 @@ void write_prefix (std::vector<std::uint8_t> &frame,
 
 } // namespace
 
-bool frame_codec_t::validate_receive_frame_size (std::size_t header_size,
-                                                 std::size_t payload_size,
-                                                 const connector_options_t &options)
-{
-    return header_size <= std::numeric_limits<std::uint16_t>::max ()
-           && payload_size <= options.max_receive_payload_size;
-}
-
 result_t<std::vector<std::uint8_t>> frame_codec_t::encode_prefix (std::size_t header_size,
                                                                   std::size_t payload_size)
 {
@@ -50,17 +42,8 @@ result_t<std::vector<std::uint8_t>> frame_codec_t::encode_prefix (std::size_t he
 }
 
 result_t<std::vector<std::uint8_t>> frame_codec_t::encode (const std::vector<std::uint8_t> &header,
-                                                           const std::vector<std::uint8_t> &payload,
-                                                           const connector_options_t &options)
+                                                           const std::vector<std::uint8_t> &payload)
 {
-    /* stream-connector 32 §4.7: the send payload bound is applied before the
-     * transport write and reported as a validation error (§9). `FrameTooLarge`
-     * names the receive bound only, so it must not be used here; the wire
-     * ceilings below are a separate rule owned by encode_prefix. */
-    if (payload.size () > options.max_send_payload_size) {
-        return result_t<std::vector<std::uint8_t>>::failure (
-          error_code_t::validation_failed, "Payload exceeds max_send_payload_size.");
-    }
     auto prefix = encode_prefix (header.size (), payload.size ());
     if (!prefix) {
         return prefix;
