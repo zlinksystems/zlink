@@ -287,6 +287,9 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 
 internal sealed class ZLinkSessionActorBindingTable
 {
+    // docs#92 fixes the wire binding generation at 1 because slots are never reused within a session.
+    private const ushort FixedWireBindingGeneration = 1;
+
     private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
         new EventId(28002, "late_session_route_update"),
         "late_session_route_update actor={ActorId} relocation={RelocationId}"
@@ -817,7 +820,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 SessionOwnerLeaseGeneration: sessionOwnerLeaseGeneration
             )
             {
-                WireBindingGeneration = 1,
+                WireBindingGeneration = FixedWireBindingGeneration,
             };
             if (!_entries.TryGetValue(actorId, out var bindings))
                 _entries.Add(actorId, bindings = new ActorBindings());

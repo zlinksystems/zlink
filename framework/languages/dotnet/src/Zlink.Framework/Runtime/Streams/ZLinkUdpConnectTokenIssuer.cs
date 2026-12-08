@@ -5,6 +5,9 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal static class ZLinkUdpConnectTokenIssuer
 {
+    // ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS in core/udp/issuer/include/zlink_udp_issuer.h:29 (#6772).
+    internal const uint MaximumLifetimeSeconds = 60;
+
     private const string AddressError =
         "The Spot address must be a numeric IPv4:port or [IPv6]:port endpoint.";
 
@@ -76,7 +79,7 @@ internal static class ZLinkUdpConnectTokenIssuer
                 case IssueResult.InvalidArgument:
                     throw new ArgumentOutOfRangeException(
                         nameof(lifetimeSeconds),
-                        "UDP connect token lifetime must be between 1 and 60 seconds."
+                        $"UDP connect token lifetime must be between 1 and {MaximumLifetimeSeconds} seconds."
                     );
                 case IssueResult.BadAddress:
                     throw new ArgumentException(AddressError, nameof(spotAddress));

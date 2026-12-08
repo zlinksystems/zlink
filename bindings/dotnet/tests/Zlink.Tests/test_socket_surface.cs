@@ -9,6 +9,18 @@ public sealed class test_socket_surface
         type.GetMethods(BindingFlags.Instance | BindingFlags.Public);
 
     [Fact]
+    public void stream_udp_max_unreliable_body_is_a_read_only_uint_option()
+    {
+        Assert.Equal(typeof(StreamSocketOptions),
+            typeof(IStreamSocket).GetProperty(nameof(IStreamSocket.Options))!.PropertyType);
+        PropertyInfo property = typeof(StreamSocketOptions).GetProperty(
+            nameof(StreamSocketOptions.UdpMaxUnreliableBody))!;
+        Assert.Equal(typeof(uint), property.PropertyType);
+        Assert.NotNull(property.GetGetMethod());
+        Assert.Null(property.GetSetMethod());
+    }
+
+    [Fact]
     public void connection_attempt_snapshot_belongs_to_connectable_sockets_only()
     {
         MethodInfo method = typeof(IConnectableSocket).GetMethod(
