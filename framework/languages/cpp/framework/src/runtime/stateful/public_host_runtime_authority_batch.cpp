@@ -183,13 +183,18 @@ public_host_runtime_t::dispatch_user_spot_batch (
         std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply;
         std::uint64_t peer_generation;
     };
+    using retained_input_t = std::variant<instance_input_t, mesh::service_mailbox_record_t *>;
     for (std::size_t index = 0; index < claim->claimed_messages; ++index) {
         const mesh::service_mailbox_t::claim_handle_t slot{claim, index};
         std::optional<protocol::instance_spot_activation_header_t> activation;
         auto ingress = _transport->mailbox ().take_unless (
-          slot, [&activation] (const auto &original) -> std::optional<instance_input_t> {
+          slot, [&activation] (auto &original) -> std::optional<retained_input_t> {
               try {
-                  if (original.service_header ().kind != protocol::command::instanceSpot)
+                  const auto kind = original.service_header ().kind;
+                  // Only this infrastructure claim can take or release this original.
+                  if (kind == protocol::command::relocationPrepare)
+                      return retained_input_t{&original};
+                  if (kind != protocol::command::instanceSpot)
                       return std::nullopt;
                   activation = protocol::decode_instance_spot_activation_header (
                     protocol::message_bytes (original.parts ().front ()));
@@ -200,14 +205,18 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
-                  return input;
+                  return retained_input_t{std::move (input)};
               }
               catch (const protocol::service_wire_error_t &) {
                   return std::nullopt; // The ordinary infrastructure path owns rejection.
               }
           });
         auto *original = std::get_if<mesh::service_mailbox_record_t> (&ingress);
-        const auto *ready_input = std::get_if<instance_input_t> (&ingress);
+        auto *retained = std::get_if<retained_input_t> (&ingress);
+        const auto *ready_input = retained ? std::get_if<instance_input_t> (retained) : nullptr;
+        const bool retained_prepare = retained && !ready_input;
+        if (retained_prepare)
+            original = std::get<mesh::service_mailbox_record_t *> (*retained);
         if (!original && !ready_input)
             continue;
         const auto &parts = ready_input ? ready_input->parts : original->parts ();
@@ -444,16 +453,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::command::relocationPrepare) {
-                if (mailbox_record.parts ().empty () || !mailbox_record.reply_token ()
-                    || !session_route_owner_resolver)
+                if (!mailbox_record.reply_token () || !session_route_owner_resolver) {
+                    (void) _transport->mailbox ().take (slot);
                     continue;
-                const auto now = std::chrono::steady_clock::now ();
-                const auto received_at = mailbox_record.received_at
-                                           ? now - std::chrono::duration_cast<
-                                                     std::chrono::steady_clock::duration> (
-                                                     std::chrono::system_clock::now ()
-                                                     - *mailbox_record.received_at)
-                                           : now;
+                }
+                const auto received_at =
+                  std::get<std::chrono::steady_clock::time_point> (mailbox_record.received_at);
                 const auto control = protocol::decode_relocation_control (
                   protocol::message_bytes (mailbox_record.parts ().front ()));
                 const auto *prepare = std::get_if<protocol::relocation_prepare_t> (&control);
@@ -467,8 +472,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     || prepare->target.target_owner_lease_generation
                          != static_cast<std::uint64_t> (owner->lease_generation)
                     || prepare->source_node_routing_id != mailbox_record.source_routing_id
-                    || prepare->source_node_generation != mailbox_record.source_node_generation)
+                    || prepare->source_node_generation != mailbox_record.source_node_generation) {
+                    (void) _transport->mailbox ().take (slot);
                     continue;
+                }
 
                 const relocation_attempt_key_t key{prepare->relocation.high,
                                                    prepare->relocation.low,
@@ -518,17 +525,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           return std::get<0> (candidate) == prepare->relocation.high
                                  && std::get<1> (candidate) == prepare->relocation.low;
                       };
-                      const auto first_assembly = _relocation_assemblies.lower_bound (first);
-                      if (first_assembly != _relocation_assemblies.end ()
-                          && same_relocation (first_assembly->first))
-                          return state_t{prepare_state_t::fresh, nullptr, true};
-                      for (auto it = _relocation_target_attempts.lower_bound (first);
-                           it != _relocation_target_attempts.end () && same_relocation (it->first);
-                           ++it) {
-                          if (!relocation_target_terminal (it->second))
-                              return state_t{prepare_state_t::fresh, nullptr, true};
-                      }
-                      return state_t{prepare_state_t::fresh, nullptr, false};
+                      const auto assembly_for_transfer =
+                        _relocation_assemblies.lower_bound (first);
+                      const auto attempt_for_transfer =
+                        _relocation_target_attempts.lower_bound (first);
+                      const bool other_attempt =
+                        (assembly_for_transfer != _relocation_assemblies.end ()
+                         && same_relocation (assembly_for_transfer->first))
+                        || (attempt_for_transfer != _relocation_target_attempts.end ()
+                            && same_relocation (attempt_for_transfer->first));
+                      return state_t{prepare_state_t::fresh, nullptr, other_attempt};
                   });
 
                 const auto ready = prepare_state == prepare_state_t::fresh
@@ -538,9 +544,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (_actor_join_relocation_prepare_validator)
                     join_prepare = co_await _actor_join_relocation_prepare_validator (
                       *prepare, received_at, deadline, other_attempt ? nullptr : ready);
+                // The sweep can see the original until the admission decision completes.
+                auto request = _transport->mailbox ().take (slot);
+                if (!request)
+                    continue;
                 const auto reply_failed = [&] (framework_error_kind_t failure) {
                     (void) _transport->reply_relocation_failed (
-                      mailbox_record,
+                      *request,
                       protocol::relocation_failed_t{
                         prepare->relocation, prepare->target_attempt_generation,
                         prepare->coordinator, prepare->target, prepare->object,
@@ -564,7 +574,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                                         + relocation_assembly_retention;
                           _relocation_assemblies.emplace (
                             key, pending_relocation_assembly_t{
-                                   *prepare, std::move (mailbox_record),
+                                   *prepare, std::move (*request),
                                    stateful::relocation_state_assembly_t{
                                      prepare->relocation,
                                      prepare->target_attempt_generation,
@@ -592,8 +602,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               std::chrono::steady_clock::now () + relocation_assembly_retention;
                             lower_relocation_next_due_on_lane (assembly->second.expires_at);
                         });
-                    observe_relocation_ready (prior_ready, std::move (mailbox_record),
-                                              *prepare);
+                    observe_relocation_ready (prior_ready, std::move (*request), *prepare);
                 } else {
                     reply_failed (prepare_state == prepare_state_t::conflict
                                     ? framework_error_kind_t::protocol_error
@@ -1471,9 +1480,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 (void) _transport->reply_instance_spot_activation (
                   *ready_input->reply, dispatch_failure->first, dispatch_failure->second,
                   std::nullopt);
-            } else if (original->reply_token () && original->correlation) {
-                (void) _transport->reply_failure (*original, dispatch_failure->first,
-                                                  dispatch_failure->second);
+            } else {
+                auto failed_prepare = retained_prepare ? _transport->mailbox ().take (slot)
+                                                       : std::nullopt;
+                const auto &failed = failed_prepare ? *failed_prepare : *original;
+                if (failed.reply_token () && failed.correlation)
+                    (void) _transport->reply_failure (failed, dispatch_failure->first,
+                                                      dispatch_failure->second);
             }
         }
     }

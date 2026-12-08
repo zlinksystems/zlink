@@ -1249,7 +1249,8 @@ actor_transfer_coordinator_t::begin_commit (const std::string &transfer_id,
     auto result =
       _lane
         .run ([&] {
-            return begin_commit_on_lane (transfer_id, source_actor, target_spot_id, std::nullopt);
+            return begin_commit_on_lane (transfer_id, source_actor, target_spot_id,
+                                         std::chrono::steady_clock::time_point::max (), {});
         })
         .get ();
     auto &[admission, discarded] = result;
@@ -1293,24 +1294,26 @@ actor_transfer_coordinator_t::begin_commit_async (std::string transfer_id,
     return _lane.run_task ([this, transfer_id = std::move (transfer_id),
                             source_actor = std::move (source_actor),
                             target_spot_id = std::move (target_spot_id), deadline, cancellation] {
-        return !cancellation.stop_requested ()
-               && begin_commit_on_lane (transfer_id, source_actor, target_spot_id, deadline)
-                    .first.has_value ();
+        return begin_commit_on_lane (transfer_id, source_actor, target_spot_id, deadline,
+                                     cancellation)
+          .first.has_value ();
     });
 }
 
 actor_transfer_coordinator_t::begin_commit_result_t
-actor_transfer_coordinator_t::begin_commit_on_lane (
-  const std::string &transfer_id, const actor_ref_t &source_actor, const spot_id_t &target_spot_id,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+actor_transfer_coordinator_t::begin_commit_on_lane (const std::string &transfer_id,
+                                                    const actor_ref_t &source_actor,
+                                                    const spot_id_t &target_spot_id,
+                                                    std::chrono::steady_clock::time_point deadline,
+                                                    std::stop_token cancellation)
 {
     assert (_lane.is_on_lane ());
     const auto found = _admissions.find (transfer_id);
-    if (found == _admissions.end ())
+    if (found == _admissions.end () || cancellation.stop_requested ()
+        || std::min (deadline, found->second.admission.deadline)
+             <= std::chrono::steady_clock::now ())
         return {};
     const auto &admission = found->second.admission;
-    if (deadline.value_or (admission.deadline) <= std::chrono::steady_clock::now ())
-        return {};
     if (!matches_target (admission, source_actor, target_spot_id)
         || _moves.contains (admission.actor_key))
         return {};
@@ -1591,11 +1594,13 @@ void actor_transfer_coordinator_t::complete_commit (const std::string &transfer_
 }
 
 task_t<actor_transfer_cleanup_snapshot_t>
-actor_transfer_coordinator_t::cleanup_expired_async (std::chrono::steady_clock::time_point now,
-                                                     std::vector<std::string> blocked_candidates)
+actor_transfer_coordinator_t::cleanup_expired_async (
+  std::chrono::steady_clock::time_point now, std::vector<std::string> blocked_candidates,
+  pending_restore_t has_pending_restore)
 {
-    return _lane.run_task ([this, now, blocked_candidates = std::move (blocked_candidates)] {
-        return cleanup_expired_on_lane (now, blocked_candidates);
+    return _lane.run_task ([this, now, blocked_candidates = std::move (blocked_candidates),
+                            has_pending_restore = std::move (has_pending_restore)] {
+        return cleanup_expired_on_lane (now, blocked_candidates, has_pending_restore);
     });
 }
 
@@ -1611,15 +1616,18 @@ actor_transfer_coordinator_t::discard_unclaimed_admissions_async ()
 
 std::vector<discarded_actor_admission_t>
 actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
-  std::optional<std::chrono::steady_clock::time_point> now)
+  std::optional<std::chrono::steady_clock::time_point> now,
+  const pending_restore_t &has_pending_restore)
 {
     std::vector<discarded_actor_admission_t> discarded;
     for (auto found = _admissions.begin (); found != _admissions.end ();) {
-        const auto actor_key = found->second.admission.actor_key;
-        const auto moving = _moves.find (actor_key);
+        const auto &admission = found->second.admission;
+        const auto moving = _moves.find (admission.actor_key);
         const bool claimed =
           moving != _moves.end () && owns_target_slot (moving->second, found->first);
-        if (claimed || (now && found->second.admission.deadline > *now)) {
+        if (claimed || (now && (admission.deadline > *now
+                                || (admission.canonical_application_join && has_pending_restore
+                                    && has_pending_restore (found->first, admission))))) {
             ++found;
             continue;
         }
@@ -1632,10 +1640,11 @@ actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
 }
 
 actor_transfer_cleanup_snapshot_t actor_transfer_coordinator_t::cleanup_expired_on_lane (
-  std::chrono::steady_clock::time_point now, const std::vector<std::string> &blocked_candidates)
+  std::chrono::steady_clock::time_point now, const std::vector<std::string> &blocked_candidates,
+  const pending_restore_t &has_pending_restore)
 {
     actor_transfer_cleanup_snapshot_t snapshot;
-    snapshot.expired_admissions = take_unclaimed_admissions_on_lane (now);
+    snapshot.expired_admissions = take_unclaimed_admissions_on_lane (now, has_pending_restore);
     for (auto found = _completed_admissions.begin (); found != _completed_admissions.end ();) {
         if (found->second.deadline <= now)
             found = _completed_admissions.erase (found);
