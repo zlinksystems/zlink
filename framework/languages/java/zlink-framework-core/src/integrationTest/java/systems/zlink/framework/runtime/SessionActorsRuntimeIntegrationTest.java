@@ -313,6 +313,14 @@ final class SessionActorsRuntimeIntegrationTest {
                 var input = client.getInputStream();
                 var prefix = ByteBuffer.wrap(input.readNBytes(6));
                 input.readNBytes(Short.toUnsignedInt(prefix.getShort()) + prefix.getInt());
+                // The binding generation control follows bound on the same ordered path.
+                var generationPrefix = ByteBuffer.wrap(input.readNBytes(6));
+                var generationHeader =
+                        input.readNBytes(Short.toUnsignedInt(generationPrefix.getShort()));
+                input.readNBytes(generationPrefix.getInt());
+                assertEquals(
+                        "$zlink.actor.generation",
+                        ZLinkStreamHeaderCodec.decodeOrPlain(generationHeader).packetName());
                 if (join) {
                     owner.spotManager()
                             .getOrCreate("close-room", "GameSpot")
