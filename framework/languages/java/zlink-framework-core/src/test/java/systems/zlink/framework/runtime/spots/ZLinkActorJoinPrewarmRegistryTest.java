@@ -125,7 +125,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
             var terminal = new java.util.concurrent.CompletableFuture<Void>();
             registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
             registry.begin(
-                            id, Instant.EPOCH, () -> Instant.MAX,
+                            id, () -> Instant.EPOCH, () -> Instant.MAX,
                             terminal,
                             () -> {
                                 aborts.incrementAndGet();
@@ -207,7 +207,11 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(
-                        old, Instant.EPOCH, () -> Instant.MAX, terminal, ownerAbort::incrementAndGet)
+                        old,
+                        () -> Instant.EPOCH,
+                        () -> Instant.MAX,
+                        terminal,
+                        ownerAbort::incrementAndGet)
                 .toCompletableFuture()
                 .join();
         registry.completeMigration(old, ignored -> {}, () -> {}, stageAbort::incrementAndGet);
@@ -228,7 +232,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(
-                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                        old, () -> Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         resources.put(old, old);
@@ -254,20 +258,20 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 assertThrows(
                         CompletionException.class,
                         () ->
-                                registry.begin(id, deadline, () -> deadline, late, () -> {})
+                                registry.begin(id, () -> deadline, () -> deadline, late, () -> {})
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause()).kind());
 
-        registry.begin(id, deadline.minusNanos(1), () -> deadline, owner, () -> {})
+        registry.begin(id, () -> deadline.minusNanos(1), () -> deadline, owner, () -> {})
                 .toCompletableFuture()
                 .join();
         assertThrows(
                 CompletionException.class,
                 () ->
-                        registry.begin(id, deadline, () -> deadline, late, () -> {})
+                        registry.begin(id, () -> deadline, () -> deadline, late, () -> {})
                                 .toCompletableFuture()
                                 .join());
         registry.releaseAsync(id, late).toCompletableFuture().join();
@@ -281,7 +285,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                 assertThrows(
                         CompletionException.class,
                         () ->
-                                registry.begin(id, deadline, () -> deadline, late, () -> {})
+                                registry.begin(id, () -> deadline, () -> deadline, late, () -> {})
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
@@ -308,7 +312,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(
-                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                        id, () -> Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.expire(id).toCompletableFuture().join();
@@ -328,7 +332,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(
-                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                        id, () -> Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.releaseAsync(id, terminal).toCompletableFuture().join();
@@ -347,7 +351,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
         registry.begin(
-                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+                        old, () -> Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.register(replacement, ACTOR_ID, OBJECT_GENERATION, ignored -> {});

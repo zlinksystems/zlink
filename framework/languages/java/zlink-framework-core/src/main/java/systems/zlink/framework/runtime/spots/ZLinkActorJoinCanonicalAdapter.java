@@ -479,10 +479,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     CompletionStage<Void> beginTarget(
             UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        Instant arrivedAt = spots.actorJoinPreparationTime();
         return prewarm.begin(
                 relocationId,
-                arrivedAt,
+                spots::actorJoinPreparationTime,
                 () -> {
                     CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
                     if (canonical != null) return canonical.preparationDeadline();

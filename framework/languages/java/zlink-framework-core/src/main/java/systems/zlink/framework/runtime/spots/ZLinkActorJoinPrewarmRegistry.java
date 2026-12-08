@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -210,34 +211,44 @@ final class ZLinkActorJoinPrewarmRegistry {
 
     CompletionStage<Void> begin(
             UUID relocationId,
-            Instant arrivedAt,
+            InstantSource arrivalClock,
             Supplier<Instant> preparationDeadline,
             CompletionStage<Void> terminal,
             Runnable superseded) {
-        return stateLane.runAsync(
-                () -> {
-                    Attempt current = byRelocation.get(relocationId);
-                    if (current != null && current.terminal == terminal) return (Void) null;
-                    Instant deadline = preparationDeadline.get();
-                    if (current == null && deadline == null) return (Void) null;
-                    if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
-                        throw new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                "Actor Join preparation is unavailable at PREPARE arrival");
-                    }
-                    current.terminal = terminal;
-                    current.liveAbort = superseded;
-                    return (Void) null;
-                });
+        // Order the arrival sample and its FIFO submission together with expiry submission.
+        // The lane alone owns both state transitions, even when its drain is busy.
+        synchronized (stateLane) {
+            Instant arrivedAt = arrivalClock.instant();
+            return stateLane.runAsync(
+                    () -> {
+                        Attempt current = byRelocation.get(relocationId);
+                        if (current != null && current.terminal == terminal) return (Void) null;
+                        Instant deadline = preparationDeadline.get();
+                        // Ordinary Actor relocation shares PREPARE (relocation flow §4.3)
+                        // and has no command-28 preparation. After assembly, claimRecovery
+                        // requires an approval for any Join identified by ZLJR.
+                        if (current == null && deadline == null) return (Void) null;
+                        if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
+                            throw new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                    "Actor Join preparation is unavailable at PREPARE arrival");
+                        }
+                        current.terminal = terminal;
+                        current.liveAbort = superseded;
+                        return (Void) null;
+                    });
+        }
     }
 
     CompletionStage<Void> expire(UUID relocationId) {
-        return stateLane
-                .runAsync(() -> releaseUnclaimedOnLane(relocationId))
-                .thenAccept(
-                        parked -> {
-                            if (parked != null) finishRelease(relocationId, parked);
-                        });
+        CompletionStage<List<ParkedMessage>> expiry;
+        synchronized (stateLane) {
+            expiry = stateLane.runAsync(() -> releaseUnclaimedOnLane(relocationId));
+        }
+        return expiry.thenAccept(
+                parked -> {
+                    if (parked != null) finishRelease(relocationId, parked);
+                });
     }
 
     CompletionStage<Void> discardUnclaimedForShutdown() {
