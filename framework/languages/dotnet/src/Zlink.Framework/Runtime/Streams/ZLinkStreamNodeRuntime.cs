@@ -50,7 +50,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         long maxMessageSize = ZLinkSocketConfig.DefaultStreamMaxMessageSize,
         ZLinkApplicationJobQueue? applicationJobQueue = null,
         ZLinkAuthenticationAdmission? authenticationAdmission = null,
-        ZLinkAdmissionQueueNode? admissionQueue = null
+        ZLinkAdmissionQueueNode? admissionQueue = null,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
     )
     {
         NodeName = nodeName;
@@ -83,12 +84,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         _livenessOptions =
             runtime.Registration.StreamNodes.GetValueOrDefault(nodeName)
             ?? new ZLinkStreamNodeRegistration { StreamNodeName = nodeName };
-        if (_livenessOptions.ConnectTokenVerification.Enabled)
-            _connectTokenVerification = new ZLinkConnectTokenVerificationRuntime(
-                _livenessOptions.ConnectTokenVerification,
-                _timeProvider.GetUtcNow(),
-                _timeProvider
-            );
+        _connectTokenVerification = connectTokenVerification;
         _authenticationAdmission =
             authenticationAdmission
             ?? new ZLinkAuthenticationAdmission(_livenessOptions.AuthenticationAdmission);

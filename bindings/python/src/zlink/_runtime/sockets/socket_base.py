@@ -708,10 +708,6 @@ class _RoutedMessageSocket(_MessageSocket):
     pass
 
 
-class _PublisherSocket(_Socket):
-    pass
-
-
 class _SubscriberSocket(_Socket):
     def _subscribe_parts_owner(self, flags):
         handle = int(self._socket_handle.handle)

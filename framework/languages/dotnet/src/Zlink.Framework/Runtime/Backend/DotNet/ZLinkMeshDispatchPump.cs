@@ -508,7 +508,6 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         SpotDispatchState? routeDispatch = null;
         try
         {
-            receiveBatch.Reset();
             // Release every claim after one bounded turn. Each application
             // record already carries the permit its source obtained before
             // posting it to the owner mailbox.
@@ -613,9 +612,16 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         }
         finally
         {
-            if (nodeRoutes is not null)
-                foreach (var received in nodeRoutes)
-                    received.Dispose();
+            try
+            {
+                if (nodeRoutes is not null)
+                    foreach (var received in nodeRoutes)
+                        received.Dispose();
+            }
+            finally
+            {
+                receiveBatch.Reset();
+            }
         }
     }
 
@@ -696,6 +702,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 or MeshRecordKind.SpotRequest
             ? record.CaptureReplyRoute()
             : null;
+        var deadlineUnixMs = ZLinkMeshRecordAdapters.NormalizeDeadline(record.DeadlineUnixMs);
         var parts = RetainParts(batch, index);
         var payloadOwner = batch.TakePayloadOwner(index);
         var route = new ZLinkBackendRouteReceived(
@@ -714,7 +721,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             messageFollowHopCount: record.MessageFollowHopCount,
             sourceNodeGeneration: record.SourceBindingGeneration,
             requestSource: requestSource,
-            deadlineUnixMs: ZLinkMeshRecordAdapters.NormalizeDeadline(record.DeadlineUnixMs),
+            deadlineUnixMs: deadlineUnixMs,
             payloadOwner: payloadOwner,
             instanceIntent: record.InstanceIntent,
             readyInstanceRoute: record.ReadyInstanceRoute

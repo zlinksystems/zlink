@@ -234,14 +234,7 @@ static native_parts_owner_t *native_received_owner (PyObject *part)
 {
     if (!PyObject_TypeCheck (part, &received_part_base_type))
         return NULL;
-    PyObject *owner = PyObject_GetAttr (part, received_owner_name);
-    if (!owner) {
-        PyErr_Clear ();
-        return NULL;
-    }
-    int native = Py_TYPE (owner) == &native_parts_owner_type;
-    Py_DECREF (owner);
-    return native ? (native_parts_owner_t *) owner : NULL;
+    return received_part_owner ((received_part_t *) part);
 }
 
 /* Clone one open native received part into the caller's slot; the received
@@ -252,16 +245,11 @@ static int clone_native_received_part (PyObject *part, zlink_msg_t *destination)
     native_parts_owner_t *owner = native_received_owner (part);
     if (!owner)
         return 1;
-    PyObject *index_obj = PyObject_GetAttr (part, received_index_name);
-    if (!index_obj)
-        return -1;
-    Py_ssize_t index;
-    int rc = native_parts_owner_index (owner, index_obj, &index);
-    Py_DECREF (index_obj);
-    if (rc != 0)
+    Py_ssize_t index = ((received_part_t *) part)->index;
+    if (native_parts_owner_check_index (owner, index) != 0)
         return -1;
     int err = 0;
-    rc = init_cloned_message (destination, &owner->parts[index], &err);
+    int rc = init_cloned_message (destination, &owner->parts[index], &err);
     if (rc == 0)
         return 0;
     set_part_config_error (rc, err);
@@ -1128,6 +1116,29 @@ static PyObject *py_managed_reply_op (PyObject *self, PyObject *const *args,
     return (PyObject *) op;
 }
 
+static PyObject *build_native_received_parts (native_parts_owner_t *owner,
+                                              PyTypeObject *type)
+{
+    if (!PyType_IsSubtype (type, &received_part_base_type)) {
+        PyErr_SetString (PyExc_TypeError, "expected a native received part type");
+        return NULL;
+    }
+    PyObject *parts = PyTuple_New (owner->part_count);
+    if (!parts)
+        return NULL;
+    for (Py_ssize_t i = 0; i < owner->part_count; ++i) {
+        received_part_t *part = (received_part_t *) type->tp_alloc (type, 0);
+        if (!part) {
+            Py_DECREF (parts);
+            return NULL;
+        }
+        part->owner = Py_NewRef ((PyObject *) owner);
+        part->index = i;
+        PyTuple_SET_ITEM (parts, i, (PyObject *) part);
+    }
+    return parts;
+}
+
 static PyObject *build_received_parts_with_count (PyObject *owner, PyTypeObject *type,
                                                   Py_ssize_t count)
 {
@@ -1173,8 +1184,7 @@ static PyObject *py_build_received_parts (PyObject *self, PyObject *args)
                            &PyType_Type, &native_type))
         return NULL;
     if (Py_TYPE (owner) == &native_parts_owner_type)
-        return build_received_parts_with_count (
-          owner, native_type, ((native_parts_owner_t *) owner)->part_count);
+        return build_native_received_parts ((native_parts_owner_t *) owner, native_type);
     return build_received_parts (owner, type);
 }
 
@@ -1964,9 +1974,8 @@ static PyObject *receive_into_impl (unsigned long long handle, int flags,
     PyObject *parts = NULL, *token = Py_NewRef (Py_None);
     if (routing) {
         if (Py_TYPE (owner) == &native_parts_owner_type) {
-            parts = build_received_parts_with_count (
-              owner, native_message_type,
-              ((native_parts_owner_t *) owner)->part_count);
+            parts = build_native_received_parts ((native_parts_owner_t *) owner,
+                                                 native_message_type);
         } else {
             parts = build_received_parts (owner, message_type);
         }
