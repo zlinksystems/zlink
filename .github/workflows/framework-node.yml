@@ -346,9 +346,10 @@ jobs:
       - name: Build and test Node framework perf
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/perf
+        # Local mode links the checkout packages and resolves the rest from the
+        # workspace node_modules, so the release pins are never fetched from npm.
         run: |
           npm --prefix .. run use:bindings-source
-          npm ci --no-audit --no-fund
           export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
           export ZLINK_PERF_PACKAGE_SOURCE=local
           npm run build
