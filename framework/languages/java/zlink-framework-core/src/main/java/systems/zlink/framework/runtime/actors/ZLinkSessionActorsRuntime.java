@@ -384,9 +384,14 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     public Optional<ZLinkSessionActor> findBySlot(int actorSlot) {
+        return findBySlot(actorSlot, -1);
+    }
+
+    public Optional<ZLinkSessionActor> findBySlot(int actorSlot, int udpGeneration) {
         return bound.stream()
                 .map(ZLinkBoundActor.class::cast)
-                .filter(actor -> actor.actorSlot() == actorSlot)
+                .filter(actor -> actor.actorSlot() == actorSlot
+                        && (udpGeneration < 0 || actor.udpGeneration() == udpGeneration))
                 .map(ZLinkSessionActor.class::cast)
                 .findFirst();
     }
@@ -553,7 +558,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                 replaceBinding(
                                         ref.actorId(),
                                         () -> {
-                                            int allocatedActorSlot = allocateActorSlot();
+                                            ActorSlot allocatedActorSlot = allocateActorSlot();
                                             return ZLinkBoundSessionRuntime.bindActorWithRetry(
                                                             stream,
                                                             sessionRid,
@@ -569,7 +574,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                                         binding =
                                                                                 new AtomicReference<>();
                                                                 long bindingGeneration =
-                                                                        currentBindingGeneration(
+                                                                        currentRouteBindingGeneration(
                                                                                 ref.actorId());
                                                                 ZLinkBoundActor actor =
                                                                         new ZLinkBoundActor(
@@ -646,7 +651,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         return replaceBinding(
                         actor.context().actorId(),
                         () -> {
-                            int actorSlot = allocateActorSlot();
+                            ActorSlot actorSlot = allocateActorSlot();
                             CompletionStage<Void> nativeBinding =
                                     nativeSessionRelayAttached
                                             ? ZLinkBoundSessionRuntime.bindActorWithRetry(
@@ -662,7 +667,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             return nativeBinding.thenCompose(
                                     ignored -> {
                                         long bindingGeneration =
-                                                currentBindingGeneration(ref.actorId());
+                                                currentRouteBindingGeneration(ref.actorId());
                                         ZLinkBoundSessionRuntime boundSession =
                                                 new ZLinkBoundSessionRuntime(
                                                         stream,
@@ -672,6 +677,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         serializer,
                                                         actors,
                                                         actor,
+                                                        actorSlot,
                                                         defaultCodec,
                                                         metadataPolicy);
                                         RoutingId sourceNodeRid =
@@ -687,7 +693,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         sourceSessionRid)
                                                 .thenApply(
                                                         bindingToken -> {
-                                                            boundSession.setActorSlot(actorSlot);
                                                             AtomicReference<ZLinkBoundActor>
                                                                     binding =
                                                                             new AtomicReference<>();
@@ -844,7 +849,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 });
     }
 
-    private int allocateActorSlot() {
+    private ActorSlot allocateActorSlot() {
         return inStateLane(
                 () -> {
                     if (nextActorSlot > ZLinkBoundActor.MAX_ACTOR_SLOT) {
@@ -852,14 +857,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "Session Actor slots are exhausted");
                     }
-                    return nextActorSlot++;
+                    // A slot is issued once per physical Session.
+                    return new ActorSlot(nextActorSlot++, 1);
                 });
     }
 
-    /** Session–Actor binding §3 allocates each slot once per physical session. */
-    public static int udpBindingGeneration(int slot) {
-        return slot == 0 ? 0 : 1;
-    }
+    record ActorSlot(int number, int udpGeneration) {}
 
     private CompletionStage<Void> announceBound(ZLinkBoundActor actor) {
         int slot = actor.actorSlot();
@@ -867,7 +870,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         if (!stream.udpEnabled()) {
             return submitActorControl(ZLinkStreamActorControl.BOUND, bound, true);
         }
-        byte[] generation = ZLinkStreamActorControl.generation(slot, udpBindingGeneration(slot));
+        byte[] generation = ZLinkStreamActorControl.generation(slot, actor.udpGeneration());
         Message boundBody = Message.from(bound);
         Message generationBody = Message.from(generation);
         try {
@@ -878,7 +881,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         boundBody.close();
                         generationBody.close();
                     });
-        } catch (RuntimeException | Error failure) {
+        } catch (RuntimeException failure) {
+            boundBody.close();
+            generationBody.close();
+            return CompletableFuture.failedFuture(failure);
+        } catch (Error failure) {
             boundBody.close();
             generationBody.close();
             throw failure;
@@ -925,7 +932,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         }
     }
 
-    private long currentBindingGeneration(String actorId) {
+    private long currentRouteBindingGeneration(String actorId) {
         long generation =
                 nativeSessionRelayAttached
                         ? stream.boundActorBindingGeneration(sessionRid, actorId)

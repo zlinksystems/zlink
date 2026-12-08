@@ -361,6 +361,9 @@ public final class StreamNodeRegistration {
                 || !validEndpoint(fallbackEndpoint, 1, false)) {
             throw new ZLinkConfigurationException("STREAM UDP requires a TLS or WSS fallback: " + name);
         }
+        if (tlsServer == null) {
+            throw new ZLinkConfigurationException("STREAM UDP fallback requires TLS server settings: " + name);
+        }
         if (connectTokenVerification == null || !connectTokenVerification.enabled()) {
             throw new ZLinkConfigurationException("STREAM UDP requires connect token verification: " + name);
         }

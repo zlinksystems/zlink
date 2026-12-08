@@ -39,6 +39,14 @@ class ZLinkStreamUdpContractTest {
     }
 
     @Test
+    void udpFallbackRequiresTlsServerConfiguration() {
+        for (String fallback : new String[] {"tls://host:443", "wss://host:443/game"}) {
+            var options = node("udp://127.0.0.1:0", fallback, true, false);
+            assertThrows(ZLinkConfigurationException.class, options::validate);
+        }
+    }
+
+    @Test
     void tokenKeyDoesNotAppearInInvalidUdpConfigurationDiagnostics() {
         byte[] key = new byte[31];
         Arrays.fill(key, (byte) 76);
@@ -58,6 +66,11 @@ class ZLinkStreamUdpContractTest {
 
     private static DefaultZLinkFrameworkOptions node(
             String endpoint, String fallback, boolean enableTokens) {
+        return node(endpoint, fallback, enableTokens, true);
+    }
+
+    private static DefaultZLinkFrameworkOptions node(
+            String endpoint, String fallback, boolean enableTokens, boolean tls) {
         var options = new DefaultZLinkFrameworkOptions();
         var builder = options.addStreamNode("udp")
                 .bind(endpoint)
@@ -68,6 +81,7 @@ class ZLinkStreamUdpContractTest {
                     true, new byte[32], null, OptionalLong.of(-1), ConnectTokenFixture.SPOT));
         }
         if (fallback != null) builder.setFallbackEndpoint(fallback);
+        if (tls) builder.setTlsServer("certificate.pem", "key.pem");
         return options;
     }
 

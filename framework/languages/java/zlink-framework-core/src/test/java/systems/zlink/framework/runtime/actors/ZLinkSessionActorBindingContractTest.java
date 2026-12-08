@@ -882,6 +882,21 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void throwingUdpBoundAdmissionStillPublishesInstalledBinding() {
+        var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        FakeStream stream = new FakeStream();
+        stream.udpEnabled = true;
+        stream.boundAdmissionFailure = failure;
+        ZLinkSessionActorsRuntime runtime = runtime(stream);
+
+        CompletionException rejected = assertThrows(CompletionException.class,
+                () -> runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A))
+                        .toCompletableFuture().join());
+        assertSame(failure, rejected.getCause());
+        assertEquals(List.of("actor-1"), List.copyOf(stream.nativePublished));
+    }
+
+    @Test
     void exhaustedActorSlotsRejectOnlyTheNewBinding() throws Exception {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
@@ -1910,6 +1925,7 @@ final class ZLinkSessionActorBindingContractTest {
                 java.util.Collections.synchronizedList(new ArrayList<>());
         private final Map<String, CompletableFuture<Void>> pendingUnbinds =
                 new ConcurrentHashMap<>();
+        private RuntimeException boundAdmissionFailure;
         private boolean deferUnbind;
         private SubmitResult relayFailure;
         private CompletableFuture<List<Message>> pendingBoundRequest;
@@ -2006,6 +2022,15 @@ final class ZLinkSessionActorBindingContractTest {
         public boolean send(
                 RoutingId routingId, String packetName, List<Message> parts, SendFlags flags) {
             return true;
+        }
+
+        @Override
+        public CompletionStage<Void> admitActorBound(
+                RoutingId rid, ZLinkStreamHeader bound, Message boundPayload,
+                ZLinkStreamHeader generation, Message generationPayload) {
+            if (boundAdmissionFailure != null) throw boundAdmissionFailure;
+            return ZLinkBackendStreamSocket.super.admitActorBound(
+                    rid, bound, boundPayload, generation, generationPayload);
         }
 
         @Override

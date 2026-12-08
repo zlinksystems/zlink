@@ -617,9 +617,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             }
             for (String bindEndpoint : streamNode.bindEndpoints()) {
                 stream.bind(bindEndpoint);
+                if (bindEndpoint.startsWith("udp://")) {
+                    receiveLoop.boundEndpoint = stream.lastEndpoint();
+                }
             }
             if (streamNode.fallbackEndpoint() != null) {
-                receiveLoop.boundEndpoint = stream.lastEndpoint();
                 if (!streamNode.bindEndpoints().contains(streamNode.fallbackEndpoint())) {
                     stream.bind(streamNode.fallbackEndpoint());
                 }
@@ -1609,8 +1611,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkStreamHeader header =
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
-                if (info != null && info.unreliable()
-                        && rejectUnreliablePacket(routingId, header, info.bindingGeneration())) {
+                int udpGeneration = info != null && info.unreliable() ? info.bindingGeneration() : -1;
+                // Only SEND enters the session application queue on this path. Other kinds
+                // reach the same discard decision before control and request dispatch.
+                if (udpGeneration >= 0 && header.kind() != ZLinkStreamMessageKind.SEND) {
+                    ZLinkStreamSessionContextState.rejectUnreliable(
+                            header, udpGeneration, Optional.empty());
                     return false;
                 }
                 long maxMessageSize = streamNode.socketConfig().maxMessageSize();
@@ -1621,7 +1627,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 try (var ignored =
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .enter(permit)) {
-                    dispatchToSession(streamNode, routingId, header, received.body())
+                    dispatchToSession(streamNode, routingId, header, received.body(), udpGeneration)
                             .whenComplete((ignoredResult, error) -> received.close());
                 } finally {
                     permit.abandonReservation();
@@ -1631,26 +1637,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 isolatePeer(routingId, failure);
                 return false;
             }
-        }
-
-        private boolean rejectUnreliablePacket(
-                RoutingId routingId, ZLinkStreamHeader header, int generation) {
-            if (header.kind() != ZLinkStreamMessageKind.SEND) {
-                return true;
-            }
-            int slot = header.actorSlot().orElse(0);
-            boolean stale = generation != ZLinkSessionActorsRuntime.udpBindingGeneration(slot)
-                    || (slot != 0 && !inStateLane(() -> {
-                        SessionState state = findSessionState(streamNode.name(), routingId);
-                        return state != null && state.actorRuntime() != null
-                                && state.actorRuntime().findBySlot(slot).isPresent();
-                    }));
-            if (stale) {
-                ZLinkRuntimeMetrics.increment(
-                        "zlink.stream.unreliable.dropped",
-                        Map.of(ZLinkRuntimeMetrics.Tag.REASON.wire(), "stale_binding"));
-            }
-            return stale;
         }
 
         private void isolatePeer(RoutingId routingId, Throwable failure) {
@@ -1734,6 +1720,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             RoutingId routingId,
             ZLinkStreamHeader streamHeader,
             Message payload) {
+        return dispatchToSession(streamNode, routingId, streamHeader, payload, -1);
+    }
+
+    private CompletionStage<Void> dispatchToSession(
+            StreamNodeRegistration streamNode,
+            RoutingId routingId,
+            ZLinkStreamHeader streamHeader,
+            Message payload,
+            int udpGeneration) {
         if (forcedStop.isDone()) return forcedStop;
         ZLinkBackendStreamSocket stream = receiveLoops.get(streamNode.name()).stream;
         //  Spec 27 §4: at Off the inbound flow pair is neither read into a flow
@@ -1847,7 +1842,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                 payload,
                                                 receivedState,
                                                 admitted,
-                                                granted.permitId());
+                                                granted.permitId(),
+                                                udpGeneration);
                                     }
                                     admitted.finish(ZLinkTerminalWinner.Cause.CANCELLATION);
                                     boolean denied =
@@ -1879,7 +1875,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 payload,
                 receivedState,
                 lease,
-                0);
+                0,
+                udpGeneration);
     }
 
     private CompletionStage<Void> dispatchAdmitted(
@@ -1891,7 +1888,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             Message payload,
             SessionState receivedState,
             ZLinkStreamAuthenticationAdmission.Lease lease,
-            long permitId) {
+            long permitId,
+            int udpGeneration) {
         var queue = admissionQueue;
         Runnable releasePermit = queue == null ? () -> {} : () -> queue.releasePermit(permitId);
         ZLinkStreamSessionContextState authenticationContext = null;
@@ -1922,7 +1920,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         });
             }
             var completion =
-                    enqueueSessionPacket(state, dispatchHeader, capturedFlow, payload, lease);
+                    enqueueSessionPacket(state, dispatchHeader, capturedFlow, payload, lease, udpGeneration);
             if (lease == null) {
                 return completion;
             }
@@ -2042,17 +2040,24 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             ZLinkStreamHeader dispatchHeader,
             ZLinkFlowContext.State incomingFlow,
             Message payload,
-            ZLinkStreamAuthenticationAdmission.Lease lease) {
+            ZLinkStreamAuthenticationAdmission.Lease lease,
+            int udpGeneration) {
         RoutingId routingId = state.routingId();
-        Message payloadCopy =
-                Message.from(
-                        ZLinkStreamPayloadCodec.decode(dispatchHeader, payload, compressionCodec));
-        ZLinkMessage sessionPayload =
-                ZLinkMessage.fromEncoded(
-                        ZLinkMessagePayloads.encoded(payloadCopy),
-                        ZLinkCodecRegistration.serializerForReceivedStreamCodec(
-                                serializer, dispatchHeader.codec()));
-        payloadCopy.close();
+        byte[] wirePayload = payload.toByteArray();
+        Supplier<ZLinkMessage> sessionPayload;
+        if (udpGeneration < 0) {
+            ZLinkMessage decoded = decodeSessionPayload(dispatchHeader, wirePayload);
+            sessionPayload = () -> decoded;
+        } else {
+            // A stale UDP packet must be discarded before its body is decoded.
+            sessionPayload = () -> {
+                try {
+                    return decodeSessionPayload(dispatchHeader, wirePayload);
+                } catch (RuntimeException failure) {
+                    throw new UnreliablePayloadDecodeFailure(failure);
+                }
+            };
+        }
         CompletionStage<Void> completion =
                 state.serials()
                         .executeApplication(
@@ -2083,16 +2088,36 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                                     dispatchHeader,
                                                                     sessionPayload,
                                                                     state.session(),
-                                                                    lease != null);
+                                                                    lease != null,
+                                                                    udpGeneration);
                                                 });
                                     }
                                 });
         return completion.whenComplete(
                 (ignored, failure) -> {
+                    Throwable cause = failure instanceof java.util.concurrent.CompletionException
+                            ? failure.getCause() : failure;
+                    if (cause instanceof UnreliablePayloadDecodeFailure malformed) {
+                        state.reader.isolatePeer(routingId, malformed.getCause());
+                    }
                     if (failure != null && forcedStop.isDone()) {
                         state.context().traceShutdown(dispatchHeader, failure);
                     }
                 });
+    }
+
+    private ZLinkMessage decodeSessionPayload(ZLinkStreamHeader header, byte[] wirePayload) {
+        try (Message decoded = Message.from(
+                ZLinkStreamPayloadCodec.decode(header, wirePayload, compressionCodec))) {
+            return ZLinkMessage.fromEncoded(ZLinkMessagePayloads.encoded(decoded),
+                    ZLinkCodecRegistration.serializerForReceivedStreamCodec(serializer, header.codec()));
+        }
+    }
+
+    private static final class UnreliablePayloadDecodeFailure extends RuntimeException {
+        private UnreliablePayloadDecodeFailure(RuntimeException cause) {
+            super(cause);
+        }
     }
 
     private void traceStreamPhase(

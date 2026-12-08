@@ -11,6 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -23,6 +24,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.streams.ZLinkConnectTokens;
 import systems.zlink.framework.streams.ZLinkSession;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkSessionActors;
 import systems.zlink.framework.streams.ZLinkSessionClient;
@@ -34,6 +36,7 @@ import systems.zlink.framework.streams.ZLinkStreamCompressionCodec;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -312,13 +315,26 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
             ZLinkMessage payload,
             ZLinkSession session,
             boolean authenticationDispatch) {
+        return dispatchStage(header, () -> payload, session, authenticationDispatch, -1);
+    }
+
+    CompletionStage<Void> dispatchStage(
+            ZLinkStreamHeader header,
+            Supplier<ZLinkMessage> decodePayload,
+            ZLinkSession session,
+            boolean authenticationDispatch,
+            int udpGeneration) {
         Optional<ZLinkSessionActor> boundActor =
                 actors instanceof ZLinkSessionActorsRuntime runtime
-                        ? header.actorSlot().flatMap(runtime::findBySlot)
+                        ? header.actorSlot().flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
                         : Optional.empty();
+        if (udpGeneration >= 0 && rejectUnreliable(header, udpGeneration, boundActor)) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (header.actorSlot().isPresent() && boundActor.isEmpty()) {
             return rejectStaleActorSlot(header);
         }
+        ZLinkMessage payload = decodePayload.get();
         ZLinkFlowContext.State dispatchFlow = ZLinkFlowContext.current();
         if (header.requestSequence().isPresent()) {
             String dispatchKey =
@@ -356,6 +372,21 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                     completeDispatch(header, error, result);
                 });
         return result;
+    }
+
+    static boolean rejectUnreliable(
+            ZLinkStreamHeader header, int udpGeneration, Optional<ZLinkSessionActor> boundActor) {
+        String reason;
+        if (header.kind() != ZLinkStreamMessageKind.SEND) {
+            reason = "invalid_kind";
+        } else if (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0) {
+            reason = "stale_binding";
+        } else {
+            return false;
+        }
+        ZLinkRuntimeMetrics.increment("zlink.stream.unreliable.dropped",
+                Map.of(ZLinkRuntimeMetrics.Tag.REASON.wire(), reason));
+        return true;
     }
 
     private CompletionStage<Void> rejectStaleActorSlot(ZLinkStreamHeader header) {

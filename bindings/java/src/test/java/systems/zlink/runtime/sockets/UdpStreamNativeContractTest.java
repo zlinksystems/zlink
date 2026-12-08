@@ -60,6 +60,10 @@ class UdpStreamNativeContractTest {
             RoutingId rid = RoutingId.from("peer");
             byte[] header = {1, 2};
             byte[] payload = {3, 4, 5};
+            assertTrue(socket.sendUnreliable(rid, 200, 40000, header, payload));
+            assertEquals(200, core.unreliableSubmission.channel());
+            assertEquals(40000, core.unreliableSubmission.generation());
+
             assertTrue(socket.sendUnreliable(rid, 255, 65535, header, payload));
             var submission = core.unreliableSubmission;
             assertArrayEquals(rid.toBytes(), submission.rid());
@@ -92,6 +96,10 @@ class UdpStreamNativeContractTest {
                 socket.udpMessageInfo(receivedHeader));
             byte[] initialized = ByteBuffer.allocate(12).order(ByteOrder.nativeOrder())
                 .putInt(12).array();
+            assertArrayEquals(initialized, core.udpInfoInput);
+            core.unreliableReceive = false;
+            assertEquals(new StreamSocket.UdpMessageInfo(0, 0, 0, false),
+                socket.udpMessageInfo(receivedHeader));
             assertArrayEquals(initialized, core.udpInfoInput);
         }
     }

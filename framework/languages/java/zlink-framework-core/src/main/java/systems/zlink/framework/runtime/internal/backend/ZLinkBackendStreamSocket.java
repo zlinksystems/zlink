@@ -201,6 +201,11 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return bindActor(sessionRid, actor);
     }
 
+    default ZLinkBackendActorBindOperation bindActor(
+            RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+        return bindActor(sessionRid, actor, actorSlot);
+    }
+
     ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId);
 
     boolean sendBoundActor(

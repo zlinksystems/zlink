@@ -29,6 +29,7 @@ final class CompletionNativeFixture {
 
     Attempt unreliableAttempt = new Attempt(SubmitResult.OK, 0, 0);
     UnreliableSubmission unreliableSubmission;
+    boolean unreliableReceive = true;
     byte[] udpInfoInput;
     final Map<Integer, byte[]> udpOptions = new LinkedHashMap<>();
     private MethodHandle coreStreamOption;
@@ -145,8 +146,8 @@ final class CompletionNativeFixture {
             core.find("zlink_set_stream_option").orElseThrow(), streamOption);
         replace(replacements, "zlink_set_stream_option", "setStreamOption", streamOption);
         replace(replacements, "zlink_stream_send_unreliable", "streamSendUnreliable",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_BYTE, JAVA_SHORT,
-                JAVA_SHORT, ADDRESS, JAVA_LONG));
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT,
+                JAVA_INT, ADDRESS, JAVA_LONG));
         replace(replacements, "zlink_stream_get_udp_message_info", "streamUdpMessageInfo",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
         var lookupField = loader.getDeclaredField("LOOKUP");
@@ -168,11 +169,10 @@ final class CompletionNativeFixture {
     }
 
     private int streamSendUnreliable(
-            MemorySegment stream, MemorySegment rid, byte channel, short generation,
-            short headerLength, MemorySegment body, long size) throws Throwable {
+            MemorySegment stream, MemorySegment rid, int channel, int generation,
+            int headerLength, MemorySegment body, long size) throws Throwable {
         unreliableSubmission = new UnreliableSubmission(
-            NativeRoutingIds.read(rid).toBytes(), Byte.toUnsignedInt(channel),
-            Short.toUnsignedInt(generation), Short.toUnsignedInt(headerLength),
+            NativeRoutingIds.read(rid).toBytes(), channel, generation, headerLength,
             body.reinterpret(size).toArray(JAVA_BYTE));
         errno(unreliableAttempt.errno());
         return unreliableAttempt.result().value();
@@ -181,10 +181,12 @@ final class CompletionNativeFixture {
     private int streamUdpMessageInfo(MemorySegment header, MemorySegment output) {
         MemorySegment info = output.reinterpret(12);
         udpInfoInput = info.toArray(JAVA_BYTE);
-        info.set(JAVA_INT, 4, -1);
-        info.set(JAVA_SHORT, 8, (short) 0xffff);
-        info.set(JAVA_BYTE, 10, (byte) 0xff);
-        info.set(JAVA_BYTE, 11, (byte) 1);
+        if (unreliableReceive) {
+            info.set(JAVA_INT, 4, -1);
+            info.set(JAVA_SHORT, 8, (short) 0xffff);
+            info.set(JAVA_BYTE, 10, (byte) 0xff);
+            info.set(JAVA_BYTE, 11, (byte) 1);
+        }
         return ConfigResult.OK.value();
     }
 

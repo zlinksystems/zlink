@@ -34,6 +34,8 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
     private static final int UDP_PROTOCOL_ID = 0x3505;
     private static final int UDP_PUBLIC_ADDRESS = 0x3507;
     private static final int UDP_MESSAGE_INFO_BYTES = 12;
+    private static final ThreadLocal<MemorySegment> UDP_MESSAGE_INFO = ThreadLocal.withInitial(
+        () -> Arena.ofAuto().allocate(UDP_MESSAGE_INFO_BYTES, ValueLayout.JAVA_INT.byteAlignment()));
 
     static {
         FrameworkStreamOperations.register((socket, routingId, parts, timeout) ->
@@ -144,8 +146,8 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
             MemorySegment.copy(MemorySegment.ofArray(header), 0, body, 0, header.length);
             MemorySegment.copy(MemorySegment.ofArray(payload), 0, body, header.length, payload.length);
             int result = Native.streamSendUnreliable(
-                runtime().handle(), NativeRoutingIds.allocate(arena, rid), (byte) channel,
-                (short) bindingGeneration, (short) header.length, body, body.byteSize());
+                runtime().handle(), NativeRoutingIds.allocate(arena, rid), channel,
+                bindingGeneration, header.length, body, body.byteSize());
             if (result == SubmitResult.NOT_SUPPORTED.value()) return false;
             if (result != SubmitResult.OK.value()) {
                 ZlinkSubmitException failure =
@@ -165,20 +167,18 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
     @Override
     public UdpMessageInfo udpMessageInfo(Message header) {
         Objects.requireNonNull(header, "header");
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment info = arena.allocate(UDP_MESSAGE_INFO_BYTES, ValueLayout.JAVA_INT.byteAlignment());
-            info.fill((byte) 0);
-            info.set(ValueLayout.JAVA_INT, 0, UDP_MESSAGE_INFO_BYTES);
-            int result = Native.streamGetUdpMessageInfo(InternalAccess.messageNativeHandle(header), info);
-            if (result != ConfigResult.OK.value()) {
-                throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
-            }
-            return new UdpMessageInfo(
-                Integer.toUnsignedLong(info.get(ValueLayout.JAVA_INT, 4)),
-                Short.toUnsignedInt(info.get(ValueLayout.JAVA_SHORT, 8)),
-                Byte.toUnsignedInt(info.get(ValueLayout.JAVA_BYTE, 10)),
-                info.get(ValueLayout.JAVA_BYTE, 11) != 0);
+        MemorySegment info = UDP_MESSAGE_INFO.get();
+        info.fill((byte) 0);
+        info.set(ValueLayout.JAVA_INT, 0, UDP_MESSAGE_INFO_BYTES);
+        int result = Native.streamGetUdpMessageInfo(InternalAccess.messageNativeHandle(header), info);
+        if (result != ConfigResult.OK.value()) {
+            throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
         }
+        return new UdpMessageInfo(
+            Integer.toUnsignedLong(info.get(ValueLayout.JAVA_INT, 4)),
+            Short.toUnsignedInt(info.get(ValueLayout.JAVA_SHORT, 8)),
+            Byte.toUnsignedInt(info.get(ValueLayout.JAVA_BYTE, 10)),
+            info.get(ValueLayout.JAVA_BYTE, 11) != 0);
     }
 
     /** Receives into caller-provided storage. */

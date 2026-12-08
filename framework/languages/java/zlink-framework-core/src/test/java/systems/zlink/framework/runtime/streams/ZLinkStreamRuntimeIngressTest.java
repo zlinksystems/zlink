@@ -201,8 +201,9 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(List.of("reconnected"), reconnected.packetNames);
     }
 
-    @Test
-    void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints() {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
         org.junit.jupiter.api.Assumptions.assumeTrue(
                 System.getenv("ZLINK_UDP_NATIVE_DIR") != null,
                 "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
@@ -237,12 +238,14 @@ final class ZLinkStreamRuntimeIngressTest {
             }
         };
         var options = new DefaultZLinkFrameworkOptions();
-        options.addStreamNode("stream")
+        var builder = options.addStreamNode("stream")
                 .bind(udp)
+                .setTlsServer("certificate.pem", "key.pem")
                 .setFallbackEndpoint(fallback)
                 .registerSession(TestSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokens);
+        if (explicitFallbackBind) builder.bind(fallback);
         options.validate();
         var registration = options.registration();
         var runtime = start(stream, registration);
@@ -267,6 +270,7 @@ final class ZLinkStreamRuntimeIngressTest {
         options.addStreamNode("udp")
                 .bind("udp://" + ConnectTokenFixture.SPOT)
                 .setFallbackEndpoint("tls://127.0.0.1:40002")
+                .setTlsServer("certificate.pem", "key.pem")
                 .registerSession(TokenSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokenOptions);
@@ -366,17 +370,28 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.enqueuePacket(PEER_A, frame("stale-session", "{}"), completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 1, 2, true));
             var slotted = new ZLinkStreamHeader(
-                    ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.JSON, null, Optional.empty(),
+                    ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.JSON,
+                    EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED), Optional.empty(),
                     "unknown-slot", Map.of()).withActorSlot(1);
             stream.enqueuePacket(PEER_A,
                     ZLinkStreamFrameCodec.encode(slotted, new byte[] {'{', '}'}), completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(2, 1, 2, true));
             stream.enqueuePacket(PEER_A, frame("unreliable", "{}"), completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(3, 0, 2, true));
-            awaitCondition(() -> completed.get() == 3, "UDP records were not released");
+            var request = new ZLinkStreamHeader(
+                    ZLinkStreamMessageKind.REQUEST, ZLinkStreamCodec.JSON, null,
+                    Optional.of(5L), "unreliable-request", Map.of());
+            stream.enqueuePacket(PEER_A,
+                    ZLinkStreamFrameCodec.encode(request, new byte[] {'{', '}'}), completed,
+                    new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(4, 0, 2, true));
+            awaitCondition(() -> completed.get() == 4, "UDP records were not released");
             assertEquals(List.of("initial", "unreliable"), session.packetNames);
             assertFalse(session.transportClosed.isDone());
-            assertEquals(2, metrics.count("zlink.stream.unreliable.dropped"));
+            assertEquals(List.of("invalid_kind", "stale_binding", "stale_binding"),
+                    metrics.samples.stream()
+                            .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .map(sample -> sample.tags().get("reason"))
+                            .sorted().toList());
         }
     }
 

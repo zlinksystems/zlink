@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9,11 +10,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -532,6 +537,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         new RawSerializer(),
                         null,
                         null,
+                        new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
                         ZLinkStreamCodec.JSON,
                         ZLinkRelayMetadataPolicy.EMPTY);
 
@@ -543,6 +549,28 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         assertEquals("payload", submittedPayload.get());
         physicalTerminal.complete(null);
         submission.toCompletableFuture().join();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 40000})
+    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsClosedConnection(int udpGeneration) {
+        var closed = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        var stream = streamProxy((method, args) -> {
+            assertEquals("sendUnreliableAsync", method.getName());
+            var header = (ZLinkStreamHeader) args[1];
+            assertEquals(7, header.actorSlot().orElseThrow());
+            assertEquals(200, args[3]);
+            assertEquals(udpGeneration, args[4]);
+            return CompletableFuture.failedFuture(closed);
+        });
+        var runtime = new ZLinkBoundSessionRuntime(stream, null, SESSION, "actor-1",
+                new RawSerializer(), null, null, new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
+                ZLinkStreamCodec.JSON, ZLinkRelayMetadataPolicy.EMPTY);
+        var call = runtime.send("payload").unreliable(200);
+        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
+        assertSame(closed, framework.getCause());
     }
 
     private static ZLinkStreamHeader oneWayHeader(String packetName) {

@@ -824,7 +824,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
         return binding.stream().sendBoundSessionPushAsync(
-                binding.sessionRid(), binding.actorSlot(), parts, channel);
+                binding.sessionRid(), binding.actorSlot(), parts, channel, binding.udpGeneration());
     }
 
     @Override
@@ -2722,12 +2722,25 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             int actorSlot,
             ZLinkJavaStreamSocket stream,
             long authorityOwnerGeneration) {
+        publishStreamSession(sessionRid, actor, bindingGeneration, actorSlot, 0, stream,
+                authorityOwnerGeneration);
+    }
+
+    void publishStreamSession(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            long bindingGeneration,
+            int actorSlot,
+            int udpGeneration,
+            ZLinkJavaStreamSocket stream,
+            long authorityOwnerGeneration) {
         inStateLane(
                 streamPublication(
                         sessionRid,
                         actor,
                         bindingGeneration,
                         actorSlot,
+                        udpGeneration,
                         stream,
                         authorityOwnerGeneration));
     }
@@ -2738,6 +2751,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkBackendActorRef actor,
             long bindingGeneration,
             int actorSlot,
+            int udpGeneration,
             ZLinkJavaStreamSocket stream,
             long authorityOwnerGeneration) {
         return stateLane
@@ -2747,6 +2761,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                 actor,
                                 bindingGeneration,
                                 actorSlot,
+                                udpGeneration,
                                 stream,
                                 authorityOwnerGeneration))
                 .thenApply(ignored -> null);
@@ -2757,6 +2772,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkBackendActorRef actor,
             long bindingGeneration,
             int actorSlot,
+            int udpGeneration,
             ZLinkJavaStreamSocket stream,
             long authorityOwnerGeneration) {
         StreamBinding binding =
@@ -2767,6 +2783,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         authorityOwnerGeneration,
                         actorAuthorityNodeGeneration(actor),
                         actorSlot,
+                        udpGeneration,
                         stream);
         return () -> {
             StreamBinding current = streamBindings.get(actor.actorId());
@@ -2780,6 +2797,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                             || current.actor().generation()
                                                     != binding.actor().generation()
                                             || current.actorSlot() != binding.actorSlot()
+                                            || current.udpGeneration() != binding.udpGeneration()
                                             || current.stream() != binding.stream()))) {
                 throw new IllegalStateException(
                         "STREAM session binding publication has a stale generation or"
@@ -4186,6 +4204,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long authorityOwnerGeneration,
             long targetNodeGeneration,
             int actorSlot,
+            int udpGeneration,
             ZLinkJavaStreamSocket stream) {}
 
     /**

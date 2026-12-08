@@ -3,11 +3,16 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -34,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -305,6 +311,28 @@ final class ZLinkStreamSessionContextStateTest {
 
         assertEquals(1, dispatches.get());
         assertEquals(bound, dispatchedActor.get());
+    }
+
+    @Test
+    void unreliableSessionSendProjectsClosedConnectionToFrameworkError() {
+        var closed = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
+                ZLinkBackendStreamSocket.class.getClassLoader(),
+                new Class<?>[] {ZLinkBackendStreamSocket.class},
+                (proxy, method, args) -> {
+                    assertEquals("sendUnreliableAsync", method.getName());
+                    assertEquals(200, args[3]);
+                    assertEquals(0, args[4]);
+                    return CompletableFuture.failedFuture(closed);
+                });
+        var context = context(new AtomicInteger(), stream);
+        var client = new ZLinkStreamSessionClient(
+                context, new ZLinkJsonMessageSerializer(), ZLinkStreamCodec.JSON, null, flow());
+        var call = client.send("payload").unreliable(200);
+        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
+        assertSame(closed, framework.getCause());
     }
 
     private static ZLinkStreamSessionContextState context(AtomicInteger closes) {

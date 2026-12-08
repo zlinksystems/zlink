@@ -155,11 +155,12 @@ public final class Native {
                             ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
                             ValueLayout.ADDRESS,
                             ValueLayout.JAVA_INT));
+    // The C uint8_t and uint16_t arguments occupy integer argument slots with zero extension.
     private static final MethodHandle MH_STREAM_SEND_UNRELIABLE = downcall(
             "zlink_stream_send_unreliable",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
-                    ValueLayout.ADDRESS, ValueLayout.JAVA_BYTE, ValueLayout.JAVA_SHORT,
-                    ValueLayout.JAVA_SHORT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+                    ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                    ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
     private static final MethodHandle MH_STREAM_GET_UDP_MESSAGE_INFO = downcall(
             "zlink_stream_get_udp_message_info",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
@@ -777,8 +778,8 @@ public final class Native {
     }
 
     public static int streamSendUnreliable(
-            MemorySegment stream, MemorySegment rid, byte channel, short generation,
-            short headerLength, MemorySegment body, long size) {
+            MemorySegment stream, MemorySegment rid, int channel, int generation,
+            int headerLength, MemorySegment body, long size) {
         try {
             return (int) MH_STREAM_SEND_UNRELIABLE.invokeExact(
                 stream, rid, channel, generation, headerLength, body, size);
