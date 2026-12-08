@@ -154,7 +154,9 @@ final class PerfSingleBatch {
             return WAIT_FOREVER;
         }
         long remaining = Math.max(0, finishTimeoutNanos - elapsed);
-        return Duration.ofMillis((remaining + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI);
+        // Core accepts whole milliseconds. Round down to keep the wait
+        // within the remaining budget, including the final partial ms.
+        return Duration.ofMillis(remaining / NANOS_PER_MILLI);
     }
 
     void receiveBatchMessage(Socket receiver, Receive receive, boolean first) {

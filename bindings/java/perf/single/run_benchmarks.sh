@@ -69,6 +69,7 @@ CLEAN_BUILD=0
 IO_THREADS="${PERF_IO_THREADS:-}"
 socket_args=()
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
+# tests/runner_report.sh checks this against PerfArgs.SINGLE_DEFAULT_SOCKET_TIMEOUT_MS.
 readonly SINGLE_SOCKET_TIMEOUT_MS=200
 SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-${SINGLE_SOCKET_TIMEOUT_MS}}"
 RCVTIMEO_OPTION=""
@@ -205,13 +206,7 @@ if [[ "${PATTERN}" == "ALL" ]]; then
   PATTERN="PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER,ROUTER_ROUTER_REQREP"
 fi
 PATTERN="$(trim_csv "${PATTERN}" | tr '[:lower:]' '[:upper:]')"
-report_rcvtimeo_ms="${RCVTIMEO_MS}"
-timeout_options=(SNDTIMEO_MS RCVTIMEO_MS)
-if [[ ",${PATTERN}," == *,PUBSUB,* ]]; then
-  timeout_options+=(PUBSUB_RCVTIMEO_MS)
-  report_rcvtimeo_ms="${PUBSUB_RCVTIMEO_MS}"
-fi
-for numeric_opt in "${timeout_options[@]}"; do
+for numeric_opt in SNDTIMEO_MS RCVTIMEO_MS PUBSUB_RCVTIMEO_MS; do
   value="${!numeric_opt}"
   if [[ ! "${value}" =~ ^[0-9]+$ || ! "${value}" =~ [1-9] ]]; then
     echo "${numeric_opt,,} must be >= 1" >&2
@@ -296,7 +291,84 @@ ensure_single_runner() {
   fi
 }
 
+read_core_metadata() {
+  local prefix="" build_dir="" manifest=""
+  if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+    prefix="${ZLINK_CORE_PACKAGE_PREFIX}"
+    manifest="${core_manifest}"
+  else
+    build_dir="${REPO_DIR}/core/build"
+    if [[ "${ZLINK_IS_WINDOWS_NATIVE}" -eq 1 ]]; then
+      build_dir="${build_dir}/windows-x64"
+      prefix="${build_dir}/install"
+    fi
+  fi
+  python3 - "${CORE_RUNTIME}" "${prefix}" "${build_dir}" "${manifest}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+runtime = Path(sys.argv[1]).resolve()
+prefix, build_dir, manifest = sys.argv[2:]
+
+def build_type():
+    if prefix:
+        # An installed CMake export records the configuration of its runtime.
+        package = Path(prefix)
+        configurations = set()
+        for export_dir in (package / "lib/cmake/zlink", package / "CMake"):
+            for target in export_dir.glob("zlinkTargets-*.cmake"):
+                content = target.read_text(encoding="utf-8")
+                config = re.search(r'^# Generated CMake target import file for configuration "([^"]+)"', content, re.M)
+                if not config:
+                    continue
+                locations = re.findall(r'^\s+IMPORTED_LOCATION_\w+ "\$\{_IMPORT_PREFIX\}/([^"]+)"', content, re.M)
+                if any((package / location).resolve() == runtime for location in locations):
+                    configurations.add(config.group(1))
+        if configurations:
+            return configurations.pop() if len(configurations) == 1 else "unknown"
+    if build_dir and Path(build_dir).resolve() in runtime.parents:
+        cache = Path(build_dir) / "CMakeCache.txt"
+        if cache.is_file():
+            values = dict(re.findall(r'^(CMAKE_BUILD_TYPE|CMAKE_CONFIGURATION_TYPES):[^=]+=(.*)$',
+                                     cache.read_text(encoding="utf-8"), re.M))
+            if not values.get("CMAKE_CONFIGURATION_TYPES"):
+                return values.get("CMAKE_BUILD_TYPE", "").strip() or "unknown"
+    return "unknown"
+
+def release_revision():
+    if manifest:
+        try:
+            with open(manifest, encoding="utf-8") as metadata:
+                revision = json.load(metadata).get("source", {}).get("revision")
+            if isinstance(revision, str) and revision.strip():
+                return revision.strip()
+        except (AttributeError, OSError, ValueError):
+            pass
+    return "unknown"
+
+try:
+    configuration = build_type()
+except (OSError, ValueError):
+    configuration = "unknown"
+print(configuration, release_revision(), sep="\t")
+PY
+}
+
 require_java25
+
+core_metadata="$(read_core_metadata)"
+IFS=$'\t' read -r core_build_type core_revision <<< "${core_metadata}"
+if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 0 ]]; then
+  if core_revision="$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null)"; then
+    if [[ -n "$(git -C "${REPO_DIR}" status --porcelain --untracked-files=normal)" ]]; then
+      core_revision+="-dirty"
+    fi
+  else
+    core_revision=unknown
+  fi
+fi
 
 mkdir -p "${RESULTS_ROOT}/single/report"
 cd "${ROOT_DIR}"
@@ -483,8 +555,9 @@ report_args=(
   --metrics "${tmp_metrics}" --cases "${tmp_cases}" --socket-options "${tmp_socket_options}"
   --report "${report}" --lang java --patterns "${PATTERN}" --transports "${TRANSPORTS}"
   --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}"
-  --sndtimeo-ms "${SNDTIMEO_MS}" --rcvtimeo-ms "${report_rcvtimeo_ms}" --warmup-ms "${SINGLE_WARMUP_MS}"
-  --timeout-seconds "${TIMEOUT_SECONDS}" --build-type Release
+  --sndtimeo-ms "${SNDTIMEO_MS}" --rcvtimeo-ms "${RCVTIMEO_MS}" --pubsub-rcvtimeo-ms "${PUBSUB_RCVTIMEO_MS}"
+  --warmup-ms "${SINGLE_WARMUP_MS}" --timeout-seconds "${TIMEOUT_SECONDS}"
+  --build-type "${core_build_type}" --core-revision "${core_revision}"
   --output "${OUTPUT_PATH}" --results-tag "${RESULTS_TAG}" --fail-fast "${fail_fast}"
   --pin-cpu "${PIN_CPU}" --io-threads "${IO_THREADS}" --batch "${BATCH_OPTION:-${PERF_SINGLE_BATCH:-}}"
   "--hwm=${PERF_SINGLE_HWM:-}" "--send-hwm=${PERF_SINGLE_SNDHWM:-}" "--recv-hwm=${PERF_SINGLE_RCVHWM:-}"
@@ -495,25 +568,6 @@ for ((i=0; i<${#socket_args[@]}; i+=2)); do
 done
 if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
   report_args+=(--allow-manual-socket-overrides)
-fi
-
-if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
-  core_revision="$(python3 - "${core_manifest}" <<'PY'
-import json
-import sys
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as manifest:
-        revision = json.load(manifest).get("source", {}).get("revision")
-except (AttributeError, OSError, ValueError):
-    revision = None
-if isinstance(revision, str) and revision.strip() != "unknown":
-    print(revision.strip())
-PY
-)"
-  if [[ -n "${core_revision}" ]]; then
-    report_args+=(--core-revision "${core_revision}")
-  fi
 fi
 
 report_status=0

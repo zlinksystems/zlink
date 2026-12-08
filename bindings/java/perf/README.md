@@ -124,15 +124,16 @@ Both REQREP patterns accept only the payload sizes listed in
 `--batch N` takes priority over `PERF_SINGLE_BATCH`. Explicit batch or I/O
 thread settings and `--part-count 1` are diagnostic settings.
 
-Send and receive timeouts must be at least 1 ms. The receive timeout bounds
-batch finish after the active deadline, including request receives and reply
-completion in REQREP. Receives during the active window wait indefinitely.
+Send and receive timeouts must be at least 1 ms. The batch finish budget ends
+at the active deadline plus the receive timeout. All remaining receives,
+including request receives and reply completion in REQREP, share that budget.
+Receives that start during the active window wait indefinitely.
 The runner's case timeout bounds a stalled case.
 Requests use [Core's default request timeout][core-request-timeout].
 For PUBSUB, an explicit `--rcvtimeo N` takes priority over
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`, which takes priority over the general receive
-timeout. When the plan includes PUBSUB, the report displays its effective
-receive timeout. The `PERF_TRANSPORT_TRANSITION_MS` row in
+timeout. The report displays the general and PUBSUB receive timeouts separately.
+The `PERF_TRANSPORT_TRANSITION_MS` row in
 [the single test policy §7.1][single-timeout-policy] sets the minimum wait
 from `ws` or `wss` to `inproc`. Setting the variable to 0 disables the wait
 for other transitions.

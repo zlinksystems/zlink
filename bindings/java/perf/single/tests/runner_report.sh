@@ -66,7 +66,7 @@ while (( $# > 0 )); do
 done
 printf '%s,%s,%s,%s,%s,%s,%s\n' "${pattern}" "${transport}" "${size}" \
   "${PERF_SINGLE_BATCH:-}" "${batch_option}" "${recv_option}" "${send_hwm_option}" >> "${PERF_TEST_CASES}"
-# Fixed report fixtures. PerfArgsRegressionTest checks the real Java defaults.
+# Fixed Socket Options fixtures.
 printf 'SOCKET_OPTIONS,sender,%s,0,17\n' "${PERF_TEST_SNDHWM:-0}" >&2
 if [[ "${PERF_TEST_FAIL:-0}" == 1 ]]; then
   printf 'FAIL,current,%s,%s,%s,fixture_failure,"with detail"\n' "${pattern}" "${transport}" "${size}"
@@ -101,7 +101,7 @@ run_report() {
   : > "${PERF_TEST_SLEEPS}"
   : > "${PERF_TEST_CASES}"
   : > "${PERF_TEST_TIMEOUTS}"
-  bash "${runner}" --reuse-build --build-dir "${scratch}/build" \
+  bash "${PERF_TEST_RUNNER:-${runner}}" --reuse-build --build-dir "${scratch}/build" \
     --results-dir "${scratch}/${name}" --duration 1 "$@" > "${scratch}/stdout" 2> "${scratch}/stderr" || status=$?
   if [[ "${status}" != "${expected_status}" ]]; then
     cat "${scratch}/stdout" "${scratch}/stderr" >&2
@@ -135,7 +135,7 @@ assert_line '- expected_result_lines: 70'
 assert_line '- actual_result_lines: 70'
 assert_line '- batch: §1.1.3'
 assert_line '- timeout_seconds: 30'
-assert_line 'META,build,Release'
+assert_line 'META,build,unknown'
 assert_line 'META,core_revision,unknown'
 assert_line '## Socket Options' "${scratch}/sockets"
 assert_line '| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |' "${scratch}/sockets"
@@ -143,6 +143,12 @@ warmup_source="${test_dir}/../Zlink.BindingBench/src/main/java/systems/zlink/per
 java_warmup_ms="$(sed -nE 's/^[[:space:]]*static final long SINGLE_WARMUP_MS = ([0-9_]+);$/\1/p' "${warmup_source}" | tr -d '_')"
 test -n "${java_warmup_ms}"
 assert_line "- warmup_ms: ${java_warmup_ms}"
+timeout_source="${test_dir}/../../common/src/main/java/systems/zlink/perf/PerfArgs.java"
+java_socket_timeout_ms="$(sed -nE 's/^[[:space:]]*private static final int SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = ([0-9_]+);$/\1/p' "${timeout_source}" | tr -d '_')"
+test -n "${java_socket_timeout_ms}"
+for timeout_label in sndtimeo_ms rcvtimeo_ms pubsub_rcvtimeo_ms; do
+  assert_line "- ${timeout_label}: ${java_socket_timeout_ms}"
+done
 diff -u <(printf '30s\n') <(sort -u "${PERF_TEST_TIMEOUTS}")
 assert_line 'PAIR,inproc,65536,,,,' "${PERF_TEST_CASES}"
 assert_line 'DEALER_ROUTER_REQREP,inproc,65536,,,,' "${PERF_TEST_CASES}"
@@ -161,7 +167,8 @@ PERF_SINGLE_BATCH=31 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 PERF_TEST_SNDHW
 assert_line 'PAIR,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line 'PUBSUB,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line '- batch: 31'
-assert_line '- rcvtimeo_ms: 37'
+assert_line '- rcvtimeo_ms: 23'
+assert_line '- pubsub_rcvtimeo_ms: 37'
 assert_line '- sndhwm: 7'
 assert_line '- timeout_seconds: 33'
 diff -u <(printf '33s\n33s\n') "${PERF_TEST_TIMEOUTS}"
@@ -170,16 +177,73 @@ assert_line '| PUBSUB | tcp | 64 | 1 | sender | 7 | 0 | 17 |' "${scratch}/socket
 
 printf '{\n  "version": "%s",\n  "source": {\n    "revision": "abc123"\n  }\n}\n' "${core_version}" \
   > "${prefix}/share/zlink/core-package-provenance.json"
+cmake_package="${prefix}/lib/cmake/zlink"
+mkdir -p "${cmake_package}"
+case "$(uname -s)" in
+  Darwin*) runtime_path=lib/libzlink.dylib ;;
+  MINGW*|MSYS*|CYGWIN*) runtime_path=bin/zlink.dll ;;
+  *) runtime_path=lib/libzlink.so ;;
+esac
+cat > "${cmake_package}/zlinkTargets-relwithdebinfo.cmake" <<CMAKE
+# Generated CMake target import file for configuration "RelWithDebInfo".
+set_target_properties(zlink::libzlink PROPERTIES
+  IMPORTED_LOCATION_RELWITHDEBINFO "\${_IMPORT_PREFIX}/${runtime_path}"
+)
+CMAKE
 PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 PERF_SINGLE_TIMEOUT_SECONDS=4 \
   run_report cli_override 0 --pattern PUBSUB --transports wss,inproc --msg-sizes 64 --batch 11 --rcvtimeo 13
 assert_line 'PUBSUB,wss,64,31,11,13,' "${PERF_TEST_CASES}"
 assert_line '- batch: 11'
 assert_line '- rcvtimeo_ms: 13'
+assert_line '- pubsub_rcvtimeo_ms: 13'
 assert_line '- timeout_seconds: 4'
 assert_line 'META,core_revision,abc123'
+assert_line 'META,build,RelWithDebInfo'
 diff -u <(printf '4s\n4s\n') "${PERF_TEST_TIMEOUTS}"
 diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
 assert_line '    [transport cooldown 30000ms]' "${scratch}/stdout"
+
+workspace="${scratch}/workspace"
+mkdir -p "${workspace}/bindings/java/perf/single" "${workspace}/bindings/tools" \
+  "${workspace}/bindings/java/gradle" "${workspace}/bindings/python/perf" "${workspace}/core/build/lib" \
+  "${workspace}/core/build/windows-x64/install/bin" "${workspace}/core/include" "${workspace}/core/src"
+cp "${runner}" "${workspace}/bindings/java/perf/single/"
+cp "${repo_dir}/bindings/java/perf/require_java25.sh" "${workspace}/bindings/java/perf/"
+cp "${repo_dir}/bindings/java/gradle/libs.versions.toml" "${workspace}/bindings/java/gradle/"
+cp "${repo_dir}/bindings/tools/local_core_runtime.sh" "${workspace}/bindings/tools/"
+cp "${repo_dir}/bindings/python/perf/perf_report.py" "${workspace}/bindings/python/perf/"
+cp "${repo_dir}/bindings/python/perf/perf_metrics.py" "${workspace}/bindings/python/perf/"
+cp "${repo_dir}/VERSION" "${workspace}/"
+case "${runtime_path}" in
+  bin/*) core_build="${workspace}/core/build/windows-x64"; workspace_runtime="${core_build}/install/${runtime_path}" ;;
+  *) core_build="${workspace}/core/build"; workspace_runtime="${core_build}/${runtime_path}" ;;
+esac
+touch "${workspace_runtime}"
+printf '%s\n' 'CMAKE_BUILD_TYPE:STRING=Debug' > "${core_build}/CMakeCache.txt"
+export PERF_TEST_REAL_GIT="$(command -v git)" PERF_TEST_WORKSPACE="${workspace}"
+export PERF_TEST_CORE_REVISION=1234567890abcdef1234567890abcdef12345678
+cat > "${scratch}/bin/git" <<'GIT'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -C && "${2:-}" == "${PERF_TEST_WORKSPACE}" ]]; then
+  case "${3:-}" in
+    rev-parse) printf '%s\n' "${PERF_TEST_CORE_REVISION}"; exit 0 ;;
+    status) printf '%s' "${PERF_TEST_GIT_STATUS:-}"; exit 0 ;;
+  esac
+fi
+exec "${PERF_TEST_REAL_GIT}" "$@"
+GIT
+chmod +x "${scratch}/bin/git"
+ZLINK_CORE_SOURCE=local PERF_TEST_RUNNER="${workspace}/bindings/java/perf/single/run_benchmarks.sh" \
+  run_report workspace_core 0 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line 'META,core_source,local'
+assert_line "META,core_revision,${PERF_TEST_CORE_REVISION}"
+assert_line 'META,build,Debug'
+printf '%s\n' 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release' >> "${core_build}/CMakeCache.txt"
+ZLINK_CORE_SOURCE=local PERF_TEST_RUNNER="${workspace}/bindings/java/perf/single/run_benchmarks.sh" \
+  PERF_TEST_GIT_STATUS=' M core/src/example.cpp' \
+  run_report dirty_workspace_core 0 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line "META,core_revision,${PERF_TEST_CORE_REVISION}-dirty"
+assert_line 'META,build,unknown'
 
 PERF_TRANSPORT_TRANSITION_MS=40000 \
   run_report large_cooldown 0 --pattern PAIR --transports wss,inproc --msg-sizes 64
@@ -206,13 +270,14 @@ assert_line '| PAIR | ws | 64 | 1 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
 diff -u <(printf 'PAIR,ws,64,,,,\n') "${PERF_TEST_CASES}"
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
 
-# Keep the SKIP case visible with its reason. The shared renderer only excludes UNSUPPORTED.
-PERF_TEST_SKIP=1 run_report skipped 1 --pattern PAIR --transports tcp --msg-sizes 64
-assert_line '- PAIR current tcp 64B: skip'
+PERF_TEST_SKIP=1 run_report skipped 0 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
+assert_line '- expected_result_lines: 0'
 
-PERF_TEST_PLATFORM=windows run_report windows_ipc 1 --pattern PAIR --transports ipc --msg-sizes 64
+PERF_TEST_PLATFORM=windows run_report windows_ipc 0 --pattern PAIR --transports ipc --msg-sizes 64
 assert_line '      SKIP PAIR ipc 64B (Windows IPC)' "${scratch}/stdout"
-assert_line '- PAIR current ipc 64B: windows_ipc'
+assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
+assert_line '- expected_result_lines: 0'
 diff -u /dev/null "${PERF_TEST_CASES}"
 
 PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 1 --pattern PAIR --transports tcp --msg-sizes 64
