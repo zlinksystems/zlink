@@ -106,3 +106,9 @@ with tempfile.TemporaryDirectory(prefix="cpp-single-report-test-") as directory:
         "- status: complete",
     ):
         assert line in lines, (line, rendered)
+
+    assert any(
+        line.startswith("RESULT,current,PAIR,inproc,64,throughput,")
+        and 0 < float(line.rsplit(",", 1)[1]) < float("inf")
+        for line in lines
+    ), rendered

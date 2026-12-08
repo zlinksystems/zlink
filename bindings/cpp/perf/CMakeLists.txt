@@ -62,6 +62,9 @@ function(add_cpp_single_bench target_name src_path)
     "${src_path}"
   )
   configure_perf_target(${target_name} "single")
+  if(CMAKE_DL_LIBS)
+    target_link_libraries(${target_name} PRIVATE ${CMAKE_DL_LIBS})
+  endif()
 endfunction()
 
 function(add_cpp_multi_server_bench target_name src_path)
@@ -93,8 +96,6 @@ add_cpp_single_bench(cpp_perf_router_router
   "${PERF_ROOT_DIR}/single/src/perf_router_router.cpp")
 add_cpp_single_bench(cpp_perf_router_router_reqrep
   "${PERF_ROOT_DIR}/single/src/perf_router_router_reqrep.cpp")
-file(GENERATE OUTPUT "$<TARGET_FILE_DIR:cpp_perf_pair>/core-runtime.txt"
-  CONTENT "$<TARGET_FILE:${ZLINK_CPP_CORE_TARGET}>\n")
 # Multi server suite
 add_cpp_multi_server_bench(cpp_comp_src_dealer_dealer_server
   "${PERF_ROOT_DIR}/multi/src/perf_dealer_dealer_server.cpp")

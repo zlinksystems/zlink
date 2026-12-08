@@ -45,12 +45,9 @@ class measurement_t
 
     zlink::message_t make_payload ();
     void record (const std::vector<zlink::message_t> &parts, int64_t received_at);
-    bool wait_for_batch_input (zlink::poller_t &poller, std::chrono::milliseconds timeout) const;
-    bool batch_finish_expired (int64_t received_at, std::chrono::milliseconds timeout) const
-    {
-        return current_phase == metric::phase_active &&
-               std::chrono::nanoseconds (received_at - deadline) >= timeout;
-    }
+    std::chrono::milliseconds active_wait_timeout () const;
+    bool wait_for_batch_finish_input (zlink::poller_t &poller,
+                                      std::chrono::milliseconds timeout) const;
     void report_socket (const char *role, zlink::socket_t &socket) const;
 
     const size_t batch_size;
@@ -110,13 +107,20 @@ int64_t receive_batch_message (Envelope &message, Receive &receive,
     using flags = zlink::recv_flags_t;
     const int no_data = static_cast<int> (zlink::recv_result_t::no_data);
     int rc = first ? no_data : receive (message, flags::dontwait);
-    if (rc == no_data && measurement.wait_for_batch_input (poller, timeout))
+    while (rc == no_data) {
+        const auto active_wait = measurement.active_wait_timeout ();
+        if (active_wait != 0ms) {
+            zlink::poll_event_t event;
+            poller.wait (&event, 1, active_wait);
+        }
+        // After the deadline, probe even the first receive before waiting.
+        else if (!first && !measurement.wait_for_batch_finish_input (poller, timeout))
+            break;
         rc = receive (message, flags::dontwait);
+        first = false;
+    }
     check_receive (rc);
-    const auto received_at = metric::now_ns ();
-    if (measurement.batch_finish_expired (received_at, timeout))
-        check_receive (no_data);
-    return received_at;
+    return metric::now_ns ();
 }
 
 template <typename Envelope, typename Socket, typename Send, typename Receive>

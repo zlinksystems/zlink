@@ -38,7 +38,11 @@ class reply_collector_t
         pending = true;
         handle.resume ();
         while (pending && !handle.done ()) {
-            if (!measurement.wait_for_batch_input (completions, timeout))
+            zlink::poll_event_t event;
+            const auto active_wait = measurement.active_wait_timeout ();
+            if (completions.wait (&event, 1, active_wait) || active_wait != 0ms)
+                continue;
+            if (!measurement.wait_for_batch_finish_input (completions, timeout))
                 throw std::runtime_error ("reply completion timed out during batch finish");
         }
         if (handle.promise ().error)
@@ -52,16 +56,12 @@ class reply_collector_t
 };
 
 inline reply_collector_t collect_replies (measurement_t &measurement,
-                                          std::vector<reply_result_t> &replies, bool &pending,
-                                          std::chrono::milliseconds timeout)
+                                          std::vector<reply_result_t> &replies, bool &pending)
 {
     for (;;) {
         for (auto &result : replies) {
             auto parts = co_await std::move (result);
-            const auto received_at = metric::now_ns ();
-            require (!measurement.batch_finish_expired (received_at, timeout),
-                     "reply completion timed out during batch finish");
-            measurement.record (parts, received_at);
+            measurement.record (parts, metric::now_ns ());
         }
         // The caller starts the next batch after the poller's drain returns.
         pending = false;
@@ -82,7 +82,7 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
     replies.reserve (measurement.batch_size);
     const auto timeout = batch_receive_timeout ();
     bool replies_pending = false;
-    auto collector = collect_replies (measurement, replies, replies_pending, timeout);
+    auto collector = collect_replies (measurement, replies, replies_pending);
     zlink::received_t request;
     auto receive = [&replier] (zlink::received_t &message, zlink::recv_flags_t flags) {
         return replier.recv (message, flags);

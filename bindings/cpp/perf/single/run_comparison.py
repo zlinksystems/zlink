@@ -16,7 +16,6 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 IS_WINDOWS = os.name == "nt"
@@ -650,7 +649,7 @@ def render_single_report(
     args, patterns, transports, sizes, elapsed,
     cases, samples, socket_option_rows, result_file,
     *, warmup_ms, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms, timeout_sec,
-    build_type, core_revision,
+    core_runtime,
 ) -> int:
     manual = env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES")
     renderer = os.path.join(ROOT_DIR, "bindings", "python", "perf", "perf_report.py")
@@ -682,7 +681,7 @@ def render_single_report(
             "--duration", str(args.duration), "--timeout-seconds", str(timeout_sec),
             "--sndtimeo-ms", str(sndtimeo_ms), "--rcvtimeo-ms", str(rcvtimeo_ms),
             "--pubsub-rcvtimeo-ms", str(pubsub_rcvtimeo_ms),
-            "--build-type", build_type, "--core-revision", core_revision,
+            "--core-runtime", core_runtime,
             "--warmup-ms", str(warmup_ms), "--results-tag=" + args.results_tag,
             "--elapsed-seconds", f"{elapsed:.3f}", "--fail-fast", str(int(FAIL_FAST)),
             "--pin-cpu", str(int(args.pin_cpu)), "--io-threads",
@@ -702,72 +701,6 @@ def render_single_report(
                 if value:
                     cmd.append(f"--{flag}={value}")
         return subprocess.run(cmd, cwd=ROOT_DIR).returncode
-
-
-def core_metadata(binary: str, current_lib_dir: str) -> Tuple[str, str]:
-    # The runtime directory can override the library linked at configure time.
-    lib_dir = Path(current_lib_dir)
-    runtime = next(
-        (lib_dir / name for name in ("libzlink.so", "libzlink.dylib", "zlink.dll")
-         if (lib_dir / name).is_file()),
-        None,
-    )
-    if runtime is None:
-        link_metadata = Path(binary).resolve().with_name("core-runtime.txt")
-        if not link_metadata.is_file():
-            return "unknown", "unknown"
-        runtime = Path(link_metadata.read_text(encoding="utf-8").strip())
-    runtime = runtime.resolve()
-
-    # The binary may live under lib or bin, with a configuration subdirectory
-    # for a multi-config Core build.
-    for prefix in (runtime.parent.parent, runtime.parent.parent.parent):
-        manifest = prefix / "share/zlink/core-package-provenance.json"
-        if manifest.is_file():
-            source = json.loads(manifest.read_text(encoding="utf-8"))["source"]
-            revision = source["revision"]
-            relative_path = runtime.relative_to(prefix).as_posix()
-            for config in BUILD_CONFIG_DIRS:
-                exports = prefix / f"lib/cmake/zlink/zlinkTargets-{config.lower()}.cmake"
-                if exports.is_file() and (
-                    f'IMPORTED_LOCATION_{config.upper()} "${{_IMPORT_PREFIX}}/{relative_path}"'
-                    in exports.read_text(encoding="utf-8")
-                ):
-                    return config, revision
-            return "unknown", revision
-
-        cache_file = prefix / "CMakeCache.txt"
-        if cache_file.is_file():
-            cache = {}
-            for line in cache_file.read_text(encoding="utf-8").splitlines():
-                key, sep, value = line.partition("=")
-                if sep:
-                    cache[key] = value
-            source_dir = cache.get("CMAKE_HOME_DIRECTORY:INTERNAL", "")
-            build_type = cache.get("CMAKE_BUILD_TYPE:STRING", "")
-            configs = cache.get("CMAKE_CONFIGURATION_TYPES:STRING", "").split(";")
-            if not build_type and runtime.parent.name in configs:
-                build_type = runtime.parent.name
-            return build_type or "unknown", workspace_revision(source_dir)
-
-    core_dir = Path(ROOT_DIR) / "core"
-    return "unknown", workspace_revision(core_dir) if core_dir in runtime.parents else "unknown"
-
-
-def workspace_revision(source_dir) -> str:
-    if not source_dir:
-        return "unknown"
-    git = ["git", "-C", str(source_dir)]
-    try:
-        revision = subprocess.check_output(
-            [*git, "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-        ).strip()
-        dirty = subprocess.check_output(
-            [*git, "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-    return revision + "-dirty" if dirty else revision
 
 
 def parse_args() -> argparse.Namespace:
@@ -892,16 +825,15 @@ def main() -> int:
     try:
         settings = subprocess.check_output(
             [settings_binary, "--single-settings"], env=get_env_for_lib(current_lib_dir),
-            text=True, timeout=timeout_sec,
+            encoding="utf-8", timeout=timeout_sec,
         )
+        timeouts, core_runtime = settings.splitlines()
         warmup_ms, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms = map(
-            int, settings.strip().split(",")
+            int, timeouts.split(",")
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Error: could not read benchmark settings: {exc}", file=sys.stderr)
         return 1
-
-    build_type, core_revision = core_metadata(settings_binary, current_lib_dir)
 
     cases = {(pattern, transport, size): ("fail", "not_run")
              for pattern in patterns for transport in transports for size in sizes}
@@ -966,7 +898,7 @@ def main() -> int:
         cases, samples, socket_option_rows, result_file,
         warmup_ms=warmup_ms, sndtimeo_ms=sndtimeo_ms, rcvtimeo_ms=rcvtimeo_ms,
         pubsub_rcvtimeo_ms=pubsub_rcvtimeo_ms, timeout_sec=timeout_sec,
-        build_type=build_type, core_revision=core_revision,
+        core_runtime=core_runtime,
     )
     if rc in (0, 1):
         enforce_file_retention(os.path.dirname(result_file))

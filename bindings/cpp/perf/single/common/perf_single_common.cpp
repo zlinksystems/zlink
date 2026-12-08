@@ -273,22 +273,23 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
     latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
 }
 
-bool measurement_t::wait_for_batch_input (zlink::poller_t &poller,
-                                         std::chrono::milliseconds timeout) const
+std::chrono::milliseconds measurement_t::active_wait_timeout () const
 {
-    zlink::poll_event_t event;
     if (current_phase != metric::phase_active)
-        return poller.wait (&event, 1, -1ms) != 0;
+        return -1ms;
 
-    // Reaching the active deadline switches an outstanding wait to batch finish.
+    // Bound the poll by the phase transition, then apply the batch finish budget.
     const auto remaining = std::chrono::nanoseconds (deadline - metric::now_ns ());
-    if (remaining > 0ns
-        && poller.wait (&event, 1, std::chrono::ceil<std::chrono::milliseconds> (remaining)))
-        return true;
+    return std::chrono::ceil<std::chrono::milliseconds> (std::max (remaining, 0ns));
+}
 
-    const auto finish_remaining = std::chrono::ceil<std::chrono::milliseconds> (
+bool measurement_t::wait_for_batch_finish_input (
+  zlink::poller_t &poller, std::chrono::milliseconds timeout) const
+{
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
       timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
-    return finish_remaining > 0ms && poller.wait (&event, 1, finish_remaining) != 0;
+    zlink::poll_event_t event;
+    return remaining > 0ms && poller.wait (&event, 1, remaining) != 0;
 }
 
 void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const
