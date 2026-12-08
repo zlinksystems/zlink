@@ -344,6 +344,13 @@ before the transport write as `ValidationFailed` (§9) and the connection
 stays open. Data larger than 64 KiB goes over a TCP, TLS or WS connection or
 HTTP.
 
+The wire format's length fields (the 2-byte header length and 4-byte
+payload length in §4.1) and the language's maximum array size are also
+physical bounds. A send over them fails with the same `ValidationFailed`,
+and a received frame declaring a length over them is `FrameDecodeFailed`.
+Each language keeps this check in one place, its frame codec. Decompression
+results have no size cap either.
+
 ## 5. Packet Model
 
 The user API doesn't handle raw header bytes.

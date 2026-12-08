@@ -296,6 +296,10 @@ connector는 이를 연결 종료로 관찰한다.
 `core/doc/spec/core/socket/08-stream.ko.md` §4.1)이다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로 실패하고 연결은
 유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
 
+wire 형식의 길이 필드(§4.1의 header 길이 2 byte, payload 길이 4 byte)와 언어의 배열 최대 크기도 물리 한도다. 이를 넘는 송신은
+같은 `ValidationFailed`로 실패하고, 이를 넘는 길이를 선언한 수신 frame은 `FrameDecodeFailed`이다. 이 판정은 언어마다 frame
+codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않는다.
+
 ## 5. Packet 모델
 
 사용자 API는 raw header bytes를 다루지 않는다.
