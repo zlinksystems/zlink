@@ -463,7 +463,7 @@ diagnostic runs, not reference comparisons.
 |------|------|--------|
 | `PERF_SINGLE_DURATION_SECONDS` | Active window duration (seconds) | 5 |
 | `PERF_SINGLE_TIMEOUT_SECONDS` | Process timeout (seconds) | `max(30, duration*6+15)` |
-| `PERF_TRANSPORT_TRANSITION_MS` | Runner-level wait after switching transports and before starting the next case (ms). It keeps socket cleanup from the previous transport out of the next measurement and is outside the benchmark phases | 3000 |
+| `PERF_TRANSPORT_TRANSITION_MS` | Runner-level wait after switching transports and before starting the next case (ms). It keeps socket cleanup from the previous transport out of the next measurement and is outside the benchmark phases. Before an `inproc` case that follows `ws` or `wss`, wait at least 30,000 ms, so websocket teardown does not leak into `inproc`, the most sensitive follow-up transport (C reference `bindings/c/perf/single/run_comparison.py:1516-1521`) | 3000 (`ws`/`wss` → `inproc`: at least 30000) |
 
 ### 7.2 HWM and Timeout
 
