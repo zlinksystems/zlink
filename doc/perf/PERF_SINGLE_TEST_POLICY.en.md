@@ -76,7 +76,8 @@ while now < active_deadline:
   return without waiting. A submission result of `BACKPRESSURED` fails the case as a
   policy violation caused by missing socket option settings.
 - Use the public receive API. Wait for the first message in each batch with poller
-  `POLLIN` (timeout `-1`) or blocking recv. Drain the rest with nonblocking recv.
+  `POLLIN` (timeout `-1`) or blocking recv. Drain the rest with nonblocking recv. If a message has not arrived yet during the drain (`NO_DATA`),
+  wait for it with blocking recv on the same thread.
   Do not count data delivery through callbacks.
 - For request-reply, the requester submits N requests. The same thread then receives N
   requests on the replier socket and sends replies. The requester then processes N
@@ -104,9 +105,11 @@ while now < active_deadline:
 | Value | Rule | Basis (#6740 C prototype, ws2, Core 1.28.0, 666 cells × 3 runs) |
 |-------|------|------|
 | Batch size N | `N = min(1024, max(1, floor(4 MiB / msg_size)))` — 1024 for 64, 256, 1024 and 4096 B; 256 for 16384 B; 64 for 65536 B | 64 B saturates at N=1024 (+1.8% over the previous N); at 1024 B, N=1024 reaches 98% of the observed peak; at 16384 B, N=256 is the peak. Across the measured sizes the RSS increase over N=1 was at most 12.5 MiB (16384 B, N=256) |
+| Request-reply N | `N_rr = min(N, the number of requests Core admits at once on one connection)` — 1024 for 64, 256 and 1024 B; 466 for 4096 B; 7 for 16384 B; 1 for 65536 B | Independently of HWM, Core limits unresolved requests per connection to a 32 MiB work budget and 16,384 requests (core/doc/spec/core/systems/06-auto-hwm.ko.md, "Pending request 수용"). The numbers apply that formula to 2 parts (payload and empty tail) with a 64-bit `msg_t`; the Python and Java runner smoke runs were refused at the same points (request 467 at 4096 B, 8 at 16384 B, 2 at 65536 B). Update this table when the Core limit changes |
 | Warmup | 1,000 ms. After ready (and settle for PUBSUB), run the same batch loop without counting it | Among 0, 250, 500 and 1,000 ms, the only value with CV at or below 2% in all four combinations |
 | Measurement window | `--duration`, default 5 seconds (unchanged) | No window among 1, 3 and 5 seconds met CV 2% in every cell, and the differences between windows were within noise. Variance is reduced by the runs median |
 
+- Request-reply patterns use N_rr instead of N as the batch size. N_rr=1 at 65536 B is set by §1.1.3, so the RTT-loop prohibition in §1.1.2 does not apply.
 - Every language uses the same N, warmup and window. C and the binding are measured with the same values, so the lang÷C ratio is what is compared.
 - At 65536 B, C throughput with N=64 is lower than with N=1 (58% of the observed peak). This does not affect comparisons that use the same N, and is accepted so that one rule covers every size.
 
