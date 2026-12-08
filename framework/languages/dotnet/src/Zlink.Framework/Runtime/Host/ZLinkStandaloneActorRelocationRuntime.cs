@@ -1248,6 +1248,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         );
     }
 
+    internal ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) => runtime.ClaimCanonicalRoutedActorJoinRestoreAsync(prepare, captureArrival);
+
     internal async ValueTask StageTargetAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
@@ -2121,6 +2126,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             );
         }
 
+        if (remoteJoinRequest is not null)
+            await runtime
+                .ValidateCanonicalRoutedActorJoinRestoreAsync(
+                    remoteJoinRecovery!.TargetSpotId,
+                    remoteJoinRequest,
+                    prepare
+                )
+                .ConfigureAwait(false);
+
         // The relocation unit holds one activation admission from receipt until its target
         // commit or abort (MeshNode §5.1).
         var admission = node.ActivationAdmission.Acquire(
@@ -2136,13 +2150,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 .PrepareForTransferredActivationAsync(actorState, cancellationToken)
                 .ConfigureAwait(false);
             preparedTransfer = true;
-            if (remoteJoinRequest is not null)
-                await runtime
-                    .BeginCanonicalRoutedActorJoinRestoreAsync(
-                        remoteJoinRecovery!.TargetSpotId,
-                        remoteJoinRequest
-                    )
-                    .ConfigureAwait(false);
             var creation = await actorSessions
                 .RelocateAndBindActorAsync(
                     targetAuthority.ActorId,

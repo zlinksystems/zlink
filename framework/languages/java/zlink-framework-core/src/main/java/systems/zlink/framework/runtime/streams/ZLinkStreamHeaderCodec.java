@@ -18,7 +18,34 @@ public final class ZLinkStreamHeaderCodec {
     private static final int MAX_METADATA_VALUE_BYTES = 65535;
     static final int FORMAT_MARKER = 0xF2;
 
+    private static final int FLAGS_OFFSET = 3;
+    private static final int ACTOR_SLOT_FLAG = ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value();
+
     private ZLinkStreamHeaderCodec() {}
+
+    static int actorSlotOffset(ByteBuffer header, int slot) {
+        if (header.remaining() < 5 || Byte.toUnsignedInt(header.get(0)) != FORMAT_MARKER
+                || Byte.toUnsignedInt(header.get(1)) == ZLinkStreamMessageKind.CONTROL.value()) {
+            throw new IllegalArgumentException("bound Actor push requires a STREAM data header");
+        }
+        if (slot <= 0 || slot > 0xffff) {
+            throw new IllegalArgumentException("STREAM actor slot must be in 1..65535");
+        }
+        boolean hasSlot = (header.get(FLAGS_OFFSET) & ACTOR_SLOT_FLAG) != 0;
+        int offset = hasSlot ? header.remaining() - Short.BYTES : header.remaining();
+        if (offset < 5) {
+            throw new IllegalArgumentException("STREAM header actor slot is incomplete");
+        }
+        return offset;
+    }
+
+    static void writeActorSlot(ByteBuffer header, int slotOffset, int slot, ByteBuffer output) {
+        // The actor slot is the last field in the encoded STREAM header.
+        int start = output.position();
+        output.put(header.slice(0, slotOffset));
+        output.put(start + FLAGS_OFFSET, (byte) (header.get(FLAGS_OFFSET) | ACTOR_SLOT_FLAG));
+        output.putShort((short) slot);
+    }
 
     public static ZLinkStreamHeader decodeOrPlain(byte[] bytes) {
         if (bytes.length < 5 || Byte.toUnsignedInt(bytes[0]) != FORMAT_MARKER) {
@@ -97,7 +124,7 @@ public final class ZLinkStreamHeaderCodec {
             flowOrigin = Optional.of(decodeFlowOrigin(Byte.toUnsignedInt(bytes[offset++])));
         }
         Optional<Integer> actorSlot = Optional.empty();
-        if ((flags & ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value()) != 0) {
+        if ((flags & ACTOR_SLOT_FLAG) != 0) {
             if (bytes.length - offset < Short.BYTES) {
                 throw new IllegalArgumentException("STREAM header actor slot is incomplete");
             }
@@ -224,8 +251,8 @@ public final class ZLinkStreamHeaderCodec {
                         : flags & ~ZLinkStreamHeaderFlag.HAS_FLOW_ID.value();
         flags =
                 hasActorSlot
-                        ? flags | ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value()
-                        : flags & ~ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value();
+                        ? flags | ACTOR_SLOT_FLAG
+                        : flags & ~ACTOR_SLOT_FLAG;
         ByteBuffer buffer =
                 ByteBuffer.allocate(
                         4

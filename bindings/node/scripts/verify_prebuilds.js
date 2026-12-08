@@ -18,7 +18,7 @@ const provenance = fs.existsSync(provenancePath)
   : undefined;
 const coreVersion = process.env.ZLINK_CORE_VERSION || provenance?.version;
 if (!coreVersion || !/^\d+\.\d+\.\d+$/.test(coreVersion)) {
-  throw new Error('Core 1.29.0 package provenance or ZLINK_CORE_VERSION=X.Y.Z is required');
+  throw new Error('Core 1.30.0 package provenance or ZLINK_CORE_VERSION=X.Y.Z is required');
 }
 if (
   process.env.ZLINK_CORE_VERSION &&
@@ -73,6 +73,8 @@ function isWindowsSystemDll(name) {
     normalized === 'ws2_32.dll' ||
     normalized === 'iphlpapi.dll' ||
     normalized === 'mswsock.dll' ||
+    // Windows QoS (qWAVE): the Core UDP transport imports it (zlink.dll, zlink_udp_client.dll).
+    normalized === 'qwave.dll' ||
     normalized === 'libnode.dll' ||
     normalized.startsWith('api-ms-win-')
   );

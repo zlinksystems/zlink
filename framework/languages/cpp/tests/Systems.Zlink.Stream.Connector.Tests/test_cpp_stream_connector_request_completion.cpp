@@ -303,28 +303,6 @@ int verify_request_terminal_races ()
             return fail (160);
         }
 
-        async_send_options.max_send_payload_size = 1;
-        auto async_validation_state =
-          std::make_shared<zlink::stream_connector::detail::connector_state_t> (async_send_options);
-        async_validation_state->state = zlink::stream_connector::connection_state_t::connected;
-        async_validation_state->connection = std::make_shared<async_write_connection_t> ();
-        std::atomic<bool> async_validation_seen{false};
-        zlink::stream_connector::detail::submit_send_async (
-          async_validation_state,
-          zlink::stream_connector::packet_t{.name = "async.validation",
-                                            .payload = as_bytes ("too-large")},
-          [&] (zlink::stream_connector::result_t<void> result) {
-              /* stream-connector 32 §4.7/§9: over the send payload bound is a
-           * pre-write validation failure, not the receive-side
-           * frame_too_large. */
-              async_validation_seen =
-                !result
-                && result.error_code () == zlink::stream_connector::error_code_t::validation_failed;
-          });
-        if (!eventually ([&] { return async_validation_seen.load (); })) {
-            return fail (161);
-        }
-
         std::atomic<bool> async_request_unbound_seen{false};
         zlink::stream_connector::detail::submit_request_async (
           {}, zlink::stream_connector::packet_t{.name = "unbound.request"},
@@ -367,23 +345,6 @@ int verify_request_terminal_races ()
           });
         if (!eventually ([&] { return async_request_disconnected_seen.load (); })) {
             return fail (164);
-        }
-
-        std::atomic<bool> async_request_validation_seen{false};
-        zlink::stream_connector::detail::submit_request_async (
-          async_validation_state,
-          /* Validation fails at once; the request timeout must not race it. */
-          zlink::stream_connector::packet_t{.name = "validation.request",
-                                            .payload = as_bytes ("too-large")},
-          std::chrono::seconds (5),
-          [&] (zlink::stream_connector::result_t<zlink::stream_connector::detail::request_reply_t>
-                 result) {
-              async_request_validation_seen =
-                !result
-                && result.error_code () == zlink::stream_connector::error_code_t::validation_failed;
-          });
-        if (!eventually ([&] { return async_request_validation_seen.load (); })) {
-            return fail (165);
         }
 
         auto async_request_write_failure_state =
@@ -669,7 +630,6 @@ int verify_request_terminal_races ()
         release_state (async_write_failure_state);
         release_state (async_closed_state);
         release_state (async_disconnected_state);
-        release_state (async_validation_state);
         release_state (async_request_write_failure_state);
         release_state (early_reply_state);
         release_state (mismatched_reply_state);
@@ -853,8 +813,7 @@ int verify_request_error_and_close (
               zlink::stream_connector::detail::header_codec_t{}.encode (reply_header);
             const std::vector<std::uint8_t> reply_payload{'o', 'k'};
             const auto encoded_reply = zlink::stream_connector::detail::frame_codec_t::encode (
-              encoded_header.value (), reply_payload,
-              zlink::stream_connector::connector_options_t{});
+              encoded_header.value (), reply_payload);
             auto reply = zlink::message_t::from (
               std::string (encoded_reply.value ().begin (), encoded_reply.value ().end ()));
             inbound.send ().message (reply).submit ();
@@ -949,8 +908,7 @@ int verify_request_error_and_close (
             const std::vector<std::uint8_t> invalid_payload (invalid_json.begin (),
                                                              invalid_json.end ());
             const auto encoded_reply = zlink::stream_connector::detail::frame_codec_t::encode (
-              encoded_header.value (), invalid_payload,
-              zlink::stream_connector::connector_options_t{});
+              encoded_header.value (), invalid_payload);
             auto reply = zlink::message_t::from (
               std::string (encoded_reply.value ().begin (), encoded_reply.value ().end ()));
             inbound.send ().message (reply).submit ();

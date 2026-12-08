@@ -41,8 +41,6 @@ internal sealed class ZlinkStreamFrameSender(
             flags |= ZlinkStreamHeaderFlags.PayloadCompressed;
         }
 
-        ZlinkStreamFrameCodec.ValidateSendPayload(payloadBytes.Length, options.MaxSendPayloadSize);
-
         // Correlation ids link requests with their terminal replies.
         Span<char> correlationId = stackalloc char[CorrelationIdCharacterCount];
         var correlationLength = 0;
@@ -200,8 +198,7 @@ internal sealed class ZlinkStreamFrameSender(
 
     /// <summary>
     ///     Decompresses a received payload. A payload the codec cannot decompress is
-    ///     DecompressionFailed; a result over the receive limit is FrameTooLarge, the code of
-    ///     a received payload over the limit (stream-connector spec §4.7, §9).
+    ///     DecompressionFailed (stream-connector spec §9).
     /// </summary>
     public ReadOnlyMemory<byte> DecompressIfNeeded(
         ZlinkStreamHeader header,
@@ -217,10 +214,9 @@ internal sealed class ZlinkStreamFrameSender(
                 "Compression codec is not configured."
             );
 
-        ReadOnlyMemory<byte> decompressed;
         try
         {
-            decompressed = compressionCodec.Decompress(payload, options.MaxReceivePayloadSize);
+            return compressionCodec.Decompress(payload);
         }
         catch (Exception ex) when (ex is not ZlinkStreamException)
         {
@@ -230,15 +226,6 @@ internal sealed class ZlinkStreamFrameSender(
                 ex
             );
         }
-
-        // A custom codec may not apply the limit it is given, so the result is checked here.
-        if (decompressed.Length > options.MaxReceivePayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Decompressed payload exceeds MaxReceivePayloadSize."
-            );
-
-        return decompressed;
     }
 
     private ReadOnlyMemory<byte> CompressPayload(ReadOnlyMemory<byte> payload)

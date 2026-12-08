@@ -3285,10 +3285,22 @@ test('stream session runtime decompresses dispatch payloads before session handl
   assert.deepEqual(events, [['dispatch', 'Move', 'A'.repeat(96)]]);
 });
 
-test('stream session runtime rejects compressed dispatch payloads above receive limit', async () => {
+// LZ4-pickled run of `length` 'A' bytes: one literal, one long match, then the five closing
+// literals. The pickle is a few hundred bytes however large the result is.
+function lz4PickledRun(length) {
+  const matchExtra = length - 6 - 4 - 15;
+  const block = [0x1f, 0x41, 0x01, 0x00];
+  for (let rest = matchExtra; ; rest -= 255) {
+    block.push(Math.min(rest, 255));
+    if (rest < 255) break;
+  }
+  block.push(0x50, 0x41, 0x41, 0x41, 0x41, 0x41);
+  const diff = length - block.length;
+  return Uint8Array.from([0xc0, diff & 0xff, (diff >>> 8) & 0xff, (diff >>> 16) & 0xff, diff >>> 24, ...block]);
+}
+
+test('stream session runtime judges a compressed payload against the node MaxMessageSize after decompression', async () => {
   const socket = new FakeStreamSocket();
-  // Keep the transport frame below its own limit so this test reaches the
-  // separate decompressed-payload guard.
   socket.maxMessageSize = 128 * 1024;
   const errors = [];
   const events = [];
@@ -3302,24 +3314,38 @@ test('stream session runtime rejects compressed dispatch payloads above receive 
       return {
         context,
         async onDispatch(header, payload) {
-          events.push(['dispatch', header.packetName, payload.decode()]);
+          events.push(['dispatch', header.packetName, payload.toEncodedPayload().size()]);
         }
       };
     }
   });
+  const compressedHeader = () =>
+    fakeHeader({
+      kind: connector.ZlinkStreamMessageKind.Send,
+      codec: connector.ZlinkStreamCodec.Raw,
+      flags: connector.ZlinkStreamHeaderFlags.PayloadCompressed,
+      name: 'Move'
+    });
+  const under = lz4PickledRun(100 * 1024);
+  const over = lz4PickledRun(130 * 1024);
+  assert.ok(over.length < 128 * 1024, 'the over-limit message is under the limit on the wire');
 
   runtime.start();
-  socket.emitPacket('session-compressed-too-large', fakeHeader({
-    kind: connector.ZlinkStreamMessageKind.Send,
-    flags: connector.ZlinkStreamHeaderFlags.PayloadCompressed,
-    name: 'Move'
-  }), fakeMessageBytes(Uint8Array.from([0x40, 0x01, ...Buffer.from('A'.repeat(64 * 1024), 'utf8')])));
+  socket.emitPacket('session-compressed-under', compressedHeader(), fakeMessageBytes(under));
   await waitForReceive(socket);
+  await waitForCondition(() => events.length === 1, 'under-limit dispatch');
+  assert.deepEqual(events, [['dispatch', 'Move', 100 * 1024]]);
+  assert.deepEqual(socket.disconnects, []);
+
+  socket.emitPacket('session-compressed-over', compressedHeader(), fakeMessageBytes(over));
+  await waitForReceive(socket);
+  await waitForCondition(() => socket.disconnects.length === 1, 'over-limit close');
   await runtime.dispose();
 
-  assert.deepEqual(events, []);
+  assert.deepEqual(events, [['dispatch', 'Move', 100 * 1024]]);
   assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /maximum stream payload size/);
+  assert.match(errors[0].message, /EMSGSIZE/);
+  assert.equal(socket.sent.length, 0, 'no reply is sent for the closed connection');
 });
 
 test('stream session runtime dispatches unmatched response frames to the session', async () => {

@@ -25,7 +25,6 @@ export enum ZlinkStreamErrorCode {
   RequestTimeout = 'requestTimeout',
   ConnectTimeout = 'connectTimeout',
   FrameDecodeFailed = 'frameDecodeFailed',
-  FrameTooLarge = 'frameTooLarge',
   SendFailed = 'sendFailed',
   CompressionFailed = 'compressionFailed',
   DecompressionFailed = 'decompressionFailed',

@@ -26,7 +26,6 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
-#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -380,16 +379,6 @@ result_t<transport_t> validate_options (const connector_options_t &options)
           error_code_t::validation_failed,
           "stream connector reconnect max_attempts must be positive or empty "
           "for no limit");
-    }
-    if (options.max_send_payload_size == 0) {
-        return result_t<transport_t>::failure (
-          error_code_t::validation_failed,
-          "stream connector max_send_payload_size must be greater than zero");
-    }
-    if (options.max_receive_payload_size == 0) {
-        return result_t<transport_t>::failure (
-          error_code_t::validation_failed,
-          "stream connector max_receive_payload_size must be greater than zero");
     }
     switch (options.compression) {
         case compression_t::none:
@@ -786,8 +775,8 @@ namespace
 {
 
 /* stream-connector §9: the one mapping from what ended a connection to its
- * close reason. A frame or header the connector cannot decode and a frame over
- * the receive limit are protocol violations; every other error ends the
+ * close reason. A frame or header the connector cannot decode is a protocol
+ * violation; every other error ends the
  * connection as a transport error; no error means the client closed it. */
 close_reason_t close_reason_for (const std::optional<error_t> &error) noexcept
 {
@@ -796,7 +785,6 @@ close_reason_t close_reason_for (const std::optional<error_t> &error) noexcept
     }
     switch (error->code) {
         case error_code_t::frame_decode_failed:
-        case error_code_t::frame_too_large:
             return close_reason_t::protocol_error;
         default:
             return close_reason_t::transport_error;
@@ -1442,9 +1430,6 @@ result_t<void> connect_state (std::shared_ptr<detail::connector_state_t> state,
           std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
         auto connected = connect_transport (state, parsed.value (), remaining);
         if (connected) {
-            connected.value ()->set_read_message_limit (
-              state->options.max_receive_payload_size
-              + static_cast<std::size_t> (std::numeric_limits<std::uint16_t>::max ()) + 6u);
             if (!detail::change_state (state, connection_state_t::connected, std::nullopt,
                                        std::move (connected.value ()))) {
                 return result_t<void>::failure (error_code_t::disconnected,

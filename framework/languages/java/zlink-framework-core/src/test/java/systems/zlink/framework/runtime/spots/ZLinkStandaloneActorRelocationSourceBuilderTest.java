@@ -426,13 +426,15 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             targetMachine);
             ZLinkInternalMeshNode targetTransport =
                     canonicalTransport(TARGET_RID, 9, sourceMachine);
+            var actorJoin = new ZLinkActorJoinCanonicalAdapter(
+                    ZLinkFrameworkRuntimeTestAccess.actors(host), runtime);
             var endpoint =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             TARGET_RID,
                             9,
                             coordinator,
                             unusedSpotStaging(),
-                            ignored -> null,
+                            (kind, stableType) -> null,
                             (lane, record) -> {
                                 assertEquals("actor:actor-b", lane);
                                 assertTrue(
@@ -450,7 +452,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,
-                            actorStaging);
+                            actorStaging,
+                            actorJoin,
+                            (request, generations) -> CompletableFuture.completedFuture(null));
             sourceMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             sourceTransport,

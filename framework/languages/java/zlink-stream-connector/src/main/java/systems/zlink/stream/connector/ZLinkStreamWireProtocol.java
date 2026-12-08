@@ -192,15 +192,15 @@ final class ZLinkStreamWireProtocol {
         return decoded;
     }
 
-    static byte[] encodeFrame(byte[] header, byte[] payload, int maxPayloadSize) {
+    static byte[] encodeFrame(byte[] header, byte[] payload) {
         if (header.length > MAX_UNSIGNED_SHORT) {
             throw new IllegalArgumentException("header exceeds u16 header_size");
         }
-        if (payload.length > maxPayloadSize) {
-            throw new IllegalArgumentException("payload exceeds max payload size");
+        long frameLength = (long) FRAME_PREFIX_BYTES + header.length + payload.length;
+        if (frameLength > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("frame exceeds the range of Java buffers");
         }
-        ByteBuffer buffer =
-                ByteBuffer.allocate(FRAME_PREFIX_BYTES + header.length + payload.length);
+        ByteBuffer buffer = ByteBuffer.allocate((int) frameLength);
         buffer.putShort((short) header.length);
         buffer.putInt(payload.length);
         buffer.put(header);
@@ -209,10 +209,6 @@ final class ZLinkStreamWireProtocol {
     }
 
     static Frame decodeFrame(byte[] frame) {
-        return decodeFrame(frame, ZLinkStreamConnectorOptions.DEFAULT_MAX_PAYLOAD_SIZE);
-    }
-
-    static Frame decodeFrame(byte[] frame, int maxPayloadSize) {
         if (frame.length < FRAME_PREFIX_BYTES) {
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.FRAME_DECODE_FAILED, "frame prefix is incomplete");
@@ -220,7 +216,7 @@ final class ZLinkStreamWireProtocol {
         ByteBuffer buffer = ByteBuffer.wrap(frame);
         int headerLength = Short.toUnsignedInt(buffer.getShort());
         int payloadLength = buffer.getInt();
-        int bodyLength = checkedBodyLength(headerLength, payloadLength, maxPayloadSize);
+        int bodyLength = checkedBodyLength(headerLength, payloadLength);
         if (frame.length != (long) FRAME_PREFIX_BYTES + bodyLength) {
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.FRAME_DECODE_FAILED, "frame length does not match prefix");
@@ -232,27 +228,15 @@ final class ZLinkStreamWireProtocol {
         return new Frame(header, payload);
     }
 
-    /**
-     * Checks a received frame prefix against the receive limit. Spec 32 9: a payload over the limit
-     * is {@code FrameTooLarge}; a u32 length that does not fit an {@code int} is over it too.
-     */
-    static int checkedBodyLength(int headerLength, int payloadLength, int maxPayloadSize) {
-        if (payloadLength < 0 || payloadLength > maxPayloadSize) {
-            throw ZLinkStreamException.of(
-                    ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                    "payload exceeds max receive payload size");
-        }
-        long bodyLength = (long) headerLength + payloadLength;
+    /** Validates that the unsigned wire lengths fit in Java's indexed buffers. */
+    static int checkedBodyLength(int headerLength, int payloadLength) {
+        long bodyLength = headerLength + Integer.toUnsignedLong(payloadLength);
         if (bodyLength > Integer.MAX_VALUE) {
             throw ZLinkStreamException.of(
-                    ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                    "frame body length exceeds supported size");
+                    ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
+                    "frame body length exceeds the range of Java buffers");
         }
         return (int) bodyLength;
-    }
-
-    static long maxFrameLength(int maxPayloadSize) {
-        return (long) FRAME_PREFIX_BYTES + MAX_UNSIGNED_SHORT + maxPayloadSize;
     }
 
     private static byte[] encodeMetadata(Map<String, String> metadata) {

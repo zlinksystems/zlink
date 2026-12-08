@@ -969,9 +969,9 @@ export class ZLinkStreamBindingRuntime {
     return this.frameMessages.createBinaryMessage(payload);
   }
 
-  decompressPayload(payload: Message): Message {
+  decompressPayload(payload: Message, maxMessageSize: number): Message {
     return simpleMessage(
-      decompressStreamPayload(messageToBytes(payload), this.compressionCodec)
+      decompressStreamPayload(messageToBytes(payload), this.compressionCodec, maxMessageSize)
     ) as Message;
   }
 
