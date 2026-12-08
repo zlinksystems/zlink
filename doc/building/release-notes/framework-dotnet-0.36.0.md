@@ -7,7 +7,7 @@ Framework 0.36.0 uses the .NET binding 1.30.0 and Core 1.30.0.
 ## Distribution
 
 - The linux-x64 and win-x64 UDP issuer files are included in the `Zlink` binding nupkg under `runtimes/<RID>/native/`. They are not duplicated in the `Zlink.Framework` nupkg. (#6601)
-- UDP (preview): one `udp://` listener accepts up to 64 concurrent connections. The 65th is rejected at once (#6819).
+- UDP (preview): one `udp://` listener accepts up to 256 concurrent connections. The 257th is rejected at once (#6533, #6819).
 
 ## Defect Fixes
 

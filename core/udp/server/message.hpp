@@ -213,7 +213,13 @@ inline constexpr int ChannelCount = 2;
 inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     yojimbo::ClientServerConfig c; c.protocolId = protocol; c.numChannels = ChannelCount;
     c.clientMemory = 1024 * 1024;
-    c.serverGlobalMemory = 10 * 1024 * 1024;
+    // The global allocator backs each reliable endpoint and its buffers (~33 KiB
+    // per slot on 64-bit builds, yojimbo_base_server.cpp:125-143, reliable.c:675-752).
+    // Netcode's server state uses another ~9 KiB per slot (netcode.c:4139-4173,4295).
+    // Budget 60 KiB per slot, leaving ~18 KiB per slot in the shared pool for
+    // queued receive payloads, fragment reassembly and allocator overhead
+    // (netcode.c:2233,5012, reliable.c:1441).
+    c.serverGlobalMemory = yojimbo::MaxClients * 60 * 1024;
     c.serverPerClientMemory = 1024 * 1024;
     c.channel[0].type = yojimbo::CHANNEL_TYPE_RELIABLE_ORDERED;
     c.channel[1].type = yojimbo::CHANNEL_TYPE_UNRELIABLE_UNORDERED;

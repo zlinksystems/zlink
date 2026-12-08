@@ -12,7 +12,7 @@ import time
 PROTOCOL = "0x11223344556677"
 KEY = "00" * 32
 SLOTS = "slots.sock"
-CAPACITY = 64
+CAPACITY = 256
 
 
 def wait_for(check, description, timeout=10):
@@ -156,9 +156,9 @@ def exercise(server, issuer, probe, directory, baseline):
             reason = loser.process.stderr.read().strip()
             assert not loser.ready.exists() and reason == "connection denied", reason
             assert all(client.echoed() for client in first_group)
-            print(f"CONTENTION port={ports[0]} connected=64 accepted=1 rejected=1 reason={reason!r}")
+            print(f"CONTENTION port={ports[0]} connected={CAPACITY} accepted=1 rejected=1 reason={reason!r}")
             if baseline:
-                print("FAIL baseline: 65th client rejected while the second object has free slots")
+                print(f"FAIL baseline: client {CAPACITY + 1} rejected while the second object has free slots")
                 return 1
 
             assert snapshot(directory) == {first: (CAPACITY, CAPACITY), second: (CAPACITY - 1, CAPACITY)}

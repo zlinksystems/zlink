@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-import os, pathlib, socket, subprocess, sys, tempfile, time, signal
+import pathlib, socket, subprocess, sys, tempfile, time, signal
 
 server, issuer, probe = map(str, sys.argv[1:4])
 protocol, key = 0x11223344556677, "00" * 32
+clients_per_object = 128
 
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -22,8 +23,8 @@ try:
             readiness = []
             echoes = []
             group_processes = []
-            for slot in range(64):
-                client_id = 100000 + object_index * 64 + slot
+            for slot in range(clients_per_object):
+                client_id = 100000 + object_index * clients_per_object + slot
                 token = pathlib.Path(temp) / f"{object_index}-{slot}.token"
                 subprocess.run([issuer, f"127.0.0.1:{port}", "60", str(client_id), hex(protocol), key, str(token)],
                                check=True, timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -39,19 +40,23 @@ try:
 
             deadline = time.monotonic() + 12
             while time.monotonic() < deadline and (not all(path.exists() for path in readiness) or
-                                                      not all(path.exists() for path in echoes)):
-                bad = [proc.returncode for proc in group_processes if proc.poll() not in (None, 0)]
+                                                  not all(path.exists() and path.read_text() == "1" for path in echoes)):
+                bad = [proc.returncode for proc in group_processes if proc.poll() is not None]
                 if bad:
                     raise RuntimeError(f"object {object_index + 1}: client failed before readiness: {bad[:3]}")
                 time.sleep(.02)
             ready_count = sum(path.exists() for path in readiness)
-            echo_count = sum(path.exists() and int(path.read_text()) >= 1 for path in echoes)
-            bad = [proc.returncode for proc in group_processes if proc.poll() not in (None, 0)]
+            echo_count = sum(path.exists() and path.read_text() == "1" for path in echoes)
+            bad = [proc.returncode for proc in group_processes if proc.poll() is not None]
             live_count = sum(proc.poll() is None for proc in group_processes)
-            if bad or ready_count != 64 or echo_count != 64 or live_count != 64:
-                raise RuntimeError(f"object {object_index + 1}: expected 64 live clients and reliable echoes; ready={ready_count} echoed={echo_count} failed={bad[:3]}")
-            print(f"PASS object={object_index + 1} port={port} connected=64 reliable_heartbeat_echo=64", flush=True)
-    print("PASS 128 concurrent clients across two 64-slot objects", flush=True)
+            if bad or ready_count != clients_per_object or echo_count != clients_per_object or live_count != clients_per_object:
+                raise RuntimeError(f"object {object_index + 1}: expected {clients_per_object} live clients and "
+                                   f"reliable echoes; ready={ready_count} echoed={echo_count} live={live_count} failed={bad[:3]}")
+            print(f"PASS object={object_index + 1} port={port} connected={live_count} reliable_echo={echo_count}", flush=True)
+        live_count = sum(proc.poll() is None for proc in active)
+        if live_count != clients_per_object * len(ports):
+            raise RuntimeError(f"expected {len(active)} live clients across both objects; live={live_count}")
+    print(f"PASS {live_count} concurrent clients across {len(ports)} objects", flush=True)
 finally:
     for proc in active:
         if proc.poll() is None:
@@ -61,6 +66,7 @@ finally:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
     if server_proc.poll() is None:
         server_proc.send_signal(signal.SIGTERM)
     server_output = server_proc.communicate(timeout=4)[1]

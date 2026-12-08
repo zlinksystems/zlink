@@ -1,8 +1,8 @@
 # UDP prototype vendored versions
 
 The yojimbo tree is the upstream `v1.15.2` tag at commit
-`f0cde95f5a27ca345f83dad65dc36712366077db` with the one local patch listed in
-"Local patches" below. Everything else is unmodified upstream.
+`f0cde95f5a27ca345f83dad65dc36712366077db` with the local patches listed in
+"Local patches" below.
 
 | Component | Version | Evidence |
 |---|---:|---|
@@ -53,7 +53,7 @@ Approved by the CEO on 2026-12-08 (zlink-systems/zlink#6533 scope 5; zlink-docs
 connect-token key rotation (same spec §3.1). Upstream netcode accepts one server
 private key, so tokens issued with the previous key during a rotation would be
 rejected. The packet-generation entry point lets Core retain snapshots until a
-packet contains them. Reapply and retest the patch whenever the upstream tag
+packet contains them. Reapply and retest the patches whenever the upstream tag
 changes.
 
 | File | Function or type | Change |
@@ -66,3 +66,4 @@ changes.
 | `include/yojimbo_adapter.h`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Adapter::OnServerTokenRejected`, `Server::StartWithTokenValidation` | Pass the previous key and the token-rejection callback to netcode. Erase key copies after start and on destruction. |
 | `include/yojimbo_channel.h`, `include/yojimbo_unreliable_unordered_channel.h`, `source/yojimbo_unreliable_unordered_channel.cpp`, `include/yojimbo_connection.h`, `source/yojimbo_connection.cpp`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Connection::GeneratePacket`, `Server::SendPacket` | Accept a temporary source for one unreliable channel and return the serialized message count. |
 | `include/yojimbo_server.h` | `Server::GetConfig` | Let the derived fast tick server read its packet size and fragment resend interval from the server configuration. |
+| `include/yojimbo_constants.h` | `MaxClients` | Raise the Core UDP listener capacity from 64 to 256 concurrent connections, matching netcode's existing ceiling (#6533). |

@@ -7,7 +7,7 @@ Framework 0.36.0은 Java binding 1.30.0과 Core 1.30.0을 사용합니다.
 ## 배포
 
 - Java Framework core JAR에 linux-x64 및 win-x64 UDP issuer를 포함합니다. loader는 JAR resource에서 issuer를 추출합니다. Kotlin도 공통 Java core JAR을 통해 이 동작을 사용합니다. (#6607)
-- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 256개까지 받습니다. 257번째는 즉시 거절됩니다(#6533, #6819).
 
 ## 성능
 

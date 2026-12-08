@@ -7,7 +7,7 @@ Framework 0.36.0은 Node.js binding 1.30.0과 Core 1.30.0을 사용합니다.
 ## 배포
 
 - linux-x64 및 win-x64 Framework tgz 패키지에 UDP issuer와 connect token addon을 포함합니다. (#6609)
-- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 256개까지 받습니다. 257번째는 즉시 거절됩니다(#6533, #6819).
 
 ## 결함 수정
 

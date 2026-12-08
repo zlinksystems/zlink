@@ -83,7 +83,7 @@ public:
             std::fprintf(stderr, "%s", warning.c_str());
         started_ = server_.Start(yojimbo::MaxClients); if(started_){
             std::fprintf(stderr, "SERVER_OBJECT port=%u slots=%d reliable_bytes=%zu incoming_bytes=%zu outgoing_bytes=%zu latest_state_bytes=%zu\n",
-                         port_, yojimbo::MaxClients, sizeof(reliable_), sizeof(incoming_), sizeof(outgoing_), sizeof(latest_state_sent_us_));
+                         port_, server_.GetMaxClients(), sizeof(reliable_), sizeof(incoming_), sizeof(outgoing_), sizeof(latest_state_sent_us_));
             if(SimulatorLatencyMs()>0.0 || SimulatorLossPercent()>0.0){server_.SetLatency(static_cast<float>(SimulatorLatencyMs())); server_.SetPacketLoss(static_cast<float>(SimulatorLossPercent()));}
             Receive();
             next_base_tick_ = Clock::now() + interval_;
@@ -235,7 +235,7 @@ private:
                 int fast_sends = 0;
                 int fast_data_sends = 0;
                 if (base_tick || server_.GetNumConnectedClients() != 0) {
-                    for (int i = 0; i < yojimbo::MaxClients; ++i) {
+                    for (int i = 0; i < server_.GetMaxClients(); ++i) {
                         if (!server_.IsClientConnected(i)) continue;
                         if (adaptive) recent_upload |= fast_tick_.ObserveReceiveProgress(server_, i, now);
                         if (base_tick) {
@@ -252,7 +252,7 @@ private:
                     const auto now_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count());
                     const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-metrics_origin).count();
-                    for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
+                    for (int i=0;i<server_.GetMaxClients();i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
                     age_metrics_file << std::setprecision(12) << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
                 }
                 if (base_tick) zlink_udp::SendPacketsForTick([this] { server_.SendPackets(); });

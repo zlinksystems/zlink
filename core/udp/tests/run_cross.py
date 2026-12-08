@@ -104,7 +104,7 @@ def main():
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_server_capacity.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
-                  str(dirs["sodium"] / "udp_auth_probe"), str(dirs["sodium"] / "udp_capacity_probe")],
+                  str(dirs["sodium"] / "udp_capacity_probe")],
                  timeout=180)
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_expired_request.py"),

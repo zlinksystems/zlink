@@ -8,7 +8,7 @@ Framework 0.36.0 uses the C++ binding 1.30.0 and Core 1.30.0.
 
 - The linux-x64 and win-x64 Framework archives include the UDP issuer. (#6608)
 - The linux-arm64 and macos-arm64 prebuilt archives include the UDP issuer. (#6634, #6645)
-- UDP (preview): one `udp://` listener accepts up to 64 concurrent connections. The 65th is rejected at once (#6819).
+- UDP (preview): one `udp://` listener accepts up to 256 concurrent connections. The 257th is rejected at once (#6533, #6819).
 
 ## Defect Fixes
 

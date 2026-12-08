@@ -149,7 +149,7 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS`는 client가 받는 접속 토큰에 적힌 서버 주소(`host:port`)이다. 토큰의 주소 목록에 이 값이 없으면 연결을 받지 않는다.
   bind 주소(`udp://0.0.0.0:port` 등)와 다를 수 있어 따로 받는다. Framework는 이 값을 Spot 주소(Framework UDP 전송 스펙 §3.1의 `SpotAddress`) 한 곳에서 넘기고 사본을 두지 않는다.
   bind 주소가 와일드카드(`0.0.0.0`·`::`)인데 이 option이 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. 구체적인 bind 주소면 없을 때 bind 주소를 쓴다.
-- **연결 수 상한:** `udp://` 리스너 하나는 동시에 최대 64개 연결을 받는다(연결 계층 yojimbo의 `MaxClients`, `core/udp/external/yojimbo/include/yojimbo_constants.h:32`). 64개가 연결된 상태의 65번째 접속 요청은 연결 계층이 거절 packet(connection denied)으로 바로 거절하고, 그 요청에는 연결과 routing ID가 생기지 않는다. 이미 연결된 64개에는 영향이 없다. 더 많은 동시 연결은 지원하지 않는 알려진 한계이다(2026-12-09 결정, 상향은 다음 작업).
+- **연결 수 상한:** `udp://` 리스너 하나는 동시에 최대 256개 연결을 받는다(연결 계층 yojimbo의 `MaxClients`, `core/udp/external/yojimbo/include/yojimbo_constants.h:32`). 256개가 연결된 상태의 257번째 접속 요청은 연결 계층이 거절 packet(connection denied)으로 바로 거절하고, 그 요청에는 연결과 routing ID가 생기지 않는다. 이미 연결된 256개에는 영향이 없다. 더 많은 동시 연결은 지원하지 않는다(2026-12-09 결정으로 64에서 올림).
 - **신뢰 채널:** 연결 계층의 신뢰 채널(yojimbo 채널 0) 메시지 하나에 [§6.1](#61-wire-framing)의 PACKET frame 하나를 바이트 그대로 싣는다.
   수신·송신·완료·연결 종료 계약은 TCP 연결과 같다(`zlink_send_rid`, `zlink_stream_recv_packet`).
 - **이벤트:** 토큰을 받아 연결되면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`, 끊기면 `ZLINK_EVENT_DISCONNECTED`이다.

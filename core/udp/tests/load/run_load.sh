@@ -70,6 +70,14 @@ cmake --build "$BUILD" -j8
 
 readonly PROTOCOL=0x11223344556677
 readonly KEY=0000000000000000000000000000000000000000000000000000000000000000
+LISTENER_CAPACITY="$(awk '$1 == "const" && $2 == "int" && $3 == "MaxClients" && $4 == "=" && $5 ~ /^[1-9][0-9]*;$/ {
+    sub(/;$/, "", $5); print $5
+}' "$ROOT/external/yojimbo/include/yojimbo_constants.h")"
+if [[ ! "$LISTENER_CAPACITY" =~ ^[1-9][0-9]*$ ]]; then
+    echo "could not read UDP listener capacity from yojimbo_constants.h" >&2
+    exit 2
+fi
+readonly LISTENER_CAPACITY
 readonly CPU_COUNT="$(nproc)"
 readonly PROC_TICKS="$(getconf CLK_TCK)"
 mapfile -t AVAILABLE_CPUS < <(python3 - <<'PYCPU'
@@ -206,7 +214,9 @@ wait_for_clean_host() {
 run_phase_once() {
     local clients="$1" processes="$2" base="$3" label="$4" attempt="$5"
     local suffix="${label}-attempt${attempt}"
-    local object_count=$(((clients+63)/64))
+    local object_count=$(((clients+LISTENER_CAPACITY-1)/LISTENER_CAPACITY))
+    # Each server process needs a listener even when fewer listeners can hold the clients.
+    if ((object_count < processes)); then object_count="$processes"; fi
     local all_ports; all_ports="$(make_ports "$base" "$object_count")"
     local -a ports=(); IFS=, read -r -a ports <<< "$all_ports"
     local -a server_pids=() client_pids=() local_ports=()

@@ -7,7 +7,7 @@ Framework 0.36.0 uses the Node.js binding 1.30.0 and Core 1.30.0.
 ## Distribution
 
 - The linux-x64 and win-x64 Framework tgz packages include the UDP issuer and connect token addon. (#6609)
-- UDP (preview): one `udp://` listener accepts up to 64 concurrent connections. The 65th is rejected at once (#6819).
+- UDP (preview): one `udp://` listener accepts up to 256 concurrent connections. The 257th is rejected at once (#6533, #6819).
 
 ## Defect Fixes
 
