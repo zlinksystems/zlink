@@ -93,15 +93,16 @@ internal static class RequestReplySupport
         {
             EnsureParts(parts, nameof(parts));
             ZlinkMsg[]? rented = null;
-            var nativeParts = parts.Count <= NativeMessageParts.StackPartLimit
+            int partCount = parts.Count;
+            var nativeParts = partCount <= NativeMessageParts.StackPartLimit
                 ? stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit]
-                : rented = ArrayPool<ZlinkMsg>.Shared.Rent(parts.Count);
+                : rented = ArrayPool<ZlinkMsg>.Shared.Rent(partCount);
             var built = 0;
             try
             {
                 // Core consumes the whole native record on every returned result.
                 // Preserve the managed originals until admission succeeds.
-                for (; built < parts.Count; built++)
+                for (; built < partCount; built++)
                     parts[built].CopyToForSubmit(ref nativeParts[built]);
                 rc = T.Submit(ref submitter, handle, nativeParts[..built]);
                 errno = NativeMethods.GetLastPInvokeError();

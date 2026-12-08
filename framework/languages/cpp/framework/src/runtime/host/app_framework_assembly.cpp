@@ -1421,15 +1421,14 @@ void app_t::_apply_zlink_framework ()
                                    : task_t<bool> (result_t<bool>::success (true));
       },
       std::move (client_server_runtime), std::move (fanout_runtime), _state->listener_statuses);
-    _state->startup_publication = [service = auto_connect_service.get ()] {
-        return service->descriptors_published ();
-    };
+    const auto *auto_connect = auto_connect_service.get ();
+    _state->startup_publication = [auto_connect] { return auto_connect->descriptors_published (); };
     add_hosted_service (std::move (auto_connect_service));
     if (detail::has_inbound_channel (channel_snapshot)) {
         add_hosted_service (std::make_unique<runtime::channel_host_service_t> (
           _state->monitoring->runtime_failures, _state->zlink.message_bus (), channel_snapshot,
           _state->handlers, _state->serializers, options.runtime_client_server_advertise_hosts (),
-          _state->application_job_queue, _state->listener_statuses));
+          _state->application_job_queue, _state->listener_statuses, auto_connect));
     }
     if (!stream_snapshot.empty ()) {
         detail::configure_stream_dispatch_executor ();

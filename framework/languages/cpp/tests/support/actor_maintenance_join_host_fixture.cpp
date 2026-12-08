@@ -77,6 +77,7 @@ class gated_actor_relocation_t final : public fw::actor_relocation_adapter_t<act
     static fw::task_t<void> hold (std::shared_ptr<actor_relocation_gate_t> gate)
     {
         if (gate) {
+            ++gate->calls;
             gate->entered.complete (fw::result_t<void>::success ());
             co_await gate->release.task ();
         }

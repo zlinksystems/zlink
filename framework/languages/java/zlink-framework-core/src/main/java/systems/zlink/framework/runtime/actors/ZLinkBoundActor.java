@@ -54,7 +54,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     private final ZLinkMessageSerializer serializer;
     private final long bindingToken;
     private final ZLinkSessionDisconnected disconnectIdentity;
-    private final int actorSlot;
+    private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
     private final ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher;
     private final boolean nativeSessionRelayAttached;
     private final ZLinkStreamCodec defaultCodec;
@@ -78,7 +78,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             ZLinkMessageSerializer serializer,
             long bindingToken,
             ZLinkSessionDisconnected disconnectIdentity,
-            int actorSlot,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
             boolean nativeSessionRelayAttached,
             ZLinkStreamCodec defaultCodec,
@@ -99,7 +99,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         if (disconnectIdentity.bindingGeneration() <= 0) {
             throw new IllegalArgumentException("bound Session binding generation must be positive");
         }
-        if (actorSlot <= 0 || actorSlot > MAX_ACTOR_SLOT) {
+        if (actorSlot.number() <= 0 || actorSlot.number() > MAX_ACTOR_SLOT) {
             throw new IllegalArgumentException(
                     "bound Session Actor slot must be in 1.." + MAX_ACTOR_SLOT);
         }
@@ -114,45 +114,6 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 ingressAdmission == null ? operation -> operation.apply(0) : ingressAdmission;
         this.metadataPolicy =
                 metadataPolicy == null ? ZLinkRelayMetadataPolicy.EMPTY : metadataPolicy;
-    }
-
-    ZLinkBoundActor(
-            ZLinkBackendStreamSocket stream,
-            RoutingId sessionRid,
-            ZLinkBackendActorRef ref,
-            String meshName,
-            Optional<ZLinkActor> managedActor,
-            ZLinkActorRuntime actors,
-            ZLinkMessageSerializer serializer,
-            long bindingToken,
-            ZLinkSessionDisconnected disconnectIdentity,
-            ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
-            boolean nativeSessionRelayAttached,
-            ZLinkStreamCodec defaultCodec,
-            ZLinkSessionRelayHeaders relayHeaders,
-            ZLinkMessageFlowTracer flow,
-            BooleanSupplier currentBinding,
-            ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission,
-            ZLinkRelayMetadataPolicy metadataPolicy) {
-        this(
-                stream,
-                sessionRid,
-                ref,
-                meshName,
-                managedActor,
-                actors,
-                serializer,
-                bindingToken,
-                disconnectIdentity,
-                1,
-                localActorDispatcher,
-                nativeSessionRelayAttached,
-                defaultCodec,
-                relayHeaders,
-                flow,
-                currentBinding,
-                ingressAdmission,
-                metadataPolicy);
     }
 
     @Override
@@ -190,7 +151,11 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     }
 
     int actorSlot() {
-        return actorSlot;
+        return actorSlot.number();
+    }
+
+    int udpGeneration() {
+        return actorSlot.udpGeneration();
     }
 
     CompletionStage<Void> prepareNativeActorRoute(
@@ -387,7 +352,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                     EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
                                     header.packetName(),
                                     Map.of())
-                            .withActorSlot(actorSlot);
+                            .withActorSlot(actorSlot());
         } catch (RuntimeException | Error failure) {
             retained.close();
             throw failure;
@@ -522,7 +487,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             requestHeader.correlationId(),
                             requestHeader.flowId(),
                             requestHeader.flowOrigin(),
-                            Optional.of(actorSlot));
+                            Optional.of(actorSlot()));
             body = Message.from(decoded.body());
             Message replyBody = body;
             return completeRelayReply(

@@ -1747,7 +1747,41 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
   std::chrono::steady_clock::time_point now, std::function<void ()> after_coordinator_snapshot)
 {
     const auto state = _state;
-    auto snapshot = co_await state->actor_transfer_coordinator->cleanup_expired_async (now, {});
+    const auto native = co_await native_node_async ();
+    const auto has_pending_restore = [&] (const std::string &transfer_id,
+                                           const pending_actor_admission_t &admission) {
+        if (!native)
+            return false;
+        const auto source = zlink::routing_id_t::from (
+          std::string (admission.source_actor.node_rid ().value ())).to_bytes ();
+        return native->transport ().mailbox ().any_pending_infrastructure (
+          [&] (const runtime::mesh::service_mailbox_record_t &record) {
+              const auto *received_at =
+                std::get_if<std::chrono::steady_clock::time_point> (&record.received_at);
+              if (!received_at || *received_at >= admission.deadline || !record.reply_token ()
+                  || record.source_routing_id != source
+                  || record.source_node_generation != admission.source_node_generation)
+                  return false;
+              namespace protocol = runtime::protocol;
+              try {
+                  if (record.service_header ().kind != protocol::command::relocationPrepare)
+                      return false;
+                  const auto control = protocol::decode_relocation_control (
+                    protocol::message_bytes (record.parts ().front ()));
+                  const auto *prepare = std::get_if<protocol::relocation_prepare_t> (&control);
+                  return prepare && prepare->object.kind == protocol::relocation_object_kind_t::actor
+                         && prepare->object.object_id == admission.source_actor.actor_id ().value ()
+                         && protocol::actor_join_handoff_id (prepare->relocation) == transfer_id
+                         && runtime::messaging::request_deadline_from_unix_ms (
+                              prepare->deadline_unix_ms) > now;
+              }
+              catch (const protocol::service_wire_error_t &) {
+                  return false;
+              }
+          });
+    };
+    auto snapshot = co_await state->actor_transfer_coordinator->cleanup_expired_async (
+      now, {}, has_pending_restore);
     const auto abandoned_leaves =
       co_await sweep_abandoned_actor_leaves_async (std::move (after_coordinator_snapshot));
     for (auto &entry : snapshot.expired_admissions) {

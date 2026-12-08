@@ -19,7 +19,7 @@ int main(int argc, char **argv)
         size_t token_len = 0;
         for (size_t i = 0; i < sizeof user_data; ++i) user_data[i] = (uint8_t)(i * 7 + 1);
         if (zlink_udp_issue_connect_token(PROTOCOL_ID, 424242, spots, 1, user_data, sizeof user_data,
-                300, key, sizeof key, token, sizeof token, &token_len) != ZLINK_UDP_ISSUE_OK
+                ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS, key, sizeof key, token, sizeof token, &token_len) != ZLINK_UDP_ISSUE_OK
             || token_len != sizeof token)
             return 2;
         for (size_t i = 0; i < token_len; ++i) printf("%02x", token[i]);

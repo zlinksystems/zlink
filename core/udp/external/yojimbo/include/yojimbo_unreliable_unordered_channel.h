@@ -73,6 +73,9 @@ namespace yojimbo
 
         int GetPacketData( void *context, ChannelPacketData & packetData, uint16_t packetSequence, int availableBits );
 
+        int GetPacketDataFromSource( void *context, ChannelPacketData & packetData,
+                                     int availableBits, UnreliablePacketSource * source );
+
         void ProcessPacketData( const ChannelPacketData & packetData, uint16_t packetSequence );
 
         void ProcessAck( uint16_t ack );

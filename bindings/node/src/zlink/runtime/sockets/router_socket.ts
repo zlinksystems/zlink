@@ -83,11 +83,11 @@ export class RouterSocket extends RoutedMessageSocket {
   }
 
   protected replyToRoutedMessage(
-    sourceRid: RoutingId,
+    sourceRid: Buffer,
     token: ReplyToken,
     parts: readonly MessageLike[]
   ): void {
-    this.replyDirect(normalizeRoutingId(sourceRid), token, parts);
+    this.replyDirect(sourceRid, token, parts);
   }
 
   protected sendReceivedManaged(

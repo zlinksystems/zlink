@@ -9,7 +9,7 @@ import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 
-import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -161,7 +161,7 @@ final class ZLinkActorJoinRecoveryCodecTest {
                         actor -> CompletableFuture.completedFuture(null),
                         "application/json",
                         new byte[0],
-                        Duration.ofSeconds(1));
+                        Instant.EPOCH);
         assertEquals(Long.MIN_VALUE, admission.targetSpotAuthorityOwnerGeneration());
     }
 

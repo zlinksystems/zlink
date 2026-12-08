@@ -4,354 +4,333 @@
 #include "bench_common.hpp"
 #include "perf_single_latency.hpp"
 #include "perf_single_metric_header.hpp"
-#include "perf_single_phase.hpp"
 #include "../../common/perf_zlink_part_helpers.hpp"
 
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cstring>
-#include <thread>
-#include <vector>
+#include <limits>
 
-namespace perf_single_one_way
+namespace perf_single
 {
+namespace metric = perf_single_metric;
 
-struct state_t
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr uint64_t SINGLE_WARMUP_MS = 1000;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_MAX = 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr uint64_t SINGLE_DEFAULT_DURATION_SECONDS = 5;
+constexpr uint64_t NS_PER_MS = 1000000;
+
+template <typename Receive>
+inline zlink_recv_result_t receive_batch_finish (void *socket, uint64_t remaining_ns,
+                                                 Receive receive)
 {
-    state_t () : run_id (0), msg_size (0), payload_size (0) {}
+    // Round down because the socket timeout accepts whole milliseconds.
+    const int timeout = static_cast<int> (remaining_ns / NS_PER_MS);
+    if (timeout == 0) {
+        errno = EAGAIN;
+        return ZLINK_RECV_NO_DATA;
+    }
 
-    uint32_t run_id;
-    size_t msg_size;
-    size_t payload_size;
+    require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, timeout, "ZLINK_OPT_RCVTIMEO"),
+                    "configure batch finish timeout");
+    const auto result = receive (ZLINK_RECV_FLAGS_NONE);
+    const int receive_errno = zlink_errno ();
+    require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, -1, "ZLINK_OPT_RCVTIMEO"),
+                    "restore blocking receive");
+    errno = receive_errno;
+    return result;
+}
+
+struct received_parts_t
+{
+    zlink_msg_t *data () { return overflow.empty () ? inline_parts : overflow.data (); }
+    size_t capacity () const { return overflow.empty () ? 2 : overflow.size (); }
+    void grow () { overflow.resize (count); }
+
+    size_t count = 0;
+    bool owns_parts = false;
+
+    ~received_parts_t ()
+    {
+        if (owns_parts)
+            zlink_multipart_close (data (), count);
+    }
+
+  private:
+    zlink_msg_t inline_parts[2];
+    std::vector<zlink_msg_t> overflow;
+};
+
+struct batch_t
+{
+    batch_t (size_t size, size_t count) :
+        msg_size (size),
+        payload_size (std::max (size, metric::header_size ())),
+        n (count)
+    {
+    }
+
+    template <typename Submit>
+    void send_all (Submit submit)
+    {
+        for (size_t i = 0; i < n; ++i) {
+            zlink_msg_t payload;
+            require_single (zlink_msg_init_size (&payload, payload_size) == 0, "initialize payload");
+            void *data = zlink_msg_data (&payload);
+            std::memset (data, 'a', payload_size);
+            metric::stamp_payload (data, payload_size, run_id, phase, msg_size,
+                                   ++sequence, metric::now_ns ());
+            const auto result = submit (&payload);
+            zlink_msg_close (&payload);
+            require_single_submit (result, "submit batch message");
+        }
+    }
+
+    void record (zlink_msg_t *parts, size_t count, uint64_t received_at)
+    {
+        metric::header_t header;
+        if (phase == metric::phase_active && received_at < deadline
+            && perf_zlink_measurement_parts_valid (parts, count)
+            && zlink_msg_size (parts) == payload_size
+            && metric::decode_header (zlink_msg_data (parts), payload_size, &header)
+            && metric::is_expected (header, run_id, metric::phase_active, msg_size)
+            && header.sent_ts_ns > 0
+            && static_cast<uint64_t> (header.sent_ts_ns) >= start
+            && static_cast<uint64_t> (header.sent_ts_ns) <= received_at) {
+            latency.add (static_cast<double> (received_at - header.sent_ts_ns));
+        }
+    }
+
+    template <typename RunBatch>
+    void measure (int seconds, RunBatch run_batch)
+    {
+        run_window (metric::phase_warmup, SINGLE_WARMUP_MS * NS_PER_MS, run_batch);
+        run_window (metric::phase_active, static_cast<uint64_t> (seconds) * 1000000000ULL,
+                    run_batch);
+    }
+
+    int64_t remaining_receive_wait_ns (int finish_timeout_ms) const
+    {
+        if (phase != metric::phase_active)
+            return -1;
+
+        const uint64_t now = metric::now_ns ();
+        if (now < deadline)
+            return -1;
+
+        // Policy §2 gives the entire batch one finish budget.
+        const uint64_t budget = static_cast<uint64_t> (finish_timeout_ms) * NS_PER_MS;
+        const uint64_t elapsed = now - deadline;
+        return elapsed >= budget ? 0 : static_cast<int64_t> (budget - elapsed);
+    }
+
+    const size_t msg_size;
+    const size_t payload_size;
+    const size_t n;
     latency_stats_builder_t latency;
+
+  private:
+    template <typename RunBatch>
+    void run_window (metric::phase_t next_phase, uint64_t duration_ns, RunBatch run_batch)
+    {
+        phase = next_phase;
+        start = metric::now_ns ();
+        deadline = start + duration_ns;
+        for (uint64_t now = start; now < deadline; now = metric::now_ns ())
+            run_batch (*this);
+    }
+
+    // A binary invocation owns just one case and one pair of sockets.
+    static constexpr uint32_t run_id = 1;
+    uint64_t sequence = 0;
+    uint64_t start = 0;
+    uint64_t deadline = 0;
+    metric::phase_t phase = metric::phase_warmup;
 };
 
-enum send_step_t
+template <typename Receive>
+inline zlink_recv_result_t receive_batch_item (const batch_t &batch, bool first,
+                                               void *socket, int finish_timeout,
+                                               Receive receive)
 {
-    send_step_sent = 0,
-    send_step_retry = 1,
-    send_step_fatal = 2
-};
+    if (first && batch.remaining_receive_wait_ns (finish_timeout) < 0)
+        return receive (ZLINK_RECV_FLAGS_NONE);
 
-// Recv result codes for stop-token-aware recv functions.
-// PERF_SINGLE_TEST_POLICY § 1.4: receivers detect phase-end via the
-// wire-level stop token rather than an atomic flag.
-enum recv_result_t
-{
-    recv_result_error = -1,
-    recv_result_again = 0,
-    recv_result_payload = 1,
-    recv_result_stop = 2
-};
+    // Drain queued messages even if the finish budget has expired.
+    const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
+    if (result != ZLINK_RECV_NO_DATA)
+        return result;
 
-inline int recv_single_part_header_flags (void *socket_,
-                                          size_t expected_size_,
-                                          int flags_,
-                                          const char *trace_label_,
-                                          perf_single_metric::header_t *header_out_,
-                                          bool *header_ok_out_)
-{
-    if (!socket_)
-        return recv_result_error;
-
-    if (header_ok_out_)
-        *header_ok_out_ = false;
-
-    const zlink_routing_id_t *source_rid = NULL;
-    zlink_msg_t parts[2];
-    size_t part_count = 0;
-    const int rc = zlink_recv (socket_, &source_rid, parts, 2u, &part_count,
-                               static_cast<zlink_recv_flags_t> (flags_));
-    if (rc != 0) {
-        const int err = zlink_errno ();
-        if (err == EAGAIN || err == EINTR)
-            return recv_result_again;
-        return recv_result_error;
-    }
-    zlink_msg_t &part = parts[0];
-
-    if (source_rid) {
-        if (bench_debug_enabled ()) {
-            std::cerr << "[" << (trace_label_ ? trace_label_ : "perf-single")
-                      << "] unexpected recv metadata part_count=" << part_count
-                      << std::endl;
-        }
-        zlink_multipart_close (parts, part_count);
-        return recv_result_error;
-    }
-
-    const size_t actual_size = zlink_msg_size (&part);
-    if (is_stop_token (zlink_msg_data (&part), actual_size)) {
-        if (part_count != 1u) {
-            zlink_multipart_close (parts, part_count);
-            return recv_result_error;
-        }
-        zlink_multipart_close (parts, part_count);
-        return recv_result_stop;
-    }
-    if (!perf_zlink_measurement_parts_valid (parts, part_count)) {
-        zlink_multipart_close (parts, part_count);
-        return recv_result_error;
-    }
-    // PERF_SINGLE_TEST_POLICY § 2.1: a wire frame whose byte length differs
-    // from the expected payload size is excluded from the aggregation. It is
-    // not a failure and must not abort the runner.
-    const bool size_ok = actual_size == expected_size_;
-    bool header_ok = false;
-    if (size_ok && header_out_) {
-        header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&part), actual_size,
-                                                               header_out_);
-    }
-    zlink_multipart_close (parts, part_count);
-    if (!size_ok && bench_debug_enabled ()) {
-        std::cerr << "[" << (trace_label_ ? trace_label_ : "perf-single")
-                  << "] excluded payload size=" << actual_size
-                  << " expected=" << expected_size_ << std::endl;
-    }
-
-    if (header_ok_out_)
-        *header_ok_out_ = header_ok;
-    return recv_result_payload;
+    const int64_t remaining_ns = batch.remaining_receive_wait_ns (finish_timeout);
+    if (remaining_ns < 0)
+        return receive (ZLINK_RECV_FLAGS_NONE);
+    return receive_batch_finish (socket, static_cast<uint64_t> (remaining_ns), receive);
 }
 
-template <typename StateT>
-inline bool init_active_payload_part (zlink_msg_t *part_out_,
-                                      std::vector<char> *payload_,
-                                      const StateT &state_,
-                                      uint64_t seq_)
+template <typename Receive>
+inline void receive_one (received_parts_t &message, const batch_t &batch, bool first,
+                         void *socket, int finish_timeout, Receive receive)
 {
-    if (!part_out_ || !payload_)
-        return false;
-
-    if (!perf_single_metric::stamp_payload (payload_->data (), payload_->size (), state_.run_id,
-                                            perf_single_metric::phase_active, state_.msg_size, seq_,
-                                            perf_single_metric::now_ns ())) {
-        return false;
+    auto result = receive_batch_item (batch, first, socket, finish_timeout, receive);
+    // Core retains an oversized record. Consume its parts so the next receive
+    // can advance and the caller can exclude this record from measurement.
+    if (result == ZLINK_RECV_BUFFER_TOO_SMALL && message.count > message.capacity ()) {
+        message.grow ();
+        result = receive_batch_item (batch, true, socket, finish_timeout, receive);
     }
-
-    if (zlink_msg_init_size (part_out_, payload_->size ()) != 0)
-        return false;
-    if (!payload_->empty ()) {
-        std::memcpy (zlink_msg_data (part_out_), payload_->data (), payload_->size ());
-    }
-    return true;
+    require_single (result == ZLINK_RECV_OK, "receive batch message");
+    message.owns_parts = true;
 }
 
-inline send_step_t
-send_socket_active_message (void *sender_, zlink_msg_t *part_, int flags_, bool retry_on_eagain_)
+template <typename Submit, typename Receive>
+inline void run_one_way_batch (batch_t &batch, void *receiver, int finish_timeout,
+                               Submit submit, Receive receive)
 {
-    if (!sender_ || !part_)
-        return send_step_fatal;
-
-    if (perf_zlink_send_measurement_parts (
-          sender_, part_, static_cast<zlink_send_flags_t> (flags_)) == 0) {
-        return send_step_sent;
+    batch.send_all (submit);
+    for (size_t i = 0; i < batch.n; ++i) {
+        received_parts_t message;
+        receive_one (message, batch, i == 0, receiver, finish_timeout, [&] (zlink_recv_flags_t flags) {
+            return receive (message, flags);
+        });
+        batch.record (message.data (), message.count, metric::now_ns ());
     }
-
-    const int err = zlink_errno ();
-    zlink_msg_close (part_);
-    if (err == EINTR
-        || (retry_on_eagain_ && (err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)))
-        return send_step_retry;
-    return send_step_fatal;
 }
 
-// PERF_SINGLE_TEST_POLICY § 1.1 / PERF_POLICY.md § 7.2: the one-way sender
-// submits continuously and uses only the backpressure the blocking send
-// terminal returns. No in-flight counter, window or artificial flow control.
-template <typename StateT, typename SendStepFn>
-inline bool send_active_samples (void *sender_,
-                                 std::vector<char> *payload_,
-                                 const StateT &state_,
-                                 uint64_t active_deadline_ns_,
-                                 std::atomic<unsigned long long> *sent_count_,
-                                 SendStepFn send_step_fn_)
+inline zlink_recv_result_t receive_raw (void *socket, received_parts_t &message,
+                                       zlink_recv_flags_t flags)
 {
-    if (!sender_ || !payload_ || !sent_count_)
-        return false;
-
-    uint64_t seq = 1;
-    while (perf_single_metric::now_ns () < active_deadline_ns_) {
-        const send_step_t send_step = send_step_fn_ (sender_, payload_, state_, seq);
-        if (send_step == send_step_fatal)
-            return false;
-        if (send_step == send_step_retry) {
-            // PERF_SINGLE_TEST_POLICY § 1.1: a transient error waits 1 ms and
-            // re-submits the same sequence with a fresh sent_ts_ns (the send
-            // step re-stamps the payload on every call).
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-            continue;
-        }
-
-        sent_count_->fetch_add (1, std::memory_order_relaxed);
-        ++seq;
+    const zlink_routing_id_t *source = NULL;
+    const auto result = zlink_recv (socket, &source, message.data (), message.capacity (), &message.count, flags);
+    if (result == ZLINK_RECV_OK && source) {
+        message.owns_parts = true;
+        throw std::runtime_error ("unexpected raw receive routing identity");
     }
-
-    return true;
+    return result;
 }
 
-// Send the wire-level stop token using a caller-supplied SendStopFn that
-// handles the pattern-specific transport (zlink_send / zlink_publish /
-// zlink_send_rid). PERF_SINGLE_TEST_POLICY § 1.4: bounded retry through
-// transient backpressure so the receiver always observes the terminator.
-template <typename SendStopFn>
-inline bool send_stop_token_with_retry (void *sender_, SendStopFn send_stop_fn_)
+inline bool routing_id_matches (const zlink_routing_id_t *source, const zlink_routing_id_t &expected)
 {
-    const auto deadline =
-      std::chrono::steady_clock::now ()
-      + std::chrono::milliseconds (resolve_single_stop_retry_timeout_ms ());
-    while (std::chrono::steady_clock::now () < deadline) {
-        const int rc = send_stop_fn_ (sender_);
-        if (rc == 0)
-            return true;
-        if (rc < 0)
-            return false;
-        // rc > 0 means transient (EAGAIN / EINTR / ETIMEDOUT)
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    }
-    return false;
+    return source && source->size == expected.size
+           && std::memcmp (source->data, expected.data, expected.size) == 0;
 }
 
-// Generic stop-token send for raw socket patterns (PAIR / DEALER_DEALER).
-// Returns 0 on success, > 0 on transient backpressure, < 0 on fatal error.
-inline int send_stop_token_socket (void *sender_)
+inline void configure_routing_id (void *socket, const zlink_routing_id_t &id)
 {
-    if (!sender_)
-        return -1;
-    zlink_msg_t part;
-    if (zlink_msg_init_size (&part, stop_token_size ()) != 0)
-        return -1;
-    std::memcpy (zlink_msg_data (&part), k_stop_token, stop_token_size ());
-    if (perf_zlink_send_parts (sender_, &part, 1, ZLINK_SEND_FLAGS_NONE) == 0)
-        return 0;
-    const int err = zlink_errno ();
-    zlink_msg_close (&part);
-    if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT)
+    require_single (zlink_set_routing_id (socket, id.data, id.size) == ZLINK_CONFIG_OK,
+                    "configure routing identity");
+}
+
+inline void configure_router_mandatory (void *socket)
+{
+    const int enabled = 1;
+    require_single (zlink_set_router_option (socket, ZLINK_ROUTER_OPT_MANDATORY, &enabled,
+                                            sizeof (enabled)) == ZLINK_CONFIG_OK,
+                    "configure mandatory routing");
+}
+
+inline zlink_recv_result_t receive_router_one_way (void *socket, const zlink_routing_id_t &peer,
+                                                  received_parts_t &message,
+                                                  zlink_recv_flags_t flags)
+{
+    const zlink_routing_id_t *source = NULL;
+    zlink_reply_token_t token = 0;
+    const auto result = zlink_router_recv (socket, &source, &token, message.data (),
+                                           message.capacity (), &message.count, flags);
+    if (result == ZLINK_RECV_OK && (!routing_id_matches (source, peer) || token != 0)) {
+        message.owns_parts = true;
+        throw std::runtime_error ("invalid one-way ROUTER receive metadata");
+    }
+    return result;
+}
+
+inline size_t one_way_batch_size (size_t size)
+{
+    return std::min<size_t> (SINGLE_BATCH_MAX, std::max<size_t> (1, SINGLE_BATCH_BYTE_BUDGET / size));
+}
+
+template <typename Setup, typename RunBatch>
+inline int run_case (int argc, char **argv, const char *pattern,
+                     zlink_socket_type_t sender_type, zlink_socket_type_t receiver_type,
+                     Setup setup, RunBatch run_batch,
+                     size_t (*default_batch_size) (size_t) = one_way_batch_size)
+{
+    if (argc != 4) {
+        std::cerr << "Usage: " << argv[0] << " <lib_name> <transport> <size>\n"
+                  << "PERF_SINGLE_BATCH overrides the default batch (positive integer).\n"
+                     "Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. "
+                     "SOCKET_OPTIONS reports the applied batch.\n";
         return 1;
-    return -1;
+    }
+    const std::string lib = argv[1];
+    const std::string transport = argv[2];
+    size_t size = 0;
+    try {
+        if (!*argv[3] || std::strspn (argv[3], "0123456789") != std::strlen (argv[3]))
+            throw std::invalid_argument ("invalid message size");
+        const auto requested_size = std::stoull (argv[3]);
+        if (requested_size == 0 || requested_size > (std::numeric_limits<uint32_t>::max) ())
+            throw std::invalid_argument ("invalid message size");
+        size = static_cast<size_t> (requested_size);
+#if defined(_WIN32)
+        if (transport == "ipc") {
+            std::cout << "SKIP," << lib << ',' << pattern << ',' << transport << ",Windows ipc\n";
+            return 0;
+        }
+#endif
+        if (!transport_available (transport))
+            throw std::invalid_argument ("transport unavailable");
+
+        const uint64_t n = parse_single_u64_env ("PERF_SINGLE_BATCH", default_batch_size (size));
+        if (n == 0 || n > (std::numeric_limits<size_t>::max) ())
+            throw std::invalid_argument ("PERF_SINGLE_BATCH must be a positive size_t");
+        batch_t batch (size, static_cast<size_t> (n));
+        const uint64_t seconds = parse_single_u64_env (
+          "PERF_SINGLE_DURATION_SECONDS", SINGLE_DEFAULT_DURATION_SECONDS);
+        if (seconds == 0 || seconds > INT_MAX)
+            throw std::invalid_argument ("PERF_SINGLE_DURATION_SECONDS must be a positive int");
+        const single_socket_options_t options (receiver_type == ZLINK_SOCKET_SUB);
+
+        ctx_guard_t ctx;
+        require_single (ctx.valid (), "create context");
+        apply_ctx_options (ctx.get ());
+        socket_guard_t sender (ctx.get (), sender_type);
+        socket_guard_t receiver (ctx.get (), receiver_type);
+        require_single (sender.valid () && receiver.valid (), "create sockets");
+        options.apply (sender.get ());
+        options.apply (receiver.get ());
+        setup (sender.get (), receiver.get (), transport, lib + "_" + pattern);
+
+        bool zero_hwm = true;
+        for (const auto &role : {std::make_pair ("sender", sender.get ()),
+                                 std::make_pair ("receiver", receiver.get ())}) {
+            const auto sndhwm = single_socket_hwm (role.second, ZLINK_OPT_SNDHWM);
+            const auto rcvhwm = single_socket_hwm (role.second, ZLINK_OPT_RCVHWM);
+            std::cerr << "SOCKET_OPTIONS," << role.first << ',' << sndhwm << ','
+                      << rcvhwm << ',' << batch.n << '\n';
+            zero_hwm = zero_hwm && sndhwm == 0 && rcvhwm == 0;
+        }
+        if (!zero_hwm && !options.allow_manual_overrides)
+            throw std::runtime_error ("expected SNDHWM=0 and RCVHWM=0 on both sockets");
+
+        batch.measure (static_cast<int> (seconds), [&] (batch_t &window) {
+            run_batch (sender.get (), receiver.get (), window, options);
+        });
+        const auto received = batch.latency.count ();
+        if (received == 0)
+            throw std::runtime_error ("no valid active samples");
+        const auto latency = batch.latency.snapshot ();
+        print_result (lib, pattern, transport, size,
+                      static_cast<double> (received) / seconds,
+                      latency.mean_ns, latency.p95_ns, latency.p99_ns);
+        return 0;
+    } catch (const std::exception &error) {
+        print_failure_diagnostics (lib, pattern, transport, size, error.what ());
+        return 1;
+    }
 }
 
-// PERF_SINGLE_TEST_POLICY § 1 / § 2.1: one ready -> active(duration) window
-// produces throughput and latency from the same set of valid messages. There
-// is no separate latency stage and no artificial in-flight cap
-// (PERF_POLICY.md § 7.2, BINDINGS_OPTIMIZATION_GUIDE.ko.md § 4).
-template <typename StateT, typename SendStepFn, typename RecvHeaderFn, typename SendStopFn>
-inline bool run_active_phase (void *sender_,
-                              void *receiver_,
-                              std::vector<char> *payload_,
-                              StateT *state_,
-                              int duration_s_,
-                              int recv_timeout_ms_,
-                              const char *trace_label_,
-                              SendStepFn send_step_fn_,
-                              RecvHeaderFn recv_header_fn_,
-                              SendStopFn send_stop_fn_,
-                              unsigned long long *received_out_,
-                              latency_stats_t *latency_out_)
-{
-    if (!sender_ || !receiver_ || !payload_ || !state_ || !received_out_ || !latency_out_) {
-        return false;
-    }
-
-    state_->latency.reset ();
-
-    std::atomic<unsigned long long> sent_count (0);
-    std::atomic<bool> sender_ok (true);
-
-    // PERF_SINGLE_TEST_POLICY § 1.4: receiver no longer checks an atomic
-    // sender_done flag; phase end is signaled purely by the stop token
-    // arriving on the wire.  Readiness is waited for through the public
-    // poller with an infinite timeout, then all currently available parts
-    // are drained with ZLINK_DONTWAIT.  This is the canonical C reference
-    // shape that binding-language runners must match.
-    (void) recv_timeout_ms_;
-
-    poller_guard_t recv_poller;
-    if (!recv_poller.valid () || !recv_poller.add (receiver_, receiver_, ZLINK_POLLIN)) {
-        return false;
-    }
-
-    // PERF_POLICY.md § 1.1: every deadline is read from the monotonic clock.
-    const uint64_t active_deadline_ns =
-      perf_single_metric::now_ns ()
-      + static_cast<uint64_t> (std::max (1, duration_s_)) * 1000000000ULL;
-
-    std::thread receiver_thread ([&] () {
-        while (true) {
-            zlink_poller_event_t event;
-            const int poll_rc = recv_poller.wait (&event, -1);
-            if (poll_rc < 0) {
-                const int err = zlink_errno ();
-                if (err == EINTR || err == EAGAIN)
-                    continue;
-                sender_ok.store (false, std::memory_order_release);
-                return;
-            }
-            if (poll_rc == 0)
-                continue;
-
-            for (;;) {
-                perf_single_metric::header_t header;
-                bool header_ok = false;
-                const int recv_rc = recv_header_fn_ (receiver_, state_->payload_size,
-                                                     ZLINK_DONTWAIT, &header, &header_ok);
-                if (recv_rc == recv_result_payload) {
-                    // PERF_SINGLE_TEST_POLICY § 2.1: the monotonic instant at
-                    // which the recv loop processed the message decides active
-                    // membership. Messages received after the active deadline
-                    // are consumed as shutdown cleanup only, whether or not the
-                    // stop token has arrived yet.
-                    const uint64_t recv_ts_ns = perf_single_metric::now_ns ();
-                    if (recv_ts_ns < active_deadline_ns && header_ok
-                        && single_header_matches_run (*state_, header)) {
-                        state_->latency.add (single_latency_ns_at (header, recv_ts_ns));
-                    }
-                    continue;
-                }
-                if (recv_rc == recv_result_again)
-                    break;
-                if (recv_rc == recv_result_stop)
-                    return;
-
-                sender_ok.store (false, std::memory_order_release);
-                return;
-            }
-        }
-    });
-
-    std::thread sender_thread ([&] () {
-        const bool active_ok = send_active_samples (sender_, payload_, *state_,
-                                                    active_deadline_ns, &sent_count,
-                                                    send_step_fn_);
-        // PERF_SINGLE_TEST_POLICY § 1.4: send wire-level stop token to
-        // wake the receiver out of recv. Bounded retry through transient
-        // backpressure so the terminator always reaches the peer.
-        const bool stop_ok = send_stop_token_with_retry (sender_, send_stop_fn_);
-        if (!active_ok || !stop_ok)
-            sender_ok.store (false, std::memory_order_release);
-    });
-
-    sender_thread.join ();
-    receiver_thread.join ();
-    if (!sender_ok.load (std::memory_order_acquire)) {
-        if (bench_debug_enabled ()) {
-            std::cerr << "[" << (trace_label_ ? trace_label_ : "perf-single")
-                      << "] active phase failed sent="
-                      << sent_count.load (std::memory_order_relaxed)
-                      << " received="
-                      << state_->latency.count () << std::endl;
-        }
-        return false;
-    }
-
-    *received_out_ = state_->latency.count ();
-    if (*received_out_ == 0)
-        return false;
-    *latency_out_ = state_->latency.snapshot ();
-    return true;
-}
-
-} // namespace perf_single_one_way
+} // namespace perf_single
 
 #endif

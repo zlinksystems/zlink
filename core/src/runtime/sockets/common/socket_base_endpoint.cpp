@@ -152,6 +152,10 @@ int zlink::socket_base_t::parse_uri (const char *uri_, std::string &scheme_, std
 
 int zlink::socket_base_t::check_protocol (const std::string &protocol_) const
 {
+#ifdef ZLINK_HAVE_UDP
+    if (protocol_ == protocol_name::udp && options.type == ZLINK_CORE_SOCKET_STREAM)
+        return 0;
+#endif
     //  First check out whether the protocol is something we are aware of.
     if (protocol_ != protocol_name::inproc
 #if defined ZLINK_HAVE_IPC
@@ -187,12 +191,6 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
         return -1;
     }
 
-    if (options.type == ZLINK_CORE_SOCKET_STREAM
-        && options.stream_recv_mode == ZLINK_STREAM_RECV_MODE_UNSPECIFIED) {
-        errno = EINVAL;
-        return -1;
-    }
-
     int rc = process_commands (0, false);
     if (unlikely (rc != 0))
         return -1;
@@ -200,6 +198,12 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     std::string protocol;
     std::string address;
     if (parse_uri (endpoint_uri_, protocol, address) || check_protocol (protocol)) {
+        return -1;
+    }
+
+    if (options.type == ZLINK_CORE_SOCKET_STREAM
+        && options.stream_recv_mode == ZLINK_STREAM_RECV_MODE_UNSPECIFIED) {
+        errno = EINVAL;
         return -1;
     }
 
