@@ -10,10 +10,12 @@ title: "입력과 스냅샷"
 
 ## 1. 입력의 두 종류
 
-한 입력 패킷(`NetworkSyncInputV1`)은 두 가지를 담는다.
+client는 입력을 두 패킷으로 나눠 보낸다(UDP 채널 배정은 §6).
 
-- 유지 입력(`input`): 목표 틱(`target_tick`)에 적용할 플레이어의 입력 상태이다. 입력이 없는 틱에는 직전 값을 유지할 수 있다.
-- 일회성 행동(`actions`): 발사처럼 한 번만 실행해야 하는 행동의 목록이다. 직전 값을 유지하지 않는다. 행동마다 `action_id`를 가진다. 행동마다 발생 시점의 view를 보관해 전송하며, 재전송에도 처음의 view를 쓴다([지연 보상 §1](07-lag-compensation.ko.md#1-화면-시점)).
+- 유지 입력(`NetworkSyncInputV1`의 `input`): 목표 틱(`target_tick`)에 적용할 플레이어의 입력 상태이다. 입력이 없는 틱에는 직전 값을 유지할 수 있다.
+- 일회성 행동(`NetworkSyncActionsV1`의 `actions`): 발사처럼 한 번만 실행해야 하는 행동의 목록이다. 직전 값을 유지하지 않는다. 행동마다 `action_id`를 가진다. 행동마다 발생 시점의 view를 보관해 전송하며, 재전송에도 처음의 view를 쓴다([지연 보상 §1](07-lag-compensation.ko.md#1-화면-시점)).
+
+행동 패킷에는 `match_id`, `epoch`, `target_tick`과 비어 있지 않은 행동 배열이 들어 있다. client는 유지 입력 패킷의 `actions`를 빈 배열로 보낸다. 서버는 유지 입력 패킷에 담긴 행동도 같은 규칙으로 받는다.
 
 입력 패킷에는 현재 `match_id`와 `epoch`, client가 보낸 시각 `t1_us`, 마지막으로 받은 스냅샷의 틱 번호 `last_snapshot_tick`(없을 수 있음)도 들어 있다. 전체 재요청은 이 필드를 `null`로 보낸다([델타 스냅샷 §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
@@ -32,6 +34,8 @@ title: "입력과 스냅샷"
 9. 같은 Actor의 같은 목표 틱에 이미 입력이 있으면 `DuplicateTick`이다.
 10. 이미 받아들인 `action_id`의 행동은 그 행동만 건너뛴다. 같은 패킷의 새 `action_id` 행동과 입력은 계속 처리한다. 패킷 안에서 앞 행동보다 번호가 크지 않은 `action_id`가 있으면 `DuplicateAction`이며 입력 전체를 받아들이지 않는다. (확정: 대표님 09:06·PM 09:08)
 11. 위를 모두 통과하면 `Accepted`이다. 서버는 입력과 건너뛰지 않은 행동을 그 틱의 대기 목록에 넣는다(확정: 대표님 09:06·PM 09:08).
+
+행동 패킷도 위 순서로 검사한다. 차이는 셋이다. 6번은 행동 패킷을 유지 입력과 따로 센다(각각 최근 1초에 120개). 9번은 적용하지 않으므로 같은 목표 틱의 유지 입력과 행동은 어느 쪽이 먼저 와도 받아들이고 그 틱에서 합친다. 10번에서 건너뛰고 남은 행동이 없으면 `DuplicateAction`이다. 7번(`Late`)의 행동 처리는 늦은 행동 정책을 따른다([과부하와 늦은 행동](09-overload-and-late-actions.ko.md)).
 
 서버는 한 번 받아들인 `action_id` 가운데 가장 큰 값만 기억한다. 한 입력 패킷의 행동은 번호가 커지는 순서여야 한다.
 
@@ -83,13 +87,30 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 수신자가 없으면 스냅샷을 만들지 않는다.
 
+## 6. 전송 채널
+
+STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 소켓 §4](../../../../../../core/doc/spec/core/socket/08-stream.ko.md#4-routed-send)와 docs `zlink/draft/framework/server/02-udp-transport.md`가 소유한다).
+
+| 패킷 | 경로 |
+|---|---|
+| 유지 입력(`NetworkSyncInputV1`) | 비신뢰 채널 0 |
+| 정기 스냅샷(전체·델타) | 비신뢰 채널 1 |
+| 행동(`NetworkSyncActionsV1`) | 신뢰 Send |
+| 가입·재접속·epoch 변경 뒤 첫 전체 스냅샷, 기준 복구용 전체 스냅샷([델타 스냅샷 §3](12-delta-snapshot.ko.md#3-델타와-전체-스냅샷의-선택)) | 신뢰 Send |
+| Ping·Pong | 신뢰 Send |
+
+- 유지 입력이 사라지면 서버는 §3의 유지 규칙으로 틱을 채운다. 행동은 신뢰 Send이므로 사라지지 않는다.
+- 정기 스냅샷의 송신 대기는 §4와 같다. 비신뢰 채널이므로 client에 순서가 바뀌거나 겹쳐 도착할 수 있다. client는 현재 epoch에서 이미 받은 틱보다 오래되거나 같은 스냅샷을 버린다.
+- UDP 계층이 정기 스냅샷을 크기 때문에 거부하면(header와 payload 합 890바이트 초과) 서버는 같은 스냅샷을 신뢰 Send로 보내고 `zlink.network_sync.snapshots.oversize_reliable`에 1을 더한다.
+- 비신뢰 수정자를 일반 Send로 낮춰 처리하는 연결(TCP·TLS·WebSocket, 원격 relay)에서는 모든 패킷이 일반 Send로 간다.
+
 ## 5. 입력과 스냅샷의 한도
 
-- 입력 패킷 한 개의 크기: 4,096바이트
-- 한 Actor의 입력 수: 최근 1초에 120개
+- 입력 패킷·행동 패킷 한 개의 크기: 4,096바이트
+- 한 Actor의 입력 수와 행동 패킷 수: 각각 최근 1초에 120개
 - 목표 틱이 앞설 수 있는 한도: 초당 틱 수만큼의 틱
 
-## 6. 미정
+## 7. 미정
 
 - 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타 스냅샷은 [12](12-delta-snapshot.ko.md), 관심 영역은 [13](13-area-of-interest.ko.md)이 정한다.
 - `InputHold`의 상한과 `⌈ ⌉` 올림이 맞는지는 정하지 않았다(0 이상 검사는 [공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 기본 150밀리초는 30틱 기준 4.5틱이어서 올림하면 5틱이다. 60틱에서 9틱이 맞는 동작인지는 측정하지 않았다.
