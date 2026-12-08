@@ -96,9 +96,13 @@ inline int resolve_single_nonnegative_env (const char *env_name_, int default_va
     return static_cast<int> (parsed);
 }
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
+constexpr int SINGLE_PUBSUB_READY_SETTLE_MS = 1000;
+
 inline int resolve_single_pubsub_ready_settle_ms ()
 {
-    return resolve_single_nonnegative_env ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000);
+    return resolve_single_nonnegative_env ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS",
+                                           SINGLE_PUBSUB_READY_SETTLE_MS);
 }
 
 inline bool bench_single_manual_socket_overrides_allowed ()

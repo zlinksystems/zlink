@@ -90,61 +90,95 @@ void check_receive_timeout ()
     const single_socket_options_t options (false);
     options.apply (receiver.get ());
 
-    const auto check_timeout = [&] (int expected) {
+    const auto read_timeout = [&] () {
         int actual = 0;
         size_t size = sizeof (actual);
         check (zlink_get_option (receiver.get (), ZLINK_OPT_RCVTIMEO, &actual, &size)
-                 == ZLINK_CONFIG_OK && actual == expected,
-               "unexpected receive timeout");
+                 == ZLINK_CONFIG_OK,
+               "read receive timeout");
+        return actual;
     };
-    const auto check_first = [&] (batch_t &window, int expected) {
-        const auto result = receive_batch_item (
-          window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-              check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
-              check_timeout (expected);
-              return ZLINK_RECV_OK;
-          });
-        check (result == ZLINK_RECV_OK, "expected first receive to succeed");
-        check_timeout (-1);
-    };
-    const auto check_drain = [&] (batch_t &window, int expected) {
+    constexpr int finish_budget_ms = 500;
+    const auto check_blocking_wait = [&] (batch_t &window, bool first) {
         int attempts = 0;
+        int timeout = 0;
         const auto result = receive_batch_item (
-          window, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-              if (++attempts == 1) {
+          window, first, receiver.get (), finish_budget_ms, [&] (zlink_recv_flags_t flags) {
+              ++attempts;
+              if (!first && attempts == 1) {
                   check (flags == ZLINK_RECV_FLAGS_DONTWAIT, "batch drain must try nonblocking");
-                  check_timeout (-1);
+                  check (read_timeout () == -1, "unexpected timeout during nonblocking drain");
                   return ZLINK_RECV_NO_DATA;
               }
-              check (flags == ZLINK_RECV_FLAGS_NONE, "stalled drain must block");
-              check_timeout (expected);
+              check (flags == ZLINK_RECV_FLAGS_NONE, "expected a blocking receive");
+              timeout = read_timeout ();
               return ZLINK_RECV_OK;
           });
-        check (result == ZLINK_RECV_OK && attempts == 2, "expected a blocking fallback");
-        check_timeout (-1);
+        check (result == ZLINK_RECV_OK && attempts == (first ? 1 : 2), "unexpected receive attempts");
+        check (read_timeout () == -1, "receive timeout was not restored");
+        return timeout;
     };
     batch_t batch (64, 2);
     int windows = 0;
     batch.measure (1, [&] (batch_t &window) {
-        check_first (window, -1);
-        check_drain (window, -1);
-        // Carry one batch past each window. Only the active window has a
-        // batch finish phase.
-        perf_idle_wait_ms (SINGLE_WARMUP_MS + 1);
-        const bool finished_active = ++windows == 2;
-        check_first (window, finished_active ? 1 : -1);
-        check_drain (window, finished_active ? 1 : -1);
-        if (finished_active) {
-            received_parts_t missing;
-            check (receive_batch_item (
-                     window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-                         return receive_raw (receiver.get (), missing, flags);
-                     }) == ZLINK_RECV_NO_DATA,
-                   "batch finish must time out when the first message never arrives");
-            check_timeout (-1);
+        check (check_blocking_wait (window, true) == -1, "first receive must wait indefinitely");
+        check (check_blocking_wait (window, false) == -1, "drain fallback must wait indefinitely");
+
+        // Carry one batch past each window. Only the active window has a batch finish phase.
+        perf_idle_wait_ms (SINGLE_WARMUP_MS + 20);
+        if (++windows == 1) {
+            check (check_blocking_wait (window, true) == -1, "warmup must keep an unlimited wait");
+            return;
         }
+
+        const int first_timeout = check_blocking_wait (window, true);
+        check (first_timeout > 0 && first_timeout < finish_budget_ms,
+               "first receive must use the time left after the active deadline");
+        perf_idle_wait_ms (25);
+        const int fallback_timeout = check_blocking_wait (window, false);
+        check (fallback_timeout > 0 && fallback_timeout < first_timeout,
+               "drain fallback must share the first receive's finish budget");
+
+        received_parts_t missing;
+        check (receive_batch_item (
+                 window, true, receiver.get (), finish_budget_ms, [&] (zlink_recv_flags_t flags) {
+                     check (flags == ZLINK_RECV_FLAGS_NONE && read_timeout () > 0,
+                            "stalled socket must use a finite blocking wait");
+                     return receive_raw (receiver.get (), missing, flags);
+                 }) == ZLINK_RECV_NO_DATA,
+               "batch finish must time out when the first message never arrives");
+        check (read_timeout () == -1, "timed-out receive did not restore the original timeout");
+
+        const auto remaining_ns = window.remaining_receive_wait_ns (finish_budget_ms);
+        perf_idle_wait_ms (static_cast<int> (remaining_ns / NS_PER_MS) + 2);
+        int attempts = 0;
+        const auto expired_receive = [&] (zlink_recv_flags_t flags) {
+            ++attempts;
+            check (flags == ZLINK_RECV_FLAGS_DONTWAIT, "exhausted budget must never block");
+            return ZLINK_RECV_NO_DATA;
+        };
+        check (receive_batch_item (window, true, receiver.get (), finish_budget_ms, expired_receive)
+                   == ZLINK_RECV_NO_DATA && attempts == 0,
+               "exhausted budget must stop the first receive");
+        check (receive_batch_item (window, false, receiver.get (), finish_budget_ms, expired_receive)
+                   == ZLINK_RECV_NO_DATA && attempts == 1,
+               "exhausted budget must stop blocking after the drain stalls");
     });
     check (windows == 2, "expected warmup and active windows");
+
+    int submillisecond_attempts = 0;
+    const auto submillisecond_receive = [&] (zlink_recv_flags_t flags) {
+        ++submillisecond_attempts;
+        check (flags == ZLINK_RECV_FLAGS_DONTWAIT && read_timeout () == -1,
+               "fractional milliseconds must allow only a nonblocking receive");
+        return ZLINK_RECV_OK;
+    };
+    check (receive_batch_finish (receiver.get (), 1, true, submillisecond_receive)
+               == ZLINK_RECV_OK && submillisecond_attempts == 1,
+           "first receive must be able to consume queued data with a fractional millisecond left");
+    check (receive_batch_finish (receiver.get (), 1, false, submillisecond_receive)
+               == ZLINK_RECV_NO_DATA && submillisecond_attempts == 1,
+           "stalled drain must not retry with a fractional millisecond left");
 }
 
 void check_invalid_records_are_excluded (bool reqrep)

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -29,6 +30,7 @@ PERF_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 ROOT_DIR = os.path.abspath(os.path.join(PERF_DIR, "..", "..", ".."))
 PERF_REPORT_PATH = os.path.join(ROOT_DIR, "bindings", "python", "perf", "perf_report.py")
 BUILD_CONFIG_DIRS = ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
+INT_MAX = 2**31 - 1  # Core socket timeouts use a signed C int.
 
 DEFAULT_PATTERNS = [
     "PAIR",
@@ -427,32 +429,81 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
         return 127
 
 
-def detect_build_type(build_dir: str) -> str:
-    config = os.path.basename(build_dir)
-    if config in BUILD_CONFIG_DIRS:
-        return config
-    cmake_dir = derive_cmake_build_dir(build_dir)
-    if cmake_dir:
-        return read_cmake_cache_value(cmake_dir, "CMAKE_BUILD_TYPE") or "Release"
-    return "Release"
+def core_build_directory(cmake_dir: str) -> str:
+    if not cmake_dir:
+        return ""
+    if read_cmake_cache_value(cmake_dir, "CMAKE_PROJECT_NAME") == "zlink":
+        return cmake_dir
+    return read_cmake_cache_value(cmake_dir, "ZLINK_C_CORE_BUILD_DIR")
 
 
-def detect_core_revision(build_dir: str) -> str:
+def detect_build_type(cmake_dir: str, core_dir: str) -> str:
+    if not core_dir:
+        return "unknown"
+    runtime = read_cmake_cache_value(cmake_dir, "_core_lib") or env_get("PERF_CORE_RUNTIME")
+    runtime_config = ""
+    if runtime:
+        # Match the actual library to the package's CMake configuration export.
+        try:
+            runtime_path = Path(runtime).resolve().relative_to(Path(core_dir).resolve())
+        except (OSError, ValueError):
+            return "unknown"
+        package_cmake = Path(core_dir) / "lib" / "cmake" / "zlink"
+        for config in BUILD_CONFIG_DIRS:
+            targets = package_cmake / f"zlinkTargets-{config.lower()}.cmake"
+            location = f'IMPORTED_LOCATION_{config.upper()} "${{_IMPORT_PREFIX}}/{runtime_path.as_posix()}"'
+            try:
+                with targets.open(encoding="utf-8") as stream:
+                    if any(line.strip() == location for line in stream):
+                        return config
+            except (OSError, UnicodeError):
+                continue
+        runtime_dir = runtime_path.parent
+        if runtime_dir.name in BUILD_CONFIG_DIRS and runtime_dir.parent.name in ("bin", "lib"):
+            runtime_config = runtime_dir.name
+    if not read_cmake_cache_value(core_dir, "CMAKE_CONFIGURATION_TYPES"):
+        config = read_cmake_cache_value(core_dir, "CMAKE_BUILD_TYPE")
+        if config:
+            return config
+    return runtime_config or "unknown"
+
+
+def detect_core_revision(core_dir: str) -> str:
     revision = env_get("PERF_CORE_REVISION").strip()
     if revision and revision.lower() != "unknown":
         return revision
-    cmake_dir = derive_cmake_build_dir(build_dir)
-    core_dir = read_cmake_cache_value(cmake_dir, "ZLINK_C_CORE_BUILD_DIR") if cmake_dir else ""
-    if core_dir:
-        manifest = os.path.join(core_dir, "share", "zlink", "core-package-provenance.json")
+    if not core_dir:
+        return "unknown"
+    manifest = os.path.join(core_dir, "share", "zlink", "core-package-provenance.json")
+    if os.path.isfile(manifest):
         try:
             with open(manifest, encoding="utf-8") as stream:
-                revision = json.load(stream).get("source", {}).get("revision")
+                source = json.load(stream).get("source", {})
+                revision = source.get("revision")
+                if isinstance(revision, str) and revision.strip().lower() not in ("", "unknown"):
+                    return revision.strip() + ("-dirty" if source.get("dirty") is True else "")
         except (OSError, ValueError, AttributeError):
-            return ""
-        if isinstance(revision, str) and revision.strip().lower() != "unknown":
-            return revision.strip()
-    return ""
+            pass
+        return "unknown"
+
+    core_source = read_cmake_cache_value(core_dir, "CMAKE_HOME_DIRECTORY")
+    if core_source:
+        git = ["git", "-C", core_source]
+        try:
+            revision = subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            return "unknown"
+        try:
+            changes = subprocess.check_output(
+                [*git, "status", "--porcelain", "--untracked-files=normal"],
+                text=True, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            changes = ""
+        return revision + ("-dirty" if changes else "")
+    return "unknown"
 
 
 def windows_ipc(transport: str) -> bool:
@@ -753,6 +804,8 @@ def render_single_report(
         print("Error: --output cannot point to the same file as result output.", file=sys.stderr)
         return 2
     os.makedirs(os.path.dirname(result_file), exist_ok=True)
+    cmake_dir = derive_cmake_build_dir(build_dir)
+    core_dir = core_build_directory(cmake_dir)
     command = [
         sys.executable, PERF_REPORT_PATH, "render-single",
         "--report", result_file,
@@ -763,9 +816,11 @@ def render_single_report(
         "--runs", str(args.runs),
         "--duration", str(args.duration),
         "--timeout-seconds", str(timeout_sec),
-        "--build-type", detect_build_type(build_dir),
+        "--build-type", detect_build_type(cmake_dir, core_dir),
+        "--core-revision", detect_core_revision(core_dir),
         "--sndtimeo-ms", str(args.sndtimeo_ms),
         "--rcvtimeo-ms", str(args.rcvtimeo_ms),
+        "--pubsub-rcvtimeo-ms", str(args.pubsub_rcvtimeo_ms),
         "--warmup-ms", str(SINGLE_WARMUP_MS),
         "--results-tag", args.results_tag,
         "--fail-fast", str(int(FAIL_FAST)),
@@ -773,9 +828,6 @@ def render_single_report(
         "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         "--batch", env_get("PERF_SINGLE_BATCH"),
     ]
-    core_revision = detect_core_revision(build_dir)
-    if core_revision:
-        command.extend(["--core-revision", core_revision])
     if output_file:
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
         command.extend(["--output", output_file])
@@ -822,8 +874,8 @@ def parse_socket_timeout(parser: argparse.ArgumentParser, name: str, default: in
         timeout = positive_batch(value)
     except argparse.ArgumentTypeError:
         timeout = 0
-    if not 1 <= timeout <= 2147483647:
-        parser.error(f"{name} must be an integer from 1 to 2147483647")
+    if not 1 <= timeout <= INT_MAX:
+        parser.error(f"{name} must be an integer from 1 to {INT_MAX}")
     return timeout
 
 
@@ -833,7 +885,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("pattern", nargs="?", default="ALL")
     parser.add_argument("--runs", type=int, default=None)
-    parser.add_argument("--duration", type=int, default=None)
+    parser.add_argument("--duration", type=int,
+                        default=env_get("PERF_SINGLE_DURATION_SECONDS") or "5",
+                        help="active duration (also PERF_SINGLE_DURATION_SECONDS)")
     parser.add_argument(
         "--batch", type=positive_batch, default=env_get("PERF_SINGLE_BATCH") or None,
         help="positive diagnostic batch size (also PERF_SINGLE_BATCH). "
@@ -848,6 +902,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--result-file", default="")
     parser.add_argument("--output", default="", help="Save a copy of the report to PATH.")
     args = parser.parse_args()
+    if args.duration < 1:
+        parser.error("--duration / PERF_SINGLE_DURATION_SECONDS must be >= 1")
     sizes = env_get("PERF_MSG_SIZES")
     if sizes and any(not size.isascii() or not size.isdecimal() for size in sizes.split(",")):
         parser.error("PERF_MSG_SIZES must be a comma-separated list of unsigned decimal integers")
@@ -857,7 +913,9 @@ def parse_args() -> argparse.Namespace:
     args.rcvtimeo_ms = parse_socket_timeout(
         parser, "PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS
     )
-    parse_socket_timeout(parser, "PERF_SINGLE_PUBSUB_RCVTIMEO_MS", args.rcvtimeo_ms)
+    args.pubsub_rcvtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_PUBSUB_RCVTIMEO_MS", args.rcvtimeo_ms
+    )
     if args.batch is not None:
         os.environ["PERF_SINGLE_BATCH"] = str(args.batch)
     return args
@@ -874,15 +932,7 @@ def main() -> int:
     if args.runs < 1:
         print("Error: --runs must be >= 1.", file=sys.stderr)
         return 1
-    if args.duration is not None and args.duration < 1:
-        print("Error: --duration must be >= 1.", file=sys.stderr)
-        return 1
-    if args.duration is not None:
-        os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
-    else:
-        args.duration = parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)
-        if args.duration < 1:
-            args.duration = 5
+    os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
 
     try:
         patterns = parse_pattern_arg(args.pattern)

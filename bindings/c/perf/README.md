@@ -82,7 +82,8 @@ other binding perf runners.
 pattern, transport, size, and run. One application thread creates both sockets
 and handles all sends, receives, and request completions. Both sockets must
 report `CONNECTION_READY`. PUBSUB then waits for subscription propagation
-(`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`, default 1000 ms).
+using `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` as defined by the
+[single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
 
 The benchmark runs the same batch loop for warmup and the active
 window (`--duration` or `PERF_SINGLE_DURATION_SECONDS`, default 5 seconds).
@@ -113,9 +114,9 @@ direct-send diagnostics. The
 [single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
 defines the socket send and receive timeout defaults.
 `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
-Receive waits, including REQREP request and completion waits, block
-indefinitely within the measurement window. `RCVTIMEO` bounds every receive
-started after the deadline, including the first receive of an in-progress batch.
+Blocking receives, including REQREP request and completion waits, wait
+indefinitely within the measurement window. The first receive and any blocking
+fallback after the deadline use the remaining time until `deadline + RCVTIMEO`.
 REQREP uses the
 [Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the SUB batch finish timeout.

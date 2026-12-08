@@ -462,6 +462,7 @@ if ($OpenSslRoot) {
     Write-Host "Perf OpenSSL root: $OpenSslRoot"
 }
 Prepare-CoreRuntime -CoreRoot $CoreBuildDir | Out-Null
+$CoreRuntime = Resolve-CoreRuntime -CoreRoot $CoreBuildDir
 
 if ($BuildMode -eq "clean" -and (Test-Path $BuildDir)) {
     Write-Host "Cleaning build directory: $BuildDir"
@@ -587,12 +588,27 @@ if ($OutputFile) {
     $RunArgs += @("--output", $OutputFile)
 }
 
-$RunEnv = @{}
+$RunEnv = @{
+    PERF_CORE_RUNTIME = $CoreRuntime
+    PERF_CORE_REVISION = "unknown"
+}
 if ($CoreSource -eq "release") {
     $RunEnv["PERF_CORE_REVISION"] = $CoreManifest.source.revision
 } elseif (Get-Command git -ErrorAction SilentlyContinue) {
-    $LocalRevision = & git -C $RootDir rev-parse HEAD 2>$null
+    $CoreSourceDir = $CoreDir
+    $CoreCache = Join-Path $CoreBuildDir "CMakeCache.txt"
+    if (Test-Path -LiteralPath $CoreCache -PathType Leaf) {
+        $SourceEntry = Select-String -LiteralPath $CoreCache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$'
+        if ($SourceEntry) {
+            $CoreSourceDir = $SourceEntry.Matches[0].Groups[1].Value
+        }
+    }
+    $LocalRevision = & git -C $CoreSourceDir rev-parse HEAD 2>$null
     if ($LASTEXITCODE -eq 0 -and $LocalRevision) {
+        $CoreStatus = & git -C $CoreSourceDir status --porcelain --untracked-files=normal 2>$null
+        if ($LASTEXITCODE -eq 0 -and $CoreStatus) {
+            $LocalRevision += "-dirty"
+        }
         $RunEnv["PERF_CORE_REVISION"] = $LocalRevision
     }
 }

@@ -850,15 +850,19 @@ CORE_RUNTIME_PATH="$(realpath -m "${CORE_RUNTIME_PATH}")"
 echo "Perf Core source/version: ${ZLINK_CORE_SOURCE}/${ZLINK_CORE_VERSION}"
 CORE_PROVENANCE_REVISION=""
 CORE_RELEASE_TAG=""
-CORE_DIRTY="0"
 if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
   CORE_PROVENANCE_MANIFEST="${ZLINK_CORE_PACKAGE_PREFIX}/share/zlink/core-package-provenance.json"
   CORE_PROVENANCE_REVISION="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "${CORE_PROVENANCE_MANIFEST}" | head -n 1)"
   CORE_RELEASE_TAG="$(sed -n 's/^[[:space:]]*"tag":[[:space:]]*"\([^"]*\)".*/\1/p' "${CORE_PROVENANCE_MANIFEST}" | head -n 1)"
 else
-  CORE_PROVENANCE_REVISION="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
-  if ! git -C "${ROOT_DIR}" diff --quiet -- core; then
-    CORE_DIRTY="1"
+  CORE_SOURCE_DIR="${ROOT_DIR}/core"
+  if [[ -f "${CORE_BUILD_DIR}/CMakeCache.txt" ]]; then
+    CONFIGURED_CORE_SOURCE="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${CORE_BUILD_DIR}/CMakeCache.txt")"
+    CORE_SOURCE_DIR="${CONFIGURED_CORE_SOURCE:-${CORE_SOURCE_DIR}}"
+  fi
+  CORE_PROVENANCE_REVISION="$(git -C "${CORE_SOURCE_DIR}" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "${CORE_PROVENANCE_REVISION}" && -n "$(git -C "${CORE_SOURCE_DIR}" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+    CORE_PROVENANCE_REVISION+="-dirty"
   fi
 fi
 
@@ -964,7 +968,6 @@ RUN_ENV+=(PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}")
 RUN_ENV+=(PERF_CORE_VERSION="${ZLINK_CORE_VERSION}")
 RUN_ENV+=(PERF_CORE_RUNTIME="${CORE_RUNTIME_PATH}")
 RUN_ENV+=(PERF_CORE_REVISION="${CORE_PROVENANCE_REVISION:-unknown}")
-RUN_ENV+=(PERF_CORE_DIRTY="${CORE_DIRTY}")
 if [[ -n "${CORE_RELEASE_TAG}" ]]; then
   RUN_ENV+=(PERF_CORE_RELEASE_TAG="${CORE_RELEASE_TAG}")
 fi
