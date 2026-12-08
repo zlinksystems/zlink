@@ -5,20 +5,13 @@ internal static class SinglePerfPatternRegistry
     private static readonly PerfPatternRegistry Registry = new(
         new IPerfPattern[]
         {
-            new SinglePerfPattern("PAIR", static options =>
-                PerfPair.RunPair(options.Transport, options.Size)),
-            new SinglePerfPattern("PUBSUB", static options =>
-                PerfPubSub.RunPubSub(options.Transport, options.Size)),
-            new SinglePerfPattern("DEALER_DEALER", static options =>
-                PerfDealerDealer.RunDealerDealer(options.Transport, options.Size)),
-            new SinglePerfPattern("DEALER_ROUTER", static options =>
-                PerfDealerRouter.RunDealerRouter(options.Transport, options.Size)),
-            new SinglePerfPattern("DEALER_ROUTER_REQREP", static options =>
-                PerfReqRep.RunDealerRouter(options.Transport, options.Size)),
-            new SinglePerfPattern("ROUTER_ROUTER", static options =>
-                PerfRouterRouter.RunRouterRouter(options.Transport, options.Size)),
-            new SinglePerfPattern("ROUTER_ROUTER_REQREP", static options =>
-                PerfReqRep.RunRouterRouter(options.Transport, options.Size)),
+            new SinglePerfPattern("PAIR", PerfPair.RunPair),
+            new SinglePerfPattern("PUBSUB", PerfPubSub.RunPubSub),
+            new SinglePerfPattern("DEALER_DEALER", PerfDealerDealer.RunDealerDealer),
+            new SinglePerfPattern("DEALER_ROUTER", PerfDealerRouter.RunDealerRouter),
+            new SinglePerfPattern("DEALER_ROUTER_REQREP", PerfReqRep.RunDealerRouter),
+            new SinglePerfPattern("ROUTER_ROUTER", PerfRouterRouter.RunRouterRouter),
+            new SinglePerfPattern("ROUTER_ROUTER_REQREP", PerfReqRep.RunRouterRouter),
         });
 
     internal static bool TryGet(string pattern, out IPerfPattern perfPattern)
@@ -44,6 +37,7 @@ internal static class SinglePerfPatternRegistry
             return _runSingle(options);
         }
 
+        // The shared IPerfPattern interface requires both multi entry points.
         public int RunMultiServer(PerfOptions options)
         {
             _ = options;

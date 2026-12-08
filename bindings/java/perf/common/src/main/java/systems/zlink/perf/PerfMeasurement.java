@@ -70,10 +70,6 @@ final class PerfMeasurement {
     }
 
     static boolean isEchoPattern(String suite, String pattern) {
-        if ("single".equals(suite)) {
-            return "DEALER_ROUTER_REQREP".equals(pattern)
-                || "ROUTER_ROUTER_REQREP".equals(pattern);
-        }
         return "multi".equals(suite)
             && ("DEALER_ROUTER".equals(pattern)
             || "DEALER_ROUTER_SENDSEND".equals(pattern)
