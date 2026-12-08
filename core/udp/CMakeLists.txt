@@ -81,7 +81,8 @@ endif()
 # A shared issuer is the only installable form: its private static dependencies
 # (yojimbo, crypto) stay inside the library, so the export needs no other targets.
 # Consumers use find_package(zlink_udp_issuer CONFIG) and the zlink::udp_issuer
-# imported target. Core's own packages do not carry this library.
+# imported target. Core release archives ship the client from the standalone
+# build under unity/native. The issuer has its own distribution.
 if(BUILD_SHARED_LIBS)
     include(GNUInstallDirs)
     set_target_properties(zlink_udp_issuer PROPERTIES EXPORT_NAME udp_issuer)
