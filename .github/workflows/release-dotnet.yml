@@ -175,6 +175,23 @@ jobs:
           path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
           if-no-files-found: error
 
+      - name: Build UDP client (Windows x64)
+        shell: pwsh
+        run: |
+          cmake -S core/udp/unity/native -B "$env:RUNNER_TEMP/udp-client-build" `
+            -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { throw "UDP client configure failed" }
+          cmake --build "$env:RUNNER_TEMP/udp-client-build" --config Release --target zlink_udp_client
+          if ($LASTEXITCODE -ne 0) { throw "UDP client build failed" }
+          $client = Join-Path $env:RUNNER_TEMP "udp-client-build/Release/zlink_udp_client.dll"
+          if (-not (Test-Path $client)) { throw "UDP client DLL missing" }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-dotnet-windows-udp-client-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: ${{ runner.temp }}/udp-client-build/Release/zlink_udp_client.dll
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v6
         with:
           name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
@@ -244,6 +261,12 @@ jobs:
           name: binding-dotnet-windows-udp-issuer-${{ needs.resolve-dotnet-binding.outputs.version }}
           path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
 
+      - name: Download Windows x64 UDP client
+        uses: actions/download-artifact@v6
+        with:
+          name: binding-dotnet-windows-udp-client-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: ${{ runner.temp }}/dotnet-win-x64-udp-client
+
       - name: Build the UDP issuer (Linux x64)
         shell: bash
         run: |
@@ -253,6 +276,13 @@ jobs:
             -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
           cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
           test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
+
+      - name: Build UDP client (Linux x64)
+        shell: bash
+        run: |
+          cmake -S core/udp/unity/native -B "${RUNNER_TEMP}/udp-client-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${RUNNER_TEMP}/udp-client-build" --parallel 2 --target zlink_udp_client
+          test -s "${RUNNER_TEMP}/udp-client-build/libzlink_udp_client.so"
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -273,6 +303,8 @@ jobs:
             -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
             -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
+            -p:ZLinkLinuxX64UdpClientRoot="${RUNNER_TEMP}/udp-client-build" \
+            -p:ZLinkWindowsX64UdpClientRoot="${{ runner.temp }}/dotnet-win-x64-udp-client" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
@@ -283,6 +315,10 @@ jobs:
             | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
             | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/linux-x64/native/libzlink_udp_client.so'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/win-x64/native/zlink_udp_client.dll'
 
       - uses: actions/upload-artifact@v6
         with:

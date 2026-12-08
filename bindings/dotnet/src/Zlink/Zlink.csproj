@@ -59,6 +59,23 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
+    <!-- The UDP client (core/udp, Core 1.30.0 asset) ships the same way as the issuer. -->
+    <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
+        <None Include="$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so">
+            <Pack>true</Pack>
+            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
+            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+        </None>
+    </ItemGroup>
+    <ItemGroup Condition="'$(ZLinkWindowsX64UdpClientRoot)' != ''">
+        <None Include="$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll">
+            <Pack>true</Pack>
+            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
+            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+        </None>
+    </ItemGroup>
     <ItemGroup Condition="'$(ZLinkCoreProvenancePath)' != ''">
         <None Include="$(ZLinkCoreProvenancePath)">
             <Pack>true</Pack>
