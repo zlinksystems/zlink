@@ -86,7 +86,7 @@ class RunOutcome:
     reason: str = ""
     warnings: Optional[List[str]] = None
     stderr: str = ""
-    auto_hwm_details: Optional[List[Dict[str, str]]] = None
+    socket_options: Tuple[Tuple[str, str, str, str], ...] = ()
 
 
 @dataclass
@@ -137,128 +137,14 @@ def emit_result_lines(combo_results: Dict[Tuple[str, str, int], ComboRecord]) ->
             )
 
 
-def parse_auto_hwm_detail_line(line: str) -> Optional[Dict[str, str]]:
-    stripped = (line or "").strip()
-    if not stripped.startswith("AUTO_HWM_DETAIL,"):
-        return None
-    fields: Dict[str, str] = {}
-    for item in stripped.split(",")[1:]:
-        if "=" not in item:
-            continue
-        key, value = item.split("=", 1)
-        fields[key.strip()] = value.strip()
-    return fields if fields else None
-
-
-def bytes_to_kb_display(value: str) -> str:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return "?"
-    if parsed <= 0:
-        return "0"
-    if parsed % 1024 == 0:
-        return str(parsed // 1024)
-    return f"{parsed / 1024.0:.1f}"
-
-
-def auto_hwm_detail_cell_widths(
-    rows: List[Dict[str, str]],
-    columns: Tuple[Tuple[str, str], ...],
-) -> List[int]:
-    widths: List[int] = []
-    for header, key in columns:
-        width = len(header)
-        for row in rows:
-            width = max(width, len(str(row.get(key, "?"))))
-        widths.append(width)
-    return widths
-
-
-def emit_auto_hwm_detail_table(
-    rows: List[Dict[str, str]],
-    pattern: str,
-) -> bool:
-    pattern_rows = [
-        row
-        for row in rows
-        if row.get("pattern", "").upper() == pattern.upper()
-    ]
-    if not pattern_rows:
-        return False
-
-    display_rows: List[Dict[str, str]] = []
-    seen = set()
-    for row in pattern_rows:
-        display = dict(row)
-        display["sndbuf_kb"] = bytes_to_kb_display(row.get("effective_sndbuf", ""))
-        display["rcvbuf_kb"] = bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-        key = tuple(
-            display.get(name, "")
-            for name in (
-                "msg_size",
-                "component",
-                "owner",
-                "socket",
-                "socket_type",
-                "role",
-                "sndhwm",
-                "rcvhwm",
-                "sndbuf_kb",
-                "rcvbuf_kb",
-                "socket_message_slots",
-            )
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        display_rows.append(display)
-
-    if not display_rows:
-        return False
-
-    display_rows.sort(
-        key=lambda row: (
-            int(row.get("msg_size", "0") or "0"),
-            row.get("component", ""),
-            row.get("owner", ""),
-            row.get("socket", ""),
-        )
-    )
-    columns = (
-        ("Size(B)", "msg_size"),
-        ("Component", "component"),
-        ("Owner", "owner"),
-        ("Socket", "socket"),
-        ("Type", "socket_type"),
-        ("Role", "role"),
-        ("SNDHWM", "sndhwm"),
-        ("RCVHWM", "rcvhwm"),
-        ("SNDBUF(KB)", "sndbuf_kb"),
-        ("RCVBUF(KB)", "rcvbuf_kb"),
-        ("Slots", "socket_message_slots"),
-    )
-    widths = auto_hwm_detail_cell_widths(display_rows, columns)
-
-    print("\n## Auto-HWM Detail")
-    print(f"- pattern: {pattern}")
-    header = "| " + " | ".join(
-        f"{columns[index][0]:<{widths[index]}}"
-        for index in range(len(columns))
-    ) + " |"
-    separator = "|-" + "-|-".join("-" * width for width in widths) + "-|"
-    print(header)
-    print(separator)
-    for row in display_rows:
-        print(
-            "| "
-            + " | ".join(
-                f"{str(row.get(columns[index][1], '?')):<{widths[index]}}"
-                for index in range(len(columns))
-            )
-            + " |"
-        )
-    return True
+def parse_socket_options(stderr: str) -> Tuple[Tuple[str, str, str, str], ...]:
+    rows = []
+    for line in stderr.splitlines():
+        fields = line.split(",")
+        if len(fields) == 5 and fields[0] == "SOCKET_OPTIONS":
+            _, role, sndhwm, rcvhwm, batch = fields
+            rows.append((role, sndhwm, rcvhwm, batch))
+    return tuple(rows)
 
 
 def env_get(name: str) -> str:
@@ -633,10 +519,8 @@ def default_msg_sizes_for_pattern(pattern: str) -> List[int]:
 
 
 def msg_sizes_for_pattern(pattern: str) -> List[int]:
-    env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-    if env_sizes:
-        return env_sizes
-    return default_msg_sizes_for_pattern(pattern)
+    value = env_get("PERF_MSG_SIZES")
+    return [int(size) for size in value.split(",")] if value else default_msg_sizes_for_pattern(pattern)
 
 
 def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
@@ -825,12 +709,11 @@ def run_single_test(
 
     metrics: Dict[str, float] = {}
     warnings: List[str] = []
-    auto_hwm_details: List[Dict[str, str]] = []
+    socket_options = parse_socket_options(stderr)
+    stderr = "\n".join(
+        line for line in stderr.splitlines() if not line.startswith("SOCKET_OPTIONS,")
+    )
     for line in stdout.splitlines():
-        auto_hwm_detail = parse_auto_hwm_detail_line(line)
-        if auto_hwm_detail:
-            auto_hwm_details.append(auto_hwm_detail)
-            continue
         parsed, warning = parse_metric_from_result_line(
             line, lib_name, pattern, transport, size
         )
@@ -854,6 +737,7 @@ def run_single_test(
             ),
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
     special = detect_special_status(stdout, lib_name, pattern, transport)
@@ -864,9 +748,22 @@ def run_single_test(
             reason=process_failure_reason(return_code, stderr),
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
     if "throughput" in metrics and "bandwidth" in metrics and "latency" in metrics:
+        if sorted(row[0] for row in socket_options) != ["receiver", "sender"]:
+            reason = "expected one SOCKET_OPTIONS row for each of sender and receiver"
+        elif (env.get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") != "1"
+              and any(row[1:3] != ("0", "0") for row in socket_options)):
+            reason = "expected SNDHWM=0 and RCVHWM=0 on both sockets"
+        else:
+            reason = ""
+        if reason:
+            return RunOutcome(
+                status="fail", reason=reason, warnings=warnings or None,
+                stderr=stderr, socket_options=socket_options,
+            )
         latency_mean, latency_p95, latency_p99 = resolve_latency_triplet(
             metrics.get("latency"),
             metrics.get(LATENCY_P95_METRIC),
@@ -881,7 +778,7 @@ def run_single_test(
             latency_p99=latency_p99 if latency_p99 is not None else metrics["latency"],
             warnings=warnings or None,
             stderr=stderr,
-            auto_hwm_details=auto_hwm_details or None,
+            socket_options=socket_options,
         )
 
     if special == "unsupported" and not metrics:
@@ -890,6 +787,7 @@ def run_single_test(
             reason="unsupported",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
     if special == "skip" and not metrics:
         return RunOutcome(
@@ -897,6 +795,7 @@ def run_single_test(
             reason="skip",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
     return RunOutcome(
@@ -904,6 +803,7 @@ def run_single_test(
         reason="no_data",
         warnings=warnings or None,
         stderr=stderr,
+        socket_options=socket_options,
     )
 
 
@@ -1035,10 +935,7 @@ def build_single_option_items(
 
     unique_transports = sorted(set(transports))
     unique_sizes = sorted(set(sizes))
-    manual_socket_overrides = (
-        (env_get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-        or (env_get("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-    ) == "1"
+    manual_socket_overrides = env_get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") == "1"
     base_hwm = parse_env_int("PERF_SINGLE_HWM", 0) if manual_socket_overrides else 0
     sndhwm = parse_env_int("PERF_SINGLE_SNDHWM", base_hwm) if manual_socket_overrides else 0
     rcvhwm = parse_env_int("PERF_SINGLE_RCVHWM", base_hwm) if manual_socket_overrides else 0
@@ -1052,15 +949,17 @@ def build_single_option_items(
         ("duration_seconds", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5))),
         ("timeout_seconds", str(timeout_sec)),
         ("io_threads", str(io_threads)),
-        ("hwm", "auto-hwm" if base_hwm <= 0 else str(base_hwm)),
-        ("sndhwm", "auto-hwm" if sndhwm <= 0 else str(sndhwm)),
-        ("rcvhwm", "auto-hwm" if rcvhwm <= 0 else str(rcvhwm)),
+        ("io_threads_mode", "diagnostic" if env_get("PERF_IO_THREADS") else "default"),
+        ("hwm", str(base_hwm)),
+        ("sndhwm", str(sndhwm)),
+        ("rcvhwm", str(rcvhwm)),
         ("sndbuf", sndbuf if sndbuf else "-1"),
         ("rcvbuf", rcvbuf if rcvbuf else "-1"),
         ("sndtimeo_ms", str(sndtimeo_ms)),
         ("rcvtimeo_ms", str(rcvtimeo_ms)),
-        ("ctx_auto_hwm_enable", env_get("PERF_CTX_AUTO_HWM_ENABLE") or "core-default"),
-        ("ctx_auto_hwm_profile", env_get("PERF_CTX_AUTO_HWM_PROFILE") or "balanced"),
+        ("batch", env_get("PERF_SINGLE_BATCH") or "size-based"),
+        ("warmup_ms", "1000"),
+        ("pin_cpu", str(int(args.pin_cpu))),
         ("patterns", ",".join(patterns)),
         ("transports", ",".join(unique_transports) if unique_transports else "none"),
         ("msg_sizes", ",".join(str(sz) for sz in unique_sizes) if unique_sizes else "none"),
@@ -1125,6 +1024,13 @@ def print_meta_lines(items: List[Tuple[str, str]]) -> None:
         print(f"META,{key},{value}")
 
 
+def positive_batch(value: str) -> int:
+    digits = value.lstrip("0")
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > 7 or int(digits) > 1048576:
+        raise argparse.ArgumentTypeError("batch must be in 1-1048576")
+    return int(digits)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Measure current zlink single-pattern benchmarks from bindings/c/build."
@@ -1132,12 +1038,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("pattern", nargs="?", default="ALL")
     parser.add_argument("--runs", type=int, default=None)
     parser.add_argument("--duration", type=int, default=None)
+    parser.add_argument(
+        "--batch", type=positive_batch, default=env_get("PERF_SINGLE_BATCH") or None,
+        help="override the batch (1–1048576, also PERF_SINGLE_BATCH). One-way defaults to "
+             "min(1024, max(1, floor(4 MiB / size))). REQREP defaults by size in bytes "
+             "(64/256/1024: 1024, 4096: 466, 16384: 7, 65536: 1). "
+             "The report shows the applied batch per case.",
+    )
     parser.add_argument("--build-dir", default="")
     parser.add_argument("--pin-cpu", action="store_true")
     parser.add_argument("--results-dir", default=DEFAULT_RESULTS_DIR)
     parser.add_argument("--results-tag", default="")
     parser.add_argument("--result-file", default="")
-    return parser.parse_args()
+    args = parser.parse_args()
+    sizes = env_get("PERF_MSG_SIZES")
+    if sizes and any(not size.isascii() or not size.isdecimal() for size in sizes.split(",")):
+        parser.error("PERF_MSG_SIZES must be a comma-separated list of unsigned decimal integers")
+    if args.batch is not None:
+        os.environ["PERF_SINGLE_BATCH"] = str(args.batch)
+    return args
 
 
 def main() -> int:
@@ -1263,7 +1182,7 @@ def main() -> int:
     failure_case_logs: List[Tuple[str, str, int, int, str]] = []
     combo_results: Dict[Tuple[str, str, int], ComboRecord] = {}
     run_warnings: List[str] = []
-    auto_hwm_detail_rows: List[Dict[str, str]] = []
+    socket_option_rows: List[str] = []
     table_lines: List[str] = []
     transport_transition_ms = max(
         0,
@@ -1362,8 +1281,11 @@ def main() -> int:
                             run_warnings.append(
                                 f"{pattern} {transport} {size}B run#{run_no}: {warning}"
                             )
-                    if outcome.auto_hwm_details:
-                        auto_hwm_detail_rows.extend(outcome.auto_hwm_details)
+                    for role, sndhwm, rcvhwm, batch in outcome.socket_options:
+                        socket_option_rows.append(
+                            f"- {pattern} {transport} {size}B run#{run_no} {role} "
+                            f"SNDHWM={sndhwm} RCVHWM={rcvhwm} N={batch}"
+                        )
 
                     if outcome.status == "success":
                         t_samples[size].append(outcome.throughput)
@@ -1542,8 +1464,9 @@ def main() -> int:
                 ):
                     print(line)
 
-    for pattern in patterns:
-        emit_auto_hwm_detail_table(auto_hwm_detail_rows, pattern)
+    print("\n## Socket Options")
+    for row in socket_option_rows:
+        print(row)
 
     unsupported_combo_count = sum(
         1 for record in combo_results.values() if record.status == "unsupported"

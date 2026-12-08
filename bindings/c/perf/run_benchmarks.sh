@@ -42,9 +42,6 @@ if [[ -n "${CORE_VERSION_OPTION}" ]]; then
   export ZLINK_CORE_SOURCE=release
   export ZLINK_CORE_RELEASE_VERSION="${CORE_VERSION_OPTION}"
   export ZLINK_CORE_ALLOW_VERSION_MISMATCH=1
-  # Older released runtimes do not expose the current monitor snapshot ABI.
-  # Keep the workload identical but skip optional post-run introspection.
-  export PERF_PRINT_AUTO_HWM_DETAIL=0
 else
   export ZLINK_CORE_SOURCE="${ZLINK_CORE_SOURCE:-local}"
 fi
@@ -80,14 +77,13 @@ print_total_time() {
 }
 trap 'print_total_time $?' EXIT
 
-is_positive_u64() {
+is_u64() {
   local value="${1:-}"
   local normalized="${value}"
   [[ "${value}" =~ ^[0-9]+$ ]] || return 1
   while [[ "${#normalized}" -gt 1 && "${normalized:0:1}" == "0" ]]; do
     normalized="${normalized:1}"
   done
-  [[ "${normalized}" != "0" ]] || return 1
   [[ "${#normalized}" -lt 20 ]] && return 0
   [[ "${#normalized}" -eq 20 && ! "${normalized}" > "18446744073709551615" ]]
 }
@@ -198,14 +194,13 @@ PERF_MSG_SIZES="${PERF_MSG_SIZES:-}"
 PERF_TRANSPORTS="${PERF_TRANSPORTS:-}"
 PERF_PART_COUNT="${PERF_PART_COUNT:-2}"
 SINGLE_DURATION_SECONDS="${PERF_SINGLE_DURATION_SECONDS:-5}"
+SINGLE_BATCH=""
 SINGLE_HWM="${PERF_SINGLE_HWM:-}"
 SINGLE_SNDHWM="${PERF_SINGLE_SNDHWM:-}"
 SINGLE_RCVHWM="${PERF_SINGLE_RCVHWM:-}"
-SINGLE_SNDBUF="${PERF_SINGLE_SNDBUF:-${PERF_SNDBUF:-}}"
-SINGLE_RCVBUF="${PERF_SINGLE_RCVBUF:-${PERF_RCVBUF:-}}"
-ALLOW_MANUAL_SOCKET_OVERRIDES="${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-${PERF_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}}"
-CTX_AUTO_HWM_ENABLE="${PERF_CTX_AUTO_HWM_ENABLE:-}"
-CTX_AUTO_HWM_PROFILE="${PERF_SINGLE_CTX_AUTO_HWM_PROFILE:-${PERF_CTX_AUTO_HWM_PROFILE:-balanced}}"
+SINGLE_SNDBUF="${PERF_SINGLE_SNDBUF:-}"
+SINGLE_RCVBUF="${PERF_SINGLE_RCVBUF:-}"
+ALLOW_MANUAL_SOCKET_OVERRIDES="${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}"
 SINGLE_SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
 SINGLE_RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-200}"
 PERF_COMPARISON_SCRIPT="${SCRIPT_DIR}/single/run_comparison.py"
@@ -232,23 +227,23 @@ Options:
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
   --duration N                Override single duration seconds (default: 5).
-  --hwm BYTES                 Debug-only PERF_SINGLE_HWM byte override.
+  --batch N                   Diagnostic batch size (1-1048576, also PERF_SINGLE_BATCH).
+                              One-way default: min(1024, max(1, floor(4 MiB / size))).
+                              REQREP defaults by size in bytes: 64/256/1024 -> 1024,
+                              4096 -> 466, 16384 -> 7, 65536 -> 1.
+                              The report shows the applied batch per case.
+  --hwm BYTES                 Debug-only PERF_SINGLE_HWM byte override (default: 0).
                              Requires PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   --send-hwm BYTES            Debug-only PERF_SINGLE_SNDHWM byte override.
   --recv-hwm BYTES            Debug-only PERF_SINGLE_RCVHWM byte override.
   --buf SIZE                  Debug-only override for both PERF_SINGLE_SNDBUF and PERF_SINGLE_RCVBUF.
   --sndbuf SIZE               Debug-only PERF_SINGLE_SNDBUF override (e.g. 64b, 1k, 64k).
   --rcvbuf SIZE               Debug-only PERF_SINGLE_RCVBUF override (e.g. 64b, 1k, 64k).
-  --sndtimeo N                Override PERF_SINGLE_SNDTIMEO_MS (default: 200).
-  --rcvtimeo N                Override PERF_SINGLE_RCVTIMEO_MS (default: 200).
-  --send-timeout-ms N         Alias of --sndtimeo.
-  --recv-timeout-ms N         Alias of --rcvtimeo.
   --pin-cpu                   Pin CPU core during benchmark runs (Linux taskset).
   --io-threads N              Set PERF_IO_THREADS for benchmark binaries.
   --msg-sizes LIST            Comma-separated sizes (e.g., 64,1024,65536).
   --part-count N              Application frame count per measured message (1 or 2; default: 2).
   --transports LIST           Comma-separated transports.
-  --auto-hwm-profile NAME     Set auto-HWM profile: compact, low_latency, balanced, throughput (default: balanced).
   --core-version VERSION      Download and use the specified released Core version.
 
 Notes:
@@ -498,6 +493,10 @@ while [[ $# -gt 0 ]]; do
       SINGLE_DURATION_SECONDS="${2:-}"
       shift
       ;;
+    --batch)
+      SINGLE_BATCH="${2:?--batch requires a positive integer}"
+      shift
+      ;;
     --hwm)
       SINGLE_HWM="${2:-}"
       shift
@@ -523,14 +522,6 @@ while [[ $# -gt 0 ]]; do
       SINGLE_RCVBUF="${2:-}"
       shift
       ;;
-    --sndtimeo|--send-timeout-ms)
-      SINGLE_SNDTIMEO_MS="${2:-}"
-      shift
-      ;;
-    --rcvtimeo|--recv-timeout-ms)
-      SINGLE_RCVTIMEO_MS="${2:-}"
-      shift
-      ;;
     --pin-cpu)
       PIN_CPU=1
       ;;
@@ -548,10 +539,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --transports)
       PERF_TRANSPORTS="${2:-}"
-      shift
-      ;;
-    --auto-hwm-profile)
-      CTX_AUTO_HWM_PROFILE="${2:-}"
       shift
       ;;
     --core-version)
@@ -685,16 +672,16 @@ if [[ -n "${SINGLE_DURATION_SECONDS}" && ( ! "${SINGLE_DURATION_SECONDS}" =~ ^[0
   echo "duration must be a positive integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_HWM}" ]] && ! is_positive_u64 "${SINGLE_HWM}"; then
-  echo "hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_HWM}" ]] && ! is_u64 "${SINGLE_HWM}"; then
+  echo "hwm must be a non-negative 64-bit integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_SNDHWM}" ]] && ! is_positive_u64 "${SINGLE_SNDHWM}"; then
-  echo "send-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_SNDHWM}" ]] && ! is_u64 "${SINGLE_SNDHWM}"; then
+  echo "send-hwm must be a non-negative 64-bit integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_RCVHWM}" ]] && ! is_positive_u64 "${SINGLE_RCVHWM}"; then
-  echo "recv-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_RCVHWM}" ]] && ! is_u64 "${SINGLE_RCVHWM}"; then
+  echo "recv-hwm must be a non-negative 64-bit integer." >&2
   exit 1
 fi
 if [[ -n "${SINGLE_SNDTIMEO_MS}" && ( ! "${SINGLE_SNDTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_SNDTIMEO_MS}" -lt 1 ) ]]; then
@@ -704,6 +691,14 @@ fi
 if [[ -n "${SINGLE_RCVTIMEO_MS}" && ( ! "${SINGLE_RCVTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_RCVTIMEO_MS}" -lt 1 ) ]]; then
   echo "rcvtimeo must be a positive integer." >&2
   exit 1
+fi
+
+if [[ -n "${SINGLE_HWM}${SINGLE_SNDHWM}${SINGLE_RCVHWM}${SINGLE_SNDBUF}${SINGLE_RCVBUF}" ]]; then
+  if [[ "${ALLOW_MANUAL_SOCKET_OVERRIDES}" != "1" ]]; then
+    echo "Error: single manual HWM/SNDBUF/RCVBUF overrides are debug-only." >&2
+    echo "Set PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 to use --hwm/--send-hwm/--recv-hwm/--buf/--sndbuf/--rcvbuf." >&2
+    exit 1
+  fi
 fi
 
 if [[ "${RUNS_EXPLICIT}" -eq 0 ]]; then
@@ -941,15 +936,6 @@ if [[ -n "${RESULTS_DIR}" ]]; then
   cleanup_old_results_dirs "${RESULTS_DIR}"
 fi
 
-case "${CTX_AUTO_HWM_PROFILE}" in
-  ""|compact|low_latency|low-latency|balanced|throughput)
-    ;;
-  *)
-    echo "Error: --auto-hwm-profile must be compact, low_latency, balanced, or throughput." >&2
-    exit 1
-    ;;
-esac
-
 PATTERN_CSV="$(IFS=,; echo "${PATTERN_LIST[*]}")"
 RUN_CMD=("${PYTHON_BIN[@]}" "${PERF_COMPARISON_SCRIPT}" "${PATTERN_CSV}" "--build-dir" "${BUILD_DIR}" "--runs" "${RUNS}")
 if [[ "${PIN_CPU}" -eq 1 ]]; then
@@ -966,6 +952,9 @@ if [[ -n "${RESULTS_TAG}" ]]; then
   RUN_CMD+=("--results-tag" "${RESULTS_TAG}")
 fi
 RUN_CMD+=("--result-file" "${RESULT_FILE}")
+if [[ -n "${SINGLE_BATCH}" ]]; then
+  RUN_CMD+=("--batch" "${SINGLE_BATCH}")
+fi
 
 RUN_ENV=()
 RUN_ENV+=(PYTHONUNBUFFERED=1)
@@ -989,12 +978,6 @@ if [[ -n "${PERF_TRANSPORTS}" ]]; then
 fi
 if [[ -n "${SINGLE_DURATION_SECONDS}" ]]; then
   RUN_ENV+=(PERF_SINGLE_DURATION_SECONDS="${SINGLE_DURATION_SECONDS}")
-fi
-if [[ -n "${CTX_AUTO_HWM_ENABLE}" ]]; then
-  RUN_ENV+=(PERF_CTX_AUTO_HWM_ENABLE="${CTX_AUTO_HWM_ENABLE}")
-fi
-if [[ -n "${CTX_AUTO_HWM_PROFILE}" ]]; then
-  RUN_ENV+=(PERF_CTX_AUTO_HWM_PROFILE="${CTX_AUTO_HWM_PROFILE}")
 fi
 if [[ -n "${SINGLE_HWM}" ]]; then
   RUN_ENV+=(PERF_SINGLE_HWM="${SINGLE_HWM}")
@@ -1046,14 +1029,6 @@ print_effective_option() {
   printf -- "- %s: %s\n" "${key}" "${value}"
 }
 
-if [[ -n "${SINGLE_HWM}${SINGLE_SNDHWM}${SINGLE_RCVHWM}${SINGLE_SNDBUF}${SINGLE_RCVBUF}" ]]; then
-  if [[ "${ALLOW_MANUAL_SOCKET_OVERRIDES}" != "1" ]]; then
-    echo "Error: single manual HWM/SNDBUF/RCVBUF overrides are debug-only." >&2
-    echo "Set PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 to use --hwm/--send-hwm/--recv-hwm/--buf/--sndbuf/--rcvbuf." >&2
-    exit 1
-  fi
-fi
-
 EFFECTIVE_SEND_HWM="${SINGLE_SNDHWM:-${SINGLE_HWM:-}}"
 EFFECTIVE_RECV_HWM="${SINGLE_RCVHWM:-${SINGLE_HWM:-}}"
 DISPLAY_PATTERN_CSV="${PATTERN_CSV}"
@@ -1077,23 +1052,22 @@ print_effective_option "reuse_build" "$( [[ "${BUILD_MODE}" == "reuse" ]] && ech
 print_effective_option "clean_build" "$( [[ "${BUILD_MODE}" == "clean" ]] && echo 1 || echo 0 )"
 print_effective_option "runs" "${RUNS}"
 print_effective_option "duration_seconds" "${DISPLAY_DURATION_SECONDS}"
+print_effective_option "batch" "$(value_or_default "${SINGLE_BATCH:-${PERF_SINGLE_BATCH:-}}" "size-based")"
 if [[ "${ALLOW_MANUAL_SOCKET_OVERRIDES}" == "1" ]]; then
-  print_effective_option "hwm" "$(value_or_default "${DISPLAY_HWM}" "auto-hwm")"
-  print_effective_option "send_hwm" "$(value_or_default "${DISPLAY_SEND_HWM}" "$(value_or_default "${DISPLAY_HWM}" "auto-hwm")")"
-  print_effective_option "recv_hwm" "$(value_or_default "${DISPLAY_RECV_HWM}" "$(value_or_default "${DISPLAY_HWM}" "auto-hwm")")"
+  print_effective_option "hwm" "$(value_or_default "${DISPLAY_HWM}" "0")"
+  print_effective_option "send_hwm" "$(value_or_default "${DISPLAY_SEND_HWM}" "$(value_or_default "${DISPLAY_HWM}" "0")")"
+  print_effective_option "recv_hwm" "$(value_or_default "${DISPLAY_RECV_HWM}" "$(value_or_default "${DISPLAY_HWM}" "0")")"
   print_effective_option "sndbuf" "$(value_or_default "${DISPLAY_SNDBUF}" "-1")"
   print_effective_option "rcvbuf" "$(value_or_default "${DISPLAY_RCVBUF}" "-1")"
 else
-  print_effective_option "hwm" "auto-hwm"
-  print_effective_option "send_hwm" "auto-hwm"
-  print_effective_option "recv_hwm" "auto-hwm"
+  print_effective_option "hwm" "0"
+  print_effective_option "send_hwm" "0"
+  print_effective_option "recv_hwm" "0"
   print_effective_option "sndbuf" "-1"
   print_effective_option "rcvbuf" "-1"
 fi
 print_effective_option "sndtimeo_ms" "${DISPLAY_SNDTIMEO_MS}"
 print_effective_option "rcvtimeo_ms" "${DISPLAY_RCVTIMEO_MS}"
-print_effective_option "ctx_auto_hwm_enable" "$(value_or_default "${CTX_AUTO_HWM_ENABLE}" "core-default")"
-print_effective_option "ctx_auto_hwm_profile" "${CTX_AUTO_HWM_PROFILE}"
 print_effective_option "pin_cpu" "${PIN_CPU}"
 print_effective_option "io_threads" "${EFFECTIVE_IO_THREADS}"
 print_effective_option "msg_sizes" "$(value_or_default "${PERF_MSG_SIZES}" "default(benchmark)")"

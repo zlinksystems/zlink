@@ -9,14 +9,15 @@ param(
     [string]$ResultsDir = "",
     [string]$ResultsTag = "",
     [string]$Duration = "",
+    [string]$Batch = "",
+    [string]$Buf = "",
+    [string]$Sndbuf = "",
+    [string]$Rcvbuf = "",
+    [ValidateSet("1", "2")]
+    [string]$PartCount,
     [string]$Hwm = "",
     [string]$SendHwm = "",
     [string]$RecvHwm = "",
-    [Alias("SendTimeoutMs")]
-    [string]$Sndtimeo = "",
-    [Alias("RecvTimeoutMs")]
-    [string]$Rcvtimeo = "",
-    [string]$AutoHwmProfile = "",
     [string]$IoThreads = "",
     [string]$MsgSizes = "",
     [string]$Transports = "",
@@ -43,15 +44,21 @@ Options:
   -ResultsTag NAME             Optional tag in saved result filename.
   -Runs N                      Iterations per pattern/transport/size (default: 1).
   -Duration N                  Override single duration seconds (default: 5).
-  -Hwm N                       Debug-only PERF_SINGLE_HWM byte override.
+  -Batch N                     Diagnostic batch size (1-1048576, also PERF_SINGLE_BATCH).
+                              One-way default: min(1024, max(1, floor(4 MiB / size))).
+                              REQREP defaults by size in bytes: 64/256/1024 -> 1024,
+                              4096 -> 466, 16384 -> 7, 65536 -> 1.
+                              The report shows the applied batch per case.
+  -Hwm N                       Debug-only PERF_SINGLE_HWM byte override (default: 0).
+  -Buf SIZE                    Debug-only override for both OS socket buffers.
+  -Sndbuf SIZE                 Debug-only override for the send OS socket buffer.
+  -Rcvbuf SIZE                 Debug-only override for the receive OS socket buffer.
+  -PartCount N                 Application frames per message (1 or 2; default: 2).
   -SendHwm N                   Override PERF_SINGLE_SNDHWM (fallback: -Hwm).
   -RecvHwm N                   Override PERF_SINGLE_RCVHWM (fallback: -Hwm).
-  -Sndtimeo N                  Override PERF_SINGLE_SNDTIMEO_MS (default: 200).
-  -Rcvtimeo N                  Override PERF_SINGLE_RCVTIMEO_MS (default: 200).
   -IoThreads N                 Set PERF_IO_THREADS.
   -MsgSizes LIST               Comma-separated message sizes.
   -Transports LIST             Comma-separated transports.
-  -AutoHwmProfile NAME         Set compact, low_latency, balanced, or throughput.
   -PinCpu                      Enable PERF_TASKSET=1.
 
 Notes:
@@ -81,46 +88,11 @@ if ($Duration -and $Duration -notmatch '^\d+$') {
 if ($Duration -and [int]$Duration -lt 1) {
     throw "Duration must be >= 1."
 }
-if ($Hwm -and ($Hwm -notmatch '^\d+$' -or [int]$Hwm -lt 1)) {
-    throw "Hwm must be a positive integer."
-}
-if ($SendHwm -and ($SendHwm -notmatch '^\d+$' -or [int]$SendHwm -lt 1)) {
-    throw "SendHwm must be a positive integer."
-}
-if ($RecvHwm -and ($RecvHwm -notmatch '^\d+$' -or [int]$RecvHwm -lt 1)) {
-    throw "RecvHwm must be a positive integer."
-}
-if ($Sndtimeo -and ($Sndtimeo -notmatch '^\d+$' -or [int]$Sndtimeo -lt 1)) {
-    throw "Sndtimeo must be a positive integer."
-}
-if ($Rcvtimeo -and ($Rcvtimeo -notmatch '^\d+$' -or [int]$Rcvtimeo -lt 1)) {
-    throw "Rcvtimeo must be a positive integer."
-}
 if ($MsgSizes -and $MsgSizes -notmatch '^\d+(,\d+)*$') {
     throw "MsgSizes must be a comma-separated list of integers."
 }
 if ($Transports -and $Transports -notmatch '^[a-z]+(,[a-z]+)*$') {
     throw "Transports must be a comma-separated list of names."
-}
-$CtxAutoHwmEnable = if ($env:PERF_CTX_AUTO_HWM_ENABLE) {
-    $env:PERF_CTX_AUTO_HWM_ENABLE
-} else {
-    "1"
-}
-if ($CtxAutoHwmEnable -notin @("0", "1")) {
-    throw "PERF_CTX_AUTO_HWM_ENABLE must be 0 or 1."
-}
-if (-not $AutoHwmProfile) {
-    $AutoHwmProfile = $env:PERF_SINGLE_CTX_AUTO_HWM_PROFILE
-}
-if (-not $AutoHwmProfile) {
-    $AutoHwmProfile = $env:PERF_CTX_AUTO_HWM_PROFILE
-}
-if (-not $AutoHwmProfile) {
-    $AutoHwmProfile = "balanced"
-}
-if ($AutoHwmProfile -notin @("compact", "low_latency", "low-latency", "balanced", "throughput")) {
-    throw "AutoHwmProfile must be compact, low_latency, balanced, or throughput."
 }
 if (-not $ResultsTag) {
     $ResultsTag = $env:PERF_RESULTS_TAG
@@ -621,27 +593,30 @@ if (-not $Duration) { $Duration = $env:PERF_SINGLE_DURATION_SECONDS }
 if (-not $Hwm) { $Hwm = $env:PERF_SINGLE_HWM }
 if (-not $SendHwm) { $SendHwm = $env:PERF_SINGLE_SNDHWM }
 if (-not $RecvHwm) { $RecvHwm = $env:PERF_SINGLE_RCVHWM }
-if (-not $Sndtimeo) { $Sndtimeo = $env:PERF_SINGLE_SNDTIMEO_MS }
-if (-not $Rcvtimeo) { $Rcvtimeo = $env:PERF_SINGLE_RCVTIMEO_MS }
 if (-not $Duration) { $Duration = "5" }
-if (-not $Sndtimeo) { $Sndtimeo = "200" }
-if (-not $Rcvtimeo) { $Rcvtimeo = "200" }
-
-if ($Sndtimeo -notmatch '^\d+$' -or [int]$Sndtimeo -lt 1) {
-    throw "Sndtimeo must be a positive integer."
+if (-not $Sndbuf) { $Sndbuf = if ($Buf) { $Buf } else { $env:PERF_SINGLE_SNDBUF } }
+if (-not $Rcvbuf) { $Rcvbuf = if ($Buf) { $Buf } else { $env:PERF_SINGLE_RCVBUF } }
+foreach ($value in @($Hwm, $SendHwm, $RecvHwm)) {
+    $parsedHwm = [uint64]0
+    if ($value -and ($value -notmatch '^[0-9]+$' -or -not [uint64]::TryParse($value, [ref]$parsedHwm))) {
+        throw "HWM values must be non-negative 64-bit integers."
+    }
 }
-if ($Rcvtimeo -notmatch '^\d+$' -or [int]$Rcvtimeo -lt 1) {
-    throw "Rcvtimeo must be a positive integer."
+$AllowManualSocketOverrides = $env:PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES
+if (($Hwm -or $SendHwm -or $RecvHwm -or $Sndbuf -or $Rcvbuf) -and $AllowManualSocketOverrides -ne "1") {
+    throw "manual socket overrides are debug-only. Set PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 first."
 }
-$AllowManualSocketOverrides = if ($env:PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES) {
-    $env:PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES
-} elseif ($env:PERF_ALLOW_MANUAL_SOCKET_OVERRIDES) {
-    $env:PERF_ALLOW_MANUAL_SOCKET_OVERRIDES
-} else {
-    "0"
+if ($Batch) {
+    $RunArgs += @("--batch", $Batch)
 }
-if (($Hwm -or $SendHwm -or $RecvHwm) -and $AllowManualSocketOverrides -ne "1") {
-    throw "manual HWM overrides are debug-only. Set PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 first."
+if ($PartCount) {
+    $RunEnv["PERF_PART_COUNT"] = $PartCount
+}
+if ($Sndbuf) {
+    $RunEnv["PERF_SINGLE_SNDBUF"] = $Sndbuf
+}
+if ($Rcvbuf) {
+    $RunEnv["PERF_SINGLE_RCVBUF"] = $Rcvbuf
 }
 
 if ($IoThreads) {
@@ -669,10 +644,6 @@ if ($SendHwm) {
 if ($RecvHwm) {
     $RunEnv["PERF_SINGLE_RCVHWM"] = $RecvHwm
 }
-$RunEnv["PERF_SINGLE_SNDTIMEO_MS"] = $Sndtimeo
-$RunEnv["PERF_SINGLE_RCVTIMEO_MS"] = $Rcvtimeo
-$RunEnv["PERF_CTX_AUTO_HWM_ENABLE"] = $CtxAutoHwmEnable
-$RunEnv["PERF_CTX_AUTO_HWM_PROFILE"] = $AutoHwmProfile
 $RunEnv["PYTHONUNBUFFERED"] = "1"
 if ($AllowManualSocketOverrides -eq "1") {
     $RunEnv["PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
@@ -719,11 +690,10 @@ Show-EffectiveOption "reuse_build" $(if ($BuildMode -eq "reuse") { "1" } else { 
 Show-EffectiveOption "clean_build" $(if ($BuildMode -eq "clean") { "1" } else { "0" })
 Show-EffectiveOption "runs" $Runs.ToString()
 Show-EffectiveOption "duration_seconds" $Duration
-Show-EffectiveOption "hwm" (Get-ValueOrDefault -Value $Hwm -DefaultValue "default(binary)")
-Show-EffectiveOption "send_hwm" (Get-ValueOrDefault -Value $EffectiveSendHwm -DefaultValue "default(binary)")
-Show-EffectiveOption "recv_hwm" (Get-ValueOrDefault -Value $EffectiveRecvHwm -DefaultValue "default(binary)")
-Show-EffectiveOption "sndtimeo_ms" $Sndtimeo
-Show-EffectiveOption "rcvtimeo_ms" $Rcvtimeo
+Show-EffectiveOption "batch" (Get-ValueOrDefault -Value $(if ($Batch) { $Batch } else { $env:PERF_SINGLE_BATCH }) -DefaultValue "size-based")
+Show-EffectiveOption "hwm" (Get-ValueOrDefault -Value $Hwm -DefaultValue "0")
+Show-EffectiveOption "send_hwm" (Get-ValueOrDefault -Value $EffectiveSendHwm -DefaultValue "0")
+Show-EffectiveOption "recv_hwm" (Get-ValueOrDefault -Value $EffectiveRecvHwm -DefaultValue "0")
 Show-EffectiveOption "pin_cpu" $(if ($PinCpu) { "1" } else { "0" })
 Show-EffectiveOption "io_threads" $EffectiveIoThreads
 Show-EffectiveOption "msg_sizes" (Get-ValueOrDefault -Value $MsgSizes -DefaultValue "default(benchmark)")

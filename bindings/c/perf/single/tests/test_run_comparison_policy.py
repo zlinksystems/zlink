@@ -6,6 +6,7 @@ import os
 import pathlib
 import sys
 import unittest
+from unittest.mock import patch
 
 
 MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "run_comparison.py"
@@ -115,6 +116,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     latency=1.0,
                     latency_p95=1.0,
                     latency_p99=1.0,
+                    socket_options=(("sender", "0", "0", "1024"), ("receiver", "0", "0", "1024")),
                 )
 
             RC.run_single_test = fake_run_single_test
@@ -138,6 +140,9 @@ class RunComparisonPolicyTests(unittest.TestCase):
             self.assertIn("RESULT,current,PAIR,tcp,64,latency,1.000000", output)
             self.assertIn("RESULT,current,PAIR,tcp,64,latency_p95,1.000000", output)
             self.assertIn("RESULT,current,PAIR,tcp,64,latency_p99,1.000000", output)
+            self.assertIn("## Socket Options", output)
+            self.assertIn("PAIR tcp 64B run#1 sender SNDHWM=0 RCVHWM=0 N=1024", output)
+            self.assertIn("PAIR tcp 64B run#1 receiver SNDHWM=0 RCVHWM=0 N=1024", output)
             self.assertNotIn("Q.Snd.Max", output)
             self.assertNotIn("Q.Rcv.Max", output)
             self.assertNotIn("Q.Rcv.End", output)
@@ -177,48 +182,69 @@ class RunComparisonPolicyTests(unittest.TestCase):
         else:
             self.assertIn("ipc", pair_transports)
 
-    def test_auto_hwm_detail_lines_are_rendered(self):
-        pubsub_tcp_line = (
-            "AUTO_HWM_DETAIL,pattern=PUBSUB,transport=tcp,component=publisher,"
-            "msg_size=65536,owner=node,socket=mesh-pub,socket_type=pub,"
-            "role=fanout,sndhwm=16,rcvhwm=0,effective_sndbuf=-1,"
-            "effective_rcvbuf=0,socket_message_slots=16"
+    def test_socket_options_use_applied_values_from_both_sockets(self):
+        self.assertEqual(
+            RC.parse_socket_options(
+                "debug text\nSOCKET_OPTIONS,sender,0,0,64\n"
+                "SOCKET_OPTIONS,receiver,0,0,64\n"
+            ),
+            (("sender", "0", "0", "64"), ("receiver", "0", "0", "64")),
         )
-        tls_line = pubsub_tcp_line.replace("transport=tcp", "transport=tls")
-        pair_line = (
-            "AUTO_HWM_DETAIL,pattern=PAIR,transport=tcp,component=sender,"
-            "msg_size=65536,owner=socket,socket=sender,socket_type=pair,"
-            "role=fanout,sndhwm=16,rcvhwm=0,effective_sndbuf=-1,"
-            "effective_rcvbuf=0,socket_message_slots=16"
-        )
-        row = RC.parse_auto_hwm_detail_line(pubsub_tcp_line)
-        tls_row = RC.parse_auto_hwm_detail_line(tls_line)
-        pair_row = RC.parse_auto_hwm_detail_line(pair_line)
-        self.assertIsNotNone(row)
-        self.assertIsNotNone(tls_row)
-        self.assertIsNotNone(pair_row)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            emitted = RC.emit_auto_hwm_detail_table([row, tls_row, pair_row], "PUBSUB")
-        output = buf.getvalue()
-        self.assertTrue(emitted)
-        self.assertIn("## Auto-HWM Detail", output)
-        self.assertNotIn("Transport", output)
-        self.assertNotIn("| tcp", output)
-        self.assertNotIn("| tls", output)
-        self.assertEqual(output.count("| 65536"), 1)
-        self.assertIn("| 65536", output)
-        self.assertIn("| mesh-pub", output)
-        self.assertIn("| 0          | 0", output)
 
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            emitted = RC.emit_auto_hwm_detail_table([row, pair_row], "PAIR")
-        output = buf.getvalue()
-        self.assertTrue(emitted)
-        self.assertIn("| sender", output)
-        self.assertIn("| pair", output)
-        self.assertNotIn("| mesh-pub", output)
+    def test_batch_cli_overrides_environment(self):
+        with EnvPatch({"PERF_SINGLE_BATCH": "19"}):
+            with patch.object(sys, "argv", ["run_comparison.py"]):
+                self.assertEqual(RC.parse_args().batch, 19)
+            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "7"]):
+                self.assertEqual(RC.parse_args().batch, 7)
+                self.assertEqual(os.environ["PERF_SINGLE_BATCH"], "7")
+            for invalid in ("0", "1048577", "+2", " 2"):
+                with self.subTest(invalid=invalid):
+                    with patch.object(sys, "argv", ["run_comparison.py", "--batch", invalid]):
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            RC.parse_args()
+            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "1048576"]):
+                self.assertEqual(RC.parse_args().batch, 1048576)
+        with EnvPatch({"PERF_SINGLE_BATCH": "1048577"}):
+            with patch.object(sys, "argv", ["run_comparison.py"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    RC.parse_args()
+
+    def test_msg_sizes_reject_leading_sign_and_whitespace(self):
+        for invalid in ("+64", " 64", "64, 256"):
+            with self.subTest(invalid=invalid), EnvPatch({"PERF_MSG_SIZES": invalid}):
+                with patch.object(sys, "argv", ["run_comparison.py"]):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        RC.parse_args()
+
+    def test_run_single_test_verifies_both_applied_hwms(self):
+        zero_sender = "SOCKET_OPTIONS,sender,0,0,1024"
+        zero_receiver = "SOCKET_OPTIONS,receiver,0,0,1024"
+        nonzero_sender = "SOCKET_OPTIONS,sender,1,0,1024"
+        nonzero_receiver = "SOCKET_OPTIONS,receiver,0,2,1024"
+        cases = (
+            ((zero_sender, zero_receiver), "0", "success", ""),
+            ((nonzero_sender, zero_receiver), "0", "fail", "SNDHWM=0"),
+            ((zero_sender, nonzero_receiver), "0", "fail", "RCVHWM=0"),
+            ((nonzero_sender, nonzero_receiver), "1", "success", ""),
+            ((zero_sender,), "0", "fail", "one SOCKET_OPTIONS row"),
+            ((zero_sender, zero_sender), "0", "fail", "one SOCKET_OPTIONS row"),
+        )
+        stdout = "\n".join(
+            f"RESULT,current,PAIR,tcp,64,{metric},1" for metric in RC.REQUIRED_RESULT_METRICS
+        )
+        for rows, override, status, reason in cases:
+            with self.subTest(rows=rows, override=override):
+                with EnvPatch({"PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES": override}):
+                    with patch.object(RC, "run_command_with_metrics", return_value={
+                        "stdout": stdout, "stderr": "\n".join(rows), "returncode": 0,
+                    }):
+                        outcome = RC.run_single_test(
+                            "build", "lib", "perf_pair", "current", "PAIR", "tcp", 64, 3, False
+                        )
+                self.assertEqual(outcome.status, status)
+                self.assertIn(reason, outcome.reason or "")
+                self.assertEqual(len(outcome.socket_options), len(rows))
 
     def test_run_single_test_does_not_retry_timeout(self):
         old_run_command_with_metrics = RC.run_command_with_metrics
@@ -360,9 +386,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RC.parse_pattern_arg("STREAM")
 
-    def test_reqrep_patterns_removed_from_single_runner(self):
-        # PERF_SINGLE_TEST_POLICY.md § 1 / § 6.1 (D-BP3): the single suite
-        # measures the five one-way patterns only.
+    def test_all_includes_reqrep_patterns(self):
         self.assertEqual(
             RC.parse_pattern_arg("ALL"),
             [
