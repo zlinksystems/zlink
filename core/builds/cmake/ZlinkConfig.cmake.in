@@ -17,7 +17,13 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-if(@WITH_TLS@)
+if(@WITH_UDP@)
+  if(@WITH_TLS@)
+    find_dependency(OpenSSL 3 COMPONENTS SSL Crypto)
+  else()
+    find_dependency(OpenSSL 3 COMPONENTS Crypto)
+  endif()
+elseif(@WITH_TLS@)
   find_dependency(OpenSSL)
 endif()
 
