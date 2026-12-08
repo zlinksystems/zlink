@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <coroutine>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -417,13 +418,32 @@ int verify_decompression_failure ()
     /* stream-connector §9: a payload that fails to decompress fails only its
    * packet - the pending request it answers, or the error handler for a push -
    * and the connection stays. */
-    {
+    for (const bool wrong_lz4_size : {false, true}) {
+        namespace sc = zlink::stream_connector;
         zlink::stream_connector::connector_options_t broken_options;
         broken_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
         broken_options.reconnect.enabled = false;
         broken_options.heartbeat.enabled = false;
         broken_options.compression = zlink::stream_connector::compression_t::lz4;
-        broken_options.compression_codec = std::make_shared<prefix_compression_codec_t> ("other");
+        if (!wrong_lz4_size) {
+            broken_options.compression_codec =
+              std::make_shared<prefix_compression_codec_t> ("other");
+        }
+        const std::string payload (64, 'a');
+        const auto pickle = sc::lz4_compression_codec ()->compress (as_bytes (payload));
+        if (wrong_lz4_size && (pickle.size () < 2 || pickle.front () != 0x40)) {
+            return fail (141);
+        }
+        const auto make_broken_frame = [&] (sc::message_kind_t kind, std::uint64_t seq,
+                                             std::string name) {
+            auto frame = make_server_frame (kind, seq, std::move (name), payload, true);
+            if (wrong_lz4_size) {
+                // Increase the one-byte declared size difference without changing the block.
+                const auto offset = frame.size () - pickle.size () + 1;
+                frame.data ()[offset] = static_cast<std::byte> (pickle[1] + 1);
+            }
+            return frame;
+        };
         auto broken_connector =
           zlink::stream_connector::connector_factory_t::create (broken_options);
         auto state = std::static_pointer_cast<zlink::stream_connector::detail::connector_state_t> (
@@ -442,13 +462,14 @@ int verify_decompression_failure ()
         zlink::stream_connector::detail::change_state (
           state, zlink::stream_connector::connection_state_t::connected);
         zlink::stream_connector::detail::start_read_loop (state);
-        std::optional<zlink::stream_connector::error_code_t> request_code;
+        std::promise<std::optional<sc::error_code_t>> request_error;
+        auto request_error_future = request_error.get_future ();
         zlink::stream_connector::detail::submit_request_async (
           state,
           zlink::stream_connector::packet_t{.name = "broken.request", .payload = as_bytes ("q")},
           std::chrono::seconds (5),
           [&] (zlink::stream_connector::result_t<zlink::stream_connector::detail::request_reply_t>
-                 result) { request_code = result.error_code (); },
+                 result) { request_error.set_value (result.error_code ()); },
           /*deliver_direct=*/true);
         std::optional<std::uint64_t> request_seq;
         if (const auto written = connection->wait_for_written (0)) {
@@ -458,11 +479,10 @@ int verify_decompression_failure ()
             }
         }
         if (request_seq) {
-            connection->feed (make_server_frame (zlink::stream_connector::message_kind_t::response,
-                                                 *request_seq, "", "reply", true));
+            connection->feed (
+              make_broken_frame (sc::message_kind_t::response, *request_seq, ""));
         }
-        connection->feed (make_server_frame (zlink::stream_connector::message_kind_t::send, 0,
-                                             "broken.push", "push", true));
+        connection->feed (make_broken_frame (sc::message_kind_t::send, 0, "broken.push"));
         const bool push_reported =
           push_error_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
         const auto still_connected = broken_connector.state ();
@@ -471,13 +491,14 @@ int verify_decompression_failure ()
         const auto after = broken_connector.wait_for ("after.broken", std::chrono::seconds (2));
         (void) broken_connector.close ();
         if (!request_seq
-            || request_code != zlink::stream_connector::error_code_t::decompression_failed
+            || request_error_future.wait_for (std::chrono::seconds (0)) != std::future_status::ready
+            || request_error_future.get () != sc::error_code_t::decompression_failed
             || !push_reported
             || push_error_future.get ()
                  != zlink::stream_connector::error_code_t::decompression_failed
             || still_connected != zlink::stream_connector::connection_state_t::connected
-            || !after) {
-            return fail (383);
+            || !after || after.value ().payload != as_bytes ("after")) {
+            return fail (wrong_lz4_size ? 141 : 383);
         }
     }
 

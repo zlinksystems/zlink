@@ -12,6 +12,9 @@
 #include "runtime/protocol/metadata_codec.hpp"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
+#ifdef ZLINK_STREAM_CONNECTOR_TEST_WITH_OPENSSL
+#include <boost/asio/ssl.hpp>
+#endif
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -385,7 +388,9 @@ int verify_protocol_close ()
     return 0;
 }
 
-int verify_large_payload_round_trip ()
+static int verify_large_payload_round_trip_for (zlink::stream_connector::transport_t transport,
+                                               std::string_view scheme,
+                                               std::string_view path = {})
 {
     namespace asio = boost::asio;
     namespace beast = boost::beast;
@@ -394,8 +399,9 @@ int verify_large_payload_round_trip ()
 
     asio::io_context io;
     tcp::acceptor acceptor (io, {asio::ip::address_v4::loopback (), 0});
-    const auto endpoint =
-      "ws://127.0.0.1:" + std::to_string (acceptor.local_endpoint ().port ()) + "/stream";
+    const auto endpoint = std::string (scheme) + "://127.0.0.1:"
+                          + std::to_string (acceptor.local_endpoint ().port ())
+                          + std::string (path);
     callback_latch_t release_server;
     joining_thread_t server ([&] {
         tcp::socket socket (io);
@@ -404,6 +410,31 @@ int verify_large_payload_round_trip ()
         if (error) {
             return;
         }
+        const auto echo_stream = [&error] (auto &stream) {
+            std::array<std::uint8_t, 4096> bytes;
+            while (!error) {
+                const auto count = stream.read_some (asio::buffer (bytes), error);
+                if (!error) {
+                    asio::write (stream, asio::buffer (bytes.data (), count), error);
+                }
+            }
+        };
+        if (transport == sc::transport_t::tcp) {
+            echo_stream (socket);
+            return;
+        }
+#ifdef ZLINK_STREAM_CONNECTOR_TEST_WITH_OPENSSL
+        if (transport == sc::transport_t::tls) {
+            asio::ssl::context context (asio::ssl::context::tls_server);
+            context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
+            context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY,
+                                          asio::ssl::context::pem);
+            asio::ssl::stream<tcp::socket> stream (std::move (socket), context);
+            stream.handshake (asio::ssl::stream_base::server, error);
+            echo_stream (stream);
+            return;
+        }
+#endif
         beast::websocket::stream<tcp::socket> websocket (std::move (socket));
         websocket.accept (error);
         websocket.binary (true);
@@ -421,7 +452,9 @@ int verify_large_payload_round_trip ()
 
     sc::connector_options_t options;
     options.endpoint = endpoint;
-    options.transport = sc::transport_t::websocket;
+    options.transport = transport;
+    options.compression = sc::compression_t::lz4;
+    options.skip_server_certificate_validation = transport == sc::transport_t::tls;
     options.heartbeat.enabled = false;
     options.reconnect.enabled = false;
     auto connector = sc::connector_factory_t::create (options);
@@ -440,6 +473,7 @@ int verify_large_payload_round_trip ()
         const auto received = connector.wait_for (packet_name, std::chrono::seconds (5));
         if (!received || received.value ().compressed != compressed
             || received.value ().payload != payload) {
+            std::cerr << scheme << " 256 KiB round trip failed (LZ4: " << compressed << ")\n";
             (void) connector.close ();
             release_server.signal ();
             return fail (compressed ? 74 : 72);
@@ -448,5 +482,21 @@ int verify_large_payload_round_trip ()
     (void) connector.close ();
     release_server.signal ();
     return 0;
+}
+
+int verify_large_payload_round_trip ()
+{
+    using zlink::stream_connector::transport_t;
+    if (const int failure = verify_large_payload_round_trip_for (
+          transport_t::websocket, "ws", "/stream"); failure != 0)
+        return failure;
+    if (const int failure = verify_large_payload_round_trip_for (transport_t::tcp, "tcp");
+        failure != 0)
+        return failure;
+#ifdef ZLINK_STREAM_CONNECTOR_TEST_WITH_OPENSSL
+    return verify_large_payload_round_trip_for (transport_t::tls, "tls");
+#else
+    return 0;
+#endif
 }
 } // namespace stream_connector_tests

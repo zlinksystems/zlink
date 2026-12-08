@@ -4679,6 +4679,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ZLINK_LOGIN_ADMISSION_FIXTURE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/login-admission-v1.json")
   target_link_libraries(test_cpp_stream_connector PRIVATE nlohmann_json::nlohmann_json)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_stream_connector_large_payload
+    COMMAND test_cpp_stream_connector large-payload
+    LABELS "connector-contract;connector-transport"
+    TIER contract
+    TIMEOUT 45)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_stream_connector_login_admission
     COMMAND test_cpp_stream_connector login-admission
     LABELS "connector-unit;connector-contract;stream;admission"
@@ -4750,6 +4756,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink::stream_e2e_client)
   if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
     set_property(SOURCE
+      tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_inbound_framing.cpp
       tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_secure_transport.cpp
       APPEND PROPERTY COMPILE_DEFINITIONS
       ZLINK_STREAM_CONNECTOR_TEST_WITH_OPENSSL
