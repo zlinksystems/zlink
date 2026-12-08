@@ -34,8 +34,7 @@
          DLL's own directory, so every bin/*.dll travels with zlink.dll — the same set the
          Node prebuild carries under prebuilds/win32-x64. -->
     <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll"
-              Exclude="$(ZLinkWindowsX64NativeRoot)\zlink_udp_client.dll">
+        <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll">
             <Pack>true</Pack>
             <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
             <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
@@ -60,22 +59,6 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkWindowsX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
     <ItemGroup Condition="'$(ZLinkCoreProvenancePath)' != ''">
         <None Include="$(ZLinkCoreProvenancePath)">
             <Pack>true</Pack>
@@ -84,7 +67,7 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <Target Name="ValidateCorePackageInput" BeforeTargets="GenerateNuspec">
+    <Target Name="ValidateCorePackageInput" BeforeTargets="Pack">
         <Error Condition="'$(ZLinkLinuxX64NativeRoot)' == '' And '$(ZLinkWindowsX64NativeRoot)' == ''"
                 Text="ZLinkLinuxX64NativeRoot or ZLinkWindowsX64NativeRoot must identify the approved Core 1.29.0 package runtime directory." />
         <Error Condition="'$(ZLinkCoreVersion)' == ''"
@@ -103,9 +86,5 @@
                Text="libzlink_udp_issuer.so was not found under ZLinkLinuxX64UdpIssuerRoot." />
         <Error Condition="'$(ZLinkWindowsX64UdpIssuerRoot)' != '' And !Exists('$(ZLinkWindowsX64UdpIssuerRoot)\zlink_udp_issuer.dll')"
                Text="zlink_udp_issuer.dll was not found under ZLinkWindowsX64UdpIssuerRoot." />
-        <Error Condition="'$(ZLinkLinuxX64UdpClientRoot)' != '' And !Exists('$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so')"
-               Text="libzlink_udp_client.so was not found under ZLinkLinuxX64UdpClientRoot." />
-        <Error Condition="'$(ZLinkWindowsX64UdpClientRoot)' != '' And !Exists('$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll')"
-               Text="zlink_udp_client.dll was not found under ZLinkWindowsX64UdpClientRoot." />
     </Target>
 </Project>

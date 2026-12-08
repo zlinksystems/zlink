@@ -10,7 +10,6 @@ on:
       - 'core/udp/**'
       - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
-      - '.github/workflows/udp-ios/**'
   workflow_dispatch:
 
 permissions:
@@ -59,10 +58,6 @@ jobs:
             size "$A" 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1; d+=$2} END {print "__TEXT=" t " __DATA=" d " (sum over archive members, bytes)"}' || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          symbols=$(nm -g "$A" | awk '$2 == "T" {print $3}')
-          while IFS= read -r symbol; do
-            grep -Fxq "_$symbol" <<< "$symbols" || { echo "MISSING symbol $symbol"; exit 1; }
-          done < build-ios/zlink_udp_client.symbols
           {
             echo
             echo "All C ABI symbols declared in zlink_udp_client.h are present."
@@ -98,10 +93,7 @@ jobs:
       - name: Build simulator client library and probe
         run: |
           set -euo pipefail
-          cmake -S .github/workflows/udp-ios -B build-sim -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphonesimulator \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DZLINK_UDP_DIR="$GITHUB_WORKSPACE/$UDP_DIR"
-          cmake --build build-sim --target zlink_udp_client device_probe 2>&1 | tail -n 20
+          IOS_SDK=iphonesimulator sh core/udp/unity/native/build_ios.sh build-sim device_probe 2>&1 | tail -n 20
           vtool -show-build build-sim/device_probe | tr -s ' \n' ' '; echo
       - name: Boot simulator
         run: |
