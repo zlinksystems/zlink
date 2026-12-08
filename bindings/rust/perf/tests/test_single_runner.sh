@@ -65,7 +65,7 @@ grep -Fxq '| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batc
 grep -Fq 'binary_exit=23' "$WORK/report.txt"
 [[ "$(grep -Fxc -- '- warmup_ms: 1000' "$WORK/report.txt")" == 2 ]]
 [[ "$(grep -Fxc -- '- timeout_seconds: 30' "$WORK/report.txt")" == 2 ]]
-grep -Fxq 'META,build,Release' "$WORK/report.txt"
+[[ "$(grep -Fxc -- '- pubsub_rcvtimeo_ms: 200' "$WORK/report.txt")" == 2 ]]
 for role in sender receiver; do
     grep -Fxq "| PAIR | ws | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/report.txt"
     for run in 1 2; do
@@ -82,12 +82,12 @@ for role in sender receiver; do
     grep -Fxq "| PAIR | wss | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/report.txt"
 done
 
-PERF_CORE_REVISION=fixture-revision PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 \
+PERF_SINGLE_PUBSUB_RCVTIMEO_MS=17 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 \
     bash "$RUNNER" "${common[@]}" --duration 4 --sndtimeo 1 --rcvtimeo 1 \
     --transports tcp --send-hwm 9 --recv-hwm 8 --output "$WORK/diagnostic.txt" \
     > "$WORK/runner.log" 2>&1
 grep -Fxq -- '- diagnostic: manual socket overrides allowed' "$WORK/diagnostic.txt"
-grep -Fxq 'META,core_revision,fixture-revision' "$WORK/diagnostic.txt"
+[[ "$(grep -Fxc -- '- pubsub_rcvtimeo_ms: 17' "$WORK/diagnostic.txt")" == 2 ]]
 [[ "$(grep -Fxc -- '- timeout_seconds: 39' "$WORK/diagnostic.txt")" == 2 ]]
 for role in sender receiver; do
     for run in 1 2; do
@@ -105,6 +105,25 @@ for role in sender receiver; do
     grep -Fxq "| PAIR | tcp | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/timeout.txt"
 done
 
+repo_dir="$(cd "$PERF_DIR/../../.." && pwd)"
+mkdir -p "$WORK/core-build/lib"
+: > "$WORK/core-build/lib/libzlink.so"
+printf 'CMAKE_HOME_DIRECTORY:INTERNAL=%s/core\nCMAKE_BUILD_TYPE:STRING=Debug\n' "$repo_dir" \
+    > "$WORK/core-build/CMakeCache.txt"
+workspace_revision="$(git -C "$repo_dir" rev-parse HEAD)"
+if [[ -n "$(git -C "$repo_dir" status --porcelain)" ]]; then
+    workspace_revision+="-dirty"
+fi
+ZLINK_CORE_SOURCE=local ZLINK_RUST_NATIVE_DIR="$WORK/core-build/lib" \
+    bash "$RUNNER" "${common[@]}" --transports tcp --rcvtimeo 19 --output "$WORK/workspace.txt" \
+    > "$WORK/runner.log" 2>&1
+grep -Fxq "META,core_revision,$workspace_revision" "$WORK/workspace.txt"
+grep -Fxq 'META,build,Debug' "$WORK/workspace.txt"
+[[ "$(grep -Fxc -- '- pubsub_rcvtimeo_ms: 19' "$WORK/workspace.txt")" == 2 ]]
+
+# Keep the IPC fixture independent of release platform detection.
+export ZLINK_CORE_SOURCE=local ZLINK_RUST_NATIVE_DIR="$WORK/core-build/lib"
+mv "$WORK/core-build/CMakeCache.txt" "$WORK/core-build/CMakeCache.saved"
 cat > "$WORK/bin/uname" <<'FIXTURE'
 #!/usr/bin/env bash
 echo MINGW64_NT
@@ -113,10 +132,12 @@ chmod +x "$WORK/bin/uname"
 rc=0
 bash "$RUNNER" "${common[@]}" --transports ipc --output "$WORK/windows.txt" \
     > "$WORK/runner.log" 2>&1 || rc=$?
-# Shared render-single can return partial for a skipped combination.
-[[ "$rc" == 0 || "$rc" == 1 ]]
+[[ "$rc" == 0 ]]
 grep -Fxq 'SKIP,current,PAIR,ipc,windows_ipc_unsupported' "$WORK/runner.log"
-grep -Fq 'skip (windows_ipc_unsupported)' "$WORK/windows.txt"
+grep -Fq '| 64B | SKIP | SKIP | SKIP | SKIP | SKIP |' "$WORK/windows.txt"
+grep -Fxq -- '- status: complete' "$WORK/windows.txt"
+grep -Fxq 'META,build,unknown' "$WORK/windows.txt"
+grep -Fxq -- '- expected_result_lines: 0' "$WORK/windows.txt"
 ! grep -Fq '| PAIR | ipc |' "$WORK/windows.txt"
 bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke > "$WORK/runner.log" 2>&1
 grep -Fq 'SMOKE PASS cases=1' "$WORK/runner.log"

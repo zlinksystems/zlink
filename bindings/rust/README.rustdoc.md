@@ -140,9 +140,9 @@ equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`, and
 `PERF_SINGLE_RCVTIMEO_MS` accept positive milliseconds and use the defaults in
 [single perf policy §7.2](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
 Every receive that starts after the active deadline is bounded by the receive
-timeout, including the first receive of an in-flight batch. Receives during
-warmup and the active window wait indefinitely, subject to the runner's case
-timeout. Request/reply uses the
+timeout budget measured from the active deadline, including the first receive
+of an in-flight batch. Receives during warmup and the active window wait
+indefinitely, subject to the runner's case timeout. Request/reply uses the
 [Core default request timeout](../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 PUBSUB defaults to a 1,000 ms settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and can override the
 batch finish receive timeout with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.

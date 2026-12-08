@@ -200,7 +200,8 @@ for value in "${DURATION}" "${RUNS}" ${BATCH:+"${BATCH}"}; do
         exit 1
     fi
 done
-for value in "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${RCVTIMEO_MS}}"; do
+PUBSUB_RCVTIMEO_MS="${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${RCVTIMEO_MS}}"
+for value in "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" "${PUBSUB_RCVTIMEO_MS}"; do
     if [[ ! "${value}" =~ ^0*[1-9][0-9]*$ ]]; then
         echo "send and receive timeouts must be positive integers in milliseconds" >&2
         exit 1
@@ -336,6 +337,7 @@ export PERF_SINGLE_SNDHWM="${SEND_HWM}"
 export PERF_SINGLE_RCVHWM="${RECV_HWM}"
 export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS}"
 export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
+export PERF_SINGLE_PUBSUB_RCVTIMEO_MS="${PUBSUB_RCVTIMEO_MS}"
 BATCH_ARGS=()
 if [[ -n "${BATCH}" ]]; then
     BATCH_ARGS=(--batch "${BATCH}")
@@ -494,7 +496,7 @@ done
 if [[ "${SMOKE}" -eq 1 ]]; then
     SMOKE_CASES="$(awk -F',' '$4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
     SMOKE_NON_SUCCESS="$(awk -F',' '$4 != "success" && $4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
-    if [[ "${SMOKE_CASES}" -eq 0 || "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
+    if [[ ! -s "${TMP_CASES}" || "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
         echo "SMOKE FAIL cases=${SMOKE_CASES} non_success=${SMOKE_NON_SUCCESS}" >&2
         exit 1
     fi
@@ -502,17 +504,40 @@ if [[ "${SMOKE}" -eq 1 ]]; then
     exit 0
 fi
 
-core_revision="${PERF_CORE_REVISION:-}"
-core_manifest="$(dirname "$(dirname "${PERF_CORE_RUNTIME}")")/share/zlink/core-package-provenance.json"
-if [[ -z "${core_revision}" && -f "${core_manifest}" ]]; then
-    core_revision="$(python3 -c 'import json, sys
+core_revision=""
+core_build_type=""
+if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+    core_prefix="$(dirname "$(dirname "${PERF_CORE_RUNTIME}")")"
+    core_manifest="${core_prefix}/share/zlink/core-package-provenance.json"
+    if [[ -f "${core_manifest}" ]]; then
+        core_revision="$(python3 -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as manifest:
-    print(json.load(manifest).get("source", {}).get("revision") or "")
-' "${core_manifest}")"
-fi
-REPORT_CORE_ARGS=()
-if [[ -n "${core_revision}" && "${core_revision}" != "unknown" ]]; then
-    REPORT_CORE_ARGS=(--core-revision "${core_revision}")
+    package = json.load(manifest)
+if package.get("runtime", {}).get("path") == sys.argv[2]:
+    print(package.get("source", {}).get("revision") or "")
+' "${core_manifest}" "${PERF_CORE_RUNTIME#"${core_prefix}/"}")"
+    fi
+    # Use the CMake configuration for the imported library matching this runtime.
+    core_build_type="$(awk -v library="/lib/${PERF_CORE_RUNTIME##*/}\"" '
+        $1 ~ /^IMPORTED_LOCATION_/ && substr($2, length($2)-length(library)+1) == library {
+            sub(/^IMPORTED_LOCATION_/, "", $1); print $1
+        }
+    ' "${core_prefix}"/lib/cmake/zlink/zlinkTargets-*.cmake 2>/dev/null | sort -u)" || core_build_type=""
+    case "${core_build_type}" in
+        RELEASE) core_build_type=Release ;;
+        DEBUG) core_build_type=Debug ;;
+        RELWITHDEBINFO) core_build_type=RelWithDebInfo ;;
+        MINSIZEREL) core_build_type=MinSizeRel ;;
+        *$'\n'*) core_build_type="" ;;
+    esac
+else
+    core_revision="$(git -C "${PERF_CORE_SOURCE_DIR}" rev-parse HEAD 2>/dev/null)" || core_revision=""
+    if [[ -n "${core_revision}" && -n "$(git -C "${PERF_CORE_SOURCE_DIR}" status --porcelain)" ]]; then
+        core_revision+="-dirty"
+    fi
+    if [[ -f "${PERF_CORE_CMAKE_CACHE}" ]]; then
+        core_build_type="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${PERF_CORE_CMAKE_CACHE}")"
+    fi
 fi
 
 report_rc=0
@@ -526,7 +551,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --runs "${RUNS}" \
   --duration "${DURATION}" \
   --timeout-seconds "${BIN_TIMEOUT_SECONDS}" \
-  --build-type Release "${REPORT_CORE_ARGS[@]}" \
+  --build-type "${core_build_type:-unknown}" \
+  --core-revision "${core_revision:-unknown}" \
   --results-tag "${RESULTS_TAG}" \
   --output "${OUTPUT_FILE}" \
   --pin-cpu "${PIN_CPU}" \
@@ -540,6 +566,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --socket-options "${TMP_SOCKET_OPTIONS}" \
   --sndtimeo-ms "${SNDTIMEO_MS}" \
   --rcvtimeo-ms "${RCVTIMEO_MS}" \
+  --pubsub-rcvtimeo-ms "${PUBSUB_RCVTIMEO_MS}" \
   --warmup-ms "${SINGLE_WARMUP_MS}" "${REPORT_SOCKET_OVERRIDE_ARGS[@]}" \
   --elapsed-seconds "${SECONDS}" \
   --lang rust \
