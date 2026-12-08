@@ -100,6 +100,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     void IZLinkSpot.Configure()
     {
         Context.Handlers.AddActorPacket<InputHandler, TActor>(NetworkSyncSession.InputPacket);
+        Context.Handlers.AddActorPacket<ActionsHandler, TActor>(NetworkSyncSession.ActionsPacket);
         Context.Handlers.AddActorPacket<PingHandler, TActor>(NetworkSyncSession.PingPacket);
 
         var options = Options ?? throw new ArgumentNullException(nameof(Options));
@@ -288,40 +289,54 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             return;
 
         var arrivedAt = _clock.GetTimestamp();
-        var currentEpoch = _match.LatestTick.Epoch;
         var inputEpoch = unchecked((long)message.Epoch);
-        // One admission rule for both the delta baseline and the RTT sample (12 spec section 2).
-        if (recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
+        // Rewind samples each acknowledged snapshot once and can use it for an action in a legacy packet.
+        recipient.Rewind.ObserveInput(message, _match.LatestTick.Epoch, arrivedAt);
+        var actions = ConvertActions(recipient, message.Actions, arrivedAt);
+        var result = _match.SubmitInput(message.MatchId, inputEpoch, actorId,
+            unchecked((long)message.TargetTick), IngressAdmittedSize, message.Input, actions);
+
+        // A late held input can still confirm a snapshot. Keep duplicate and older inputs from changing the ACK.
+        if (result.Disposition is InputDisposition.Accepted or InputDisposition.Late)
+            recipient.Acknowledge(inputEpoch, message.TargetTick, message.LastSnapshotTick);
+
+        recipient.Feedback = new(message.TargetTick, message.T1Us, _clock.Sample, result);
+    }
+
+    private void ReceiveActions(TActor actor, NetworkSyncActionsV1<TAction> message)
+    {
+        var actorId = actor.Context.ActorId;
+        if (message.Actions is not { Length: > 0 } || !_recipients.TryGetValue(actorId, out var recipient))
+            return;
+
+        var actions = ConvertActions(recipient, message.Actions, _clock.GetTimestamp());
+        _match.SubmitActions(message.MatchId, unchecked((long)message.Epoch), actorId,
+            unchecked((long)message.TargetTick), IngressAdmittedSize, actions);
+    }
+
+    // Session ingress has already checked the encoded payload size before typed dispatch.
+    private const int IngressAdmittedSize = 1;
+
+    private SimulationAction<TAction>[] ConvertActions(
+        SnapshotRecipient<TState> recipient, ActionV1<TAction>[] actions, long arrivedAt)
+    {
+        if (actions.Length == 0)
+            return [];
+
+        var tick = _match.LatestTick;
+        var converted = new SimulationAction<TAction>[actions.Length];
+        for (var i = 0; i < converted.Length; i++)
         {
-            recipient.Acknowledge(inputEpoch, message.LastSnapshotTick);
-            recipient.Rewind.ObserveInput(message, currentEpoch, arrivedAt);
-        }
-        var arrivalTick = _match.LatestTick.Tick;
-        var convertedActions = message.Actions.Length == 0
-            ? Array.Empty<SimulationAction<TAction>>()
-            : new SimulationAction<TAction>[message.Actions.Length];
-        for (var i = 0; i < convertedActions.Length; i++)
-        {
-            var action = message.Actions[i];
+            var action = actions[i];
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
-            {
-                var fraction = view.FractionQ16 / 65536d;
-                validation = recipient.Rewind.Validate(_match.LatestTick.Epoch, arrivalTick,
-                    unchecked((long)view.FromTick), unchecked((long)view.ToTick), fraction, arrivedAt,
-                    _rewindFailurePolicy);
-            }
-            convertedActions[i] = new(action.Id, action.Payload, validation);
-        }
-        ReadOnlySpan<SimulationAction<TAction>> actions = convertedActions;
+                validation = recipient.Rewind.Validate(tick.Epoch, tick.Tick,
+                    unchecked((long)view.FromTick), unchecked((long)view.ToTick),
+                    view.FractionQ16 / 65536d, arrivedAt, _rewindFailurePolicy);
 
-        // Session ingress admits the original payload by byte length. Typed Actor
-        // dispatch no longer exposes those bytes, so the core sees an admitted size.
-        const int admittedSize = 1;
-        var result = _match.SubmitInput(message.MatchId, unchecked((long)message.Epoch), actorId,
-            unchecked((long)message.TargetTick), admittedSize, message.Input, actions);
-        // Use the same timestamp the core used to decide the arrival margin.
-        recipient.Feedback = new(message.TargetTick, message.T1Us, _clock.Sample, result);
+            converted[i] = new(action.Id, action.Payload, validation);
+        }
+        return converted;
     }
 
     private void ReceivePing(TActor actor, NetworkSyncPingV1 message)
@@ -392,6 +407,16 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         public ValueTask HandleAsync(TSpot spot, ZLinkTimerTick tick, CancellationToken cancellationToken)
         {
             spot.OnTimer();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ActionsHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncActionsV1<TAction>>
+    {
+        public ValueTask HandleAsync(TSpot spot, TActor actor, IZLinkMessageContext context,
+            NetworkSyncActionsV1<TAction> message, CancellationToken cancellationToken)
+        {
+            spot.ReceiveActions(actor, message);
             return ValueTask.CompletedTask;
         }
     }

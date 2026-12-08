@@ -55,7 +55,14 @@ internal sealed class NetworkSyncMatch<TInput, TAction>
         int encodedBytes,
         TInput input,
         ReadOnlySpan<SimulationAction<TAction>> actions = default) =>
-        _inputs.Submit(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes, input, actions);
+        _inputs.Submit(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes,
+            input, actions, hasInput: true);
+
+    public InputFeedback SubmitActions(
+        string matchId, long epoch, string actorId, long targetTick, int encodedBytes,
+        ReadOnlySpan<SimulationAction<TAction>> actions) =>
+        _inputs.Submit(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes,
+            default!, actions, hasInput: false);
 
     public WakeupResult Wakeup()
     {

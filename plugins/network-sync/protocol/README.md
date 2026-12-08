@@ -7,6 +7,13 @@ Every defined field is required. `?` allows an explicit `null`; omitting the fie
 
 The delta snapshot extension keeps the `NetworkSyncSnapshotV1` packet name and requires the server and client to be upgraded together without compatibility support (decided: PM ruling 2026-12-07). Delta snapshots are defined in `wire-v1.json` with `base_tick` and `delta`, and the server (`server/Server/WireMessages.cs`) and the client (`WirePackets.cs`) implement them.
 
+## Delivery and acceptance
+
+- The client sends maintained input in `NetworkSyncInputV1` on unreliable channel 0. It sends an empty `actions` array and repeats the latest restored snapshot tick in `last_snapshot_tick`. A client that needs a new full snapshot repeats `null` in this field.
+- The client sends one-shot actions in `NetworkSyncActionsV1` with a reliable Send. The payload consists of `match_id`, `epoch`, `target_tick`, and a nonempty `actions` array. Each entry has the existing `action_id`, `payload`, and original `view`. A batch can reach the server before or after the maintained input for its target tick. The server applies the existing action-ID and late-action rules independently of held-input receipt. Both packet types have a 4,096-byte ingress limit and independent 120-packet-per-second limits per Actor. The `Input.actions` field remains readable for legacy senders. Deploy clients that send `NetworkSyncActionsV1` with a server that recognizes that packet.
+- The server sends periodic full and delta snapshots on unreliable channel 1. The first full snapshot on join, rebind, or epoch change and the full snapshot that restores a lost baseline use reliable Send. The server continues to send periodic snapshots while waiting for acknowledgment. If the UDP layer rejects a periodic snapshot because the encoded header plus payload exceeds 890 bytes, the server sends it reliably and increments `zlink.network_sync.snapshots.oversize_reliable`.
+- The server only uses acknowledgment values from newer admissible input ticks and keeps a delta baseline only if the client acknowledges a retained snapshot. The client discards snapshots whose tick is older than or equal to the latest snapshot seen in the current epoch. STREAM connections that downgrade the unreliable modifier use ordinary Send.
+
 | Definition type | Representation and range |
 |---|---|
 | `u64` | Decimal string without sign or leading zeros, 0..18446744073709551615 |
@@ -26,4 +33,4 @@ The server maps each input acceptance reason to one `InputDisposition` (`ToWire`
 
 Validation: `python3 plugins/network-sync/protocol/validate.py`. It checks only the definition and the fixtures; it does not replace serializer conformance tests in each language.
 
-`snapshot_us` (optional in `Anchor`, `u64`) is the interval in microseconds at which the server sends snapshots, `ceil(1,000,000 / snapshots per second)`; when it is omitted the client uses 50000 (50 milliseconds). See [Timeline anchor §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor). A `Snapshot` carries either `state`, or `base_tick` with `delta` (the delta against the state of the snapshot at `base_tick` that the client acknowledged with `last_snapshot_tick`), never both. A client that cannot apply a delta needs a full-state request, whose packet is not defined yet.
+`snapshot_us` (optional in `Anchor`, `u64`) is the interval in microseconds at which the server sends snapshots, `ceil(1,000,000 / snapshots per second)`; when it is omitted the client uses 50000 (50 milliseconds). See [Timeline anchor §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor). A `Snapshot` carries either `state`, or `base_tick` with `delta` (the delta against the state of the snapshot at `base_tick` that the client acknowledged with `last_snapshot_tick`), never both. A client that cannot apply a delta requests full state by putting `null` in `last_snapshot_tick`.

@@ -52,6 +52,7 @@ public sealed class WireTests
         return packet switch
         {
             NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>().ToJson(),
+            NetworkSyncPackets.Actions => payload.FromJson<NetworkSyncActionsV1<JsonElement>>().ToJson(),
             NetworkSyncPackets.Ping => payload.FromJson<NetworkSyncPingV1>().ToJson(),
             NetworkSyncPackets.Snapshot => payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>().ToJson(),
             NetworkSyncPackets.Pong => payload.FromJson<NetworkSyncPongV1>().ToJson(),

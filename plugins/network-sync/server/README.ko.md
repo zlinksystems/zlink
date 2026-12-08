@@ -7,7 +7,7 @@
 
 - 매치 Spot은 `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>`를 상속하고 `OnActorJoinAsync`, `Step(in NetworkSyncStep)`, `Capture()`를 재정의합니다(`Capture()` 대신 `INetworkSyncInterest<TState>`를 구현해도 됩니다). `Options`를 재정의해 `NetworkSyncOptions`(틱·스냅샷 속도, `InputHold`, 늦은 행동·되감기 실패 정책, 코덱)를 정합니다. Framework 생명주기 이름(`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`)은 protected virtual이며 기반 클래스의 처리 뒤에 불립니다. SpotWide 실행 방식과 재배치 끄기로 등록합니다.
 - `Options.Codec`은 `application/json`만 지원합니다. 다른 Framework 코덱은 구성 단계에서 `NotSupportedException`입니다.
-- **Session dispatch는 반드시 `NetworkSyncSession.TryRelayAsync`를 거쳐야 합니다.** 입력 바이트 한도는 typed Spot handler가 원본 바이트를 받지 못하므로 Session 입구에서 원본 payload 길이로만 검사합니다. 이 호출 없이 Actor로 넘긴 입력은 크기 검사를 건너뜁니다.
+- **Session dispatch는 반드시 `NetworkSyncSession.TryRelayAsync`를 거쳐야 합니다.** Session은 유지 입력과 행동 패킷의 원본 payload 길이를 검사한 뒤 typed Spot handler에 전달합니다.
 - 수신자마다 진행 중인 send admission 하나와 아직 보내지 않은 최신 스냅샷 하나만 보관합니다. 틱은 admission을 기다리지 않으므로 느린 client가 Spot을 막지 않습니다.
 - 시뮬레이션(`Step`·`Capture`)이 예외를 던지면 timer를 멈추고 Spot을 닫습니다.
 - Spot이 `INetworkSyncDeltaEncoder<TState, TDelta>`를 구현하면 client가 `last_snapshot_tick`으로 확인한 스냅샷을 기준으로 델타를 보냅니다. 첫 스냅샷, 기준이 없거나 모르는 경우, 새 epoch, 전체 상태보다 작지 않은 델타는 전체 상태로 보냅니다.
@@ -36,7 +36,7 @@ public override void Step(in NetworkSyncStep<Input, Action> step)
 
 ## Metrics
 
-서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. tag는 없습니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
+서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. `zlink.network_sync.snapshots.oversize_reliable`은 UDP 크기 한도를 넘어 신뢰 Send로 제출한 정기 snapshot 수를 셉니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
 
 ## 검증
 

@@ -8,7 +8,7 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
     SimulationSettings settings)
 {
     private readonly Dictionary<string, Player> _players = new(StringComparer.Ordinal);
-    // Action IDs increase per Actor within an epoch (STREAM delivers one Actor's inputs in order),
+    // Action IDs increase per Actor within an epoch (the action stream delivers one Actor's batches in order),
     // so the last accepted ID is the whole duplicate history.
     private readonly Dictionary<string, ulong> _lastActionIds = new(StringComparer.Ordinal);
     private readonly List<PlayerTickInput<TInput, TAction>> _tickInputs = [];
@@ -40,7 +40,8 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         long receivedAt,
         int encodedBytes,
         TInput input,
-        ReadOnlySpan<SimulationAction<TAction>> actions)
+        ReadOnlySpan<SimulationAction<TAction>> actions,
+        bool hasInput)
     {
         if (!string.Equals(matchId, inputMatchId, StringComparison.Ordinal))
             return new(InputDisposition.WrongMatch);
@@ -52,7 +53,8 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
             return new(InputDisposition.InvalidSize);
         if (targetTick <= 0)
             return new(InputDisposition.InvalidTick);
-        if (!player.RecordArrival(receivedAt, timeline.TimestampFrequency, settings.MaxInputsPerSecond))
+        if (!RecordArrival(hasInput ? player.InputArrivals : player.ActionArrivals, receivedAt,
+                timeline.TimestampFrequency, settings.MaxInputsPerSecond))
             return new(InputDisposition.RateLimited);
 
         var clockMargin = timeline.ClockTicksUntil(targetTick, receivedAt);
@@ -60,23 +62,15 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         {
             if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.NextTick && !actions.IsEmpty)
             {
-                if (!AcceptActions(actorId, actions, out var acceptedActions))
-                    return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
-                if (acceptedActions.Length == 0)
+                if (!AcceptActions(actorId, actions, out var acceptedActions) || acceptedActions.Length == 0)
                     return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
 
                 var nextTick = timeline.LatestTick.Tick + 1;
-                if (player.Pending.TryGetValue(nextTick, out var nextPending))
+                player.Pending.TryGetValue(nextTick, out var nextPending);
+                player.Pending[nextTick] = nextPending with
                 {
-                    player.Pending[nextTick] = nextPending with
-                    {
-                        Actions = MergeActions(nextPending.Actions, acceptedActions)
-                    };
-                }
-                else
-                {
-                    player.Pending.Add(nextTick, new(default!, acceptedActions, false));
-                }
+                    Actions = MergeActions(nextPending.Actions ?? [], acceptedActions)
+                };
             }
             else if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.Drop && !actions.IsEmpty)
             {
@@ -97,33 +91,28 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
             return new(InputDisposition.TooFarAhead);
 
         var margin = timeline.Duration(clockMargin);
-        if (player.Pending.TryGetValue(targetTick, out var pending))
-        {
-            if (pending.HasInput)
-                return new(InputDisposition.DuplicateTick, margin);
-            if (!AcceptActions(actorId, actions, out var acceptedActions))
-                return new(InputDisposition.DuplicateAction, margin);
-
-            player.Pending[targetTick] = pending with
-            {
-                Input = input,
-                Actions = MergeActions(pending.Actions, acceptedActions),
-                HasInput = true
-            };
-            return new(InputDisposition.Accepted, margin);
-        }
-
-        if (!AcceptActions(actorId, actions, out var newActions))
+        player.Pending.TryGetValue(targetTick, out var pending);
+        if (hasInput && pending.HasInput)
+            return new(InputDisposition.DuplicateTick, margin);
+        if (!AcceptActions(actorId, actions, out var accepted) || (!hasInput && accepted.Length == 0))
             return new(InputDisposition.DuplicateAction, margin);
 
-        player.Pending.Add(targetTick, new(input, newActions, true));
+        player.Pending[targetTick] = new(
+            hasInput ? input : pending.Input,
+            MergeActions(pending.Actions ?? [], accepted),
+            hasInput || pending.HasInput);
         return new(InputDisposition.Accepted, margin);
     }
 
     private static SimulationAction<TAction>[] MergeActions(
         SimulationAction<TAction>[] existing,
-        ReadOnlySpan<SimulationAction<TAction>> incoming)
+        SimulationAction<TAction>[] incoming)
     {
+        if (existing.Length == 0)
+            return incoming;
+        if (incoming.Length == 0)
+            return existing;
+
         var merged = new SimulationAction<TAction>[existing.Length + incoming.Length];
         var existingIndex = 0;
         var incomingIndex = 0;
@@ -138,7 +127,7 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
 
         existing.AsSpan(existingIndex).CopyTo(merged.AsSpan(mergedIndex));
         mergedIndex += existing.Length - existingIndex;
-        incoming[incomingIndex..].CopyTo(merged.AsSpan(mergedIndex));
+        incoming.AsSpan(incomingIndex).CopyTo(merged.AsSpan(mergedIndex));
         return merged;
     }
 
@@ -245,24 +234,24 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
 
     private readonly record struct PendingInput(TInput Input, SimulationAction<TAction>[] Actions, bool HasInput);
 
+    private static bool RecordArrival(Queue<long> arrivals, long timestamp, long window, int limit)
+    {
+        while (arrivals.TryPeek(out var oldest) && unchecked(timestamp - oldest) >= window)
+            arrivals.Dequeue();
+
+        if (arrivals.Count >= limit)
+            return false;
+
+        arrivals.Enqueue(timestamp);
+        return true;
+    }
+
     private sealed class Player
     {
-        private readonly Queue<long> _arrivals = new();
-
+        public Queue<long> InputArrivals { get; } = new();
+        public Queue<long> ActionArrivals { get; } = new();
         public Dictionary<long, PendingInput> Pending { get; } = [];
         public TInput LastInput { get; set; } = default!;
         public long? LastAppliedTick { get; set; }
-
-        public bool RecordArrival(long timestamp, long window, int limit)
-        {
-            while (_arrivals.TryPeek(out var oldest) && unchecked(timestamp - oldest) >= window)
-                _arrivals.Dequeue();
-
-            if (_arrivals.Count >= limit)
-                return false;
-
-            _arrivals.Enqueue(timestamp);
-            return true;
-        }
     }
 }

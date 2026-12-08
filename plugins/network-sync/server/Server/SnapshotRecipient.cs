@@ -11,15 +11,20 @@ internal sealed class SnapshotRecipient<TState>(
     ISnapshotDelta<TState>? delta, long retainTicks)
 {
     internal const int MaximumRetainedTicks = 128;
+    // Channel 0 carries held input client-to-server. Channel 1 replaces snapshots for this recipient.
+    private const byte SnapshotChannel = 1;
+    private const int MaxUnreliableBodyBytes = 890;
 
     private IZLinkBoundSession _session = initialSession;
-    private Task? _admission;
+    private Admission? _admission;
     private PendingSnapshot? _pending;
     // Snapshots already sent, kept for the delta baseline (12 spec section 2).
     private readonly List<(long Tick, TState State)> _sent = [];
     private readonly long _retainTicks = Math.Min(retainTicks, MaximumRetainedTicks);
     private long _sentEpoch = long.MinValue;
     private long? _ackedTick;
+    private ulong? _lastAckInputTick;
+    private bool _needsReliableFull = true;
 
     public ulong? LastAppliedInputTick { get; private set; }
     public bool UsedFallbackInput { get; private set; }
@@ -52,32 +57,35 @@ internal sealed class SnapshotRecipient<TState>(
 
     public void ClearBaseline()
     {
+        _pending = null;
         _sent.Clear();
         _ackedTick = null;
+        _lastAckInputTick = null;
+        _needsReliableFull = true;
     }
 
     /// <summary>
     /// Records the client's <c>last_snapshot_tick</c> as the delta baseline (12 spec section 2). A baseline the
     /// server no longer holds, another epoch, or no snapshot at all means the next snapshot is full.
     /// </summary>
-    public void Acknowledge(long epoch, ulong? lastSnapshotTick)
+    public void Acknowledge(long epoch, ulong inputTick, ulong? lastSnapshotTick)
     {
-        if (epoch != _sentEpoch)
+        if (epoch != _sentEpoch || (_lastAckInputTick is { } previous && inputTick <= previous))
             return;
+
+        _lastAckInputTick = inputTick;
         if (lastSnapshotTick is not { } tick)
         {
-            _ackedTick = null;
-            return;
-        }
-        if (tick > long.MaxValue || (_ackedTick is { } acked && tick <= (ulong)acked))
-            return;
-        foreach (var (sentTick, _) in _sent)
-        {
-            if (sentTick == (long)tick)
+            if (_ackedTick is not null)
             {
-                _ackedTick = sentTick;
-                return;
+                _ackedTick = null;
+                _needsReliableFull = true;
             }
+        }
+        else if (tick <= long.MaxValue && (_ackedTick is null || tick > (ulong)_ackedTick)
+            && Find((long)tick) is not null)
+        {
+            _ackedTick = (long)tick;
         }
     }
 
@@ -100,21 +108,24 @@ internal sealed class SnapshotRecipient<TState>(
             _sentEpoch = tick.Epoch;
         }
 
-        // Diff may throw (a game callback). Nothing below changes state until the send call exists, so the
-        // caller's close-and-rethrow path (04 spec section 1) loses no snapshot bookkeeping.
-        IZLinkBoundSessionSendCall? call = null;
-        if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
-            call = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
-                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-        call ??= _session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
-            snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback));
+        // Diff is a game callback and may throw before the snapshot is recorded.
+        var reliableFull = _needsReliableFull;
+        ValueTask? submission = null;
+        if (!reliableFull && delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
+            submission = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor,
+                snapshot.LastActionId, snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
+        submission ??= SubmitSnapshot(_session,
+            new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
+                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback), reliableFull);
+
+        _needsReliableFull = false;
 
         _pending = null;
         Rewind.RecordSent(tick.Epoch, tick.Tick, now);
         Feedback = null;
         if (delta is not null)
             Retain(tick.Tick, snapshot.State);
-        Begin(call);
+        _admission = new(submission.Value.AsTask(), reliableFull);
     }
 
     private (long Tick, TState State)? Find(long tick)
@@ -129,7 +140,10 @@ internal sealed class SnapshotRecipient<TState>(
     {
         _sent.RemoveAll(entry => entry.Tick <= tick - _retainTicks);
         if (_ackedTick is { } acked && acked <= tick - _retainTicks)
+        {
             _ackedTick = null;
+            _needsReliableFull = true;
+        }
         _sent.Add((tick, state));
     }
 
@@ -140,24 +154,51 @@ internal sealed class SnapshotRecipient<TState>(
             return;
 
         var now = clock.GetTimestamp();
-        Begin(_session.Send(new NetworkSyncPongV1(
+        var call = _session.Send(new NetworkSyncPongV1(
             Anchor(ping.MatchId, tick, tickUs, snapshotUs, now, clock), ping.ProbeId, ping.T1Us,
-            ElapsedUs(clock, receivedAt, now))));
+            ElapsedUs(clock, receivedAt, now)));
+        _admission = new(call.Async().AsTask(), ReliableFull: false);
     }
 
-    public void Retire() => _ = ObserveAsync(_admission, logger, actorId);
+    public void Retire() => _ = ObserveAsync(_admission?.Task, logger, actorId);
 
     private bool IsAvailable()
     {
-        if (_admission is { IsCompleted: false })
-            return false;
+        if (_admission is { } admission)
+        {
+            if (!admission.Task.IsCompleted)
+                return false;
+            if (admission.ReliableFull && !admission.Task.IsCompletedSuccessfully)
+                _needsReliableFull = true;
+        }
 
-        _ = ObserveAsync(_admission, logger, actorId);
+        _ = ObserveAsync(_admission?.Task, logger, actorId);
         _admission = null;
         return true;
     }
 
-    private void Begin(IZLinkBoundSessionSendCall call) => _admission = call.Async().AsTask();
+    internal static async ValueTask SubmitSnapshot<TSnapshot>(
+        IZLinkBoundSession session, TSnapshot snapshot, bool reliable = false)
+    {
+        if (!reliable)
+        {
+            try
+            {
+                await session.Send(snapshot).Unreliable(SnapshotChannel).Async().ConfigureAwait(false);
+                return;
+            }
+            catch (ArgumentOutOfRangeException error) when (
+                error.ParamName == "body" && error.ActualValue is int bytes && bytes > MaxUnreliableBodyBytes)
+            {
+                // The STREAM binding measures the encoded header and payload before admitting the message.
+                NetworkSyncMetrics.RecordOversizeSnapshot();
+            }
+        }
+
+        await session.Send(snapshot).Async().ConfigureAwait(false);
+    }
+
+    private readonly record struct Admission(Task Task, bool ReliableFull);
 
     private static async Task ObserveAsync(Task? admission, ILogger logger, string actorId)
     {

@@ -184,5 +184,47 @@
     "packet": "NetworkSyncSnapshotV1",
     "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":50000},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
     "valid": false
+  },
+  {
+    "name": "held-input",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":\"42\",\"input\":{\"x\":1},\"actions\":[]}",
+    "valid": true
+  },
+  {
+    "name": "standalone-actions",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"8\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "valid": true
+  },
+  {
+    "name": "standalone-actions-view",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"8\",\"payload\":{},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"32768\"}}]}",
+    "valid": true
+  },
+  {
+    "name": "standalone-actions-missing-tick",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"actions\":[{\"action_id\":\"8\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "standalone-actions-missing-view",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"8\",\"payload\":{}}]}",
+    "valid": false
+  },
+  {
+    "name": "standalone-actions-numeric-id",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":8,\"payload\":{},\"view\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "standalone-actions-null",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":null}",
+    "valid": false
   }
 ]

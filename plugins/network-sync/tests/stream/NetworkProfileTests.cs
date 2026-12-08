@@ -118,7 +118,9 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         Assert.True(await fastClient.SendInputAsync(0, [11]));
         var current = fast.LastInput!;
         Assert.Equal(2UL, current.Epoch);
-        Assert.Equal(0UL, current.Actions.Single().ActionId);
+        Assert.Empty(current.Actions);
+        Assert.Equal(current.TargetTick, fast.LastActions!.TargetTick);
+        Assert.Equal(0UL, fast.LastActions.Actions.Single().ActionId);
         for (var tick = 5UL; tick <= current.TargetTick + 1; tick++)
             await match.TickAsync(match.TickDeadline(tick));
         Assert.Equal(18, fast.Snapshots[^1].State);
@@ -212,8 +214,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
                          $"payloadBytes={match.PayloadBytes} peakEvents={match.PeakEvents} " +
                          $"elapsedMs={elapsed.Elapsed.TotalMilliseconds:F1} cpuMs={(process.TotalProcessorTime - cpuBefore).TotalMilliseconds:F1} " +
                          $"allocatedBytes={GC.GetTotalAllocatedBytes() - allocationBefore}");
-        if (missingFeedback == 0)
-            Assert.Equal(sent.Count - late, peer.Snapshots[^1].State);
+        Assert.Equal(peer.ActionBatchesBeforeDeadline, peer.Snapshots[^1].State);
         return new Measurement(maxErrorUs, errorLimitUs, late, missing, missingFeedback);
     }
 

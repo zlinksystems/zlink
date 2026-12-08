@@ -43,8 +43,11 @@ while (running)
 }
 ```
 
-`Fire(action)` queues a one-shot action (for example a shot) that rides on the next
-input. Actions that could not be sent are kept and resent by the client.
+`Fire(action)` queues a one-shot action for the next input tick. `Advance` submits
+held input on unreliable channel 0 and submits the action batch separately with
+a reliable Send. A failed action submission leaves the queued actions available
+for a later tick. Deploy this client with a server that supports
+`NetworkSyncActionsV1`.
 
 `NetworkSyncFrame<TState>` has `HasState`, `FromTick`, `ToTick`, `From`, `To`, `Ratio`,
 `IsHolding`, and `RequiresResynchronization`. When `HasState` is `false` there is

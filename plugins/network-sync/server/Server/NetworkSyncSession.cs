@@ -8,6 +8,7 @@ namespace Zlink.NetworkSync.Server;
 public static class NetworkSyncSession
 {
     internal const string InputPacket = "NetworkSyncInputV1";
+    internal const string ActionsPacket = "NetworkSyncActionsV1";
     internal const string PingPacket = nameof(NetworkSyncPingV1);
     private static readonly int MaxInputBytes = new SimulationSettings().MaxInputBytes;
 
@@ -18,14 +19,14 @@ public static class NetworkSyncSession
     public static async ValueTask<bool> TryRelayAsync(
         ZLinkSessionDispatchContext dispatch, ZLinkMessage payload, IZLinkSessionActor? actor)
     {
-        if (dispatch.PacketName is not (InputPacket or PingPacket))
+        if (dispatch.PacketName is not (InputPacket or ActionsPacket or PingPacket))
             return false;
 
         if (actor is null || dispatch.CanReply)
             return true;
 
         // The typed Spot handler does not receive the original byte length.
-        if (dispatch.PacketName == InputPacket)
+        if (dispatch.PacketName is InputPacket or ActionsPacket)
         {
             var length = payload.Decode<ReadOnlyMemory<byte>>().Length;
             if (length == 0 || length > MaxInputBytes)

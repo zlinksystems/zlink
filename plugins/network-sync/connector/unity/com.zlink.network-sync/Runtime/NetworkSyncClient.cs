@@ -79,6 +79,8 @@ namespace Zlink.NetworkSync
         private const ulong IdleProbeIntervalUs = 500_000;
         private const ulong WarmupProbeIntervalUs = 250_000;
         private const int MaxTicksPerAdvance = 4;
+        // Channel 0 replaces held input for this client. Channel 1 is reserved for server snapshots.
+        private const byte InputChannel = 0;
         private const int SnapshotCapacity = 128;
         internal const int DefaultPredictionMaxRecordBytes = 1024 * 1024;
 
@@ -92,8 +94,7 @@ namespace Zlink.NetworkSync
         private NetworkSyncPrediction<TInput, TAction, TState>? _prediction;
         private INetworkSyncPredictor<TInput, TAction, TState>? _predictionCallbacks;
         private int _predictionMaxBytes;
-        private ulong? _lastPredictionSnapshotTick;
-        private ulong? _lastRestoredSnapshotTick;
+        private ulong? _latestSnapshotTick;
         private readonly List<NetworkSyncSnapshotV1<TState>> _snapshots = new(SnapshotCapacity);
         private readonly PendingSamples _samples = new();
 
@@ -243,7 +244,6 @@ namespace Zlink.NetworkSync
                         var batch = count == 0 ? null : _pendingActions.ToArray();
                         await SendInputCore(connector, (ulong)target, input, batch, null, cancellationToken)
                             .ConfigureAwait(false);
-                        _pendingActions.RemoveRange(0, Math.Min(count, _pendingActions.Count));
                     }
                 }
 
@@ -260,7 +260,8 @@ namespace Zlink.NetworkSync
         }
 
         /// <summary>
-        /// Fires a one-shot action. It rides on the next input; an action that could not be sent is kept and resent.
+        /// Queues a one-shot action for reliable submission at the next input tick.
+        /// The action stays queued if its submission fails.
         /// </summary>
         public void Fire(TAction action)
         {
@@ -429,10 +430,6 @@ namespace Zlink.NetworkSync
                 prediction.Run(targetTick, input, actions);
             }
 
-            if (pending is not null)
-                foreach (var action in pending)
-                    action.Attempted = true;
-
             var sentAt = _now();
             var packet = new NetworkSyncInputV1<TInput, TAction>
             {
@@ -440,15 +437,53 @@ namespace Zlink.NetworkSync
                 Epoch = _epoch!.Value,
                 TargetTick = targetTick,
                 T1Us = sentAt,
-                LastSnapshotTick = FullSnapshotRequired ? null : _lastRestoredSnapshotTick,
+                LastSnapshotTick = FullSnapshotRequired ? null : _latestSnapshotTick,
                 Input = input,
-                Actions = entries,
+                Actions = Array.Empty<NetworkSyncAction<TAction>>(),
             };
-            var send = connector.Send(packet).PacketName(NetworkSyncPackets.Input);
             _lastTargetTick = packet.TargetTick;
             _nextProbeAt = sentAt + IdleProbeIntervalUs;
             _samples.Remember(false, packet.TargetTick, sentAt);
-            await send.Async(cancellationToken).ConfigureAwait(false);
+            var inputSend = SubmitHeldInput(connector, packet, cancellationToken);
+            if (entries.Length == 0)
+            {
+                await inputSend.ConfigureAwait(false);
+                return;
+            }
+
+            var actionPacket = new NetworkSyncActionsV1<TAction>
+            {
+                MatchId = packet.MatchId,
+                Epoch = packet.Epoch,
+                TargetTick = targetTick,
+                Actions = entries,
+            };
+            await Task.WhenAll(inputSend.AsTask(), SubmitActions(connector, actionPacket, pending, cancellationToken).AsTask())
+                .ConfigureAwait(false);
+        }
+
+        private static async ValueTask SubmitHeldInput(
+            IZlinkStreamConnector connector, NetworkSyncInputV1<TInput, TAction> packet, CancellationToken cancellationToken)
+        {
+            await connector.Send(packet).PacketName(NetworkSyncPackets.Input).Unreliable(InputChannel)
+                .Async(cancellationToken).ConfigureAwait(false);
+        }
+
+        private async ValueTask SubmitActions(
+            IZlinkStreamConnector connector, NetworkSyncActionsV1<TAction> packet,
+            IReadOnlyList<PendingAction>? pending, CancellationToken cancellationToken)
+        {
+            if (pending is not null)
+                foreach (var action in pending)
+                    action.Attempted = true;
+
+            await connector.Send(packet).PacketName(NetworkSyncPackets.Actions)
+                .Async(cancellationToken).ConfigureAwait(false);
+
+            // A reconnect or epoch change may have cleared this batch while Send was pending.
+            if (pending is { Count: > 0 } && _pendingActions.Count >= pending.Count &&
+                ReferenceEquals(_pendingActions[0], pending[0]))
+                _pendingActions.RemoveRange(0, pending.Count);
         }
 
         /// <summary>Test seam: returns false while preparing or after the hold period expires.</summary>
@@ -547,10 +582,13 @@ namespace Zlink.NetworkSync
                 return default;
 
             EnterEpoch(snapshot.Anchor);
+            if (_latestSnapshotTick is { } latest && snapshot.Anchor.Tick <= latest)
+                return default;
+
+            _latestSnapshotTick = snapshot.Anchor.Tick;
             AdoptAnchor(snapshot.Anchor);
-            var fullState = snapshot.HasState;
-            var usable = fullState || TryApplyDelta(snapshot);
-            if (fullState)
+            var usable = snapshot.HasState || TryApplyDelta(snapshot);
+            if (snapshot.HasState)
                 FullSnapshotRequired = false;
             if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
             {
@@ -560,13 +598,9 @@ namespace Zlink.NetworkSync
             if (usable)
             {
                 UpdatePrediction(snapshot);
-                if (_snapshots.Count == 0 || snapshot.Anchor.Tick > _snapshots[_snapshots.Count - 1].Anchor.Tick)
-                {
-                    if (_snapshots.Count == SnapshotCapacity)
-                        _snapshots.RemoveAt(0);
-                    _snapshots.Add(snapshot);
-                    _lastRestoredSnapshotTick = snapshot.Anchor.Tick;
-                }
+                if (_snapshots.Count == SnapshotCapacity)
+                    _snapshots.RemoveAt(0);
+                _snapshots.Add(snapshot);
             }
 
             if (snapshot.InputFeedback is { } feedback &&
@@ -646,16 +680,12 @@ namespace Zlink.NetworkSync
                     _predictionMaxBytes,
                     _predictionCallbacks);
                 _prediction.BeginPrediction(anchor.Tick, snapshot.State);
-                _lastPredictionSnapshotTick = anchor.Tick;
                 return;
             }
 
             var currentInterpolationUs = (ulong)decimal.Ceiling(
                 2 * SnapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
             _prediction.UpdateRetention((ulong)decimal.Ceiling(_clock.LeadUs), currentInterpolationUs);
-            if (_lastPredictionSnapshotTick is { } last && anchor.Tick <= last)
-                return;
-            _lastPredictionSnapshotTick = anchor.Tick;
             _prediction.Reconcile(anchor.Tick, snapshot.State);
         }
 
@@ -699,9 +729,8 @@ namespace Zlink.NetworkSync
         {
             _samples.Clear();
             _snapshots.Clear();
-            _lastRestoredSnapshotTick = null;
+            _latestSnapshotTick = null;
             _prediction = null;
-            _lastPredictionSnapshotTick = null;
             _nextProbeAt = 0;
             _lastActionId = null;
             _pendingActions.Clear();

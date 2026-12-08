@@ -121,8 +121,8 @@ public sealed class ReconnectTests
                 oldConnector,
                 fixture,
                 () =>
-                    fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input)
-                    > (int)action,
+                    fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input) > (int)action
+                    && fixture.Packets.Count(packet => packet == NetworkSyncPackets.Actions) > (int)action,
                 ct
             );
             await oldConnector.Send(new ReconnectBarrier()).Async(ct);
@@ -138,7 +138,8 @@ public sealed class ReconnectTests
                 fixture,
                 oldSnapshots,
                 settings.Clock,
-                () => oldSnapshots.Any(s => s.InputFeedback?.T1Us == sentAt),
+                () => oldSnapshots.Any(s => s.InputFeedback?.T1Us == sentAt)
+                    && oldSnapshots[^1].LastActionId == action,
                 ct
             );
             var accepted = oldSnapshots.Last(s => s.InputFeedback?.T1Us == sentAt);
@@ -147,7 +148,7 @@ public sealed class ReconnectTests
                 $"target={accepted.InputFeedback.TargetTick}, margin={accepted.InputFeedback.ArrivalMarginUs}, "
                     + $"snapshot={accepted.Anchor.Tick}, clock={settings.Clock.Now}, client={fixture.ClientNow}"
             );
-            Assert.Equal(action, accepted.LastActionId);
+            Assert.Equal(action, oldSnapshots[^1].LastActionId);
             var targetTick = accepted.InputFeedback.TargetTick;
             await PumpSimulationUntilAsync(
                 oldConnector,
@@ -229,21 +230,23 @@ public sealed class ReconnectTests
         fixture.ClientNow = settings.Clock.Now + 2_000;
         var resumedAt = fixture.ClientNow;
         Assert.True(await newClient.SendInputAsync(0, [7], ct));
-        await newConnector.Send(new ReconnectBarrier()).Async(ct);
-        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 5, ct);
         await PumpDispatchUntilAsync(
             newConnector,
             fixture,
-            () => fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input) == 4,
+            () => fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input) == 4
+                && fixture.Packets.Count(packet => packet == NetworkSyncPackets.Actions) == 4,
             ct
         );
+        await newConnector.Send(new ReconnectBarrier()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 5, ct);
         await PumpSimulationUntilAsync(
             newConnector,
             newClient,
             fixture,
             newSnapshots,
             settings.Clock,
-            () => newSnapshots.Any(s => s.InputFeedback?.T1Us == resumedAt),
+            () => newSnapshots.Any(s => s.InputFeedback?.T1Us == resumedAt)
+                && newSnapshots[^1].LastActionId == lastAction + 1,
             ct
         );
         var resumed = newSnapshots.Last(s => s.InputFeedback?.T1Us == resumedAt);
@@ -252,7 +255,7 @@ public sealed class ReconnectTests
             $"target={resumed.InputFeedback.TargetTick}, margin={resumed.InputFeedback.ArrivalMarginUs}, "
                 + $"snapshot={resumed.Anchor.Tick}, clock={settings.Clock.Now}, client={fixture.ClientNow}"
         );
-        Assert.Equal(lastAction + 1, resumed.LastActionId);
+        Assert.Equal(lastAction + 1, newSnapshots[^1].LastActionId);
         Assert.Equal(1, fixture.DisconnectCount);
         var reconnectingSeen = false;
         var reconnected = new TaskCompletionSource(
@@ -317,32 +320,27 @@ public sealed class ReconnectTests
         fixture.ClientNow = settings.Clock.Now + 2_000;
         var sameClientResumedAt = fixture.ClientNow;
         Assert.True(await newClient.SendInputAsync(0, [9], ct));
-        await newConnector.Send(new ReconnectBarrier()).Async(ct);
-        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 6, ct);
         await PumpDispatchUntilAsync(
             newConnector,
             fixture,
-            () =>
-                fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input)
-                > inputCountBeforeReconnectSend,
+            () => fixture.Packets.Count(packet => packet == NetworkSyncPackets.Input) > inputCountBeforeReconnectSend
+                && fixture.Packets.Count(packet => packet == NetworkSyncPackets.Actions) > inputCountBeforeReconnectSend,
             ct
         );
+        await newConnector.Send(new ReconnectBarrier()).Async(ct);
+        await PumpDispatchUntilAsync(newConnector, fixture, () => fixture.Barriers == 6, ct);
+        var expectedActionId = firstReconnectedSnapshot.LastActionId!.Value + 1;
         await PumpSimulationUntilAsync(
             newConnector,
             newClient,
             fixture,
             newSnapshots,
             settings.Clock,
-            () => newSnapshots.Any(s => s.InputFeedback?.T1Us == sameClientResumedAt),
+            () => newSnapshots.Any(s => s.InputFeedback?.T1Us == sameClientResumedAt)
+                && newSnapshots[^1].LastActionId == expectedActionId,
             ct
         );
-        var sameClientResumed = newSnapshots.Last(s =>
-            s.InputFeedback?.T1Us == sameClientResumedAt
-        );
-        Assert.Equal(
-            firstReconnectedSnapshot.LastActionId!.Value + 1,
-            sameClientResumed.LastActionId
-        );
+        Assert.Equal(expectedActionId, newSnapshots[^1].LastActionId);
         await newConnector.DisposeAsync();
         await PumpServerAsync(fixture, () => fixture.DisconnectCount == 3, ct);
         await PumpServerAsync(fixture, () => fixture.DisconnectErrors.Count == 2, ct);

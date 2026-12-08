@@ -127,6 +127,34 @@ public sealed class InputAcceptanceTests
         Assert.Equal(new[] { 10, 20 }, executed.Actions.ToArray().Select(action => action.Payload));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndependentActionBatchesMergeWithHeldInputInEitherArrivalOrder(bool actionsFirst)
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game,
+            new() { MaxInputsPerSecond = 2 });
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+
+        InputFeedback SubmitActions() => match.SubmitActions("match", epoch, "actor", 2, 20, [new(7, 3)]);
+        InputFeedback SubmitInput() => match.SubmitInput("match", epoch, "actor", 2, 20, 2);
+        Assert.Equal(InputDisposition.Accepted, (actionsFirst ? SubmitActions() : SubmitInput()).Disposition);
+        Assert.Equal(InputDisposition.Accepted, (actionsFirst ? SubmitInput() : SubmitActions()).Disposition);
+        Assert.Equal(InputDisposition.DuplicateTick, SubmitInput().Disposition);
+        Assert.Equal(InputDisposition.DuplicateAction, SubmitActions().Disposition);
+
+        clock.Advance(66_667);
+        match.Wakeup();
+        var applied = game.Inputs[^1];
+        Assert.Equal(2, applied.Input);
+        Assert.Equal(7UL, applied.Actions.Span[0].Id);
+        Assert.Single(applied.Actions.ToArray());
+        Assert.Equal(5, game.State);
+    }
+
     [Fact]
     public void FirstInputWinsAndActionIdsAreAcceptedOnce()
     {

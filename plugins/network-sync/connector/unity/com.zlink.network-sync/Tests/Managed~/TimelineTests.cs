@@ -147,14 +147,27 @@ public sealed class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task MaintainedInputAndActionsUseIndependentSendChannels()
+    {
+        await PrepareAsync();
+        _now = 58_700;
+        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+
+        Assert.Contains(("NetworkSyncInputV1", (byte?)0), _transport.SendChannels);
+        Assert.Contains(("NetworkSyncActionsV1", (byte?)null), _transport.SendChannels);
+        Assert.Empty(DecodeLastInput()["actions"]!.AsArray());
+    }
+
+    [Fact]
     public async Task SendUsesEchoAdjustedRttAndEpochLocalActionIds()
     {
         await PrepareAsync(hold: 800);
         _now = 58_700;
         Assert.True(await _client.SendInputAsync(5, new[] { 20, 21 }));
-        var first = Assert.IsType<JsonObject>(DecodeLastInput());
+        var first = Assert.IsType<JsonObject>(DecodeLastActions());
         Assert.Equal("49", (string?)first["target_tick"]);
-        Assert.Equal("47", (string?)first["last_snapshot_tick"]);
+        Assert.Equal("49", (string?)DecodeLastInput()["target_tick"]);
+        Assert.Equal("47", (string?)DecodeLastInput()["last_snapshot_tick"]);
         Assert.True(first["actions"]![0]!.AsObject().ContainsKey("view"));
         Assert.Null(first["actions"]![0]!["view"]);
         Assert.Equal("0", (string?)first["actions"]![0]!["action_id"]);
@@ -163,7 +176,7 @@ public sealed class TimelineTests : IDisposable
 
         _now += 10_000;
         Assert.True(await _client.SendInputAsync(6, new[] { 22 }));
-        Assert.Equal("2", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+        Assert.Equal("2", (string?)DecodeLastActions()["actions"]![0]!["action_id"]);
         var sentCount = _transport.Sent.Count;
         await _client.Update();
         Assert.Equal(sentCount, _transport.Sent.Count);
@@ -174,7 +187,7 @@ public sealed class TimelineTests : IDisposable
         await PongAsync(epoch: 2, tick: 0, probe: 1, t1: 68_700);
         await SnapshotAsync(5, epoch: 2);
         Assert.True(await _client.SendInputAsync(7, new[] { 23 }));
-        Assert.Equal("0", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+        Assert.Equal("0", (string?)DecodeLastActions()["actions"]![0]!["action_id"]);
     }
 
     [Fact]
@@ -188,7 +201,7 @@ public sealed class TimelineTests : IDisposable
         _now = 58_700;
 
         Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
-        Assert.Equal("6", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+        Assert.Equal("6", (string?)DecodeLastActions()["actions"]![0]!["action_id"]);
     }
 
     [Fact]
@@ -205,7 +218,7 @@ public sealed class TimelineTests : IDisposable
         _now += 10_000;
         await SnapshotAsync(48, lastActionId: 2);
         Assert.True(await _client.SendInputAsync(6, new[] { 21 }));
-        Assert.Equal("7", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
+        Assert.Equal("7", (string?)DecodeLastActions()["actions"]![0]!["action_id"]);
     }
 
     [Fact]
@@ -217,7 +230,7 @@ public sealed class TimelineTests : IDisposable
         Assert.Equal((42UL, 47UL), (pair.FromTick, pair.ToTick));
         Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
 
-        var action = DecodeLastInput()["actions"]![0]!;
+        var action = DecodeLastActions()["actions"]![0]!;
         Assert.Equal("42", (string?)action["view"]!["from_tick"]);
         Assert.Equal("47", (string?)action["view"]!["to_tick"]);
         Assert.Equal("32768", (string?)action["view"]!["fraction_q16"]);
@@ -230,7 +243,7 @@ public sealed class TimelineTests : IDisposable
         _now = 250_000;
         Assert.False(_client.TryGetInterpolation(out _));
         Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
-        var lastAction = DecodeLastInput()["actions"]![0]!.AsObject();
+        var lastAction = DecodeLastActions()["actions"]![0]!.AsObject();
         Assert.True(lastAction.ContainsKey("view"));
         Assert.Null(lastAction["view"]);
     }
@@ -245,7 +258,6 @@ public sealed class TimelineTests : IDisposable
         Assert.True(await _client.SendInputAsync(5));
 
         _now = 59_700;
-        await SnapshotAsync(48);
         var snapshot = Fixture("snapshot");
         SetAnchor(snapshot, 1, 48, "match-1");
         var feedback = snapshot["input_feedback"]!;
@@ -282,12 +294,11 @@ public sealed class TimelineTests : IDisposable
         await SnapshotAsync(47, epoch);
     }
 
-    private JsonNode DecodeLastInput()
-    {
-        var sent = _transport.Sent[^1];
-        Assert.Equal("NetworkSyncInputV1", sent.Name);
-        return sent.Payload.FromJson<JsonNode>();
-    }
+    private JsonNode DecodeLastActions() =>
+        _transport.Sent.Last(item => item.Name == "NetworkSyncActionsV1").Payload.FromJson<JsonNode>()!;
+
+    private JsonNode DecodeLastInput() =>
+        _transport.Sent.Last(item => item.Name == "NetworkSyncInputV1").Payload.FromJson<JsonNode>()!;
 
     private ValueTask PongAsync(
         ulong epoch = 1, ulong tick = 42, ulong probe = 0, ulong t1 = 0, ulong hold = 5, string match = "match-1")
