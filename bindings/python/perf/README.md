@@ -63,20 +63,16 @@ Policy transport matrix:
 - `DEALER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 - `ROUTER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 
-Process model: the sender role (the replier role in the `*_REQREP`
-patterns) runs in a separate Python process with its own context, and the
-receiver/requester role runs in the runner process. Python threads share one
-GIL, so two roles in one process never run in parallel; a process is Python's
-unit of parallel execution, matching the Node runner's `worker_threads` worker
-(a separate isolate). Measured on ws2 (tcp, 64 B, ns per message, two threads
--> separate sender process / Node): PAIR 2,164 -> 1,239 / 1,308,
-DEALER_DEALER 2,383 -> 1,381 / 1,397, PUBSUB 3,557 -> 1,622 / 1,739.
-`inproc` cannot cross processes, so `inproc` cases keep the sender on a
-`threading.Thread` in the runner process. The ready gate and active-phase
-handshake with the sender process use `multiprocessing` primitives; the wire
-stop token is unchanged. Policy:
-[PERF_SINGLE_TEST_POLICY.md](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md)
-"프로세스/스레드 모델" (decision 2026-12-08).
+Execution model (policy v3.0, #6740): one process and **one thread** own both
+sockets and repeat batches (send N messages, then receive the same N). Both
+sockets use `SNDHWM 0` and `RCVHWM 0`, so backpressure never blocks the batch;
+the batch size N bounds what queues up. This measures the binding's cost to
+send and receive one message under the same conditions in every language:
+the earlier two-thread layout also measured how a runtime runs two roles in
+parallel (for Python, threads share one GIL: PAIR 64 B took 2,164 ns per
+message with two threads against 1,308 ns for Node, whose sender ran in a
+worker). Throughput under backpressure stays in the multi suite. Policy:
+[PERF_SINGLE_TEST_POLICY.md](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md) §1.
 
 When a selected combination is outside the policy transport matrix, or the
 runtime reports `protocol not supported`, the runner emits

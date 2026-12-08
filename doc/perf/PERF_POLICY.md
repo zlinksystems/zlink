@@ -10,6 +10,9 @@
 > 않는다 (D-BP4). 러너를 개정에 맞춘 뒤의 값과 그 이전 값을 한 표에서 비교할
 > 때는 어느 쪽인지 표기한다.
 >
+> 2026-12-08 개정 요약: single을 한 프로세스·한 스레드·역압 끔·묶음 송수신의 바인딩 비용 측정으로
+> 바꿨다(#6740, 대표님 08:56·08:57). multi는 그대로다.
+>
 > 2026-09-07 개정 요약: single 실행 모델을 명확화(D-BP6 — 동기 모델은 in-flight 1을
 > 뜻하지 않으며 admission과 reply는 별개 사건이다),
 > one-way active 유효 메시지 시각 기준·wire 길이 검증 확정, latency 통계 경계
@@ -120,7 +123,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   전용 API를 추가해 perf가 그 경로를 타게 하는 것도 우회로 본다. 공개 API
   누락이 별도 버그로 확인되지 않는 한, 성능 개선은 기존 바인딩 공개 API의
   내부 구현을 고치는 방식으로 수행한다.
-- single/multi 기본 경로는 모두 context auto-HWM 을 사용한다. `PERF_*_HWM`,
+- single은 모든 소켓에 `SNDHWM 0`·`RCVHWM 0`(역압 끔)을 쓰고, multi 기본 경로는 context auto-HWM 을 사용한다
+  ([PERF_SINGLE_TEST_POLICY.md § 1](PERF_SINGLE_TEST_POLICY.md#1-single-핵심-정책)). `PERF_*_HWM`,
   `PERF_*_SNDHWM`, `PERF_*_RCVHWM`, `PERF_*_SNDBUF`, `PERF_*_RCVBUF`
   override 는 debug 예외 경로이며 allow flag 가 켜진 경우에만 허용한다.
 - OOM을 피하려고 공식 성능 시험의 전송률, 동시 요청 수, payload 크기, client 수,
@@ -178,18 +182,11 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   - RESULT line 확정 위치
 - bindings perf는 측정 anchor와 결과 의미를 C perf 기준과 동일하게 유지한다.
   실행 모델은 suite별로 고정하며 언어별 편의에 따라 바꾸지 않는다.
-  - single: sender와 receiver/progress 역할을 전용 OS thread에서 실행하고 측정
-    구간에는 synchronous public API만 사용한다. raw send는 blocking terminal을,
-    request/reply는 public request terminal과 completion poller를 사용한다.
-    request submit과 completion progress는 같은 전용 requester thread가 교대로
-    구동하거나 별도 OS thread로 나눌 수 있지만 async runtime에는 맡기지 않는다.
-    **동기 실행 모델은 in-flight를 1로 묶는다는 뜻이 아니다.** admission과 reply는
-    별개의 사건이므로 requester는 backpressure 경계까지 연속 제출하고 completion을
-    drain한다. 제출이 ownership 이전의 backpressure를 돌려주면 같은 thread가
-    completion progress를 구동한 뒤 같은 logical request를 다시 제출한다. 이는
-    thread 안의 flow-control 진행이며 async terminal이나 benchmark case 재시도가
-    아니다. 실행 형태는 [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이
-    소유한다.
+  - single: 한 프로세스·한 스레드가 송신·수신 소켓을 모두 쥐고 묶음(N개 보내고 N개 받기)을
+    반복한다. 역압을 끈다(`SNDHWM 0`·`RCVHWM 0`). 측정 구간에는 공개 API만 쓰고, 진행을
+    그 스레드가 아닌 주체(공유 executor·다른 스레드의 event loop)에 맡기지 않는다. 바인딩이
+    메시지 하나를 보내고 받는 비용을 언어 간 같은 조건으로 재는 것이 목적이다. 실행 형태는
+    [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이 소유한다.
   - multi: C reference는 nonblocking API와 poller로 진행한다. 다른 binding의
     HWM-managed send/request는 coroutine/async runtime 또는 그 언어의 동등한
     비동기 실행 모델로 진행한다. 다만 public 계약이 synchronous로 분류한
@@ -207,12 +204,10 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   같은 stdout/stdin token, 같은 전송 방향, 같은 start/stop 의미, 같은 timeout
   실패 의미를 사용해야 한다. 언어별 runner가 편의를 위해 별도 token을 추가하거나
   C runner가 요구하지 않는 보정 phase를 측정 조건으로 만들면 안 된다.
-- **bindings ↔ C 성능 비교는 multi suite로 한정한다.** single suite는 sender와
-  receiver를 같은 프로세스의 전용 thread에서 실행하므로, 언어 runtime의 thread
-  scheduling, JIT와 GC가 양쪽 역할에 함께 영향을 준다. single 결과는 각 binding의
-  synchronous path와 lifecycle을 검증하는 데 사용하고 cross-binding ratio에는
-  사용하지 않는다. **single·multi runner는 모두 유지**하며, C reference는
-  single과 multi를 모두 측정한다.
+- **bindings ↔ C 비교의 두 축.** single은 바인딩 호출 비용(한 스레드, 역압 끔, 묶음 송수신)을,
+  multi는 실사용 처리량과 역압 동작을 비교한다. 두 결과를 섞어 한 비율로 읽지 않는다.
+  **single·multi runner는 모두 유지**하며, C reference는 single과 multi를 모두 측정한다
+  (결정: 대표님 2026-12-08 08:56·08:57, #6740).
 - bindings perf는 아래 비교 가능성 체크리스트를 함께 만족해야 한다.
   - 같은 pattern/transport 의미를 측정한다.
   - 같은 metric header / wire protocol contract를 사용한다.
@@ -256,18 +251,13 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       [async-execution-model](../../bindings/doc/spec/async-execution-model.ko.md)을
       따른다. single raw send는 sync terminal `NONE`, C multi는 C ABI `DONTWAIT`,
       binding multi는 async terminal을 사용한다.
-  - send (single): **전용 thread + synchronous terminal**. raw send는 blocking
-    terminal을 사용하며 HWM 도달 시 Core가 sender thread를 대기시킨다.
-    Single REQREP는 [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의
-    전용 completion 모델을 따른다. raw send 측정 구간에는 coroutine, async task,
-    Promise/Future executor 또는 event-loop yield를 사용하지 않는다. Go는 역할별
-    goroutine을 active 구간 전체에서 하나의 OS thread에 고정하여 runtime이 다른
-    goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
-    `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
-    poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
-    goroutine에 넘기지 않는다. Node는 `worker_threads`에서, Python은 single 송신 역할의
-    별도 프로세스에서 synchronous terminal을 호출한다(GIL 때문에 프로세스가 Python의 병렬
-    실행 단위다, [PERF_SINGLE_TEST_POLICY.md](PERF_SINGLE_TEST_POLICY.md) "프로세스/스레드 모델").
+  - send (single): **한 스레드 + 공개 송신 terminal, 역압 끔**. 묶음의 N개를 차례로 제출하고
+    같은 스레드가 받는다. 역압이 꺼져 있어 제출은 대기하지 않는다. Go는 그 goroutine을
+    active 구간 전체에서 하나의 OS thread에 고정하고, public blocking terminal이 없으므로
+    `Submit(ctx)` 뒤 같은 goroutine이 그 소켓의 `PollCompletion` poller `Wait()`를 구동해
+    `Admitted(ctx)`로 결과를 확인한다. Single REQREP는
+    [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의 묶음 순서(request N개 →
+    replier N개 → reply 완료 N개)를 따른다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
     소켓은 계속 진행한다"는 같은 목표를 이루지만 **admission 처리 의미가 다르다.**
@@ -438,11 +428,8 @@ total: 29 bytes (고정)
   progress를 구동하거나 cooperative thread/task yield 또는 public readiness를
   기다린 뒤 재제출할 수 있다. 고정 retry budget, sleep timer, 별도 `POLLOUT` 우회
   경로를 추가해서는 안 된다.
-- transient 오류 예외: single one-way 송신이 `EAGAIN`/`EINTR`/`ETIMEDOUT`으로
-  되돌아온 경우의 **1 ms 대기 + 새 `sent_ts_ns` 재stamp 후 재제출**은
-  [PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)이 고정한 절차이며
-  위 sleep 금지의 명시적 예외다. 이 경로 밖에서 sleep을 쓰거나, 1 ms를 넘는
-  backoff 또는 sleep 없는 busy retry를 쓰면 정책 위반이다.
+- single은 역압을 끄므로 송신 재시도 절차가 없다. 제출이 거절되면(`BACKPRESSURED` 등) 실패로
+  기록한다([PERF_SINGLE_TEST_POLICY.md § 1.1](PERF_SINGLE_TEST_POLICY.md)).
 - 예외: `bindings/c/perf` 기준 코드가 같은 위치에서
   `perf_socket_poll(NULL, 0, N)`을 사용하는 경우에는, binding perf도 같은 의미의
   bounded idle wait를 둘 수 있다. 우선 public empty-poll API를 사용하고, 해당
@@ -578,13 +565,9 @@ sequenceDiagram
   - `quiet`
   - `quiescent`
   - `idle drain`
-    - 예외: `single` recv one-way 패턴은 active 종료 후 bounded idle drain을
-      반드시 수행한다. 이 절차의 의미는 "deadline 이전에 송신되어
-      queue/in-flight에 남아 있던 메시지를 추가 recv로 비운다"는 운영 절차다.
-      active 결과 집계는 suite/pattern 문서가 정의한 active 유효 메시지 규칙에만
-      종속된다. 이 idle drain은 single recv one-way 공통 계약으로 C 기준과 bindings
-      전체에 동일하게 적용해야 하며, 다른 ad-hoc drain/settle 단계로 확장하면
-      안 된다.
+    - 예외: `single`은 active 종료 후 진행 중 묶음의 남은 메시지를 받는다(batch finish).
+      집계는 active 유효 메시지 규칙에만 종속되며, 다른 drain/settle 단계로 확장하면
+      안 된다([PERF_SINGLE_TEST_POLICY.md § 1.4](PERF_SINGLE_TEST_POLICY.md)).
   - `completion drain`
     - 예외: `multi`의 send/request 경로는 active 종료 후 bounded drain을 수행할 수
       있다. 이 절차는 deadline 이전에 제출된 operation의 admission/completion만
@@ -592,10 +575,8 @@ sequenceDiagram
       별도 phase가 아니다. 한도는
       [PERF_MULTI_TEST_POLICY.md § 12.3](PERF_MULTI_TEST_POLICY.md)의
       `PERF_MULTI_SEND_DRAIN_TIMEOUT_MS`다.
-    - 예외: `single` request-reply 패턴은 active 종료 후 bounded completion drain을
-      반드시 수행한다. 이 절차는 deadline 이전에 제출된 request의 reply completion만
-      정리하는 운영 절차이며, active deadline 이후 새 request를 제출하거나 완료 수를
-      늘리는 별도 phase가 아니다.
+    - 예외: `single` request-reply 패턴의 batch finish는 진행 중 묶음의 reply completion만
+      정리한다. active deadline 이후 새 request를 제출하거나 완료 수를 늘리지 않는다.
 - 위 단계가 이미 존재하지만 실제로는 “ready 이벤트 하나 기다리기” 또는
   “phase 종료 후 남은 메시지 정리”를 우회적으로 표현한 것뿐이라면, 새 단계로
   유지하지 말고 삭제하거나 기존 `ready -> active` 흐름에 흡수한다.
