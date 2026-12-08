@@ -341,7 +341,7 @@ public sealed class test_optimization_guard
             "if (submitted.Result != SubmitResult.Ok)",
             "pending[i] = submitted.Reply;",
             "while (!completion.IsCompleted)",
-            "poller.Wait(events, Timeout.InfiniteTimeSpan);",
+            "poller.Wait(events, batch.BatchWaitTimeout());",
             "completion.GetAwaiter().GetResult();");
         // Every non-OK submission, including BACKPRESSURED, fails at the call site.
         Assert.Matches(
@@ -351,6 +351,7 @@ public sealed class test_optimization_guard
         Assert.DoesNotMatch(@"\b(?:await|async)\b", source);
         Assert.DoesNotContain(".Admitted", source, StringComparison.Ordinal);
         Assert.DoesNotContain(".Timeout(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequestTimeout", source, StringComparison.Ordinal);
         Assert.DoesNotContain(".ContinueWith(", source, StringComparison.Ordinal);
         Assert.DoesNotContain("Task.Run(", source, StringComparison.Ordinal);
         Assert.DoesNotContain("new Thread(", source, StringComparison.Ordinal);

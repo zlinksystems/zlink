@@ -94,11 +94,15 @@ default batch sizes, and supported REQREP message sizes.
 
 Set `PERF_SINGLE_BATCH` or use `--batch N` to override the batch size. The
 command-line value takes precedence.
-The actual batch appears in the binary's `SOCKET_OPTIONS` line and the report's
-Socket Options table. The default application message has two parts
+The benchmark writes a `SOCKET_OPTIONS` record for each socket to stderr. The
+runner passes those records to the shared report renderer, which displays the
+observed batch size and HWM for the sender and receiver. The default application
+message has two parts
 `[payload, empty]`. The default context I/O thread count is one.
 
-`PERF_SINGLE_RCVTIMEO_MS` bounds the receive drain after the active deadline.
+Waits during active measurement have no receive timeout.
+`PERF_SINGLE_RCVTIMEO_MS` bounds receive and completion waits during batch finish.
+Request submissions use Core's default request timeout.
 See the single test policy for case timeouts and transport cooldown.
 [Single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
 

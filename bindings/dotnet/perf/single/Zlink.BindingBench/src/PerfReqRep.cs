@@ -22,7 +22,7 @@ internal static class PerfReqRep
         using var requester = context.CreateDealerSocket();
         requester.SetRoutingId(RoutingId.From("CLIENT"u8));
         SingleSockets.Connect(options, replier, requester);
-        return Run(options, requester, replier, requester.Request);
+        return Run(options, requester, replier);
     }
 
     internal static int RunRouterRouter(PerfOptions options)
@@ -35,7 +35,7 @@ internal static class PerfReqRep
         requester.SetRoutingId(RoutingId.From("CLIENT"u8));
         requester.Options.Mandatory = true;
         SingleSockets.Connect(options, replier, requester);
-        return Run(options, requester, replier, () => requester.Request(target));
+        return Run(options, requester, replier, target);
     }
 
     private static int DefaultBatchCount(int size) =>
@@ -45,8 +45,9 @@ internal static class PerfReqRep
                 "REQREP requires a message size in doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.");
 
     private static int Run(PerfOptions options, ISocket requester,
-        IRouterSocket replier, Func<RequestOperation> request)
+        IRouterSocket replier, RoutingId target = default)
     {
+        var dealer = requester as IDealerSocket;
         var batch = new SingleBatch(options, DefaultBatchCount(options.Size));
         var pending = new Task<IReadOnlyList<Message>>?[batch.Count];
         using var requestEnvelope = Received.Create();
@@ -78,7 +79,8 @@ internal static class PerfReqRep
             {
                 using var payload = Message.From(batch.StampPayload());
                 using var tail = multipart ? Message.Allocate(0) : null;
-                var operation = request().Message(payload);
+                var operation = (dealer != null ? dealer.Request() : ((IRouterSocket)requester).Request(target))
+                    .Message(payload);
                 if (tail != null)
                     operation.Message(tail);
                 RequestSubmission submitted = operation.Async();
@@ -90,8 +92,8 @@ internal static class PerfReqRep
 
             for (int i = 0; i < batch.Count; i++)
             {
-                var parts = receive(i == 0 ? RecvFlags.None : RecvFlags.DontWait)
-                    ?? batch.ReceiveBatchGap(receive, receivePoller, events, i);
+                var parts = (i == 0 ? null : receive(RecvFlags.DontWait))
+                    ?? batch.ReceiveBatchGap(receive, receivePoller, events);
                 // Echo the received parts so the requester can complete the
                 // exchange and apply the same measurement rules as one-way.
                 var reply = requestEnvelope.Reply().Message(parts[0]);
@@ -104,7 +106,7 @@ internal static class PerfReqRep
             {
                 var completion = pending[i]!;
                 while (!completion.IsCompleted)
-                    poller.Wait(events, Timeout.InfiniteTimeSpan);
+                    poller.Wait(events, batch.BatchWaitTimeout());
 
                 long completedAt = Stopwatch.GetTimestamp();
                 var parts = completion.GetAwaiter().GetResult();

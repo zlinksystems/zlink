@@ -66,14 +66,15 @@ for name, expected in (
     results = {}
     complete = False
     for line in (root / f"{name}.log").read_text().splitlines():
-        if line.startswith("| ") and len(fields := line.strip("|").split("|")) == 9:
-            pattern, transport, size, run, batch, *hwms = map(str.strip, fields)
+        if line.startswith("| ") and len(fields := line.strip("|").split("|")) == 8:
+            pattern, transport, size, run, role, sndhwm, rcvhwm, batch = map(str.strip, fields)
             if pattern not in {pattern for pattern, size in expected}:
                 continue
             assert transport == "inproc" and int(run) == 1, line
-            assert hwms == ["0"] * 4, line
-            assert (pattern, int(size)) not in rows, line
-            rows[pattern, int(size)] = int(batch)
+            assert sndhwm == rcvhwm == "0", line
+            assert role in ("sender", "receiver"), line
+            assert (pattern, int(size), role) not in rows, line
+            rows[pattern, int(size), role] = int(batch)
         if line.startswith("RESULT,current,"):
             _, _, pattern, transport, size, metric, value = line.split(",")
             assert transport == "inproc", line
@@ -83,13 +84,15 @@ for name, expected in (
         if line == "- status: complete":
             complete = True
 
-    assert complete and rows == expected and results.keys() == expected.keys(), (name, rows, results)
+    expected_rows = {(pattern, size, role): batch for (pattern, size), batch in expected.items()
+                     for role in ("sender", "receiver")}
+    assert complete and rows == expected_rows and results.keys() == expected.keys(), (name, rows, results)
     for (pattern, size), metrics in results.items():
         assert set(metrics) == {"throughput", "bandwidth", "latency", "latency_p95", "latency_p99"}
         assert metrics["throughput"] > 0, metrics
         if pattern.endswith("_REQREP"):
             bandwidth = metrics["throughput"] * size / 1_000_000
             assert abs(metrics["bandwidth"] - bandwidth) < 0.001, (pattern, size, metrics)
-    batches = ", ".join(f"{pattern} {size} B = {batch}" for (pattern, size), batch in rows.items())
+    batches = ", ".join(f"{pattern} {size} B = {batch}" for (pattern, size), batch in expected.items())
     print(f"PASS single batch {name}: {batches}")
 PY

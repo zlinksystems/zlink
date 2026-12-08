@@ -4,7 +4,7 @@ using Systems.Zlink;
 internal sealed class SingleBatch
 {
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
-    private const int SingleWarmupMs = 1000;
+    private const int SINGLE_WARMUP_MS = 1000;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
     private const int SingleBatchByteBudget = 4 * 1024 * 1024;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
@@ -77,16 +77,15 @@ internal sealed class SingleBatch
     {
         var senderHwm = (sender.Options.SendHighWaterMark, sender.Options.ReceiveHighWaterMark);
         var receiverHwm = (receiver.Options.SendHighWaterMark, receiver.Options.ReceiveHighWaterMark);
-        Console.Error.WriteLine(
-            $"SOCKET_OPTIONS,{_options.Pattern},{_options.Transport},{_options.Size},{Count},"
-            + $"{senderHwm.Item1},{senderHwm.Item2},{receiverHwm.Item1},{receiverHwm.Item2}");
+        Console.Error.WriteLine($"SOCKET_OPTIONS,sender,{senderHwm.Item1},{senderHwm.Item2},{Count}");
+        Console.Error.WriteLine($"SOCKET_OPTIONS,receiver,{receiverHwm.Item1},{receiverHwm.Item2},{Count}");
         if (!SingleSockets.AllowManualSocketOverrides
             && (senderHwm != (0UL, 0UL) || receiverHwm != (0UL, 0UL)))
             throw new InvalidOperationException(
                 $"Single perf requires HWM readback (0, 0) on both sockets. "
                 + $"Sender: {senderHwm}; receiver: {receiverHwm}.");
 
-        long warmupDeadline = DeadlineTicksFromMilliseconds(SingleWarmupMs);
+        long warmupDeadline = DeadlineTicksFromMilliseconds(SINGLE_WARMUP_MS);
         while (Stopwatch.GetTimestamp() < warmupDeadline)
             runBatch();
 
@@ -122,10 +121,11 @@ internal sealed class SingleBatch
             for (int i = 0; i < Count; i++)
                 RequireSent(send(StampPayload()));
 
-            for (int i = 0; i < Count; i++)
+            Record(ReceiveBatchGap(receive, receivePoller, events), Stopwatch.GetTimestamp());
+            for (int i = 1; i < Count; i++)
             {
-                var parts = receive(i == 0 ? RecvFlags.None : RecvFlags.DontWait)
-                    ?? ReceiveBatchGap(receive, receivePoller, events, i);
+                var parts = receive(RecvFlags.DontWait)
+                    ?? ReceiveBatchGap(receive, receivePoller, events);
                 Record(parts, Stopwatch.GetTimestamp());
             }
         });
@@ -141,28 +141,32 @@ internal sealed class SingleBatch
     }
 
     internal IReadOnlyList<Message> ReceiveBatchGap(ReceivePart receive, IPoller poller,
-        PollEvent[] events, int index)
+        PollEvent[] events)
     {
-        if (index == 0)
-            throw new InvalidOperationException("Blocking first receive returned no data.");
-
-        // A drain gap can span the active deadline. Only the batch finish
-        // window consumes the RCVTIMEO allowance.
         if (_phase != ActivePhase)
             return receive(RecvFlags.None)
                 ?? throw new InvalidOperationException("Blocking warmup receive returned no data.");
 
         while (true)
         {
-            long now = Stopwatch.GetTimestamp();
-            long end = now < _deadline ? _deadline : _finishDeadline;
-            if (now >= end)
-                throw new TimeoutException("Timed out finishing the receive batch.");
-
-            if (poller.Wait(events, Stopwatch.GetElapsedTime(now, end)) > 0
+            if (poller.Wait(events, BatchWaitTimeout()) > 0
                 && receive(RecvFlags.DontWait) is { } parts)
                 return parts;
         }
+    }
+
+    internal TimeSpan BatchWaitTimeout()
+    {
+        if (_phase != ActivePhase)
+            return Timeout.InfiniteTimeSpan;
+
+        // Wake at the phase boundary so only the finish window uses RCVTIMEO.
+        long now = Stopwatch.GetTimestamp();
+        long end = now < _deadline ? _deadline : _finishDeadline;
+        if (now >= end)
+            throw new TimeoutException("Timed out finishing the receive batch.");
+
+        return Stopwatch.GetElapsedTime(now, end);
     }
 }
 

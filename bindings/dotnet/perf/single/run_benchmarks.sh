@@ -122,7 +122,7 @@ Options:
   --build-dir PATH      Build and load the benchmark from PATH.
   --reuse-build         Reuse existing build output.
   --clean-build         Remove project bin/obj before build.
-  --output PATH         Tee console logs to a file.
+  --output PATH         Write a copy of the benchmark report.
   --pin-cpu             Pin benchmark process to the first available CPU on Linux.
   --io-threads N        Diagnostic override for context I/O threads (default: 1).
   --hwm N               Debug-only common socket HWM override (default: 0).
@@ -342,6 +342,9 @@ fi
 if [[ -n "${RESULTS_TAG}" ]]; then
   EMIT_ARGS+=("--results-tag" "${RESULTS_TAG}")
 fi
+if [[ -n "${OUTPUT_FILE}" ]]; then
+  EMIT_ARGS+=("--output" "${OUTPUT_FILE}")
+fi
 if [[ "${PIN_CPU}" -eq 1 ]]; then
   EMIT_ARGS+=("--pin-cpu")
 fi
@@ -380,14 +383,8 @@ if [[ -n "${SINGLE_RCVBUF}" ]]; then
 fi
 
 set +e
-if [[ -n "${OUTPUT_FILE}" ]]; then
-  mkdir -p "$(dirname "${OUTPUT_FILE}")"
-  env "${EMIT_ENV[@]}" python3 "${EMITTER}" "${EMIT_ARGS[@]}" | tee "${OUTPUT_FILE}"
-  status=${PIPESTATUS[0]}
-else
-  env "${EMIT_ENV[@]}" python3 "${EMITTER}" "${EMIT_ARGS[@]}"
-  status=$?
-fi
+env "${EMIT_ENV[@]}" python3 "${EMITTER}" "${EMIT_ARGS[@]}"
+status=$?
 set -e
 
 SHOW_TOTAL_TIME=1

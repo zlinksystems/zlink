@@ -27,6 +27,7 @@ foreach (var socket in new ISocket[] { sender, receiver })
 CheckHwmReadback(options, sender, receiver);
 CheckMalformedMessages(options, sender, receiver);
 CheckZeroValidMessages(options, sender, receiver);
+CheckBatchFinishTimeout(options, sender, receiver);
 
 static void CheckReceiveTimeout()
 {
@@ -161,6 +162,44 @@ static void CheckZeroValidMessages(PerfOptions options, ISocket sender, ISocket 
         () => batch.Run(sender, receiver, () => Thread.Sleep(1)),
         "Active window received no valid messages");
     Console.WriteLine("PASS zero active valid messages fails");
+}
+
+static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPairSocket receiver)
+{
+    const int finishTimeoutMs = 200;
+    var batch = new SingleBatch(options with { RcvTimeoutMs = finishTimeoutMs }, 2);
+    SingleSockets.Connect(options, receiver, sender);
+    using var received = Received.Create();
+    using var poller = Zlink.CreatePoller();
+    poller.Add(receiver, PollEventFlags.PollIn, 0);
+    var events = new PollEvent[1];
+    SingleBatch.ReceivePart receive = flags =>
+        receiver.Recv(received, flags) ? received.Parts : null;
+    long activeStarted = 0;
+
+    ExpectFailure<TimeoutException>(() => batch.Run(sender, receiver, () =>
+    {
+        var payload = batch.StampPayload();
+        Require(TryDecodeMetricHeader(payload, out var header), "Invalid fixture header.");
+        if (header.Phase == 0)
+        {
+            Require(batch.BatchWaitTimeout() == Timeout.InfiniteTimeSpan, "Warmup wait must be unbounded.");
+            Thread.Sleep(1);
+            return;
+        }
+
+        activeStarted = Stopwatch.GetTimestamp();
+        // Deliver one message of the two-message batch, then leave the receiver waiting.
+        SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
+        batch.ReceiveBatchGap(receive, poller, events);
+        Require(receive(RecvFlags.DontWait) == null, "Unexpected second message.");
+        batch.ReceiveBatchGap(receive, poller, events);
+    }), "Timed out finishing the receive batch.");
+
+    double elapsedMs = Stopwatch.GetElapsedTime(activeStarted).TotalMilliseconds;
+    Require(activeStarted != 0 && elapsedMs >= options.DurationSeconds * 1000 + finishTimeoutMs - 100,
+        $"Receive gap failed before the batch finish window ({elapsedMs:F0} ms).");
+    Console.WriteLine($"PASS stalled receive gap waits through active and batch finish ({elapsedMs:F0} ms)");
 }
 
 static void ExpectFailure<T>(Action run, string message) where T : Exception
