@@ -62,9 +62,6 @@ function(add_cpp_single_bench target_name src_path)
     "${src_path}"
   )
   configure_perf_target(${target_name} "single")
-  if(CMAKE_DL_LIBS)
-    target_link_libraries(${target_name} PRIVATE ${CMAKE_DL_LIBS})
-  endif()
 endfunction()
 
 function(add_cpp_multi_server_bench target_name src_path)
@@ -131,7 +128,7 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
   add_test(NAME perf_cpp_single_batch
     COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/single/tests/perf_batch.py"
       $<TARGET_FILE:cpp_perf_pair> $<TARGET_FILE:cpp_perf_dealer_router_reqrep>
-      $<TARGET_FILE:cpp_perf_pubsub>
+      $<TARGET_FILE:cpp_perf_pubsub> "$<TARGET_FILE:${ZLINK_CPP_CORE_TARGET}>"
   )
   set_tests_properties(perf_cpp_single_batch PROPERTIES
     LABELS "perf-regression" TIMEOUT 25)

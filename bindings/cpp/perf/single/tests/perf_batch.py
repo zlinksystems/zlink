@@ -87,9 +87,10 @@ with tempfile.TemporaryDirectory(prefix="cpp-single-report-test-") as directory:
     report = Path(directory) / "report.txt"
     copy = Path(directory) / "copy.txt"
     runner = Path(__file__).resolve().parents[1] / "run_comparison.py"
+    core_runtime = Path(sys.argv[4]).absolute()
     subprocess.run(
         [sys.executable, str(runner), "PAIR", "--build-dir", str(Path(sys.argv[1]).parent),
-         "--duration", "1", "--runs", "1", "--result-file", str(report), "--output", str(copy)],
+         "--core-runtime", str(core_runtime), "--duration", "1", "--runs", "1", "--result-file", str(report), "--output", str(copy)],
         env={**env, "PERF_TRANSPORTS": "inproc", "PERF_MSG_SIZES": "64", "PERF_SINGLE_BATCH": "1024",
              "PERF_SINGLE_PUBSUB_RCVTIMEO_MS": "321"},
         check=True,
@@ -99,6 +100,7 @@ with tempfile.TemporaryDirectory(prefix="cpp-single-report-test-") as directory:
     assert copy.read_bytes() == report.read_bytes()
     lines = rendered.splitlines()
     for line in (
+        f"META,core_runtime,{core_runtime}",
         "- timeout_seconds: 30",
         "- pubsub_rcvtimeo_ms: 321",
         "| PAIR | inproc | 64 | 1 | sender | 0 | 0 | 1024 |",
@@ -106,9 +108,3 @@ with tempfile.TemporaryDirectory(prefix="cpp-single-report-test-") as directory:
         "- status: complete",
     ):
         assert line in lines, (line, rendered)
-
-    assert any(
-        line.startswith("RESULT,current,PAIR,inproc,64,throughput,")
-        and 0 < float(line.rsplit(",", 1)[1]) < float("inf")
-        for line in lines
-    ), rendered

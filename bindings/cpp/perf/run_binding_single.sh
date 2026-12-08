@@ -623,7 +623,8 @@ RUNTIME_BUILD_DIR="$("${PYTHON_BIN[@]}" "${SCRIPT_DIR}/prepare_cpp_runtime.py" \
   --suite single --runtime-lib "${PERF_CORE_RUNTIME_PATH}")"
 RUNTIME_BIN_DIR="${RUNTIME_BUILD_DIR}/bin"
 
-RUN_CMD=("${PYTHON_BIN[@]}" "${PERF_COMPARISON_SCRIPT}" "${PATTERN_CSV}" "--build-dir" "${RUNTIME_BIN_DIR}" "--runs" "${RUNS}")
+RUN_CMD=("${PYTHON_BIN[@]}" "${PERF_COMPARISON_SCRIPT}" "${PATTERN_CSV}" "--build-dir" "${RUNTIME_BIN_DIR}"
+  "--core-runtime" "${PERF_CORE_RUNTIME_PATH}" "--runs" "${RUNS}")
 if [[ "${PIN_CPU}" -eq 1 ]]; then
   RUN_CMD+=("--pin-cpu")
 fi
@@ -646,7 +647,6 @@ RUN_ENV=()
 RUN_ENV+=(PYTHONUNBUFFERED=1)
 RUN_ENV+=(PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}")
 RUN_ENV+=(PERF_CORE_VERSION="${ZLINK_CORE_VERSION}")
-RUN_ENV+=(PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH}")
 if [[ -n "${PERF_IO_THREADS}" ]]; then
   RUN_ENV+=(PERF_IO_THREADS="${PERF_IO_THREADS}")
 fi

@@ -1,52 +1,12 @@
 #include "perf_single_common.hpp"
-#include <zlink/core/api.h>
 
 #include <charconv>
-#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <string_view>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
-
 namespace perf::single
 {
-namespace
-{
-
-std::u8string loaded_core_path ()
-{
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    require (GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                                   | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                 reinterpret_cast<LPCWSTR> (&::zlink_version), &module) != 0,
-             "could not locate the loaded Core library");
-    std::wstring path (MAX_PATH, L'\0');
-    while (true) {
-        const auto size = GetModuleFileNameW (module, path.data (), static_cast<DWORD> (path.size ()));
-        require (size != 0, "could not read the loaded Core library path");
-        if (size < path.size ())
-            return std::filesystem::path (path.substr (0, size)).u8string ();
-        path.resize (path.size () * 2);
-    }
-#else
-    Dl_info module{};
-    require (dladdr (reinterpret_cast<const void *> (&::zlink_version), &module) != 0
-               && module.dli_fname,
-             "could not locate the loaded Core library");
-    return std::filesystem::absolute (module.dli_fname).u8string ();
-#endif
-}
-
-} // namespace
 
 int run_standard_bench_main (int argc, char **argv, const char *pattern, run_fn_t run)
 {
@@ -61,10 +21,8 @@ int run_standard_bench_main (int argc, char **argv, const char *pattern, run_fn_
             const auto sndtimeo = single_send_timeout ();
             const auto rcvtimeo = batch_receive_timeout ();
             const auto pubsub_rcvtimeo = batch_receive_timeout (true);
-            const auto runtime = loaded_core_path ();
             std::cout << SINGLE_WARMUP_MS.count () << ',' << sndtimeo.count () << ','
-                      << rcvtimeo.count () << ',' << pubsub_rcvtimeo.count () << '\n'
-                      << reinterpret_cast<const char *> (runtime.c_str ()) << '\n';
+                      << rcvtimeo.count () << ',' << pubsub_rcvtimeo.count () << '\n';
             return 0;
         }
 

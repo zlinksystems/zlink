@@ -55,6 +55,9 @@ if not IS_WINDOWS:
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
 
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
+SINGLE_DURATION_SECONDS = 5
+
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, as amended by #6755.
 SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
 RESULT_LANG = "cpp"
@@ -318,24 +321,6 @@ def normalize_build_dir(path: str) -> str:
     return abs_path
 
 
-def derive_current_lib_dir(build_dir: str) -> str:
-    build_root = build_dir
-    base = os.path.basename(build_root)
-    if base in BUILD_CONFIG_DIRS:
-        bin_root = os.path.dirname(build_root)
-        if os.path.basename(bin_root) == "bin":
-            build_root = os.path.dirname(bin_root)
-    elif base == "bin":
-        build_root = os.path.dirname(build_root)
-    if (
-        os.path.isfile(os.path.join(build_root, "libzlink.so"))
-        or os.path.isfile(os.path.join(build_root, "libzlink.dylib"))
-        or os.path.isfile(os.path.join(build_root, "zlink.dll"))
-    ):
-        return os.path.abspath(build_root)
-    return os.path.abspath(os.path.join(build_root, "lib"))
-
-
 def has_cmake_cache(path: str) -> bool:
     return os.path.isfile(os.path.join(path, "CMakeCache.txt"))
 
@@ -402,7 +387,9 @@ def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
     if IS_WINDOWS:
         env["PATH"] = f"{current_lib_dir};{env.get('PATH', '')}"
     else:
-        env["LD_LIBRARY_PATH"] = f"{current_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
+        loader_path = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        previous = env.get(loader_path)
+        env[loader_path] = os.pathsep.join(filter(None, (current_lib_dir, previous)))
     return env
 
 
@@ -649,7 +636,6 @@ def render_single_report(
     args, patterns, transports, sizes, elapsed,
     cases, samples, socket_option_rows, result_file,
     *, warmup_ms, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms, timeout_sec,
-    core_runtime,
 ) -> int:
     manual = env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES")
     renderer = os.path.join(ROOT_DIR, "bindings", "python", "perf", "perf_report.py")
@@ -681,7 +667,7 @@ def render_single_report(
             "--duration", str(args.duration), "--timeout-seconds", str(timeout_sec),
             "--sndtimeo-ms", str(sndtimeo_ms), "--rcvtimeo-ms", str(rcvtimeo_ms),
             "--pubsub-rcvtimeo-ms", str(pubsub_rcvtimeo_ms),
-            "--core-runtime", core_runtime,
+            "--core-runtime", args.core_runtime,
             "--warmup-ms", str(warmup_ms), "--results-tag=" + args.results_tag,
             "--elapsed-seconds", f"{elapsed:.3f}", "--fail-fast", str(int(FAIL_FAST)),
             "--pin-cpu", str(int(args.pin_cpu)), "--io-threads",
@@ -711,6 +697,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runs", type=int, default=None)
     parser.add_argument("--duration", type=int, default=None)
     parser.add_argument("--build-dir", default="")
+    parser.add_argument("--core-runtime", required=True, help="Path to the selected Core runtime file or directory.")
     parser.add_argument("--pin-cpu", action="store_true")
     parser.add_argument("--results-dir", default=DEFAULT_RESULTS_DIR)
     parser.add_argument("--results-tag", default="")
@@ -731,7 +718,7 @@ def main() -> int:
         print("Error: --runs must be >= 1.", file=sys.stderr)
         return 1
     if args.duration is None:
-        args.duration = parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)
+        args.duration = parse_env_int("PERF_SINGLE_DURATION_SECONDS", SINGLE_DURATION_SECONDS)
     if args.duration < 1:
         print("Error: --duration must be >= 1.", file=sys.stderr)
         return 1
@@ -752,7 +739,15 @@ def main() -> int:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    current_lib_dir = derive_current_lib_dir(build_dir)
+    if args.core_runtime.strip().lower() in ("", "unknown") or not (
+        os.path.isfile(args.core_runtime) or os.path.isdir(args.core_runtime)
+    ):
+        print("Error: --core-runtime must name an existing Core runtime file or directory.", file=sys.stderr)
+        return 1
+    args.core_runtime = os.path.abspath(args.core_runtime)
+    current_lib_dir = (
+        args.core_runtime if os.path.isdir(args.core_runtime) else os.path.dirname(args.core_runtime)
+    )
     # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
     default_timeout_sec = max(30, args.duration * 6 + 15)
     timeout_sec = max(
@@ -827,9 +822,8 @@ def main() -> int:
             [settings_binary, "--single-settings"], env=get_env_for_lib(current_lib_dir),
             encoding="utf-8", timeout=timeout_sec,
         )
-        timeouts, core_runtime = settings.splitlines()
         warmup_ms, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms = map(
-            int, timeouts.split(",")
+            int, settings.strip().split(",")
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Error: could not read benchmark settings: {exc}", file=sys.stderr)
@@ -898,7 +892,6 @@ def main() -> int:
         cases, samples, socket_option_rows, result_file,
         warmup_ms=warmup_ms, sndtimeo_ms=sndtimeo_ms, rcvtimeo_ms=rcvtimeo_ms,
         pubsub_rcvtimeo_ms=pubsub_rcvtimeo_ms, timeout_sec=timeout_sec,
-        core_runtime=core_runtime,
     )
     if rc in (0, 1):
         enforce_file_retention(os.path.dirname(result_file))
