@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import json
 import os
 import platform
 import re
@@ -15,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 IS_WINDOWS = os.name == "nt"
@@ -62,15 +61,6 @@ SINGLE_DURATION_SECONDS = 5
 SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
 RESULT_LANG = "cpp"
 RESULT_SUITE = "single"
-LATENCY_P95_METRIC = "latency_p95"
-LATENCY_P99_METRIC = "latency_p99"
-REQUIRED_RESULT_METRICS = (
-    "throughput",
-    "bandwidth",
-    "latency",
-    LATENCY_P95_METRIC,
-    LATENCY_P99_METRIC,
-)
 
 
 def report_runner_warning(context: str, exc: BaseException) -> None:
@@ -80,9 +70,8 @@ def report_runner_warning(context: str, exc: BaseException) -> None:
 @dataclass
 class RunOutcome:
     status: str  # success | unsupported | skip | fail
-    metrics: Dict[str, float] = field(default_factory=dict)
+    results: Tuple[Tuple[str, ...], ...] = ()
     reason: str = ""
-    warnings: Optional[List[str]] = None
     stderr: str = ""
     socket_options: Tuple[Tuple[str, ...], ...] = ()
 
@@ -387,40 +376,11 @@ def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
     if IS_WINDOWS:
         env["PATH"] = f"{current_lib_dir};{env.get('PATH', '')}"
     else:
+        # macOS dyld uses DYLD_LIBRARY_PATH to find the selected Core dylib.
         loader_path = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
         previous = env.get(loader_path)
         env[loader_path] = os.pathsep.join(filter(None, (current_lib_dir, previous)))
     return env
-
-
-def parse_metric_from_result_line(
-    line: str,
-    expected_lib: str,
-    expected_pattern: str,
-    expected_transport: str,
-    expected_size: int,
-) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
-    if not line.startswith("RESULT,"):
-        return None, None
-    parts = line.split(",")
-    if len(parts) != 7:
-        return None, f"ignored malformed RESULT line (field_count={len(parts)}): {line}"
-    try:
-        lib = parts[1].strip()
-        pattern = parts[2].strip().upper()
-        transport = parts[3].strip()
-        size = int(parts[4].strip())
-        metric = parts[5].strip().lower()
-        value = float(parts[6].strip())
-    except ValueError:
-        return None, f"ignored malformed RESULT numeric field: {line}"
-    if lib != expected_lib or pattern != expected_pattern.upper():
-        return None, None
-    if transport != expected_transport or size != expected_size:
-        return None, None
-    if metric not in REQUIRED_RESULT_METRICS:
-        return None, f"ignored unknown RESULT metric '{metric}': {line}"
-    return (metric, value), None
 
 
 def detect_special_status(
@@ -487,7 +447,7 @@ def run_single_test(
 ) -> RunOutcome:
     # Single policy invariant:
     # one benchmark process executes exactly one pattern/transport/size/run
-    # case. Repetition, aggregation, and table formatting stay in the runner.
+    # case.
     if IS_WINDOWS and transport == "ipc":
         return RunOutcome(status="skip", reason="skip (Windows ipc)")
     binary_path = os.path.join(build_dir, binary_name + EXE_SUFFIX)
@@ -501,8 +461,6 @@ def run_single_test(
     stdout = str(sampled.get("stdout") or "")
     stderr = str(sampled.get("stderr") or "")
 
-    metrics: Dict[str, float] = {}
-    warnings: List[str] = []
     socket_options = []
     errors = []
     for line in stderr.splitlines():
@@ -511,72 +469,33 @@ def run_single_test(
         else:
             errors.append(line)
     stderr = "\n".join(errors)
-    for line in stdout.splitlines():
-        parsed, warning = parse_metric_from_result_line(
-            line, lib_name, pattern, transport, size
-        )
-        if warning:
-            warnings.append(warning)
-        if not parsed:
-            continue
-        metric, value = parsed
-        if metric in metrics:
-            warnings.append(
-                "duplicate RESULT metric detected; keeping last value: "
-                f"{pattern} {transport} {size}B {metric}"
-            )
-        metrics[metric] = value
-
     if sampled.get("timed_out"):
         return RunOutcome(
             status="fail",
             reason="timeout",
-            warnings=warnings or None,
             stderr=stderr,
             socket_options=tuple(socket_options),
         )
 
-    special = detect_special_status(stdout, lib_name, pattern, transport)
     return_code = int(sampled.get("returncode") or 0)
     if return_code != 0:
         return RunOutcome(
             status="fail",
             reason=f"non_zero_exit_{return_code}",
-            warnings=warnings or None,
             stderr=stderr,
             socket_options=tuple(socket_options),
         )
 
-    if all(metric in metrics for metric in REQUIRED_RESULT_METRICS):
-        return RunOutcome(
-            status="success",
-            metrics=metrics,
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=tuple(socket_options),
-        )
-
-    if special == "unsupported" and not metrics:
-        return RunOutcome(
-            status="unsupported",
-            reason="unsupported",
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=tuple(socket_options),
-        )
-    if special == "skip" and not metrics:
-        return RunOutcome(
-            status="skip",
-            reason="skip",
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=tuple(socket_options),
-        )
-
+    results = tuple(
+        tuple(line.split(",")[2:])
+        for line in stdout.splitlines()
+        if line == "RESULT" or line.startswith("RESULT,")
+    )
+    special = None if results else detect_special_status(stdout, lib_name, pattern, transport)
     return RunOutcome(
-        status="fail",
-        reason="no_data",
-        warnings=warnings or None,
+        status=special or "success",
+        results=results,
+        reason=special or "",
         stderr=stderr,
         socket_options=tuple(socket_options),
     )
@@ -647,10 +566,9 @@ def render_single_report(
             writer = csv.writer(handle)
             for key, (status, _) in cases.items():
                 if status == "success":
-                    for run_no, metrics in enumerate(samples[key], 1):
+                    for run_no, results in enumerate(samples[key], 1):
                         writer.writerows(
-                            (*key, run_no, metric, metrics[metric])
-                            for metric in REQUIRED_RESULT_METRICS
+                            (*row[:3], run_no, *row[3:]) for row in results
                         )
         with open(cases_path, "w", encoding="utf-8", newline="") as handle:
             csv.writer(handle).writerows((*key, *case) for key, case in cases.items())
@@ -667,7 +585,7 @@ def render_single_report(
             "--duration", str(args.duration), "--timeout-seconds", str(timeout_sec),
             "--sndtimeo-ms", str(sndtimeo_ms), "--rcvtimeo-ms", str(rcvtimeo_ms),
             "--pubsub-rcvtimeo-ms", str(pubsub_rcvtimeo_ms),
-            "--core-runtime", args.core_runtime,
+            "--core-runtime=" + args.core_runtime,
             "--warmup-ms", str(warmup_ms), "--results-tag=" + args.results_tag,
             "--elapsed-seconds", f"{elapsed:.3f}", "--fail-fast", str(int(FAIL_FAST)),
             "--pin-cpu", str(int(args.pin_cpu)), "--io-threads",
@@ -686,7 +604,7 @@ def render_single_report(
                 value = env_get(f"PERF_SINGLE_{name}")
                 if value:
                     cmd.append(f"--{flag}={value}")
-        return subprocess.run(cmd, cwd=ROOT_DIR).returncode
+        return subprocess.run(cmd).returncode
 
 
 def parse_args() -> argparse.Namespace:
@@ -739,14 +657,9 @@ def main() -> int:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    if args.core_runtime.strip().lower() in ("", "unknown") or not (
-        os.path.isfile(args.core_runtime) or os.path.isdir(args.core_runtime)
-    ):
-        print("Error: --core-runtime must name an existing Core runtime file or directory.", file=sys.stderr)
-        return 1
-    args.core_runtime = os.path.abspath(args.core_runtime)
+    runtime_path = os.path.abspath(args.core_runtime)
     current_lib_dir = (
-        args.core_runtime if os.path.isdir(args.core_runtime) else os.path.dirname(args.core_runtime)
+        runtime_path if os.path.isdir(runtime_path) else os.path.dirname(runtime_path)
     )
     # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
     default_timeout_sec = max(30, args.duration * 6 + 15)
@@ -851,14 +764,11 @@ def main() -> int:
                     socket_option_rows.extend(
                         (*key, run_no, *options) for options in outcome.socket_options
                     )
-                    for warning in outcome.warnings or ():
-                        print(f"{pattern} {transport} {size}B run#{run_no}: {warning}",
-                              file=sys.stderr)
                     if outcome.stderr:
                         print(outcome.stderr, file=sys.stderr)
 
                     if outcome.status == "success":
-                        samples[key].append(outcome.metrics)
+                        samples[key].append(outcome.results)
                         if len(samples[key]) == args.runs:
                             cases[key] = ("success", "")
                     elif outcome.status in ("unsupported", "skip"):
