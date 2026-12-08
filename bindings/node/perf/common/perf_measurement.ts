@@ -191,7 +191,7 @@ function summarizeMetrics(
     latenciesNs,
     durationSeconds,
     msgSize,
-    isEchoPattern(pattern, suite) ? 2 : 1,
+    suite === 'multi' && isEchoPattern(pattern, suite) ? 2 : 1,
     throughputCount
   );
   if (Number.isFinite(exactLatencyMeanNs)) {

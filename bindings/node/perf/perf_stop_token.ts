@@ -2,15 +2,8 @@
 
 'use strict';
 
-// Wire-level shutdown token shared by all Node perf patterns.
-//
-// PERF_SINGLE_TEST_POLICY § 1.4 / PERF_MULTI_TEST_POLICY § 1.3.1 mandate
-// using a single sentinel message instead of `senderDone` flags + short
-// polling cadences. The sender emits this token once at phase end; the
-// receiver, waiting on `poller.wait(events, -1)`, drains in-flight messages and exits when
-// it sees the token. This mirrors `k_stop_token` / `is_stop_token` in
-// `bindings/cpp/perf/single/common/perf_single_common.hpp` and keeps
-// the wire bytes identical across language bindings.
+// Wire-level shutdown token for Node multi perf patterns that end a phase
+// by sending a sentinel to the receiver (PERF_MULTI_TEST_POLICY § 1.3.1).
 
 const STOP_TOKEN_STRING = '__zlink_perf_stop__';
 const STOP_TOKEN_BYTES = Buffer.from(STOP_TOKEN_STRING);

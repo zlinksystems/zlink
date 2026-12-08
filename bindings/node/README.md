@@ -129,15 +129,17 @@ cd bindings/node && npm run build
 cd bindings/node && npm run rebuild-native
 cd bindings/node && npm test
 cd bindings/node && npm run samples
-cd bindings/node && npm run perf:single -- --recv recv --pattern PAIR --warmup 0.2 --duration 0.5
+cd bindings/node && npm run perf:single -- --pattern PAIR --transports tcp --msg-sizes 64 --duration 1
 cd bindings/node && npm run perf:multi -- --recv recv --pattern STREAM --warmup 0.2 --duration 0.5
 ```
 
 ## Perf Status
 
-- single perf is implemented for `PAIR`, `PUBSUB`, `DEALER_DEALER`,
-  `DEALER_ROUTER`, `ROUTER_ROUTER`, `SPOT`
-- single perf pull-mode migration is tracked with the Phase 7 benchmark work
+- Single perf covers `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`,
+  `ROUTER_ROUTER`, `DEALER_ROUTER_REQREP`, and `ROUTER_ROUTER_REQREP`.
+  Each case uses one Node thread for both sockets and measures batched I/O
+  after a fixed one-second warmup. The one-way and request/reply batch defaults,
+  overrides, and result format are documented in the [Node perf README](perf/README.md).
 - multi perf is implemented for `DEALER_DEALER`, `PUBSUB`, `STREAM`
 - multi perf supports:
   - `DEALER_DEALER`: `--recv recv`

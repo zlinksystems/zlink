@@ -91,18 +91,30 @@ function parseCommonArgs(argv, defaults) {
     msgSizesExplicit: false,
     transportsExplicit: false,
     clientsExplicit: false,
-    helpRequested: false
+    helpRequested: false,
+    ...(!multi ? { batch: undefined, buffer: undefined } : {})
   };
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--build-dir' || arg.startsWith('--build-dir=')) {
+      throw new Error(
+        '--build-dir is not supported by the Node perf runner because its '
+        + 'TypeScript and native artifacts use fixed package paths '
+        + '(dist, dist-tools, build/Release, and prebuilds/<platform>-<arch>)'
+      );
+    }
+    if (!multi && arg.startsWith('--') && !['--reuse-build', '--clean-build', '--help', '--pin-cpu'].includes(arg)
+        && (argv[i + 1] === undefined || argv[i + 1].startsWith('--'))) {
+      throw new Error(`${arg} requires a value`);
+    }
     if (arg === '--pattern') {
       options.pattern = argv[i + 1];
       i += 1;
     } else if (arg === '--duration') {
       options.duration = Number(argv[i + 1]);
       i += 1;
-    } else if ((multi && arg === '--latency-duration') || arg === '--monitor-hwm-bytes') {
+    } else if (multi && (arg === '--latency-duration' || arg === '--monitor-hwm-bytes')) {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) {
         throw new Error(`${arg} requires a value`);
@@ -114,7 +126,7 @@ function parseCommonArgs(argv, defaults) {
       }
     } else if (multi && arg.startsWith('--latency-duration=')) {
       options.latencyDuration = arg.slice('--latency-duration='.length);
-    } else if (arg === '--msg-size') {
+    } else if (multi && arg === '--msg-size') {
       options.msgSizes = parseSizeList(argv[i + 1], defaults.msgSizes).slice(0, 1);
       options.msgSizesExplicit = true;
       i += 1;
@@ -143,6 +155,9 @@ function parseCommonArgs(argv, defaults) {
     } else if (arg === '--io-threads') {
       options.ioThreads = Number(argv[i + 1]);
       i += 1;
+    } else if (!multi && arg === '--batch') {
+      options.batch = Number(argv[i + 1]);
+      i += 1;
     } else if (arg === '--hwm') {
       options.hwm = Number(argv[i + 1]);
       i += 1;
@@ -153,8 +168,12 @@ function parseCommonArgs(argv, defaults) {
       options.recvHwm = Number(argv[i + 1]);
       i += 1;
     } else if (arg === '--buf') {
-      options.sndbuf = argv[i + 1];
-      options.rcvbuf = argv[i + 1];
+      if (multi) {
+        options.sndbuf = argv[i + 1];
+        options.rcvbuf = argv[i + 1];
+      } else {
+        options.buffer = argv[i + 1];
+      }
       i += 1;
     } else if (arg === '--sndbuf') {
       options.sndbuf = argv[i + 1];
@@ -162,40 +181,40 @@ function parseCommonArgs(argv, defaults) {
     } else if (arg === '--rcvbuf') {
       options.rcvbuf = argv[i + 1];
       i += 1;
-    } else if (arg === '--server-io-threads') {
+    } else if (multi && arg === '--server-io-threads') {
       options.serverIoThreads = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--client-io-threads') {
+    } else if (multi && arg === '--client-io-threads') {
       options.clientIoThreads = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--sndtimeo' || arg === '--send-timeout-ms') {
+    } else if (multi && (arg === '--sndtimeo' || arg === '--send-timeout-ms')) {
       options.sendTimeoutMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--rcvtimeo' || arg === '--recv-timeout-ms') {
+    } else if (multi && (arg === '--rcvtimeo' || arg === '--recv-timeout-ms')) {
       options.recvTimeoutMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--connect-concurrency') {
+    } else if (multi && arg === '--connect-concurrency') {
       options.connectConcurrency = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--transport-transition-ms') {
+    } else if (multi && arg === '--transport-transition-ms') {
       options.transportTransitionMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--pattern-transition-ms') {
+    } else if (multi && arg === '--pattern-transition-ms') {
       options.patternTransitionMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--server-ready-timeout-ms') {
+    } else if (multi && arg === '--server-ready-timeout-ms') {
       options.serverReadyTimeoutMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--connect-ready-timeout-ms') {
+    } else if (multi && arg === '--connect-ready-timeout-ms') {
       options.connectReadyTimeoutMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--server-shutdown-timeout-ms') {
+    } else if (multi && arg === '--server-shutdown-timeout-ms') {
       options.serverShutdownTimeoutMs = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--server-bind-port') {
+    } else if (multi && arg === '--server-bind-port') {
       options.serverBindPort = Number(argv[i + 1]);
       i += 1;
-    } else if (arg === '--auto-hwm-profile') {
+    } else if (multi && arg === '--auto-hwm-profile') {
       options.autoHwmProfile = argv[i + 1];
       i += 1;
     } else if (arg === '--clients') {
@@ -205,12 +224,6 @@ function parseCommonArgs(argv, defaults) {
       options.clients = Number(argv[i + 1]);
       options.clientsExplicit = true;
       i += 1;
-    } else if (arg === '--build-dir' || arg.startsWith('--build-dir=')) {
-      throw new Error(
-        '--build-dir is not supported by the Node perf runner because its '
-        + 'TypeScript and native artifacts use fixed package paths '
-        + '(dist, dist-tools, build/Release, and prebuilds/<platform>-<arch>)'
-      );
     } else if (arg === '--reuse-build' || arg === '--clean-build') {
       // The official shell runner owns these modes and forwards the flags so
       // the TypeScript argument contract remains common across bindings.
@@ -253,6 +266,17 @@ function resolveMultiPatternNames(pattern) {
     }
   }
   return patterns;
+}
+
+function parseSingleBatch(value) {
+  if (value === undefined || value === '') {
+    return undefined;
+  }
+  const batch = Number(value);
+  if (!Number.isSafeInteger(batch) || batch < 1) {
+    throw new Error('--batch / PERF_SINGLE_BATCH must be a positive integer');
+  }
+  return batch;
 }
 
 function defaultSingleMsgSizes() {
@@ -301,6 +325,7 @@ module.exports = {
   defaultSingleTransports,
   integerEnv,
   parseCommonArgs,
+  parseSingleBatch,
   resolveMultiConnectReadyTimeoutMs,
   resolveMultiPatternNames,
   resolveSinglePatternNames
