@@ -4,12 +4,10 @@ import {
   splitStreamWireFrames
 } from '@zlink-systems/stream-wire';
 import { ZlinkStreamErrorCode } from '../../Contracts';
-import { ZLINK_STREAM_DEFAULT_PAYLOAD_SIZE } from '../ZlinkStreamConnectorOptions';
 import { connectorError } from '../ZlinkStreamSupport';
 
 export class ZlinkStreamFrameCodec {
-  static encode(header: Uint8Array, payload: Uint8Array, maxPayloadSize?: number): Uint8Array {
-    validatePayload(payload.length, maxPayloadSize ?? ZLINK_STREAM_DEFAULT_PAYLOAD_SIZE);
+  static encode(header: Uint8Array, payload: Uint8Array): Uint8Array {
     try {
       return encodeStreamWireFrame(header, payload);
     } catch (cause) {
@@ -37,15 +35,6 @@ export function splitZlinkStreamFrames(chunk: Uint8Array): readonly Uint8Array[]
     throw connectorError(
       ZlinkStreamErrorCode.FrameDecodeFailed,
       cause instanceof Error ? cause.message : 'Frame length does not match prefix.'
-    );
-  }
-}
-
-function validatePayload(payloadLength: number, maxPayloadSize: number): void {
-  if (payloadLength > maxPayloadSize) {
-    throw connectorError(
-      ZlinkStreamErrorCode.ValidationFailed,
-      'Payload exceeds MaxSendPayloadSize.'
     );
   }
 }

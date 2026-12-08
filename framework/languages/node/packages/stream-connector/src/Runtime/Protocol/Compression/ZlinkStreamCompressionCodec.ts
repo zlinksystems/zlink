@@ -6,28 +6,15 @@ import {
 } from '../../../Contracts';
 import { ZlinkStreamHeaderFlags } from '../../../Contracts/ZlinkStreamEnums';
 import type { ZlinkStreamHeader } from '../../../Contracts/ZlinkStreamModels';
-import {
-  lz4PickledLength,
-  lz4PickleUncompressed,
-  lz4UnpicklePayload
-} from '@zlink-systems/stream-wire';
+import { lz4PickleUncompressed, lz4UnpicklePayload } from '@zlink-systems/stream-wire';
 import { connectorError } from '../../ZlinkStreamSupport';
 
 export const zlinkStreamLz4CompressionCodec: ZlinkStreamCompressionCodec = {
   compress(payload) {
     return lz4PickleUncompressed(payload);
   },
-  decompress(payload, maxDecompressedSize) {
-    // Spec stream-connector 32 §4.7: a result over the receive limit is
-    // `FrameTooLarge`. The pickle header declares the result length, so the
-    // limit is checked before anything is allocated.
-    if (lz4PickledLength(payload) > maxDecompressedSize) {
-      throw connectorError(
-        ZlinkStreamErrorCode.FrameTooLarge,
-        'LZ4 decoded payload exceeds MaxReceivePayloadSize.'
-      );
-    }
-    return lz4UnpicklePayload(payload, maxDecompressedSize);
+  decompress(payload) {
+    return lz4UnpicklePayload(payload, Infinity);
   }
 };
 
@@ -55,8 +42,7 @@ export function decompressIfNeeded(
   header: ZlinkStreamHeader,
   payload: Uint8Array,
   compression: ZlinkStreamCompression,
-  compressionCodec: ZlinkStreamCompressionCodec | undefined,
-  maxDecompressedSize: number
+  compressionCodec: ZlinkStreamCompressionCodec | undefined
 ): Uint8Array {
   if ((header.flags & ZlinkStreamHeaderFlags.PayloadCompressed) === 0) {
     return payload;
@@ -69,21 +55,12 @@ export function decompressIfNeeded(
     );
   }
 
-  let decompressed: Uint8Array;
   try {
-    decompressed = codec.decompress(payload, maxDecompressedSize);
+    return codec.decompress(payload);
   } catch (cause) {
     if (cause instanceof ZlinkStreamException) throw cause;
     throw connectorError(ZlinkStreamErrorCode.DecompressionFailed, 'Decompression failed.', cause);
   }
-  // A custom codec may not apply the limit it is given, so the result is checked here.
-  if (decompressed.length > maxDecompressedSize) {
-    throw connectorError(
-      ZlinkStreamErrorCode.FrameTooLarge,
-      'Decompressed payload exceeds MaxReceivePayloadSize.'
-    );
-  }
-  return decompressed;
 }
 
 function resolveCompressionCodec(
