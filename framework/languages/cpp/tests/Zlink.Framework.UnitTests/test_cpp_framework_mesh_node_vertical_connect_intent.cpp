@@ -75,6 +75,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_automatic_intent_respects_manual_peer ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto local_state = make_node ("tcp://127.0.0.1:0", "A-auto-local");
     auto remote_state = make_node ("tcp://127.0.0.1:0", "Z-auto-remote");
     zlink::framework::detail::mesh_node_runtime_t local (local_state), remote (remote_state);
@@ -136,6 +138,8 @@ void verify_automatic_intent_respects_manual_peer ()
 
 void verify_peer_intent_ids_and_callback_lifetime ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto monitoring = zlink::framework::test::runtime_failure_monitoring ();
     zlink::framework::zlink_builder_t builder;
     zlink::framework::detail::bind_zlink_monitoring (builder, monitoring);
@@ -233,6 +237,8 @@ void verify_peer_intent_ids_and_callback_lifetime ()
 
 void verify_repeated_mesh_connect_keeps_one_physical_connection ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace mesh = zlink::framework::runtime::mesh;
     for (const bool typed : {false, true}) {
         auto context = std::make_shared<zlink::context_t> ();

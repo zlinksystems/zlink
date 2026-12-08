@@ -122,6 +122,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_object_client_registration_boundary ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto client_state = make_node ("tcp://127.0.0.1:*", "object-client");
     client_state->object_role = zlink::framework::object_role_t::client;
     client_state->channels.clear ();

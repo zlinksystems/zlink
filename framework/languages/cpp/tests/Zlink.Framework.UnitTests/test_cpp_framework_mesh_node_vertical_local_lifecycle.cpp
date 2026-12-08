@@ -49,6 +49,8 @@ namespace framework_mesh_node_vertical_tests
 // A shutdown can seal a node while an earlier startup/Serving Store read is pending.
 void LocalLifecycleIgnoresStaleStoreResult ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     for (const auto stale_state :
          {fw::framework_runtime_state_t::serving, fw::framework_runtime_state_t::preparing}) {
@@ -136,6 +138,8 @@ void LocalLifecycleIgnoresStaleStoreResult ()
 // Host lifecycle is visible before descriptor publication changes the native node.
 void verify_local_host_lifecycle_uses_runtime_owner ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     auto registration = make_node ("tcp://127.0.0.1:0", "local-host-lifecycle");
     auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);

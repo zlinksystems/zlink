@@ -618,6 +618,8 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
 
 void verify_failure_permit ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     using queue_t = runtime::application_job_queue_t;
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
@@ -705,6 +707,8 @@ void verify_reply_source_snapshot ()
 
 void verify_multicast_admission (bool has_target)
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     using queue_t = runtime::application_job_queue_t;
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
@@ -802,6 +806,8 @@ void verify_multicast_admission (bool has_target)
 
 void verify_multicast_failure_admission ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     using queue_t = runtime::application_job_queue_t;
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
@@ -867,6 +873,8 @@ void verify_retained_local_original ()
 
 void verify_exception ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto failures = std::make_shared<runtime::runtime_failure_collector_t> ();
     auto owned = make_host ({}, failures);
     auto &target = *owned;
@@ -942,6 +950,8 @@ void verify_prestart_terminal (host::public_host_runtime_t &target)
 
 void verify_reply_alias (bool channel)
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto target = make_host ();
     auto &mailbox = target->transport ().mailbox ();
     auto sentinel = std::make_shared<int> (1);
@@ -977,6 +987,8 @@ void verify_reply_alias (bool channel)
 
 void verify_late_release ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto target = make_host ();
     std::weak_ptr<host::public_host_runtime_t> alive = target;
     mesh::service_mailbox_record_t original;
@@ -1002,6 +1014,8 @@ void verify_late_release ()
 }
 void verify_suspended_actor (bool local)
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace stateful = runtime::stateful;
     using authority_t = std::optional<stateful::accepted_record_authority_t>;
     task_completion_source_t<authority_t> authority;
@@ -1129,6 +1143,8 @@ int main (int argc, char **argv)
         verify_reply_completion ();
         verify_reply_storage_cost ();
         measure_permit_ownership_cost ();
+        // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+        zlink::framework::completion_owner_t completion_owner;
         auto target = make_host ();
         verify_retained_batch (*target);
         verify_original_transfer (*target);

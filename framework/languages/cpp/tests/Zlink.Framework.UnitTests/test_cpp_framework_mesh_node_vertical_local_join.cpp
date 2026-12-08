@@ -47,6 +47,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_local_join_timeout_releases_membership ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace host = zlink::framework::runtime::host;
     using namespace std::chrono_literals;
     auto state = make_node ("tcp://127.0.0.1:*", "join-timeout-owner");

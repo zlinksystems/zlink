@@ -1057,6 +1057,8 @@ bool zero_weight_at_startup (const nlohmann::json &lease)
 
 bool concurrent_actor_handle_lookup (const nlohmann::json &lease)
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     hold.reset ({});
     const auto nodes = nlohmann::json::array ({{{"meshName", "handle-lookup"},
                                                 {"actorLimit", 0},

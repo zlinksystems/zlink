@@ -51,6 +51,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_host_shutdown_seal_reaches_raw_mesh ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace mesh = zlink::framework::runtime::mesh;
     auto registration = make_node ("tcp://127.0.0.1:0", "seal-owner");
     auto seal = std::make_shared<std::atomic_bool> (false);
@@ -116,6 +118,8 @@ void verify_fixed_drain_callback_barrier ()
 
 bool verify_unclaimed_actor_join_shutdown_or_expiry (bool shutdown)
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     namespace wire = runtime::protocol;

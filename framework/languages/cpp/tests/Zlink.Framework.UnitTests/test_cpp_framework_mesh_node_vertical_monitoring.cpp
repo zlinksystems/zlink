@@ -134,6 +134,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_observation_starts_with_weight_changed_before_subscription ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     auto registration = make_node ("tcp://127.0.0.1:0", "observe-initial-weight");
     registration->placement_weight = 100;
@@ -188,6 +190,8 @@ void verify_observation_starts_with_weight_changed_before_subscription ()
 
 void verify_unchanged_snapshot_allocations ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     namespace mesh = fw::runtime::mesh;
     using access = fw::runtime::route_mesh_runtime_service_test_access_t;
@@ -322,6 +326,8 @@ void verify_unchanged_snapshot_allocations ()
 
 void verify_snapshot_location_order ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     namespace mesh = fw::runtime::mesh;
     using state = fw::framework_runtime_state_t;
@@ -425,6 +431,8 @@ void verify_snapshot_location_order ()
 
 void verify_snapshot_peer_changes ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     namespace mesh = fw::runtime::mesh;
     constexpr auto mesh_name = "vertical-mesh";
@@ -581,6 +589,8 @@ void verify_snapshot_activation_counts ()
 
 void verify_public_runtime_surface ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto registration = make_node ("tcp://127.0.0.1:0", "runtime-a");
     registration->channels.emplace (
       "client-only", zlink::framework::detail::mesh_channel_registration_t{100, {}, true, false});
@@ -883,6 +893,8 @@ void verify_public_runtime_surface ()
 
 void verify_manual_peer_public_status ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto local_registration = make_node ("tcp://127.0.0.1:0", "manual-status-local");
     local_registration->channels.emplace (
       "manual-channel",
@@ -950,6 +962,8 @@ void verify_manual_peer_public_status ()
 
 void verify_monitor_pump_does_not_wait_for_spot_lane ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto registration = make_node ("tcp://127.0.0.1:0", "monitor-pump-node");
     auto node = std::make_shared<zlink::framework::detail::mesh_node_runtime_t> (registration);
     node->start ().result ().value ();
@@ -991,6 +1005,8 @@ void verify_monitor_pump_does_not_wait_for_spot_lane ()
 
 void verify_slow_observer_does_not_block_stop ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto registration = make_node ("tcp://127.0.0.1:0", "slow-observer");
     auto node = std::make_shared<zlink::framework::detail::mesh_node_runtime_t> (registration);
     node->start ().result ().value ();
@@ -1056,6 +1072,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_active_actor_inventory_filter ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     namespace stateful = fw::runtime::stateful;
     auto registration = make_node ("tcp://127.0.0.1:0", "active-actor-filter");

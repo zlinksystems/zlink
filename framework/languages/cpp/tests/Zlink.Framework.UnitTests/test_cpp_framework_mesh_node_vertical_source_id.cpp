@@ -16,6 +16,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void verify_source_id_spot_send_request_during_maintenance ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto state = make_node ("tcp://127.0.0.1:0", "source-id-maintenance");
     zlink::framework::detail::mesh_node_runtime_t node (state);
     node.configure_spot_route_fence_resolver (

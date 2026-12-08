@@ -48,6 +48,8 @@ namespace framework_mesh_node_vertical_tests
 {
 void LocalPlacementIgnoresStaleStoreResult ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     namespace fw = zlink::framework;
     // The positive control must retain availability; the zero-weight case must
     // retain CapacityExceeded before and after the old Store result arrives.
@@ -135,6 +137,8 @@ void LocalPlacementIgnoresStaleStoreResult ()
 
 void verify_location_store_blocks_placement ()
 {
+    // Standalone runtime: the caller holds the completion owner (01-common-runtime §4.1).
+    zlink::framework::completion_owner_t completion_owner;
     auto registration = make_node ("tcp://127.0.0.1:0", "placement-store-node");
     registration->placement_weight = 100;
     auto node = std::make_shared<zlink::framework::detail::mesh_node_runtime_t> (registration);
