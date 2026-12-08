@@ -307,14 +307,15 @@ ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
 | 경우 | 결과 | `info_` |
 |---|---|---|
 | 비신뢰 경로 header | `ZLINK_CONFIG_OK` | `unreliable = 1`, `channel`·`sequence`·`binding_generation`은 prefix 값 그대로 |
-| 신뢰 경로 header(TCP·TLS·WS·WSS 연결, UDP 신뢰 채널) | `ZLINK_CONFIG_OK` | `size` 밖의 모든 필드 0 |
+| 신뢰 경로 header(TCP·TLS·WS·WSS 연결, UDP 신뢰 채널) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
 | `ZLINK_HAVE_UDP` 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
 | `header_` 또는 `info_`가 NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
 | `info_->size` < 이 판의 크기(12 byte) | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
 
 - **기존 호출자 호환:** `zlink_stream_recv_packet`만 쓰는 호출자는 바뀌는 것이 없다. 비신뢰 packet을 일반 packet으로 받을 뿐이다.
 - **구조 크기:** caller가 호출 전에 `info_->size`를 `sizeof(zlink_stream_udp_message_info_t)`(이 판에서 12 byte)로 채운다. core는 `size` 범위 안에서만 쓴다.
-  필드는 구조 끝에만 더하고 `size`로 판을 구분한다. 더 큰 `size`를 넘긴 새 호출자에게 옛 core는 아는 범위만 채운다.
+  caller는 호출 전에 구조 전체를 0으로 채우고 `size`를 넣는다. core는 `size` 안에서 자기가 아는 필드만 쓰고 나머지 바이트는 건드리지 않는다.
+  필드는 구조 끝에만 더하고 `size`로 판을 구분한다. 그래서 더 큰 `size`를 넘긴 새 caller가 옛 core에서 모르는 필드를 읽으면 0이다.
 
 ## 7. Completion과 thread safety
 

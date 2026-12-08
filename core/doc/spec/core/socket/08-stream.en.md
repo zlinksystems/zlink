@@ -317,14 +317,15 @@ dropping and counting packets whose generation differs from the current one is d
 | Case | Result | `info_` |
 |---|---|---|
 | Header from the unreliable path | `ZLINK_CONFIG_OK` | `unreliable = 1`; `channel`, `sequence`, `binding_generation` copied from the prefix |
-| Header from a reliable path (TCP, TLS, WS, WSS connection, UDP reliable channel) | `ZLINK_CONFIG_OK` | every field other than `size` is 0 |
+| Header from a reliable path (TCP, TLS, WS, WSS connection, UDP reliable channel) | `ZLINK_CONFIG_OK` | every field except `size` is 0 |
 | Core built without `ZLINK_HAVE_UDP` | `ZLINK_CONFIG_OK` | always the reliable case (every field 0) |
 | `header_` or `info_` is NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
 | `info_->size` smaller than this version (12 bytes) | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
 
 - **Existing callers:** a caller that uses only `zlink_stream_recv_packet` sees no change; it receives unreliable packets as ordinary packets.
 - **Structure size:** before the call the caller sets `info_->size` to `sizeof(zlink_stream_udp_message_info_t)` (12 bytes in this version). The core writes only within `size`.
-  New fields are added only at the end and `size` tells the versions apart. When a newer caller passes a larger `size`, an older core fills only the part it knows.
+  The caller zero-fills the whole structure before the call and sets `size`. The core writes only the fields it knows within `size` and leaves the remaining bytes untouched.
+  New fields are added only at the end and `size` tells the versions apart, so a newer caller that passes a larger `size` to an older core reads 0 for the fields that core does not know.
 
 ## 7. Completion and thread safety
 
