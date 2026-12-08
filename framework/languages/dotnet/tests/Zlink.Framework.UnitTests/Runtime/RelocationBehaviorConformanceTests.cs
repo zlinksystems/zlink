@@ -5394,9 +5394,36 @@ internal sealed class CanonicalRelocationTransportProbe
                     .ConfigureAwait(false);
         }
         await transport
-            .SendCanonicalRelocationCutoverAsync(targetNodeRid, cutover, cancellationToken)
+            .SendCanonicalRelocationCutoverAsync(targetNodeRid, _cutover, cancellationToken)
             .ConfigureAwait(false);
         CutoverSendSubmitted.TrySetResult();
+    }
+
+    internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(ReadOnlyMemory<byte> record)
+    {
+        var transport =
+            _transport ?? throw new InvalidOperationException("No cutover transport was captured.");
+        var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
+        Assert.False(ReleaseCutoverSend.Task.IsCompleted);
+        Assert.Equal(0UL, cutover.BoundaryRecordCount);
+        await SendDataAsync(
+            transport,
+            _targetNodeRid,
+            new(
+                cutover.RelocationId,
+                cutover.TargetAttemptGeneration,
+                cutover.Coordinator,
+                cutover.SenderRole,
+                cutover.Object,
+                new(record)
+            ),
+            CancellationToken.None
+        );
+        _cutover = cutover with
+        {
+            BoundaryRecordCount = 1,
+            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([record]),
+        };
     }
 
     internal ValueTask ReplayCutoverAsync(CancellationToken cancellationToken) =>

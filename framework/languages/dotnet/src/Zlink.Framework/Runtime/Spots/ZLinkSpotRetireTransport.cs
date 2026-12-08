@@ -2851,10 +2851,7 @@ internal sealed record TargetStage(
         await operation.Value.ConfigureAwait(false);
     }
 
-    //  The stage's SPOT participant is fixed once the immutable Envelope is
-    //  staged — resolve the single-scan once and reuse the materialized
-    //  result instead of re-interpreting the same query per consumer (the
-    //  command-31 path re-ran it for every inbound record).
+    // Reuse the Spot participant resolved from the immutable staged envelope.
     internal ZLinkRelocationParticipantEnvelope SpotParticipant =>
         _spotParticipant ??= Envelope.Participants.Single(static participant =>
             participant.ObjectKind
@@ -2864,8 +2861,8 @@ internal sealed record TargetStage(
     public byte[]? HeldDigest;
     public byte[]? HeldRelayDigest;
 
-    //  Owned by the state lane — append and read through the stage helpers;
-    //  use SnapshotHeldRecords for lock-free consumption.
+    // The state lane owns the relay list and replaces it with the verified
+    // array at cutover. Consumers read through SnapshotHeldRecords.
     public IReadOnlyList<ZLinkRelocationQueuedJob> HeldRecords { get; private set; } =
         new List<ZLinkRelocationQueuedJob>();
 
@@ -2874,31 +2871,50 @@ internal sealed record TargetStage(
             _lane.RunAsync(() => HeldRecords as ZLinkRelocationQueuedJob[] ?? HeldRecords.ToArray())
         );
 
-    private uint _relayCrcState = uint.MaxValue;
-    private ulong _relayRecordCount;
-
-    private void TrackRelayRecord(ReadOnlySpan<byte> encodedFrozenRecord)
-    {
-        ZLinkCrc32C.Append(ref _relayCrcState, encodedFrozenRecord);
-        _relayRecordCount = checked(_relayRecordCount + 1);
-    }
-
-    //  Spec 28 §4.4: on the ordered connection the cutover boundary values
-    //  always match the staged relay span; a mismatch is an implementation
-    //  defect, not a retryable condition.
+    // Relocation flow §4.4: a resent batch replaces any partial relay prefix
+    // on the same stage once cutover verifies the last declared records.
     internal void ValidateBoundary(ZLinkServiceWireCodec.RelocationCutoverRecord cutover)
     {
         AwaitStateLane(
             _lane.RunAsync(() =>
             {
+                var held = HeldRecords;
+                var verified = held as ZLinkRelocationQueuedJob[];
+                var count = cutover.BoundaryRecordCount;
                 if (
-                    cutover.BoundaryRecordCount != _relayRecordCount
-                    || cutover.BoundaryChecksumCrc32c != ~_relayCrcState
+                    count > (ulong)held.Count
+                    || (verified is not null && count != (ulong)verified.Length)
+                )
+                    throw new InvalidDataException(
+                        $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary count does not match the staged relay batch."
+                    );
+
+                var batch = held.Skip(held.Count - (int)count);
+                if (
+                    cutover.BoundaryChecksumCrc32c
+                    != ZLinkRelocationBoundaryBatch.ComputeChecksum(
+                        batch.Select(static job => job.Payload)
+                    )
                 )
                     throw new InvalidDataException(
                         $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} boundary values do not match the staged relay span."
                     );
-                HeldRecords = HeldRecords as ZLinkRelocationQueuedJob[] ?? HeldRecords.ToArray();
+                if (verified is not null)
+                    return;
+
+                var lastCapturedSequence = SpotParticipant
+                    .AcceptedJobs.Select(static job => job.AcceptedSequence)
+                    .DefaultIfEmpty(0UL)
+                    .Max();
+                HeldRecords = batch
+                    .Select(
+                        (job, index) =>
+                            job with
+                            {
+                                AcceptedSequence = checked(lastCapturedSequence + (ulong)index + 1),
+                            }
+                    )
+                    .ToArray();
             })
         );
     }
@@ -3042,22 +3058,14 @@ internal sealed record TargetStage(
                 throw new InvalidDataException(
                     $"Command {(byte)ServiceWireConstants.Command.RelocationData} arrived after target cutover."
                 );
-            var spot = SpotParticipant;
-            var previous =
-                held.Count == 0
-                    ? spot
-                        .AcceptedJobs.Select(static job => job.AcceptedSequence)
-                        .DefaultIfEmpty(0UL)
-                        .Max()
-                    : held[^1].AcceptedSequence;
+            // The verified batch receives its accepted sequences at cutover.
             held.Add(
                 ZLinkRelocationEnvelopeCodec.DecodeCanonicalSavedWork(
-                    checked(previous + 1),
+                    order: 0,
                     data.FrozenRecord.Encoded.ToArray(),
                     data.Object
                 )
             );
-            TrackRelayRecord(data.FrozenRecord.Encoded.Span);
         });
 
     private AbortCleanupPreparation PrepareAbortCleanup()
