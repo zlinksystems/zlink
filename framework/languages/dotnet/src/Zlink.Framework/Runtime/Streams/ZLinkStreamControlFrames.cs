@@ -56,10 +56,6 @@ internal static class ZLinkStreamControlFrames
             (byte)actorIdBytes.Length
         );
         actorIdBytes.CopyTo(payload.AsSpan(ZlinkStreamControlProtocol.ActorBoundPrefixSize));
-        await SendControlAsync(
-            stream, ZlinkStreamControlProtocol.BoundControlName, payload, CancellationToken.None
-        ).ConfigureAwait(false);
-
         var generation = new byte[ZlinkStreamControlProtocol.ActorGenerationPayloadSize];
         generation[0] = ZlinkStreamControlProtocol.ActorControlVersion;
         payload.AsSpan(ZlinkStreamControlProtocol.ActorSlotOffset, ZlinkStreamControlProtocol.ActorSlotSize)
@@ -68,9 +64,13 @@ internal static class ZLinkStreamControlFrames
             generation.AsSpan(ZlinkStreamControlProtocol.ActorGenerationOffset),
             bindingGeneration
         );
-        await SendControlAsync(
+        var boundSubmission = SendControlAsync(
+            stream, ZlinkStreamControlProtocol.BoundControlName, payload, CancellationToken.None
+        ).AsTask();
+        var generationSubmission = SendControlAsync(
             stream, ZlinkStreamControlProtocol.GenerationControlName, generation, CancellationToken.None
-        ).ConfigureAwait(false);
+        ).AsTask();
+        await Task.WhenAll(boundSubmission, generationSubmission).ConfigureAwait(false);
     }
 
     public static async ValueTask SendActorUnboundAsync(

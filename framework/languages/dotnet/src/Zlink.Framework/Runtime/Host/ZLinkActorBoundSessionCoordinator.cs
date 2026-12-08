@@ -557,15 +557,21 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     public ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         AwaitStateLane(_sessionBindings.FindActorAsync(context, actorId));
 
-    public void UnbindSessionActor(string actorId, ZLinkSessionContext context, string bindingToken)
+    public void UnbindSessionActor(string actorId, ZLinkSessionContext context, string bindingToken) =>
+        ZLinkUnawaitedSubmit.Observe(
+            UnbindSessionActorAsync(actorId, context, bindingToken),
+            "actor unbound",
+            context.Runtime.ErrorSink
+        );
+
+    internal ValueTask UnbindSessionActorAsync(
+        string actorId, ZLinkSessionContext context, string bindingToken
+    )
     {
         var removed = AwaitStateLane(_sessionBindings.UnbindAsync(actorId, context, bindingToken));
-        if (removed is not null && context.SessionRuntime?.IsTransportTerminating != true)
-            ZLinkUnawaitedSubmit.Observe(
-                context.SendActorUnboundAsync(removed.ActorRef.Slot),
-                "actor unbound",
-                context.Runtime.ErrorSink
-            );
+        return removed is not null && context.SessionRuntime?.IsTransportTerminating != true
+            ? context.SendActorUnboundAsync(removed.ActorRef.Slot)
+            : ValueTask.CompletedTask;
     }
 
     public ZLinkSessionContext? GetSessionActorContext(string actorId, string bindingToken) =>

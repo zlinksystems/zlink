@@ -96,6 +96,96 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
+    [Fact]
+    public async Task Actor_controls_are_submitted_before_bound_completion()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var socket = new TestStreamSocket { BlockSendAsync = true };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var context = CreateSendContext(runtime, handlers, socket, RoutingId.From("actor-controls"));
+        var actor = new ActorRef("actor-controls", 1, "actors", RoutingId.From("actor-owner"));
+        var generationSubmitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        socket.FrameSent = (_, frame) =>
+        {
+            if (DecodeStreamHeader(frame).Name == "$zlink.actor.generation")
+                generationSubmitted.TrySetResult();
+        };
+
+        var binding = SessionActorCoordinatorTests.BindWithDescriptorFixtureAsync(
+            context, actor, CancellationToken.None
+        ).AsTask();
+        try
+        {
+            await generationSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(binding.IsCompleted);
+            Assert.Equal(
+                ["$zlink.actor.bound", "$zlink.actor.generation"],
+                socket.SentFrames.Select(frame => DecodeStreamHeader(frame).Name)
+            );
+        }
+        finally
+        {
+            socket.AllowSendAsync.TrySetResult();
+            await binding;
+        }
+    }
+
+    [Theory]
+    [InlineData("$zlink.actor.bound", false)]
+    [InlineData("$zlink.actor.generation", false)]
+    [InlineData("$zlink.actor.generation", true)]
+    public async Task Failed_actor_announcement_retires_the_slot(
+        string failedControl, bool cleanupFails
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var socket = new TestStreamSocket();
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var context = CreateSendContext(runtime, handlers, socket, RoutingId.From("actor-cleanup"));
+        var actor = new ActorRef("actor-cleanup", 1, "actors", RoutingId.From("actor-owner"));
+        var announcementError = new InvalidOperationException("Announcement failed.");
+        var cleanupError = new InvalidOperationException("Cleanup failed.");
+        socket.FrameSent = (_, frame) =>
+        {
+            var name = DecodeStreamHeader(frame).Name;
+            if (name == failedControl)
+                throw announcementError;
+            if (cleanupFails && name == "$zlink.actor.unbound")
+                throw cleanupError;
+        };
+
+        var failure = await Record.ExceptionAsync(() =>
+            SessionActorCoordinatorTests.BindWithDescriptorFixtureAsync(
+                context, actor, CancellationToken.None
+            ).AsTask()
+        );
+
+        Assert.Empty(runtime.SnapshotSessionActors(context));
+        Assert.Equal(
+            ["$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound"],
+            socket.SentFrames.Select(frame => DecodeStreamHeader(frame).Name)
+        );
+        if (cleanupFails)
+            Assert.Equal(
+                [announcementError, cleanupError],
+                Assert.IsType<AggregateException>(failure).InnerExceptions
+            );
+        else
+            Assert.Same(announcementError, failure);
+    }
+
+    [Fact]
+    public void Stream_bind_stores_the_normalized_endpoint()
+    {
+        var node = new ZLinkStreamNodeRegistration { StreamNodeName = "udp" };
+        new ZLinkStreamNodeBuilder(node).Bind(" UDP://LOCALHOST:04000/ ");
+        Assert.Equal("udp://localhost:4000", node.BindEndpoint);
+        Assert.True(node.BindsUdp);
+    }
+
     [Theory]
     [InlineData("tls://127.0.0.1:4001")]
     [InlineData("wss://127.0.0.1:4001/game")]
@@ -139,10 +229,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     public void Udp_rejects_invalid_bind_host_or_port(string endpoint)
     {
         var registration = UdpRegistration("tls://127.0.0.1:4001", out _);
-        registration.StreamNodes["udp"].BindEndpoint = endpoint;
-        var failure = Assert.Throws<ZLinkConfigurationException>(() =>
-            ZLinkFrameworkRegistrationValidator.Validate(registration)
-        );
+        var builder = new ZLinkStreamNodeBuilder(registration.StreamNodes["udp"]);
+        var failure = Assert.Throws<ZLinkConfigurationException>(() => builder.Bind(endpoint));
         Assert.Contains("requires a UDP host and port", failure.Message);
     }
 
@@ -150,7 +238,7 @@ public sealed partial class StreamSessionForcedCleanupTests
     public void Udp_accepts_bind_port_zero()
     {
         var registration = UdpRegistration("tls://127.0.0.1:4001", out _);
-        registration.StreamNodes["udp"].BindEndpoint = "udp://127.0.0.1:0";
+        new ZLinkStreamNodeBuilder(registration.StreamNodes["udp"]).Bind("udp://127.0.0.1:0");
         ZLinkFrameworkRegistrationValidator.Validate(registration);
     }
 
@@ -158,7 +246,7 @@ public sealed partial class StreamSessionForcedCleanupTests
     public void Stream_fallback_requires_udp_bind()
     {
         var registration = UdpRegistration("tls://127.0.0.1:4001", out _);
-        registration.StreamNodes["udp"].BindEndpoint = "tcp://127.0.0.1:4000";
+        new ZLinkStreamNodeBuilder(registration.StreamNodes["udp"]).Bind("tcp://127.0.0.1:4000");
         var failure = Assert.Throws<ZLinkConfigurationException>(() =>
             ZLinkFrameworkRegistrationValidator.Validate(registration)
         );
@@ -442,17 +530,20 @@ public sealed partial class StreamSessionForcedCleanupTests
 
             await connector.Connect.Async(cancellation);
             var session = await observed.Connected.Task.WaitAsync(cancellation);
-            // Core ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY (0x3506), STREAM §4.1.
-            const int udpMaxUnreliableBody = 890;
+            var udpMaxUnreliableBody = checked((int)socket.Options.UdpMaxUnreliableBody);
             var oversize = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 session.Client.Send(new string('x', udpMaxUnreliableBody)).Unreliable(12)
                     .Async().AsTask().WaitAsync(cancellation)
             );
             Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, oversize.Kind);
-            Assert.Equal(
-                ZlinkSubmitException.ErrorCode.InvalidArgument,
-                Assert.IsType<ZlinkSubmitException>(oversize.InnerException).Result
-            );
+            var submitFailure = Assert.IsType<ZlinkSubmitException>(oversize.InnerException);
+            Assert.Equal(ZlinkSubmitException.ErrorCode.InvalidArgument, submitFailure.Result);
+            const int linuxMessageTooLarge = 90;
+            const int macOsMessageTooLarge = 40;
+            const int windowsMessageTooLarge = 115;
+            var messageTooLarge = OperatingSystem.IsWindows() ? windowsMessageTooLarge
+                : OperatingSystem.IsMacOS() ? macOsMessageTooLarge : linuxMessageTooLarge;
+            Assert.Equal(messageTooLarge, submitFailure.NativeErrno);
 
             var actor = new ActorRef("udp-native-actor", 1, "actors", RoutingId.From("actor-owner"));
             var bound = Assert.IsType<ZLinkSessionActor>(

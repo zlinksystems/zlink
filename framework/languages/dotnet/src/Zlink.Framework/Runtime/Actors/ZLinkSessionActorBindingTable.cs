@@ -26,7 +26,7 @@ internal sealed record ZLinkSessionBindingEntry(
 )
 {
     internal ZLinkStateLane EgressLane { get; } = new();
-    internal ushort WireBindingGeneration { get; init; }
+    internal required ushort WireBindingGeneration { get; init; }
 
     internal ulong ObjectGeneration => Route.Ref.ObjectGeneration;
     internal ulong AuthorityOwnerGeneration => Route.AuthorityOwnerGeneration;
@@ -268,8 +268,8 @@ internal static class ZLinkSessionOutboundSubmission
     internal static async ValueTask<ZLinkSessionOutboundDelivery> SubmitAsync(
         ZLinkSessionContext context,
         byte[] frame,
-        byte? unreliableChannel = null,
-        ushort bindingGeneration = 0
+        byte? unreliableChannel,
+        ushort bindingGeneration
     ) =>
         await context.SubmitOutboundAsync(Message.From(frame), unreliableChannel, bindingGeneration)
             .ConfigureAwait(false)
@@ -709,7 +709,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     async () =>
                     {
                         var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .SubmitAsync(
+                                entry.Context,
+                                frameWithActorSlot,
+                                unreliableChannel: null,
+                                entry.WireBindingGeneration
+                            )
                             .ConfigureAwait(false);
                         result = new ZLinkSessionOutboundAdmission(
                             ZLinkSessionOutboundAdmissionKind.Immediate,
@@ -812,7 +817,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 SessionOwnerLeaseGeneration: sessionOwnerLeaseGeneration
             )
             {
-                WireBindingGeneration = context.NextActorSlotGeneration(actorRef.Slot),
+                WireBindingGeneration = 1,
             };
             if (!_entries.TryGetValue(actorId, out var bindings))
                 _entries.Add(actorId, bindings = new ActorBindings());

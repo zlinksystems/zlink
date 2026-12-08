@@ -4080,6 +4080,10 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool UnsealCommittedSessionActorRoute(ZLinkSessionRouteCommit request) =>
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
 
+    internal ValueTask UnbindSessionActorAsync(
+        string actorId, ZLinkSessionContext context, string bindingToken
+    ) => _actorBoundSessionCoordinator.UnbindSessionActorAsync(actorId, context, bindingToken);
+
     internal void UnbindSessionActor(
         string actorId,
         ZLinkSessionContext context,

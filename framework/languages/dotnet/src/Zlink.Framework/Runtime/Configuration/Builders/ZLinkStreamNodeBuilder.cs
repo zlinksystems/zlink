@@ -78,7 +78,9 @@ internal sealed class ZLinkStreamNodeBuilder(ZLinkStreamNodeRegistration registr
         if (string.IsNullOrWhiteSpace(endpoint))
             throw new ZLinkConfigurationException("STREAM bind endpoint must not be empty.");
 
-        registration.BindEndpoint = endpoint;
+        registration.BindEndpoint = ZLinkEndpointNotation.NormalizeStreamBind(
+            endpoint, registration.StreamNodeName
+        );
         registration.ListenPort = null;
         return this;
     }

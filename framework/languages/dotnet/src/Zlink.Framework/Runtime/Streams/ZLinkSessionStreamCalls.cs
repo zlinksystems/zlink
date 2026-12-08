@@ -44,7 +44,7 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
                 CreateHeader(codec, flags, messageName, metadata, context.CurrentDispatchContext),
             out var header
         );
-        var result = await context.SubmitAsync(frame, header, unreliableChannel).ConfigureAwait(false);
+        var result = await context.SubmitAsync(frame, header, unreliableChannel, bindingGeneration: 0).ConfigureAwait(false);
         if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
             context.TraceWritten(header);
         return result;

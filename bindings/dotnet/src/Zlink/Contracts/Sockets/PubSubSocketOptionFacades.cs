@@ -22,6 +22,10 @@ public sealed partial class StreamSocketOptions : CommonSocketOptions
             Socket.SetOption(SocketOptions.StreamUdpPublicAddress, publicAddress);
     }
 
+    /// <summary>Gets the maximum UDP unreliable STREAM body size in bytes, including the header.</summary>
+    public uint UdpMaxUnreliableBody =>
+        unchecked((uint)Socket.GetOption(SocketOptions.StreamUdpMaxUnreliableBody));
+
     /// <summary>Gets or sets the STREAM receive mode.</summary>
     public StreamReceiveMode ReceiveMode
     {

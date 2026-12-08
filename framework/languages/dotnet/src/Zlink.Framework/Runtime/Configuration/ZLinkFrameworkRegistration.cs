@@ -347,7 +347,7 @@ internal sealed class ZLinkStreamNodeRegistration
     public string? FallbackEndpoint { get; set; }
 
     public bool BindsUdp =>
-        BindEndpoint?.TrimStart().StartsWith("udp:", StringComparison.OrdinalIgnoreCase) == true;
+        BindEndpoint?.StartsWith("udp://", StringComparison.Ordinal) == true;
 
     public ZLinkAuthenticationAdmissionOptions AuthenticationAdmission { get; set; } =
         ZLinkAuthenticationAdmissionOptions.Default;

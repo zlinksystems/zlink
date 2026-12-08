@@ -185,7 +185,7 @@ public sealed class StreamWireInteropTests
             var sending = ZLinkStreamControlFrames.SendActorBoundAsync(stream, 0x1234, "actor-한", 0xabcd);
             try
             {
-                Assert.Single(capture.Frames);
+                Assert.Equal(2, capture.Frames.Count);
                 Assert.False(sending.IsCompleted);
             }
             finally

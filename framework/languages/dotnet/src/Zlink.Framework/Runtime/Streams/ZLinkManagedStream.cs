@@ -50,8 +50,8 @@ internal sealed class ZLinkManagedStream : IZLinkStream
     internal Task SubmitRawAsync(
         Message payload,
         CancellationToken cancellationToken,
-        byte? unreliableChannel = null,
-        ushort bindingGeneration = 0
+        byte? unreliableChannel,
+        ushort bindingGeneration
     )
     {
         if (unreliableChannel is { } channel)
@@ -81,8 +81,11 @@ internal sealed class ZLinkManagedStream : IZLinkStream
                 throw;
             }
         }
-        return _socket.SendAsync(_routingId, payload, cancellationToken);
+        return SubmitRawAsync(payload, cancellationToken);
     }
+
+    internal Task SubmitRawAsync(Message payload, CancellationToken cancellationToken) =>
+        _socket.SendAsync(_routingId, payload, cancellationToken);
 
     public void UpdateAddresses(string? localAddr, string? remoteAddr)
     {

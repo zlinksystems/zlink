@@ -63,7 +63,8 @@ internal sealed class SocketTypePolicy
         {
             SocketOption.StreamNotify or SocketOption.StreamReceiveMode
                 or SocketOption.StreamUdpPrivateKey or SocketOption.StreamUdpPreviousPrivateKey
-                or SocketOption.StreamUdpProtocolId or SocketOption.StreamUdpPublicAddress
+                or SocketOption.StreamUdpProtocolId or SocketOption.StreamUdpMaxUnreliableBody
+                or SocketOption.StreamUdpPublicAddress
                 => SocketType == SocketType.Stream,
             SocketOption.XPubVerbose or SocketOption.XPubVerboser
                 or SocketOption.XPubManual or SocketOption.XPubManualLastValue

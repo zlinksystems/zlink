@@ -10,8 +10,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
-    private ImmutableDictionary<ushort, (ZLinkSessionBindingEntry? Binding, ushort RetiredGeneration)>
-        _actorSlots = ImmutableDictionary<ushort, (ZLinkSessionBindingEntry?, ushort)>.Empty;
+    private ImmutableDictionary<ushort, ZLinkSessionBindingEntry> _actorSlots =
+        ImmutableDictionary<ushort, ZLinkSessionBindingEntry>.Empty;
     private ZLinkSessionDispatchContext? _currentDispatch;
     private ZLinkSessionStreamTransport? _transport;
 
@@ -193,25 +193,20 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     }
 
     private ZLinkSessionBindingEntry? FindActor(ushort slot) =>
-        Volatile.Read(ref _actorSlots).GetValueOrDefault(slot).Binding;
+        Volatile.Read(ref _actorSlots).GetValueOrDefault(slot);
 
     // The binding table serializes writes. Dispatch reads the published session slots.
-    internal ushort NextActorSlotGeneration(ushort slot)
-    {
-        var previous = _actorSlots.GetValueOrDefault(slot);
-        var generation = previous.Binding?.WireBindingGeneration ?? previous.RetiredGeneration;
-        return generation == ushort.MaxValue ? (ushort)1 : (ushort)(generation + 1);
-    }
-
     internal void PublishActorSlot(ZLinkSessionBindingEntry binding) =>
-        Volatile.Write(ref _actorSlots, _actorSlots.SetItem(binding.ActorRef.Slot, (binding, 0)));
+        Volatile.Write(ref _actorSlots, _actorSlots.SetItem(binding.ActorRef.Slot, binding));
 
     internal void RetireActorSlot(ZLinkSessionBindingEntry binding)
     {
         var slot = binding.ActorRef.Slot;
-        var active = _actorSlots.GetValueOrDefault(slot).Binding;
-        if (active is not null && ReferenceEquals(active.ActorRef, binding.ActorRef))
-            Volatile.Write(ref _actorSlots, _actorSlots.SetItem(slot, (null, active.WireBindingGeneration)));
+        if (
+            _actorSlots.TryGetValue(slot, out var active)
+            && ReferenceEquals(active.ActorRef, binding.ActorRef)
+        )
+            Volatile.Write(ref _actorSlots, _actorSlots.Remove(slot));
     }
 
     internal ValueTask SendActorBoundAsync(ZLinkSessionBindingEntry binding) =>
@@ -223,7 +218,7 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ZLinkStreamControlFrames.SendActorUnboundAsync(_stream, slot, CancellationToken.None);
 
     internal async ValueTask<bool> SubmitOutboundAsync(
-        Message payload, byte? unreliableChannel = null, ushort bindingGeneration = 0
+        Message payload, byte? unreliableChannel, ushort bindingGeneration
     )
     {
         // External streams expose boolean admission; native streams can retain a pending submission.
@@ -237,8 +232,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitAsync(
         Message payload,
         ZlinkStreamHeader? header,
-        byte? unreliableChannel = null,
-        ushort bindingGeneration = 0
+        byte? unreliableChannel,
+        ushort bindingGeneration
     )
     {
         try

@@ -200,8 +200,8 @@ internal sealed class ZLinkStreamRuntimeManager(
         ZLinkNetworkOptionsModel networkOptions
     )
     {
-        var bindEndpoint = ZLinkNetworkEndpointResolver.Bind(
-            streamNode.BindEndpoint,
+        var bindEndpoint = streamNode.BindEndpoint ?? ZLinkNetworkEndpointResolver.Bind(
+            explicitEndpoint: null,
             streamNode.ListenPort,
             streamNode.BindHost,
             networkOptions

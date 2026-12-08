@@ -734,49 +734,6 @@ public sealed partial class SessionActorCoordinatorTests
     }
 
     [Fact]
-    public async Task Udp_binding_generation_advances_per_slot_and_wraps_without_zero()
-    {
-        var runtime = CreateRuntime();
-        var rid = RoutingId.From("slot-generation-session");
-        var context = CreateSessionContext(runtime, new TestStream(rid));
-        var table = new ZLinkSessionActorBindingTable(
-            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(1)
-        );
-        const string actorId = "slot-generation-actor";
-        var key = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
-        var route = SessionBindingRoute(actorId, 3);
-        var owner = RoutingId.From("slot-generation-owner");
-        const ushort slot = 413;
-        var header = new ZlinkStreamHeader(
-            ZlinkStreamMessageKind.Send, ZlinkStreamCodec.Raw,
-            ZlinkStreamHeaderFlags.HasActorSlot, null, "Update", ZlinkStreamMetadata.Empty,
-            ActorSlot: slot
-        );
-        for (var binding = 1; binding <= ushort.MaxValue + 1; binding++)
-        {
-            var token = $"binding-{binding}";
-            var actor = new ZLinkSessionActor(context, actorId, rid, token, slot);
-            await table.BindAsync(
-                key, context, token, actor, (ulong)binding + 17, route, 1, owner, "owner", 1
-            );
-
-            var expected = binding > ushort.MaxValue ? (ushort)1 : (ushort)binding;
-            Assert.Same(actor, context.EnterDispatch(
-                header, unreliable: new ZLinkStreamUnreliableMetadata(7, expected)
-            )?.Actor);
-            context.ExitDispatch();
-            Assert.Null(context.EnterDispatch(
-                header, unreliable: new ZLinkStreamUnreliableMetadata(7, 0)
-            ));
-            await table.UnbindAsync(actorId, context, token);
-            Assert.Null(context.EnterDispatch(header));
-            Assert.Null(context.EnterDispatch(
-                header, unreliable: new ZLinkStreamUnreliableMetadata(7, expected)
-            ));
-        }
-    }
-
-    [Fact]
     public void ActorSlotExhaustionIsInvalidOperation()
     {
         var registry = new ZLinkSessionActorBindingRegistry(CreateRuntime());

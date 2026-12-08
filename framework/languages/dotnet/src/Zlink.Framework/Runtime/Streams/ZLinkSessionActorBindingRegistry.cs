@@ -96,7 +96,27 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             }
         );
 
-        await announcement.ConfigureAwait(false);
+        try
+        {
+            await announcement.ConfigureAwait(false);
+        }
+        catch (Exception announcementError)
+        {
+            try
+            {
+                await runtime.UnbindSessionActorAsync(actorId, context, binding.BindingToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception cleanupError)
+            {
+                throw new AggregateException(
+                    "STREAM Actor binding announcement and cleanup failed.",
+                    announcementError,
+                    cleanupError
+                );
+            }
+            throw;
+        }
         return actorRef;
     }
 

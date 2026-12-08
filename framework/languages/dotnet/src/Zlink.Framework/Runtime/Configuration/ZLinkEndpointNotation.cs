@@ -36,7 +36,12 @@ internal static class ZLinkEndpointNotation
     // inproc://name) and must not have host/port/slash rules applied to it.
     private static readonly string[] AuthoritySchemes = ["tcp", "tls", "ws", "wss", "udp"];
 
-    internal static string Normalize(string? endpoint)
+    internal static string Normalize(string? endpoint) => Normalize(endpoint, null);
+
+    internal static string NormalizeStreamBind(string endpoint, string streamNodeName) =>
+        Normalize(endpoint, streamNodeName);
+
+    private static string Normalize(string? endpoint, string? streamNodeName)
     {
         if (endpoint is null)
             return string.Empty;
@@ -54,7 +59,17 @@ internal static class ZLinkEndpointNotation
             // and any query-like suffix) is preserved byte-for-byte.
             return scheme + trimmed[schemeLength..];
 
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        Uri.TryCreate(trimmed, UriKind.Absolute, out var uri);
+        if (
+            streamNodeName is not null && scheme == "udp"
+            && (uri is null || uri.Host.Length == 0 || uri.Port < 0
+                || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0
+                || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+        )
+            throw new ZLinkConfigurationException(
+                $"STREAM node '{streamNodeName}' requires a UDP host and port."
+            );
+        if (uri is null)
             return trimmed;
 
         var userInfo = uri.GetComponents(UriComponents.UserInfo, UriFormat.UriEscaped);

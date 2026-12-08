@@ -156,6 +156,9 @@ internal static class SocketOptions
     public static SocketOptionKey<ulong> StreamUdpProtocolId { get; } =
         UInt64(SocketOption.StreamUdpProtocolId);
 
+    public static SocketOptionKey<int> StreamUdpMaxUnreliableBody { get; } =
+        Int(SocketOption.StreamUdpMaxUnreliableBody);
+
     public static SocketOptionKey<string> StreamUdpPublicAddress { get; } =
         String(SocketOption.StreamUdpPublicAddress);
 

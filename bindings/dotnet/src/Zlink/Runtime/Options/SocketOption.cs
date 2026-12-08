@@ -78,6 +78,7 @@ internal enum SocketOption
     StreamUdpPrivateKey = 0x3503,
     StreamUdpPreviousPrivateKey = 0x3504,
     StreamUdpProtocolId = 0x3505,
+    StreamUdpMaxUnreliableBody = 0x3506,
     StreamUdpPublicAddress = 0x3507,
     SubTopicsCount = 0x3400,
     UseFd = 0x7F000005

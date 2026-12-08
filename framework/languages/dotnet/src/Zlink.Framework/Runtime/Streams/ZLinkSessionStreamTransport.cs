@@ -26,13 +26,24 @@ internal sealed class ZLinkSessionStreamTransport(
         ZlinkStreamHeader? header,
         Message frame,
         CancellationToken cancellationToken,
-        byte? unreliableChannel = null,
-        ushort bindingGeneration = 0
+        byte? unreliableChannel,
+        ushort bindingGeneration
     )
     {
-        if (header?.Kind is not (ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error))
-            return SubmitAsync(stream, frame, cancellationToken, unreliableChannel, bindingGeneration);
+        if (header?.Kind is ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error)
+            return SubmitReplyAsync(header, frame, cancellationToken);
 
+        return stream is ZLinkManagedStream managedStream
+            ? managedStream.SubmitRawAsync(frame, cancellationToken, unreliableChannel, bindingGeneration)
+            : SubmitAsync(stream, frame, cancellationToken);
+    }
+
+    private Task SubmitReplyAsync(
+        ZlinkStreamHeader header,
+        Message frame,
+        CancellationToken cancellationToken
+    )
+    {
         var authentication = context.AuthenticationAdmissionForReply(header);
         var submission = context.Runtime.SubmitStreamReplyAsync(
             context,
@@ -75,15 +86,11 @@ internal sealed class ZLinkSessionStreamTransport(
     internal static Task SubmitAsync(
         IZLinkStream stream,
         Message payload,
-        CancellationToken cancellationToken,
-        byte? unreliableChannel = null,
-        ushort bindingGeneration = 0
+        CancellationToken cancellationToken
     )
     {
         if (stream is ZLinkManagedStream managedStream)
-            return managedStream.SubmitRawAsync(
-                payload, cancellationToken, unreliableChannel, bindingGeneration
-            );
+            return managedStream.SubmitRawAsync(payload, cancellationToken);
 
         try
         {
@@ -154,7 +161,7 @@ internal sealed class ZLinkSessionStreamTransport(
         ZlinkStreamHeader responseHeader
     )
     {
-        await SubmitAsync(responseHeader, frame, cancellationToken).ConfigureAwait(false);
+        await SubmitReplyAsync(responseHeader, frame, cancellationToken).ConfigureAwait(false);
         traceWritten(responseHeader);
     }
 }

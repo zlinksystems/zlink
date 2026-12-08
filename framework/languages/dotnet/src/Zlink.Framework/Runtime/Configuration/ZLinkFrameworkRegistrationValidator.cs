@@ -211,18 +211,6 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         if (streamNode.BindsUdp)
         {
             if (
-                !Uri.TryCreate(streamNode.BindEndpoint?.Trim(), UriKind.Absolute, out var udp)
-                || udp.Host.Length == 0
-                || udp.Port < 0
-                || udp.AbsolutePath != "/"
-                || udp.UserInfo.Length != 0
-                || udp.Query.Length != 0
-                || udp.Fragment.Length != 0
-            )
-                throw new ZLinkConfigurationException(
-                    $"STREAM node '{streamNode.StreamNodeName}' requires a UDP host and port."
-                );
-            if (
                 !Uri.TryCreate(streamNode.FallbackEndpoint, UriKind.Absolute, out var fallback)
                 || fallback.Scheme is not ("tls" or "wss")
                 || fallback.Host.Length == 0
