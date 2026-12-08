@@ -127,7 +127,7 @@ def test_single_runner_ws_inproc_cooldown(single_runner, monkeypatch, tmp_path):
         else:
             monkeypatch.setenv("PERF_TRANSPORT_TRANSITION_MS", override)
         events.clear()
-        assert runner.main([*argv, transports]) == 0
+        assert runner.main([*argv, transports]) == 1
         assert events == expected
 
 
@@ -191,11 +191,13 @@ def test_single_runner_rejects_invalid_socket_timeout(single_runner, monkeypatch
 
 
 @pytest.mark.parametrize("smoke", (False, True))
-def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch, tmp_path, capsys, smoke):
+def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch, tmp_path, smoke):
     runner = single_runner
     monkeypatch.setattr(runner, "sys", SimpleNamespace(
         platform="win32", executable=sys.executable, stderr=sys.stderr,
     ))
+    monkeypatch.delenv("PERF_TRANSPORTS", raising=False)
+    assert runner.parse_args([]).transports == ("tcp", "tls", "ws", "wss", "inproc")
 
     real_run = subprocess.run
 
@@ -212,13 +214,12 @@ def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch, tmp_
         "--output", str(output), "--results-dir", str(tmp_path),
     ]
     if smoke:
-        assert runner.main([*args, "--smoke"]) == 2
-        assert "Smoke requires at least one measured case with valid RESULT metrics." in capsys.readouterr().err
-    else:
-        assert runner.main(args) == 0
+        args.append("--smoke")
+    assert runner.main(args) == 1
     report = output.read_text(encoding="utf-8")
     assert "| 64B | SKIP | SKIP | SKIP | SKIP | SKIP |" in report
-    assert "- status: complete" in report
+    assert "- status: partial" in report
+    assert "- reason: no measured case" in report
     assert "META,build,unknown" in report
     assert "META,core_revision,unknown" in report
 
@@ -243,13 +244,15 @@ def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runn
         'IMPORTED_LOCATION_RELWITHDEBINFO "${_IMPORT_PREFIX}/lib/libzlink.so"\n', encoding="utf-8",
     )
     monkeypatch.setattr(runner, "configure_runtime", lambda *_: SimpleNamespace(path=runtime_path))
-    monkeypatch.setenv("PERF_CORE_RUNTIME", str(tmp_path / "other-core"))
+    inherited_runtime = str(tmp_path / "other-core")
+    monkeypatch.setenv("PERF_CORE_RUNTIME", inherited_runtime)
     timeouts = []
     real_run = subprocess.run
 
     def run_child(command, **kwargs):
         if command[2] == "render-single":
             assert command[command.index("--core-runtime") + 1] == str(runtime_path)
+            assert kwargs["env"]["PERF_CORE_RUNTIME"] == inherited_runtime
             assert "--core-revision" not in command
             assert "--build-type" not in command
             return real_run(command, **kwargs)

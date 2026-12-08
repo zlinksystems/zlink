@@ -266,7 +266,7 @@ def _write_report_inputs(outcomes, runs, metrics_path, cases_path, sockets_path)
                     )
 
 
-def _render_report(args, env, outcomes, start_time, fail_fast, timeout):
+def _render_report(args, env, outcomes, start_time, fail_fast, timeout, core_runtime):
     with tempfile.TemporaryDirectory(prefix="python-single-perf-") as temp_dir:
         temp_dir = Path(temp_dir)
         metrics = temp_dir / "metrics.csv"
@@ -298,7 +298,7 @@ def _render_report(args, env, outcomes, start_time, fail_fast, timeout):
             "--pubsub-rcvtimeo-ms", str(args.pubsub_rcvtimeo_ms),
             "--warmup-ms", str(SINGLE_WARMUP_MS),
             "--timeout-seconds", str(timeout),
-            "--core-runtime", env["PERF_CORE_RUNTIME"],
+            "--core-runtime", str(core_runtime),
             f"--results-tag={args.results_tag or ''}",
             "--elapsed-seconds", str(elapsed),
             "--pin-cpu", str(int(args.pin_cpu)),
@@ -317,11 +317,7 @@ def _render_report(args, env, outcomes, start_time, fail_fast, timeout):
                     cmd.append(f"--{name.replace('_', '-')}={value}")
             if args.buf is not None:
                 cmd.append(f"--buf={args.buf}")
-        exit_code = subprocess.run(cmd, cwd=REPO_ROOT, env=env).returncode
-        if args.smoke and exit_code == 0 and metrics.stat().st_size == 0:
-            print("Smoke requires at least one measured case with valid RESULT metrics.", file=sys.stderr)
-            return 2
-        return exit_code
+        return subprocess.run(cmd, cwd=REPO_ROOT, env=env).returncode
 
 
 def main(argv=None):
@@ -332,7 +328,6 @@ def main(argv=None):
     env = dict(os.environ)
     runtime_info = configure_runtime(env, REPO_ROOT)
     require_binding_runtime(args.build_dir)
-    env["PERF_CORE_RUNTIME"] = str(runtime_info.path)
     env["PYTHONPATH"] = str(args.build_dir.resolve())
     env["PERF_IO_THREADS"] = str(args.io_threads)
     if args.batch is not None:
@@ -356,7 +351,7 @@ def main(argv=None):
     for key, case in _run_cases(args, env, timeout, transition_ms, fail_fast):
         outcomes[key].append(case)
 
-    exit_code = _render_report(args, env, outcomes, start_time, fail_fast, timeout)
+    exit_code = _render_report(args, env, outcomes, start_time, fail_fast, timeout, runtime_info.path)
     if args.smoke and exit_code in (0, 1):
         print(f"Smoke completion: status={'complete' if exit_code == 0 else 'partial'}", flush=True)
     elapsed = int(time.perf_counter() - start_time)
