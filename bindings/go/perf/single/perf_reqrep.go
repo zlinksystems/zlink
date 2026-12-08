@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
+	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
@@ -12,14 +12,13 @@ import (
 func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink.RouterSocket, request func() zlink.RequestOp) perfcommon.Result {
 	poller := perfcommon.NewSocketPoller(requester, zlink.PollCompletion)
 	defer poller.Close()
-	var events [1]zlink.PollEvent
 	ready, cancel := context.WithCancel(context.Background())
 	cancel()
+	completion := requestCompletion{poller: poller, ready: ready, finishTimeout: cfg.receiveTimeout}
 
 	var received zlink.Received
 	defer received.Close()
 	options := replier.CommonOptions()
-	finishTimeout := cfg.receiveTimeout
 	receiveAndReply := func(flags zlink.RecvFlags) (bool, error) {
 		ok, err := replier.Recv(&received, flags)
 		if err != nil || !ok {
@@ -35,34 +34,45 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 		requireSubmitted(submission, err)
 		return submission
 	}, func(window batchWindow, count int) {
-		window.receiveBatch(count, options, finishTimeout, receiveAndReply, nil)
-	}, func(window batchWindow, submission zlink.RequestSubmission) []*zlink.Message {
-		for {
-			// Reply checks for a published result before consulting the
-			// canceled context, so only this thread can advance completion.
-			parts, err := submission.Reply(ready)
-			if !errors.Is(err, context.Canceled) {
-				perfcommon.Must(err)
-				return parts
-			}
-			timeout := window.receiveWait(perfcommon.MonotonicNowNs(), finishTimeout)
-			if timeout == 0 {
-				perfcommon.Must(fmt.Errorf("single batch completion timed out"))
-			}
-			n, err := poller.Wait(events[:], timeout)
-			perfcommon.Must(err)
-			if n == 0 && timeout >= 0 {
-				perfcommon.Must(fmt.Errorf("single batch completion timed out"))
-			}
+		window.receiveBatch(count, options, cfg.receiveTimeout, receiveAndReply, nil)
+	}, completion.reply)
+}
+
+type requestCompletion struct {
+	poller interface {
+		Wait([]zlink.PollEvent, time.Duration) (int, error)
+	}
+	events        [1]zlink.PollEvent
+	ready         context.Context
+	finishTimeout time.Duration
+}
+
+func (c *requestCompletion) reply(window batchWindow, submission zlink.RequestSubmission) ([]*zlink.Message, error) {
+	for {
+		// Reply checks for a published result before consulting the canceled context.
+		// Only the benchmark thread polls to advance completion.
+		parts, err := submission.Reply(c.ready)
+		if !errors.Is(err, context.Canceled) {
+			return parts, err
 		}
-	})
+		timeout := window.receiveWait(perfcommon.MonotonicNowNs(), c.finishTimeout)
+		n, err := c.poller.Wait(c.events[:], timeout)
+		if err != nil {
+			return nil, err
+		}
+		// The poller truncates to milliseconds. Fail only after an empty
+		// nonblocking poll, including when the finish budget is exhausted.
+		if n == 0 && timeout >= 0 && timeout < time.Millisecond {
+			return nil, errors.New("single batch completion timed out")
+		}
+	}
 }
 
 func runRequestBatches(
 	cfg benchmarkConfig,
 	submit func([]byte) zlink.RequestSubmission,
 	receiveAndReply func(batchWindow, int),
-	complete func(batchWindow, zlink.RequestSubmission) []*zlink.Message,
+	complete func(batchWindow, zlink.RequestSubmission) ([]*zlink.Message, error),
 ) perfcommon.Result {
 	pending := make([]zlink.RequestSubmission, 0, cfg.batch)
 	return runBatches(cfg, func(payload []byte) {
@@ -70,7 +80,8 @@ func runRequestBatches(
 	}, func(window batchWindow) {
 		receiveAndReply(window, len(pending))
 		for _, submission := range pending {
-			parts := complete(window, submission)
+			parts, err := complete(window, submission)
+			perfcommon.Must(err)
 			if window.stats != nil {
 				window.record(parts, perfcommon.MonotonicNowNs(), window.start)
 			}

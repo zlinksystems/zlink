@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"runtime"
 	"testing"
@@ -294,7 +295,7 @@ func TestRunRequestBatchesUsesThreeStages(t *testing.T) {
 			t.Fatalf("receive/reply at step %d with %d requests", step, count)
 		}
 		step += count
-	}, func(_ batchWindow, submission zlink.RequestSubmission) []*zlink.Message {
+	}, func(_ batchWindow, submission zlink.RequestSubmission) ([]*zlink.Message, error) {
 		if index := submission.(*orderedSubmission).index; step != 2*cfg.batch+index {
 			t.Fatalf("completion %d at step %d", index, step)
 		}
@@ -304,13 +305,82 @@ func TestRunRequestBatchesUsesThreeStages(t *testing.T) {
 			batches++
 			time.Sleep(time.Millisecond)
 		}
-		return nil
+		return nil, nil
 	})
 	if step != 0 || batches == 0 {
 		t.Fatalf("finished %d batches, ended at step %d", batches, step)
 	}
 	if result.Valid || result.Count != 0 {
 		t.Fatalf("REQREP without valid completions returned %+v", result)
+	}
+}
+
+type pendingReply struct {
+	zlink.RequestSubmission
+	parts []*zlink.Message
+}
+
+type completionPollFunc func(time.Duration) (int, error)
+
+func (poll completionPollFunc) Wait(_ []zlink.PollEvent, timeout time.Duration) (int, error) {
+	return poll(timeout)
+}
+
+func (s *pendingReply) Reply(ctx context.Context) ([]*zlink.Message, error) {
+	if s.parts != nil {
+		return s.parts, nil
+	}
+	return nil, ctx.Err()
+}
+
+func TestCompleteRequestPollsWithExhaustedBudget(t *testing.T) {
+	ready, cancel := context.WithCancel(context.Background())
+	cancel()
+	const finishTimeout = 200 * time.Millisecond
+	window := batchWindow{
+		end:   perfcommon.MonotonicNowNs() - finishTimeout.Nanoseconds(),
+		stats: perfcommon.NewSingleStats(),
+	}
+
+	for _, tc := range []struct {
+		name   string
+		queued bool
+	}{
+		{"queued reply", true},
+		{"no completion", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			submission := &pendingReply{}
+			reply, err := zlink.NewMessage([]byte("reply"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reply.Close()
+			polls := 0
+			poll := completionPollFunc(func(wait time.Duration) (int, error) {
+				polls++
+				if polls != 1 || wait != 0 {
+					t.Fatalf("poll %d waited %v, want exactly one nonblocking poll", polls, wait)
+				}
+				if tc.queued {
+					submission.parts = []*zlink.Message{reply}
+					return 1, nil
+				}
+				return 0, nil
+			})
+			completion := requestCompletion{poller: poll, ready: ready, finishTimeout: finishTimeout}
+			parts, err := completion.reply(window, submission)
+			if polls != 1 {
+				t.Fatalf("performed %d polls, want 1", polls)
+			}
+			if tc.queued {
+				if err != nil || len(parts) != 1 || parts[0] != reply {
+					t.Fatalf("queued completion = %v, %v", parts, err)
+				}
+			} else if len(parts) != 0 || err == nil || err.Error() != "single batch completion timed out" {
+				t.Fatalf("empty queue = %v, %v, want batch timeout", parts, err)
+			}
+		})
 	}
 }
 

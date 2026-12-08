@@ -57,8 +57,11 @@ tries the nonblocking drain first, even when the wait budget is exhausted.
 Blocking receives can use only the time remaining until the deadline plus
 RCVTIMEO.
 REQREP uses the [Core request timeout default](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
-Windows IPC cases are recorded as skips. Smoke runs require at least one
-measured result.
+The requester polls for queued completions even when the finish budget is
+exhausted. On Windows, IPC is excluded from the default transport list.
+Explicitly requested Windows IPC cases are recorded as skips. The shared
+renderer requires at least one measured case for a complete report, including
+smoke runs.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` inherits the receive timeout and
 `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` defaults to 1,000 ms. The runner uses a
 per-case timeout of `max(30, duration*6+15)` seconds, overridable with

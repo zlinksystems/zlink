@@ -439,24 +439,31 @@ except subprocess.TimeoutExpired:
 }
 
 prepare_core_runtime() {
+  local library
+  case "${PLATFORM}" in
+    linux) library="libzlink.so.${CORE_VERSION}" ;;
+    macos) library="libzlink.dylib" ;;
+    windows) library="zlink.dll" ;;
+  esac
   local native_dir
   if [[ -n "${GO_NATIVE_DIR_OVERRIDE}" ]]; then
     native_dir="${GO_NATIVE_DIR_OVERRIDE}"
   else
     native_dir="${ZLINK_GO_NATIVE_DIR:-${ROOT_DIR}/native}"
-    if [[ ! -f "${native_dir}/libzlink.so.${CORE_VERSION}" && ! -f "${native_dir}/libzlink.dylib" ]]; then
+    if [[ ! -f "${native_dir}/${library}" ]]; then
       case "${PLATFORM}:$(uname -m)" in
         linux:x86_64|linux:amd64) native_dir="${native_dir}/linux-x86_64" ;;
         linux:aarch64|linux:arm64) native_dir="${native_dir}/linux-aarch64" ;;
         macos:x86_64|macos:amd64) native_dir="${native_dir}/darwin-x86_64" ;;
         macos:arm64|macos:aarch64) native_dir="${native_dir}/darwin-aarch64" ;;
+        windows:x86_64|windows:amd64) native_dir="${native_dir}/windows-x86_64" ;;
         *) echo "unsupported Go package platform: ${PLATFORM}:$(uname -m)" >&2; exit 1 ;;
       esac
     fi
   fi
-  local runtime="${native_dir}/libzlink.dylib"
-  if [[ "${PLATFORM}" == "linux" ]]; then
-    runtime="${native_dir}/libzlink.so.${CORE_VERSION}"
+  local runtime="${native_dir}/${library}"
+  if [[ "${PLATFORM}" == "windows" && -n "${GO_NATIVE_DIR_OVERRIDE}" ]]; then
+    runtime="${ZLINK_LOCAL_CORE_RUNTIME}"
   fi
   if [[ ! -f "${runtime}" ]]; then
     echo "Go package runtime not found: ${runtime}" >&2
@@ -471,13 +478,13 @@ prepare_core_runtime() {
   fi
   echo "Go package runtime: ${runtime}"
   echo "Go package runtime sha256: ${runtime_sha}"
-  PERF_CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
+  CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
   export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
-  if [[ "${PLATFORM}" == "macos" ]]; then
-    export DYLD_LIBRARY_PATH="${native_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
-  else
-    export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-  fi
+  case "${PLATFORM}" in
+    linux) export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+    macos) export DYLD_LIBRARY_PATH="${native_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}" ;;
+    windows) export PATH="$(dirname "${CORE_RUNTIME_PATH}"):${PATH}" ;;
+  esac
 }
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -531,7 +538,12 @@ if [[ -n "${TRANSPORTS}" ]]; then
     fi
   done
 else
-  SELECTED_TRANSPORTS=("${BASE_TRANSPORTS[@]}")
+  SELECTED_TRANSPORTS=()
+  for transport in "${BASE_TRANSPORTS[@]}"; do
+    if [[ "${PLATFORM}" != "windows" || "${transport}" != "ipc" ]]; then
+      SELECTED_TRANSPORTS+=("${transport}")
+    fi
+  done
 fi
 
 PLAN=()
@@ -568,9 +580,9 @@ if (( ${#PLAN[@]} == 0 )); then
   exit 1
 fi
 
-PERF_CORE_RUNTIME_PATH=""
+# The report requires the selected runtime even when every case is skipped.
+prepare_core_runtime
 if (( ${#runnable_indices[@]} > 0 )); then
-  prepare_core_runtime
   build_go_perf_binary
 fi
 START_SECONDS="$(date +%s)"
@@ -677,7 +689,6 @@ fi
 selected_transports_csv="$(IFS=','; printf '%s' "${SELECTED_TRANSPORTS[*]}")"
 effective_patterns_csv="$(IFS=','; printf '%s' "${PATTERNS[*]}")"
 PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
-  PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH:-unknown}" \
   python3 "${PERF_REPORT_PY}" render-single \
     --metrics "${METRICS_FILE}" --cases "${CASES_FILE}" --socket-options "${SOCKET_OPTIONS_FILE}" \
     --report "${RESULTS_FILE}" --output "${OUTPUT_FILE}" --results-tag "${RESULTS_TAG}" \
@@ -685,16 +696,7 @@ PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
     --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}" \
     --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS}" \
     --pubsub-rcvtimeo-ms "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS}" --timeout-seconds "${TIMEOUT_SECONDS}" \
-    --core-runtime "${PERF_CORE_RUNTIME_PATH:-unknown}" \
+    --core-runtime "${CORE_RUNTIME_PATH}" \
     --warmup-ms "${SINGLE_WARMUP_MS}" --batch "${BATCH}" --pin-cpu "${pin_cpu}" \
     --io-threads "${PERF_IO_THREADS:-1}" --fail-fast "${PERF_FAIL_FAST:-0}" \
     --elapsed-seconds "$(($(date +%s) - START_SECONDS))" "${socket_overrides[@]}"
-
-if [[ "${SMOKE}" -eq 1 ]] && ! awk -F, '
-  NF == 7 && $1 == "RESULT" && $2 == "current" && $6 == "throughput" &&
-    $7 ~ /^[0-9]+([.][0-9]+)?$/ && $7 + 0 > 0 { measured = 1 }
-  END { exit !measured }
-' "${RESULTS_FILE}"; then
-  echo "Error: smoke requires at least one measured result." >&2
-  exit 1
-fi
