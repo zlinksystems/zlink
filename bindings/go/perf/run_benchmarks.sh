@@ -590,9 +590,12 @@ START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=1
 
 case_metrics() {
-  awk -F, -v run="$1" -v OFS=, '
-    NF == 7 && $1 == "RESULT" && $2 == "current" {
-      print $3, $4, $5, run, $6, $7
+  # Pass every RESULT row on; the shared renderer validates fields and values.
+  awk -F, -v run="$1" '
+    $1 == "RESULT" {
+      row = $3 "," $4 "," $5 "," run
+      for (i = 6; i <= NF; i++) row = row "," $i
+      print row
     }
   ' "$2"
 }
