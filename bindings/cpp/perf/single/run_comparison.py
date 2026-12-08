@@ -45,17 +45,10 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "cpp_perf_router_router_reqrep",
 }
 
-SINGLE_RECV_MODE = "recv"
-
 DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
-DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
 DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
 if not IS_WINDOWS:
     DEFAULT_SOCKET_TRANSPORTS.append("ipc")
-DEFAULT_STREAM_TRANSPORTS = ["tcp", "tls", "ws", "wss"]
-STREAM_TRANSPORT_PATTERNS = {
-}
-STREAM_SIZE_PATTERNS = set()
 
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
@@ -89,7 +82,7 @@ class RunOutcome:
     reason: str = ""
     warnings: Optional[List[str]] = None
     stderr: str = ""
-    auto_hwm_details: Optional[List[Dict[str, str]]] = None
+    socket_options: Tuple[Tuple[str, str, str, str], ...] = ()
 
 
 @dataclass
@@ -138,130 +131,6 @@ def emit_result_lines(combo_results: Dict[Tuple[str, str, int], ComboRecord]) ->
                 f"RESULT,current,{pattern},{transport},{size},"
                 f"{metric_name},{value:.{precision}f}"
             )
-
-
-def parse_auto_hwm_detail_line(line: str) -> Optional[Dict[str, str]]:
-    stripped = (line or "").strip()
-    if not stripped.startswith("AUTO_HWM_DETAIL,"):
-        return None
-    fields: Dict[str, str] = {}
-    for item in stripped.split(",")[1:]:
-        if "=" not in item:
-            continue
-        key, value = item.split("=", 1)
-        fields[key.strip()] = value.strip()
-    return fields if fields else None
-
-
-def bytes_to_kb_display(value: str) -> str:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return "?"
-    if parsed <= 0:
-        return "0"
-    if parsed % 1024 == 0:
-        return str(parsed // 1024)
-    return f"{parsed / 1024.0:.1f}"
-
-
-def auto_hwm_detail_cell_widths(
-    rows: List[Dict[str, str]],
-    columns: Tuple[Tuple[str, str], ...],
-) -> List[int]:
-    widths: List[int] = []
-    for header, key in columns:
-        width = len(header)
-        for row in rows:
-            width = max(width, len(str(row.get(key, "?"))))
-        widths.append(width)
-    return widths
-
-
-def emit_auto_hwm_detail_table(
-    rows: List[Dict[str, str]],
-    pattern: str,
-) -> bool:
-    pattern_rows = [
-        row
-        for row in rows
-        if row.get("pattern", "").upper() == pattern.upper()
-    ]
-    if not pattern_rows:
-        return False
-
-    display_rows: List[Dict[str, str]] = []
-    seen = set()
-    for row in pattern_rows:
-        display = dict(row)
-        display["sndbuf_kb"] = bytes_to_kb_display(row.get("effective_sndbuf", ""))
-        display["rcvbuf_kb"] = bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-        key = tuple(
-            display.get(name, "")
-            for name in (
-                "msg_size",
-                "component",
-                "owner",
-                "socket",
-                "socket_type",
-                "role",
-                "sndhwm",
-                "rcvhwm",
-                "sndbuf_kb",
-                "rcvbuf_kb",
-                "socket_message_slots",
-            )
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        display_rows.append(display)
-
-    if not display_rows:
-        return False
-
-    display_rows.sort(
-        key=lambda row: (
-            int(row.get("msg_size", "0") or "0"),
-            row.get("component", ""),
-            row.get("owner", ""),
-            row.get("socket", ""),
-        )
-    )
-    columns = (
-        ("Size(B)", "msg_size"),
-        ("Component", "component"),
-        ("Owner", "owner"),
-        ("Socket", "socket"),
-        ("Type", "socket_type"),
-        ("Role", "role"),
-        ("SNDHWM", "sndhwm"),
-        ("RCVHWM", "rcvhwm"),
-        ("SNDBUF(KB)", "sndbuf_kb"),
-        ("RCVBUF(KB)", "rcvbuf_kb"),
-        ("Slots", "socket_message_slots"),
-    )
-    widths = auto_hwm_detail_cell_widths(display_rows, columns)
-
-    print("\n## Auto-HWM Detail")
-    print(f"- pattern: {pattern}")
-    header = "| " + " | ".join(
-        f"{columns[index][0]:<{widths[index]}}"
-        for index in range(len(columns))
-    ) + " |"
-    separator = "|-" + "-|-".join("-" * width for width in widths) + "-|"
-    print(header)
-    print(separator)
-    for row in display_rows:
-        print(
-            "| "
-            + " | ".join(
-                f"{str(row.get(columns[index][1], '?')):<{widths[index]}}"
-                for index in range(len(columns))
-            )
-            + " |"
-        )
-    return True
 
 
 def env_get(name: str) -> str:
@@ -390,29 +259,25 @@ def single_result_dir(results_root: str) -> str:
     return os.path.join(results_root, "single", "report")
 
 
-def parse_raw_csv_list(value: str, cast_fn=str) -> List:
-    items = []
-    for part in (value or "").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            items.append(cast_fn(part))
-        except ValueError:
-            return []
-    return items
-
-
 def is_default_full_matrix(args: argparse.Namespace, patterns: List[str]) -> bool:
-    if args.pattern.upper() != "ALL" and os.getenv("PERF_FULL_MATRIX", "") != "1":
+    if args.pattern.upper() != "ALL" and not env_flag_enabled("PERF_FULL_MATRIX"):
         return False
-    env_transports = env_get("PERF_TRANSPORTS").strip()
-    if env_transports and parse_raw_csv_list(env_transports) != DEFAULT_SOCKET_TRANSPORTS:
+    if patterns != DEFAULT_PATTERNS or env_get("PERF_PART_COUNT") not in ("", "2"):
         return False
-    env_msg_sizes = env_get("PERF_MSG_SIZES").strip()
-    if env_msg_sizes and parse_raw_csv_list(env_msg_sizes, int) != DEFAULT_MSG_SIZES_STANDARD:
-        return False
-    return list(patterns) == DEFAULT_PATTERNS
+    for name, cast, defaults in (
+        ("PERF_TRANSPORTS", str, DEFAULT_SOCKET_TRANSPORTS),
+        ("PERF_MSG_SIZES", int, DEFAULT_MSG_SIZES_STANDARD),
+    ):
+        value = env_get(name).strip()
+        if value:
+            try:
+                if [cast(part.strip()) for part in value.split(",")] != defaults:
+                    return False
+            except ValueError:
+                return False
+    return not env_get("PERF_SINGLE_BATCH") and not env_flag_enabled(
+        "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
+    )
 
 
 def copy_successful_full_run_to_baseline(result_file: str) -> str:
@@ -564,6 +429,8 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
     cmd = ["cmake", "--build", cmake_build_dir]
     if IS_WINDOWS:
         cmd.extend(["--config", "Release"])
+    if IS_WINDOWS:
+        cmd.extend(["--config", "Release"])
     if targets:
         cmd.extend(["--target", *targets])
 
@@ -577,7 +444,7 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
         return 127
 
 
-def select_transports(pattern: str) -> List[str]:
+def select_transports() -> List[str]:
     base = DEFAULT_SOCKET_TRANSPORTS
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
@@ -585,17 +452,8 @@ def select_transports(pattern: str) -> List[str]:
     return [t for t in base if t in env_transports]
 
 
-def default_msg_sizes_for_pattern(pattern: str) -> List[int]:
-    if pattern in STREAM_SIZE_PATTERNS:
-        return list(DEFAULT_MSG_SIZES_STREAM)
-    return list(DEFAULT_MSG_SIZES_STANDARD)
-
-
-def msg_sizes_for_pattern(pattern: str) -> List[int]:
-    env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-    if env_sizes:
-        return env_sizes
-    return default_msg_sizes_for_pattern(pattern)
+def select_msg_sizes() -> List[int]:
+    return parse_env_list("PERF_MSG_SIZES", int) or list(DEFAULT_MSG_SIZES_STANDARD)
 
 
 def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
@@ -770,12 +628,15 @@ def run_single_test(
 
     metrics: Dict[str, float] = {}
     warnings: List[str] = []
-    auto_hwm_details: List[Dict[str, str]] = []
+    socket_options = []
+    errors = []
+    for line in stderr.splitlines():
+        if line.startswith("SOCKET_OPTIONS,") and line.count(",") == 4:
+            socket_options.append(tuple(line.split(",")[1:]))
+        else:
+            errors.append(line)
+    stderr = "\n".join(errors)
     for line in stdout.splitlines():
-        auto_hwm_detail = parse_auto_hwm_detail_line(line)
-        if auto_hwm_detail:
-            auto_hwm_details.append(auto_hwm_detail)
-            continue
         parsed, warning = parse_metric_from_result_line(
             line, lib_name, pattern, transport, size
         )
@@ -797,6 +658,7 @@ def run_single_test(
             reason="timeout",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=tuple(socket_options),
         )
 
     special = detect_special_status(stdout, lib_name, pattern, transport)
@@ -807,6 +669,7 @@ def run_single_test(
             reason=f"non_zero_exit_{return_code}",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=tuple(socket_options),
         )
 
     if "throughput" in metrics and "bandwidth" in metrics and "latency" in metrics:
@@ -824,7 +687,7 @@ def run_single_test(
             latency_p99=latency_p99 if latency_p99 is not None else metrics["latency"],
             warnings=warnings or None,
             stderr=stderr,
-            auto_hwm_details=auto_hwm_details or None,
+            socket_options=tuple(socket_options),
         )
 
     if special == "unsupported" and not metrics:
@@ -833,6 +696,7 @@ def run_single_test(
             reason="unsupported",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=tuple(socket_options),
         )
     if special == "skip" and not metrics:
         return RunOutcome(
@@ -840,6 +704,7 @@ def run_single_test(
             reason="skip",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=tuple(socket_options),
         )
 
     return RunOutcome(
@@ -847,6 +712,7 @@ def run_single_test(
         reason="no_data",
         warnings=warnings or None,
         stderr=stderr,
+        socket_options=tuple(socket_options),
     )
 
 
@@ -978,10 +844,7 @@ def build_single_option_items(
 
     unique_transports = sorted(set(transports))
     unique_sizes = sorted(set(sizes))
-    manual_socket_overrides = (
-        (env_get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-        or (env_get("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-    ) == "1"
+    manual_socket_overrides = env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES")
     base_hwm = parse_env_int("PERF_SINGLE_HWM", 0) if manual_socket_overrides else 0
     sndhwm = parse_env_int("PERF_SINGLE_SNDHWM", base_hwm) if manual_socket_overrides else 0
     rcvhwm = parse_env_int("PERF_SINGLE_RCVHWM", base_hwm) if manual_socket_overrides else 0
@@ -995,15 +858,17 @@ def build_single_option_items(
         ("duration_seconds", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5))),
         ("timeout_seconds", str(timeout_sec)),
         ("io_threads", str(io_threads)),
-        ("hwm", "auto-hwm" if base_hwm <= 0 else str(base_hwm)),
-        ("sndhwm", "auto-hwm" if sndhwm <= 0 else str(sndhwm)),
-        ("rcvhwm", "auto-hwm" if rcvhwm <= 0 else str(rcvhwm)),
+        ("io_threads_override", "diagnostic" if env_get("PERF_IO_THREADS") else "off"),
+        ("part_count", env_get("PERF_PART_COUNT") or "2"),
+        ("pin_cpu", "on" if args.pin_cpu else "off"),
+        ("batch", env_get("PERF_SINGLE_BATCH") or "default by size"),
+        ("hwm", str(base_hwm)),
+        ("sndhwm", str(sndhwm)),
+        ("rcvhwm", str(rcvhwm)),
         ("sndbuf", sndbuf if sndbuf else "-1"),
         ("rcvbuf", rcvbuf if rcvbuf else "-1"),
         ("sndtimeo_ms", str(sndtimeo_ms)),
         ("rcvtimeo_ms", str(rcvtimeo_ms)),
-        ("ctx_auto_hwm_enable", env_get("PERF_CTX_AUTO_HWM_ENABLE") or "core-default"),
-        ("ctx_auto_hwm_profile", env_get("PERF_CTX_AUTO_HWM_PROFILE") or "balanced"),
         ("patterns", ",".join(patterns)),
         ("transports", ",".join(unique_transports) if unique_transports else "none"),
         ("msg_sizes", ",".join(str(sz) for sz in unique_sizes) if unique_sizes else "none"),
@@ -1094,16 +959,38 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if IS_WINDOWS:
-        build_dir = normalize_build_dir(
-            args.build_dir
-            or os.path.join(ROOT_DIR, "bindings", "c", "build")
-        )
+    cmake_build_dir = ""
+    core_runtime_dir = None
+    windows_default_build = os.path.join(ROOT_DIR, "bindings", "cpp", "build")
+    if IS_WINDOWS and os.path.normcase(os.path.abspath(
+        args.build_dir or windows_default_build
+    )) == os.path.normcase(windows_default_build):
+        cmake_build_dir = windows_default_build
+        # The binding's CMake build writes single executables to this source
+        # directory even when its CMake cache lives under bindings/cpp/build.
+        build_dir = os.path.join(SCRIPT_DIR, "build")
+        cache_path = os.path.join(cmake_build_dir, "CMakeCache.txt")
+        if os.path.isfile(cache_path):
+            with open(cache_path, encoding="utf-8") as cache:
+                for line in cache:
+                    if line.startswith("CMAKE_CONFIGURATION_TYPES:"):
+                        build_dir = os.path.join(build_dir, "Release")
+                    elif line.startswith("ZLINK_CPP_CORE_BUILD_DIR:PATH="):
+                        core_build = line.partition("=")[2].strip()
+                        for subdir in ("bin", "lib"):
+                            candidate = os.path.join(core_build, subdir)
+                            if os.path.isfile(os.path.join(candidate, "zlink.dll")):
+                                core_runtime_dir = candidate
+                                break
+        else:
+            cmake_build_dir = ""
+    elif IS_WINDOWS:
+        build_dir = normalize_build_dir(args.build_dir)
     else:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    current_lib_dir = derive_current_lib_dir(build_dir)
+    current_lib_dir = core_runtime_dir or derive_current_lib_dir(build_dir)
     default_timeout_sec = max(
         30,
         parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5) * 6 + 15,
@@ -1129,7 +1016,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        cmake_build_dir = derive_cmake_build_dir(build_dir)
+        cmake_build_dir = cmake_build_dir or derive_cmake_build_dir(build_dir)
         if not cmake_build_dir:
             print(
                 "Error: missing benchmark binaries and failed to derive CMake build dir.",
@@ -1175,8 +1062,8 @@ def main() -> int:
     pattern_sizes: Dict[str, List[int]] = {}
     requested_combo_count = 0
     for pattern in patterns:
-        transports = select_transports(pattern)
-        sizes = msg_sizes_for_pattern(pattern)
+        transports = select_transports()
+        sizes = select_msg_sizes()
         pattern_transports[pattern] = transports
         pattern_sizes[pattern] = sizes
         requested_combo_count += len(transports) * len(sizes)
@@ -1193,7 +1080,7 @@ def main() -> int:
     all_failures: List[Tuple[str, str, int, str]] = []
     combo_results: Dict[Tuple[str, str, int], ComboRecord] = {}
     run_warnings: List[str] = []
-    auto_hwm_detail_rows: List[Dict[str, str]] = []
+    socket_option_rows = []
     table_lines: List[str] = []
     transport_transition_ms = max(
         0,
@@ -1292,8 +1179,10 @@ def main() -> int:
                             run_warnings.append(
                                 f"{pattern} {transport} {size}B run#{run_no}: {warning}"
                             )
-                    if outcome.auto_hwm_details:
-                        auto_hwm_detail_rows.extend(outcome.auto_hwm_details)
+                    socket_option_rows.extend(
+                        (pattern, transport, size, run_no, *options)
+                        for options in outcome.socket_options
+                    )
 
                     if outcome.status == "success":
                         t_samples[size].append(outcome.throughput)
@@ -1429,11 +1318,7 @@ def main() -> int:
             table_lines.append(done_line)
             if transport_transition_ms > 0 and has_next_transport:
                 cooldown_ms = transport_transition_ms
-                next_transport = transports[transport_idx + 1]
-                if next_transport == "inproc" and transport in ("ws", "wss"):
-                    # `inproc` is the most sensitive follow-up transport after
-                    # websocket teardown; give it a longer settle window so the
-                    # broad single matrix does not inherit a stale websocket tail.
+                if transport in ("ws", "wss") and transports[transport_idx + 1] == "inproc":
                     cooldown_ms = max(cooldown_ms, 30000)
                 cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
                 print(cooldown_line)
@@ -1451,8 +1336,11 @@ def main() -> int:
         for pattern, transport, size, reason in all_failures:
             print(f"- {pattern} current {transport} {size}B: {reason}")
 
-    for pattern in patterns:
-        emit_auto_hwm_detail_table(auto_hwm_detail_rows, pattern)
+    print("\n## Socket Options")
+    print("| Pattern | Transport | Size (B) | Run | Socket | SNDHWM | RCVHWM | Batch |")
+    print("|---|---|---:|---:|---|---:|---:|---:|")
+    for row in socket_option_rows:
+        print("| " + " | ".join(map(str, row)) + " |")
 
     unsupported_combo_count = sum(
         1 for record in combo_results.values() if record.status == "unsupported"
@@ -1475,10 +1363,6 @@ def main() -> int:
     completion_status = (
         "complete" if expected_result_lines == actual_result_lines else "partial"
     )
-    should_update_baseline = completion_status == "complete" and is_default_full_matrix(
-        args, patterns
-    )
-
     print_effective_options("result", effective_options)
     if any(record.status == "success" for record in combo_results.values()):
         print("\n## Result Data")
@@ -1503,11 +1387,11 @@ def main() -> int:
     sys.stdout = orig_stdout
     sys.stderr = orig_stderr
     result_log_fh.close()
-    if should_update_baseline:
-        baseline_file = copy_successful_full_run_to_baseline(result_file)
-        print(f"Updated baseline file: {baseline_file}")
     if completion_status != "complete":
         return 1
+    if not skip_combo_count and is_default_full_matrix(args, patterns):
+        baseline_file = copy_successful_full_run_to_baseline(result_file)
+        print(f"Updated baseline file: {baseline_file}")
     return 0
 
 

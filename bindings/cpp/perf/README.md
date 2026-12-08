@@ -35,6 +35,41 @@ Policy references:
 - convenience paths are allowed only when they preserve the same payload shape
   and do not introduce hidden copies or allocations on the canonical hot path
 
+## Single execution
+
+The runner launches one process per pattern, transport, size, and run. A
+single application thread owns both sockets and applies `SNDHWM=0` and
+`RCVHWM=0` before bind and connect. Both sockets wait for `CONNECTION_READY`.
+PUBSUB then waits for the subscription to settle.
+
+The thread submits N messages and receives N messages. For request/reply it
+submits N requests, receives and replies to all N on the replier, then
+progresses N requester completions using the public completion poller. The
+same loop runs for a fixed 1,000 ms warmup and then the active window. An
+in-progress batch finishes after the deadline. Throughput and latency include
+only valid messages received or completed during the active window. Submit
+backpressure fails the case immediately.
+
+- `--duration N` / `PERF_SINGLE_DURATION_SECONDS` sets the active window in
+  seconds (default 5).
+- `--batch N` / `PERF_SINGLE_BATCH` overrides the batch size. One-way patterns
+  default to `min(1024, max(1, floor(4 MiB / message_size)))`. REQREP supports
+  the sizes below and defaults to the policy's N_rr.
+
+  | Payload (B) | 64 | 256 | 1024 | 4096 | 16384 | 65536 |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | N_rr | 1024 | 1024 | 1024 | 466 | 7 | 1 |
+
+- REQREP completion waits are bounded by `PERF_SINGLE_RCVTIMEO_MS` (default 200 ms).
+- `--hwm` defaults to 0. `--hwm`, `--send-hwm`, `--recv-hwm`, `--buf`,
+  `--sndbuf` and `--rcvbuf` are debug options gated by
+  `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. The report records applied
+  HWM values and the batch size for each socket.
+- The measurement uses two application parts (payload with a 29-byte metric
+  header and an empty tail). `--part-count 1` selects the single-part diagnostic.
+- The default `PERF_IO_THREADS` is 1. An explicit value or `--io-threads` is a
+  diagnostic override.
+
 ## Quick Start
 
 Single patterns:
@@ -60,7 +95,7 @@ Multi patterns:
 ```bash
 # single smoke
 bindings/cpp/perf/run_benchmarks.sh \
-  --pattern ALL --msg-sizes 64 --reuse-build
+  --pattern ALL --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
 
 # multi smoke
 bindings/cpp/perf/run_benchmarks_multi.sh \
