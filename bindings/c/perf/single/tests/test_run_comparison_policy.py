@@ -106,7 +106,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
                 self.assertIn("--allow-manual-socket-overrides", command)
                 self.assertNotIn("--build-type", command)
                 self.assertNotIn("--core-revision", command)
-                self.assertEqual(kwargs["env"]["PERF_CORE_RUNTIME"], str(runtime.resolve()))
+                self.assertNotIn("env", kwargs)
 
                 def read_rows(option):
                     with open(command[command.index(option) + 1], newline="", encoding="utf-8") as stream:
@@ -246,9 +246,11 @@ class RunComparisonPolicyTests(unittest.TestCase):
             report = pathlib.Path(directory) / "report.txt"
             with patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--build-dir", directory,
                                            "--result-file", str(report)]):
-                self.assertEqual(RC.main(), 0)
+                self.assertEqual(RC.main(), 1)
             rendered = report.read_text(encoding="utf-8")
             self.assertIn("META,build,unknown\n", rendered)
+            self.assertIn("- status: partial\n", rendered)
+            self.assertIn("- reason: no measured case\n", rendered)
             for size in (64, 256):
                 self.assertIn(f"| {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |", rendered)
         run.assert_not_called()
@@ -260,6 +262,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
         )
 
     def test_default_transports_follow_policy_matrix(self):
+        default_transports = ["tcp", "tls", "ws", "wss", "inproc"]
         for windows in (False, True):
             with (
                 self.subTest(windows=windows),
@@ -268,7 +271,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
             ):
                 self.assertEqual(
                     RC.select_transports("PAIR"),
-                    ["tcp", "tls", "ws", "wss", "inproc", "ipc"],
+                    default_transports if windows else [*default_transports, "ipc"],
                 )
 
     def test_socket_options_use_applied_values_from_both_sockets(self):

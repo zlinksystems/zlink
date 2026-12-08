@@ -459,7 +459,7 @@ def select_transports(pattern: str) -> List[str]:
     )
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return list(base)
+        return [t for t in base if not windows_ipc(t)]
     return [t for t in base if t in env_transports]
 
 
@@ -790,10 +790,7 @@ def render_single_report(
             with open(path, "w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream).writerows(rows)
             command.extend([f"--{name}", path])
-        return subprocess.run(
-            command, cwd=ROOT_DIR, check=False,
-            env={**os.environ, "PERF_CORE_RUNTIME": core_runtime},
-        ).returncode
+        return subprocess.run(command, cwd=ROOT_DIR, check=False).returncode
 
 
 def positive_batch(value: str) -> int:

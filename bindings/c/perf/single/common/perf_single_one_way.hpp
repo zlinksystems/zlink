@@ -18,6 +18,7 @@ constexpr uint64_t SINGLE_WARMUP_MS = 1000;
 constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
 constexpr size_t SINGLE_BATCH_MAX = 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
 constexpr uint64_t SINGLE_DEFAULT_DURATION_SECONDS = 5;
 constexpr uint64_t NS_PER_MS = 1000000;
 
