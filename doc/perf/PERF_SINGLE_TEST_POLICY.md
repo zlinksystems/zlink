@@ -463,9 +463,9 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 | `PERF_SINGLE_SNDBUF` | debug 전용 `SNDBUF` override | 비활성 |
 | `PERF_SINGLE_RCVBUF` | debug 전용 `RCVBUF` override | 비활성 |
 | `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES` | single runner 의 수동 HWM/SNDBUF/RCVBUF override 허용 플래그 | 0 |
-| `PERF_SINGLE_SNDTIMEO_MS` | 송신 타임아웃(ms) | 200 |
-| `PERF_SINGLE_RCVTIMEO_MS` | 수신 타임아웃(ms) | 200 |
-| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB 수신 타임아웃(ms) | `PERF_SINGLE_RCVTIMEO_MS` |
+| `PERF_SINGLE_SNDTIMEO_MS` | 송신 타임아웃(ms). 1 이상(0은 사용 오류) | 200 |
+| `PERF_SINGLE_RCVTIMEO_MS` | 수신 타임아웃(ms). 1 이상(0은 사용 오류) | 200 |
+| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB 수신 타임아웃(ms). 1 이상(0은 사용 오류) | `PERF_SINGLE_RCVTIMEO_MS` |
 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` | PUBSUB post-ready settle(ms) | 1000 |
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | C perf 엔진 외 구현이 percentile 계산에 보관할 최대 sample 수 | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | PUBSUB의 `ZLINK_XPUB_NODROP` 기본값 | (바이너리별) |
