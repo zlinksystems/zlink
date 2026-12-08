@@ -134,7 +134,19 @@ public:
 
 int main() {
     {
-        // Without a challenge from the server, netcode must retry on its native clock.
+        // Contract: zlink_udp_client_now() is the one monotonic clock (seconds, native base 100)
+        // that the client is created on, shared with the server-side zlink_udp::Now().
+        const double first = zlink_udp_client_now();
+        const double shared = zlink_udp::Now();
+        const double second = zlink_udp_client_now();
+        CHECK(first >= 100.0 && first < 100.5);
+        CHECK(first <= shared && shared <= second && second - first < 0.05);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const double later = zlink_udp_client_now();
+        CHECK(later - second >= 0.045 && later - second < 0.5);
+    }
+    {
+        // Without a challenge from the server, update_now must advance netcode time so it retries.
         Fixture clock;
         clock.StartConnection(clock.client.get(), Client);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
