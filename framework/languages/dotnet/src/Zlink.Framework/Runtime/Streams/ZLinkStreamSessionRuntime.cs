@@ -145,7 +145,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         _requireConnectionReady = requireConnectionReady;
         _markLivenessDue = markLivenessDue;
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
-        Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs, transport);
+        Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs);
         _flow = new ZLinkMessageFlowTracer(
             _runtime.Registration.DispatchOptions,
             ZLinkMessageFlowTracer.GetLogger(scope.ServiceProvider),

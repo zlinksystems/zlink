@@ -27,8 +27,7 @@ public sealed class StreamWireInteropTests
         var stream = new ZLinkManagedStream(
             socket,
             RoutingId.From("heartbeat-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
         var ping = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Control,
@@ -67,8 +66,7 @@ public sealed class StreamWireInteropTests
         var stream = new ZLinkManagedStream(
             socket,
             RoutingId.From("control-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
         var options = new ZLinkDispatchOptionsModel();
         options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Errors);
@@ -154,8 +152,7 @@ public sealed class StreamWireInteropTests
         var stream = new ZLinkManagedStream(
             socket,
             RoutingId.From("control-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         Assert.Throws<InvalidOperationException>(() =>
@@ -178,8 +175,7 @@ public sealed class StreamWireInteropTests
         var stream = new ZLinkManagedStream(
             socket,
             RoutingId.From("actor-control-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         if (bound)

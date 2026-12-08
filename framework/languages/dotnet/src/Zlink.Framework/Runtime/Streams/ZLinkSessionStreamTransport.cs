@@ -22,9 +22,6 @@ internal sealed class ZLinkSessionStreamTransport(
         }
     }
 
-    public Task SubmitAsync(Message payload, CancellationToken cancellationToken) =>
-        SubmitAsync(stream, payload, cancellationToken);
-
     internal Task SubmitAsync(
         ZlinkStreamHeader? header,
         Message frame,
@@ -43,12 +40,13 @@ internal sealed class ZLinkSessionStreamTransport(
             normalized =>
             {
                 if (ReferenceEquals(header, normalized))
-                    return SubmitAsync(frame, cancellationToken);
+                    return SubmitAsync(stream, frame, cancellationToken);
                 using (frame)
                 {
                     if (!ZLinkStreamFrameCodec.TryDecode(frame.ToArray(), out _, out var payload))
                         throw new InvalidOperationException("STREAM reply frame is invalid.");
                     return SubmitAsync(
+                        stream,
                         Message.From(
                             ZLinkStreamFrameCodec.Encode(
                                 ZLinkStreamProtocolDefaults.EncodeHeader(normalized).Span,

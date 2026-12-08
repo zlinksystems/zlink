@@ -747,6 +747,11 @@ public sealed partial class SessionActorCoordinatorTests
         var route = SessionBindingRoute(actorId, 3);
         var owner = RoutingId.From("slot-generation-owner");
         const ushort slot = 413;
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send, ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.HasActorSlot, null, "Update", ZlinkStreamMetadata.Empty,
+            ActorSlot: slot
+        );
         for (var binding = 1; binding <= ushort.MaxValue + 1; binding++)
         {
             var token = $"binding-{binding}";
@@ -756,9 +761,18 @@ public sealed partial class SessionActorCoordinatorTests
             );
 
             var expected = binding > ushort.MaxValue ? (ushort)1 : (ushort)binding;
-            Assert.Same(actor, await table.FindUnreliableActorAsync(context, slot, expected));
-            Assert.Null(await table.FindUnreliableActorAsync(context, slot, 0));
+            Assert.Same(actor, context.EnterDispatch(
+                header, unreliable: new ZLinkStreamUnreliableMetadata(7, expected)
+            )?.Actor);
+            context.ExitDispatch();
+            Assert.Null(context.EnterDispatch(
+                header, unreliable: new ZLinkStreamUnreliableMetadata(7, 0)
+            ));
             await table.UnbindAsync(actorId, context, token);
+            Assert.Null(context.EnterDispatch(header));
+            Assert.Null(context.EnterDispatch(
+                header, unreliable: new ZLinkStreamUnreliableMetadata(7, expected)
+            ));
         }
     }
 

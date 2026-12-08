@@ -554,10 +554,6 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ZLinkSessionContext context
     ) => AwaitStateLane(_sessionBindings.SnapshotActorsAsync(context));
 
-    public ZLinkSessionActor? FindUnreliableSessionActor(
-        ZLinkSessionContext context, ushort slot, ushort wireGeneration
-    ) => AwaitStateLane(_sessionBindings.FindUnreliableActorAsync(context, slot, wireGeneration));
-
     public ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         AwaitStateLane(_sessionBindings.FindActorAsync(context, actorId));
 

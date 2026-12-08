@@ -42,8 +42,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("absent-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         await stream.CloseAsync();
@@ -72,8 +71,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         var actual = await Assert.ThrowsAsync<ZlinkConnectException>(async () =>
@@ -104,8 +102,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         var actual = await Assert.ThrowsAsync(

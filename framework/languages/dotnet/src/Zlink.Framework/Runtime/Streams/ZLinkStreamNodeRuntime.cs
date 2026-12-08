@@ -22,7 +22,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private readonly ZLinkAuthenticationAdmission _authenticationAdmission;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly ZLinkConnectTokenVerificationRuntime? _connectTokenVerification;
-    private readonly string _transport;
     private readonly long _maxMessageSize;
     private readonly ZLinkApplicationJobQueue _applicationJobQueue;
     private readonly bool _ownsApplicationJobQueue;
@@ -76,7 +75,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             _timeProvider,
             () => _receivePoller!.Wake()
         );
-        _transport = transport;
         _maxMessageSize = maxMessageSize;
         var runtime = services.GetRequiredService<ZLinkFrameworkRuntime>();
         _runtime = runtime;
@@ -615,8 +613,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     var stream = new ZLinkManagedStream(
                         Socket,
                         routingId,
-                        _runtime.Registration.Codecs,
-                        _transport
+                        _runtime.Registration.Codecs
                     );
                     try
                     {

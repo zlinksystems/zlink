@@ -21,10 +21,6 @@ internal sealed partial class SocketKernel
         GC.KeepAlive(_handle);
         if ((SubmitResult)rc == SubmitResult.NotSupported)
             return false;
-        if ((SubmitResult)rc == SubmitResult.InvalidArgument
-            && NativeMethods.GetLastPInvokeError() == ErrorCode.EMsgSize)
-            throw new ArgumentOutOfRangeException(nameof(body), body.Length,
-                "The unreliable STREAM header and payload exceed the packet size limit.");
         ZlinkException.ThrowSubmitIfError(rc);
         return true;
     }

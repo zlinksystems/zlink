@@ -1,10 +1,10 @@
 namespace Zlink.Framework.Runtime.Configuration;
 
 /// <summary>
-///     Deterministic, lossless string normalization for endpoint notation,
-///     applied identically across all four language bindings so configured,
-///     advertised, and connected endpoint strings compare equal. For
-///     schemes that carry a real network authority (tcp/tls/ws/wss/udp),
+///     Normalizes configured, advertised, and connected endpoint strings for
+///     ordinal comparison. The TCP, TLS, WS, and WSS authority rules are shared
+///     by the Framework implementations. .NET also applies them to UDP. For
+///     these schemes with a network authority, this method
 ///     normalizes scheme and host casing, IPv6 bracket notation (preserving
 ///     zone id), decimal port without leading zeros, and trims one
 ///     trailing path slash.

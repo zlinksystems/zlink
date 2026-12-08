@@ -4850,10 +4850,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkSessionContext context
     ) => _actorBoundSessionCoordinator.SnapshotSessionActors(context);
 
-    internal ZLinkSessionActor? FindUnreliableSessionActor(
-        ZLinkSessionContext context, ushort slot, ushort wireGeneration
-    ) => _actorBoundSessionCoordinator.FindUnreliableSessionActor(context, slot, wireGeneration);
-
     internal ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         _actorBoundSessionCoordinator.FindSessionActor(context, actorId);
 

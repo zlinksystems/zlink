@@ -104,8 +104,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         var stream = new ZLinkManagedStream(
             socket,
             sessionRid,
-            runtime.Registration.Codecs,
-            "inproc"
+            runtime.Registration.Codecs
         );
         var context = new ZLinkSessionContext(
             runtime,

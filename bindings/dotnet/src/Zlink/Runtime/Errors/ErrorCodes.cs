@@ -59,7 +59,6 @@ internal static class ErrorCode
     internal static readonly int EAccess;
     internal static readonly int EExist;
     internal static readonly int EInval;
-    internal static readonly int EMsgSize;
     internal static readonly int ENotSock;
     internal static readonly int EProtoNoSupport;
     internal static readonly int EProto;
@@ -100,7 +99,6 @@ internal static class ErrorCode
         EAccess = values["EACCES"];
         EExist = values["EEXIST"];
         EInval = values["EINVAL"];
-        EMsgSize = values["EMSGSIZE"];
         ENotSock = values["ENOTSOCK"];
         EProtoNoSupport = values["EPROTONOSUPPORT"];
         EProto = values["EPROTO"];

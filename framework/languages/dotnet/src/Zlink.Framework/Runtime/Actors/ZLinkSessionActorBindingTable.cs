@@ -560,7 +560,10 @@ internal sealed class ZLinkSessionActorBindingTable
         if (!_entries.TryGetValue(key.ActorId, out var bindings))
             return;
         if (bindings.Current is { } current && SamePhysicalBinding(current, entry))
+        {
+            current.Context.RetireActorSlot(current);
             bindings.Current = null;
+        }
         else
             bindings.Retired.RemoveAll(candidate => SamePhysicalBinding(candidate, entry));
         if (bindings.Current is null && bindings.Retired.Count == 0)
@@ -789,6 +792,8 @@ internal sealed class ZLinkSessionActorBindingTable
                 CancelCanonicalSealTimeout(replacedKey);
                 if (ReferenceEquals(entry.Context, context))
                     RemoveEntry(replacedKey, entry);
+                else
+                    entry.Context.RetireActorSlot(entry);
                 DropHeldRelays(replacedKey, ZLinkMessageFlowReason.StaleTarget);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();
@@ -815,6 +820,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 bindings.Retired.Add(retired);
             bindings.Retired.RemoveAll(entry => SamePhysicalBinding(entry, boundEntry));
             bindings.Current = boundEntry;
+            context.PublishActorSlot(boundEntry);
             afterPublish?.Invoke(boundEntry, replaced);
             return replaced;
         });
@@ -2040,26 +2046,6 @@ internal sealed class ZLinkSessionActorBindingTable
                 .ToArray();
         });
 
-    internal ValueTask<ZLinkSessionActor?> FindUnreliableActorAsync(
-        ZLinkSessionContext context,
-        ushort slot,
-        ushort wireGeneration
-    ) =>
-        _lane.RunAsync(() =>
-        {
-            foreach (var bindings in _entries.Values)
-            {
-                if (
-                    bindings.Current is { } entry
-                    && ReferenceEquals(entry.Context, context)
-                    && entry.ActorRef.Slot == slot
-                    && entry.WireBindingGeneration == wireGeneration
-                )
-                    return entry.ActorRef;
-            }
-            return null;
-        });
-
     public ValueTask<ZLinkSessionActor?> FindActorAsync(
         ZLinkSessionContext context,
         string actorId
@@ -2083,6 +2069,7 @@ internal sealed class ZLinkSessionActorBindingTable
             _canonicalSealResults.Clear();
             foreach (var entry in Entries)
             {
+                entry.Context.RetireActorSlot(entry);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();
             }

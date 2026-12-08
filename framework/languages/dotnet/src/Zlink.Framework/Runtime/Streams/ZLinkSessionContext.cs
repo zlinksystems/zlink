@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkSessionContext : IZLinkSessionContext
@@ -8,7 +10,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
-    private readonly Dictionary<ushort, ushort> _actorSlotGenerations = [];
+    private ImmutableDictionary<ushort, (ZLinkSessionBindingEntry? Binding, ushort RetiredGeneration)>
+        _actorSlots = ImmutableDictionary<ushort, (ZLinkSessionBindingEntry?, ushort)>.Empty;
     private ZLinkSessionDispatchContext? _currentDispatch;
     private ZLinkSessionStreamTransport? _transport;
 
@@ -151,11 +154,12 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         IZLinkSessionActor? actor = null;
         if (header.ActorSlot is { } slot)
         {
-            actor = unreliable is { } packet
-                ? Runtime.FindUnreliableSessionActor(this, slot, packet.BindingGeneration)
-                : ActorCoordinator.FindActor(slot);
-            if (actor is null)
+            var binding = FindActor(slot);
+            if (binding is null
+                || (unreliable is { } packet
+                    && packet.BindingGeneration != binding.WireBindingGeneration))
                 return null;
+            actor = binding.ActorRef;
         }
         else if (unreliable is { BindingGeneration: not 0 })
             return null;
@@ -188,14 +192,26 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         return Transport.Write(payload);
     }
 
-    // Called from the session binding table's publication turn. Retain the last
-    // generation after unbind so no retired binding changes the next value.
+    private ZLinkSessionBindingEntry? FindActor(ushort slot) =>
+        Volatile.Read(ref _actorSlots).GetValueOrDefault(slot).Binding;
+
+    // The binding table serializes writes. Dispatch reads the published session slots.
     internal ushort NextActorSlotGeneration(ushort slot)
     {
-        var previous = _actorSlotGenerations.GetValueOrDefault(slot);
-        var next = previous == ushort.MaxValue ? (ushort)1 : (ushort)(previous + 1);
-        _actorSlotGenerations[slot] = next;
-        return next;
+        var previous = _actorSlots.GetValueOrDefault(slot);
+        var generation = previous.Binding?.WireBindingGeneration ?? previous.RetiredGeneration;
+        return generation == ushort.MaxValue ? (ushort)1 : (ushort)(generation + 1);
+    }
+
+    internal void PublishActorSlot(ZLinkSessionBindingEntry binding) =>
+        Volatile.Write(ref _actorSlots, _actorSlots.SetItem(binding.ActorRef.Slot, (binding, 0)));
+
+    internal void RetireActorSlot(ZLinkSessionBindingEntry binding)
+    {
+        var slot = binding.ActorRef.Slot;
+        var active = _actorSlots.GetValueOrDefault(slot).Binding;
+        if (active is not null && ReferenceEquals(active.ActorRef, binding.ActorRef))
+            Volatile.Write(ref _actorSlots, _actorSlots.SetItem(slot, (null, active.WireBindingGeneration)));
     }
 
     internal ValueTask SendActorBoundAsync(ZLinkSessionBindingEntry binding) =>

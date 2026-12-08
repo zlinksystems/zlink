@@ -9,20 +9,16 @@ internal sealed class ZLinkManagedStream : IZLinkStream
     public ZLinkManagedStream(
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
-        ZLinkCodecRegistryBuilder codecs,
-        string transport
+        ZLinkCodecRegistryBuilder codecs
     )
     {
         _socket = socket;
         _routingId = routingId;
         _codecs = codecs;
-        Transport = transport;
         SessionId = _routingId.ToHex();
     }
 
     public string SessionId { get; }
-
-    internal string Transport { get; }
 
     public RoutingId? RoutingId => _routingId;
 
@@ -58,7 +54,7 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         ushort bindingGeneration = 0
     )
     {
-        if (unreliableChannel is { } channel && Transport == "udp")
+        if (unreliableChannel is { } channel)
         {
             try
             {

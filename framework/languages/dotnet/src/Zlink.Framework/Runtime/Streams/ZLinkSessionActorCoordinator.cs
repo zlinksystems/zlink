@@ -395,11 +395,6 @@ internal sealed class ZLinkSessionActorCoordinator(
         return _bindings.FindActor(actorId);
     }
 
-    internal IZLinkSessionActor? FindActor(ushort slot) =>
-        BoundActors.FirstOrDefault(actor =>
-            actor is ZLinkSessionActor runtimeActor && runtimeActor.Slot == slot
-        );
-
     public async ValueTask RelayToActorAsync(
         IZLinkSessionActor actor,
         ZlinkStreamHeader header,
