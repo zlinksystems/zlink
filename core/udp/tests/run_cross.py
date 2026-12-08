@@ -91,7 +91,7 @@ def main():
              f"-DZLINK_UDP_CRYPTO={backend}", "-DZLINK_UDP_CROSS_CHILD=ON",
              "-DCMAKE_BUILD_TYPE=Release", *cmake_options])
     run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_issuer_open_probe", "udp_crypto_tests", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j3"])
-    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_issuer_open_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_client_lifecycle_tests", "-j3"])
+    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_issuer_open_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_capacity_probe", "udp_client_lifecycle_tests", "-j3"])
     cross_crypto(str(dirs["openssl"] / "udp_crypto_probe"), str(dirs["sodium"] / "udp_crypto_probe"))
     cross_issuer_open(str(dirs["openssl"] / "udp_issuer_open_probe"), str(dirs["sodium"] / "udp_issuer_open_probe"))
     run([str(dirs["openssl"] / "udp_crypto_tests")])
@@ -104,7 +104,8 @@ def main():
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_server_capacity.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
-                  str(dirs["sodium"] / "udp_auth_probe")], timeout=180)
+                  str(dirs["sodium"] / "udp_auth_probe"), str(dirs["sodium"] / "udp_capacity_probe")],
+                 timeout=180)
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_expired_request.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
