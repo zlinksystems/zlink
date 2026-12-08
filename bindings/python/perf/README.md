@@ -232,5 +232,6 @@ ZLINK_LIBRARY_PATH=/absolute/path/to/libzlink.so \
   --msg-sizes 64 --transports tcp --clients 1 --duration 1 --runs 1
 ```
 
-Smoke mode checks lifecycle, required `RESULT` rows and exit status. It does
-not write an official report.
+Smoke mode checks lifecycle, required `RESULT` rows and exit status. Single
+smoke requires at least one case with valid `RESULT` metrics. It does not
+write an official report.

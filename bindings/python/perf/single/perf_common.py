@@ -169,7 +169,14 @@ def remaining_batch_finish_ms(timeout_ms, deadline_ns, current_ns):
     return (remaining_ns + 999_999) // 1_000_000
 
 
-def recv_batch_finish(recv_into, storage, options, timeout_ms, deadline_ns, current_ns):
+def recv_batch_finish(
+    recv_into, storage, options, timeout_ms, deadline_ns, current_ns, *, first_receive,
+):
+    # The receive loop has already tried a nonblocking drain for later messages.
+    if first_receive:
+        if recv_into(storage, flags=zlink.RecvFlags.DONT_WAIT):
+            return
+        current_ns = time.monotonic_ns()
     options.receive_timeout_ms = remaining_batch_finish_ms(timeout_ms, deadline_ns, current_ns)
     try:
         recv_into(storage, flags=zlink.RecvFlags.NONE)
@@ -236,6 +243,7 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
                 if phase and (current_ns := now_ns()) >= deadline_ns:
                     recv_batch_finish(
                         recv_into, storage, recv_options, finish_timeout_ms, deadline_ns, current_ns,
+                        first_receive=not index,
                     )
                 else:
                     recv_into(storage, flags=block)

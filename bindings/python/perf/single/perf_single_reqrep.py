@@ -55,6 +55,7 @@ def _exchange(
                 if phase and (current_ns := now_ns()) >= deadline_ns:
                     recv_batch_finish(
                         recv, storage, recv_options, finish_timeout_ms, deadline_ns, current_ns,
+                        first_receive=not index,
                     )
                 else:
                     recv(storage, flags=block)
@@ -64,8 +65,11 @@ def _exchange(
             reply = pending[0]
             while not reply.done():
                 timeout_ms = -1
-                if phase and (current_ns := now_ns()) >= deadline_ns:
-                    timeout_ms = remaining_batch_finish_ms(finish_timeout_ms, deadline_ns, current_ns)
+                if phase and now_ns() >= deadline_ns:
+                    poller.wait(events, 0)
+                    if reply.done():
+                        break
+                    timeout_ms = remaining_batch_finish_ms(finish_timeout_ms, deadline_ns, now_ns())
                 poller.wait(events, timeout_ms)
             parts = pending.popleft().result()
             try:

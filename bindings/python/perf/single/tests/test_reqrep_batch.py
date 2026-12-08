@@ -132,7 +132,7 @@ def test_reqrep_submits_then_replies_then_harvests(
 
 
 @pytest.mark.parametrize("phase,recv_timeout,poll_timeouts", [
-    (0, -1, [-1]), (1, 10, [5, 3]),
+    (0, -1, [-1]), (1, 10, [0, 5, 0, 3, 0]),
 ])
 @pytest.mark.parametrize("send_crosses_deadline", [False, True])
 def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
@@ -140,7 +140,7 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
 ):
     deadline_ns = 1_000_000
     now_ns = deadline_ns - 1
-    monkeypatch.setattr(reqrep, "time", SimpleNamespace(monotonic_ns=lambda: now_ns))
+    monkeypatch.setattr(reqrep.time, "monotonic_ns", lambda: now_ns)
     futures = []
     recv_trace = []
     poll_trace = []
@@ -167,7 +167,7 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
             recv_trace.append((flags, options.receive_timeout_ms))
             if flags == zlink.RecvFlags.DONT_WAIT:
                 return False
-            now_ns = deadline_ns + (7 if len(recv_trace) == 1 else 12) * 1_000_000
+            now_ns = deadline_ns + (7 if now_ns < deadline_ns + 7_000_000 else 12) * 1_000_000
             return True
 
         def wait(events, timeout_ms):
@@ -177,7 +177,7 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
                 for future in futures:
                     future.set_result(())
                 return 1
-            elapsed_ms = 2 if len(poll_trace) == 1 else timeout_ms
+            elapsed_ms = 2 if timeout_ms == 5 else timeout_ms
             now_ns += elapsed_ms * 1_000_000
             return 0
 
@@ -198,10 +198,61 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
     asyncio.run(run())
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
     first_timeout = 14 if phase and send_crosses_deadline else -1
-    assert recv_trace == [(block, first_timeout), (drain, -1), (block, recv_timeout)]
+    expected_receive = [(block, first_timeout), (drain, -1), (block, recv_timeout)]
+    if phase and send_crosses_deadline:
+        expected_receive.insert(0, (drain, -1))
+    assert recv_trace == expected_receive
     assert poll_trace == poll_timeouts
     assert options.receive_timeout_ms == -1
     assert all(future.cancelled() == bool(phase) for future in futures)
+
+
+def test_reqrep_drains_queued_requests_and_completions_when_budget_exhausted(reqrep, monkeypatch):
+    deadline_ns = 1_000_000
+    finish_timeout_ms = 17
+    options = SimpleNamespace(receive_timeout_ms=-1)
+    trace = []
+    completions = deque()
+    measurement = SimpleNamespace(
+        payload=bytearray(64), run_id=7, args=SimpleNamespace(msg_size=64, batch=2),
+        sampler=SimpleNamespace(add=lambda _: pytest.fail("sampled a late completion")),
+    )
+    monkeypatch.setattr(
+        reqrep.time, "monotonic_ns", lambda: deadline_ns + finish_timeout_ms * 1_000_000,
+    )
+
+    async def run():
+        def request():
+            def submit():
+                future = asyncio.get_running_loop().create_future()
+                completions.append(future)
+                return zlink.RequestSubmission(zlink.SubmitResult.OK, None, future)
+
+            return Request(submit)
+
+        def recv(storage, *, flags):
+            assert flags == zlink.RecvFlags.DONT_WAIT
+            assert options.receive_timeout_ms == -1
+            trace.append("recv")
+            return True
+
+        def wait(events, timeout_ms):
+            assert timeout_ms == 0
+            trace.append("poll")
+            completions.popleft().set_result(())
+            return 1
+
+        storage = SimpleNamespace(
+            parts=(), reply=lambda: Request(lambda: trace.append("reply")),
+        )
+        reqrep._exchange(
+            request, recv, options, storage, SimpleNamespace(wait=wait), object(),
+            measurement=measurement, phase=1, first_sequence=1, deadline_ns=deadline_ns,
+            finish_timeout_ms=finish_timeout_ms,
+        )
+
+    asyncio.run(run())
+    assert trace == ["recv", "reply", "recv", "reply", "poll", "poll"]
 
 
 def test_reqrep_stops_at_first_backpressured_submission(reqrep, monkeypatch):

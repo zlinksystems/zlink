@@ -1,9 +1,7 @@
 import argparse
 import csv
-import json
 import math
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -268,68 +266,7 @@ def _write_report_inputs(outcomes, runs, metrics_path, cases_path, sockets_path)
                     )
 
 
-def _core_metadata(runtime_info):
-    runtime_path = Path(runtime_info.path)
-    core_path = REPO_ROOT / "core"
-    if core_path in runtime_path.parents:
-        def git(*args):
-            return subprocess.check_output(
-                ["git", "-C", str(core_path), *args], text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-
-        try:
-            revision = git("rev-parse", "HEAD")
-            if git("status", "--porcelain"):
-                revision += "-dirty"
-        except (OSError, subprocess.CalledProcessError):
-            revision = "unknown"
-        for build_dir in runtime_path.parents:
-            if build_dir == core_path:
-                break
-            try:
-                cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
-            except (OSError, UnicodeError):
-                continue
-            match = re.search(r"^CMAKE_BUILD_TYPE:[^=]+=(.*)$", cache, re.MULTILINE)
-            return revision, (match[1].strip() if match else "") or "unknown"
-        return revision, "unknown"
-
-    # Tie package metadata to the actual library by its SHA-256.
-    package_prefix = runtime_path.parent.parent
-    manifest = package_prefix / "share" / "zlink" / "core-package-provenance.json"
-    try:
-        provenance = json.loads(manifest.read_text(encoding="utf-8"))
-        if provenance["runtime"]["sha256"] != runtime_info.sha256:
-            return "unknown", "unknown"
-        source = provenance["source"]
-        recorded_revision = source["revision"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return "unknown", "unknown"
-    revision = recorded_revision.strip() if isinstance(recorded_revision, str) else ""
-    revision = revision or "unknown"
-    if source.get("dirty") is True and revision != "unknown":
-        revision += "-dirty"
-
-    # An installed CMake configuration can identify the build of this exact library.
-    relative_runtime = runtime_path.relative_to(package_prefix).as_posix()
-    location = re.compile(
-        rf'\bIMPORTED_LOCATION_(\w+) "\$\{{_IMPORT_PREFIX\}}/{re.escape(relative_runtime)}"'
-    )
-    configurations = set()
-    for targets in (package_prefix / "lib" / "cmake" / "zlink").glob("zlinkTargets-*.cmake"):
-        try:
-            configurations.update(location.findall(targets.read_text(encoding="utf-8")))
-        except (OSError, UnicodeError):
-            return revision, "unknown"
-    build_types = {kind.upper(): kind for kind in ("Debug", "Release", "RelWithDebInfo", "MinSizeRel")}
-    if len(configurations) == 1:
-        config = configurations.pop()
-        if config != "NOCONFIG":
-            return revision, build_types.get(config, config)
-    return revision, "unknown"
-
-
-def _render_report(args, env, outcomes, start_time, fail_fast, timeout, core_revision, build_type):
+def _render_report(args, env, outcomes, start_time, fail_fast, timeout):
     with tempfile.TemporaryDirectory(prefix="python-single-perf-") as temp_dir:
         temp_dir = Path(temp_dir)
         metrics = temp_dir / "metrics.csv"
@@ -361,8 +298,7 @@ def _render_report(args, env, outcomes, start_time, fail_fast, timeout, core_rev
             "--pubsub-rcvtimeo-ms", str(args.pubsub_rcvtimeo_ms),
             "--warmup-ms", str(SINGLE_WARMUP_MS),
             "--timeout-seconds", str(timeout),
-            "--build-type", build_type,
-            "--core-revision", core_revision,
+            "--core-runtime", env["PERF_CORE_RUNTIME"],
             f"--results-tag={args.results_tag or ''}",
             "--elapsed-seconds", str(elapsed),
             "--pin-cpu", str(int(args.pin_cpu)),
@@ -381,7 +317,11 @@ def _render_report(args, env, outcomes, start_time, fail_fast, timeout, core_rev
                     cmd.append(f"--{name.replace('_', '-')}={value}")
             if args.buf is not None:
                 cmd.append(f"--buf={args.buf}")
-        return subprocess.run(cmd, cwd=REPO_ROOT, env=env).returncode
+        exit_code = subprocess.run(cmd, cwd=REPO_ROOT, env=env).returncode
+        if args.smoke and exit_code == 0 and metrics.stat().st_size == 0:
+            print("Smoke requires at least one measured case with valid RESULT metrics.", file=sys.stderr)
+            return 2
+        return exit_code
 
 
 def main(argv=None):
@@ -392,8 +332,7 @@ def main(argv=None):
     env = dict(os.environ)
     runtime_info = configure_runtime(env, REPO_ROOT)
     require_binding_runtime(args.build_dir)
-    env.setdefault("PERF_CORE_RUNTIME", str(runtime_info.path))
-    core_revision, build_type = _core_metadata(runtime_info)
+    env["PERF_CORE_RUNTIME"] = str(runtime_info.path)
     env["PYTHONPATH"] = str(args.build_dir.resolve())
     env["PERF_IO_THREADS"] = str(args.io_threads)
     if args.batch is not None:
@@ -417,7 +356,7 @@ def main(argv=None):
     for key, case in _run_cases(args, env, timeout, transition_ms, fail_fast):
         outcomes[key].append(case)
 
-    exit_code = _render_report(args, env, outcomes, start_time, fail_fast, timeout, core_revision, build_type)
+    exit_code = _render_report(args, env, outcomes, start_time, fail_fast, timeout)
     if args.smoke and exit_code in (0, 1):
         print(f"Smoke completion: status={'complete' if exit_code == 0 else 'partial'}", flush=True)
     elapsed = int(time.perf_counter() - start_time)

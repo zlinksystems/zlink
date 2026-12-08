@@ -170,9 +170,9 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
 
 
 @pytest.mark.parametrize("pattern,timeout_ms", [("PAIR", 17), ("PUBSUB", 29)])
-@pytest.mark.parametrize("elapsed_ms", [3, 30])
+@pytest.mark.parametrize("remaining_ms,queued", [(3, False), (0, False), (0, True)])
 def test_first_receive_after_deadline_has_batch_timeout(
-    perf_common, monkeypatch, pattern, timeout_ms, elapsed_ms,
+    perf_common, monkeypatch, pattern, timeout_ms, remaining_ms, queued,
 ):
     monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
     monkeypatch.setenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "29")
@@ -189,18 +189,26 @@ def test_first_receive_after_deadline_has_batch_timeout(
 
     def submit(parts):
         nonlocal now_ns
-        now_ns = deadline_ns + elapsed_ms * 1_000_000
+        now_ns = deadline_ns + (timeout_ms - remaining_ms) * 1_000_000
 
     def recv_into(storage, *, flags):
         calls.append((flags, options.receive_timeout_ms))
+        if flags == zlink.RecvFlags.DONT_WAIT:
+            return queued
         raise TimeoutError("receiver stalled")
 
-    expected_error = "receiver stalled" if elapsed_ms < timeout_ms else "batch finish"
-    with pytest.raises(TimeoutError, match=expected_error):
+    def run():
         perf_common.run_one_way(pattern, args, submit, recv_into, SimpleNamespace(), options)
-    expected_calls = (
-        [(zlink.RecvFlags.NONE, timeout_ms - elapsed_ms)] if elapsed_ms < timeout_ms else []
-    )
+
+    if queued:
+        run()
+    else:
+        expected_error = "receiver stalled" if remaining_ms else "batch finish"
+        with pytest.raises(TimeoutError, match=expected_error):
+            run()
+    expected_calls = [(zlink.RecvFlags.DONT_WAIT, -1)]
+    if remaining_ms:
+        expected_calls.append((zlink.RecvFlags.NONE, remaining_ms))
     assert calls == expected_calls
     assert options.receive_timeout_ms == -1
 
