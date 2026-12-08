@@ -1494,14 +1494,18 @@ static PyObject *materialize_request_payload (PyObject *payload)
     Py_ssize_t count = sequence ? PySequence_Fast_GET_SIZE (payload) : 1;
     if (!count)
         return materialize_payload (payload);
-    /* Large mutable parts keep reference-counted native staging: every
-     * retry of a retained bytes record would copy their entire payload. */
-    const Py_ssize_t mutable_snapshot_limit = 64;
+    /* Every exact bytes or bytearray part is retained as a bytes snapshot, with no
+     * size threshold. A bytearray costs one extra copy of its own length (about
+     * length / memory bandwidth), while the native staging path costs a fixed
+     * per-part setup (storage object, Core init, move) plus the same single copy
+     * into Core. Request/reply measurements of always-snapshot against never-
+     * snapshot (3 to 9 pairs per cell, 64 B to 65536 B requests, inproc and tcp)
+     * found snapshot faster up to 4096 B and no slower at 16384 B and 65536 B, so
+     * no size makes staging the better choice. Other buffer types keep native
+     * staging. */
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject *part = sequence ? PySequence_Fast_GET_ITEM (payload, i) : payload;
-        if (!PyBytes_CheckExact (part)
-            && !(PyByteArray_CheckExact (part)
-                 && PyByteArray_GET_SIZE (part) <= mutable_snapshot_limit))
+        if (!PyBytes_CheckExact (part) && !PyByteArray_CheckExact (part))
             return materialize_payload (payload);
     }
 
