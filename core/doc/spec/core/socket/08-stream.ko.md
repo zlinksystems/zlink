@@ -43,7 +43,11 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 typedef enum zlink_stream_option_t
 {
     ZLINK_STREAM_OPT_NOTIFY    = 0x3501, // RAW mode 연결·해제 알림 record (int 0|1)
-    ZLINK_STREAM_OPT_RECV_MODE = 0x3502  // zlink_stream_recv_mode_t, 첫 bind 전 설정
+    ZLINK_STREAM_OPT_RECV_MODE = 0x3502, // zlink_stream_recv_mode_t, 첫 bind 전 설정
+    ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// 현재 접속 토큰 키 32 byte, bind 전 필수
+    ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// 이전 키 32 byte, NULL·0으로 해제
+    ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), bind 전 필수
+    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506  // 읽기 전용 uint32_t, §4.1
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -129,6 +133,53 @@ peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된
 
 연결을 찾을 수 없으면 `ZLINK_SUBMIT_NOT_CONNECTED`를 반환한다. 전체 결과 대응은
 [errno map](../03-errors.ko.md#result와-errno-대응)을 따른다.
+
+### 4.1 UDP endpoint와 비신뢰 송신
+
+STREAM은 `udp://host:port`에도 bind한다. UDP 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
+UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하면 endpoint side effect 없이
+`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰과 연결 계층의 규칙은 Framework UDP 전송 스펙(zlink-docs
+`zlink/draft/framework/server/02-udp-transport.md` §3)이 소유한다.
+
+- **bind 전 option:** `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY`(정확히 32 byte)와 `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID`(`uint64_t`)는 필수이다.
+  둘 중 하나가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`는 키 교대 중에만 설정하고
+  NULL과 길이 0으로 해제한다. 키 길이가 32가 아니면 `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`이다. 키 값은 로그·진단·getter로 내보내지 않는다.
+  값은 Framework의 접속 토큰 발급·검증 설정과 같은 키와 protocol ID이다.
+- **신뢰 채널:** 연결 계층의 신뢰 채널(yojimbo 채널 0) 메시지 하나에 [§6.1](#61-wire-framing)의 PACKET frame 하나를 바이트 그대로 싣는다.
+  수신·송신·완료·연결 종료 계약은 TCP 연결과 같다(`zlink_send_rid`, `zlink_stream_recv_packet`).
+- **이벤트:** 토큰을 받아 연결되면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`, 끊기면 `ZLINK_EVENT_DISCONNECTED`이다.
+  서버가 관측한 토큰 검증 실패는 routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`이다.
+
+```c
+ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
+  void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
+  uint16_t binding_generation_, uint16_t header_length_,
+  const void *body_, size_t body_size_);
+```
+
+`body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
+연결 계층의 비신뢰 채널(yojimbo 채널 1)에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`로 싣는다
+(Framework UDP 전송 스펙 §3.3과 같은 배치). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
+남은 1건은 다음 서버 송신 틱에 나간다. 받는 쪽 core는 채널별 `seq`로 옛 packet을 버리고 PACKET frame으로 복원해 일반 수신 경로로 넘긴다.
+신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
+
+`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 최대값을 돌려준다. 값은 연결 계층 비신뢰 메시지의 인라인 상한 900 byte에서
+비신뢰 prefix 10 byte를 뺀 890이다(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/udp/channel/channel.hpp` `PrefixBytes`; 상수 소유자는 이 두 곳).
+Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는 연결 계층 packet 1200 byte(`maxPacketSize`) 안에 netcode·yojimbo 헤더와 묶음 여유를 남기기 때문이다.
+
+| 경우 | 결과 | errno |
+|---|---|---|
+| 큐에 넣음(같은 채널의 보내지 않은 옛 것을 바꾼 경우 포함) | `ZLINK_SUBMIT_OK` | — |
+| `stream_`이 STREAM handle이 아니거나 닫힘 | `ZLINK_SUBMIT_INVALID_HANDLE` | `EFAULT` |
+| `body_size_` > `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
+| `body_`가 NULL, `body_size_ == 0`, `header_length_ == 0` 또는 `header_length_ > body_size_` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EINVAL` |
+| `target_rid_`의 연결이 없거나 종료 중 | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
+| `target_rid_`가 UDP가 아닌 연결(`tcp`·`tls`·`ws`·`wss`) | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
+| context 종료 | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
+
+UDP가 아닌 연결의 비신뢰 송신 계약(쓰기 직전까지 채널별 최신 큐, 비신뢰 frame 종류)은 Framework가 소유한다(Framework UDP 전송 스펙 §4.1).
+큐 대기 시간 상한은 두지 않는다. 채널별 최신 1건만 남고 다음 송신 틱(기본 16 ms)에 나가므로 상한이 따로 버릴 packet이 없다.
+송신 예산(§3.4)을 넣을 때 다시 판정한다.
 
 ## 5. Raw receive
 
