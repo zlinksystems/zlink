@@ -49,6 +49,11 @@ RESULT_METRICS: tuple[str, ...] = (
     "server_memory_mb",
 )
 
+#: Ladder comparison conditions from spec 8.2 and 8.4.
+QUICK_REPETITIONS = 1
+FULL_REPETITIONS = 3
+FULL_WARMUP_SECONDS = 30
+
 #: G5 (plan 6): each run within +-10% of the median of the runs.
 G5_SPREAD_LIMIT_PERCENT = 10.0
 
@@ -126,6 +131,8 @@ class Cell:
     warmup_seconds: float | None = None
     #: Present for raw cells explicitly recorded in quick measurement mode.
     quick_repetitions: int | None = None
+    #: Repetition count recorded by the measurement producer, if present.
+    measurement_repetitions: int | None = None
     streams: dict[str, Any] = field(default_factory=dict)
     submit_concurrency: int | None = None
     target_stats: dict[str, Any] = field(default_factory=dict)
