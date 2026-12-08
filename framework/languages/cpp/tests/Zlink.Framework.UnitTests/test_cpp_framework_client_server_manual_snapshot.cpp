@@ -3,6 +3,7 @@
 #include "../support/network_probe_fixture.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
+#include "runtime/locations/location_repository.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/framework.hpp>
 
@@ -76,7 +77,7 @@ bool verify_manual_client_server_listener_with_client (const char *client_channe
           .add_handler_group ("peer");
     });
     auto peer_services = peer.advanced ().services ().build_provider ();
-    assert (!peer_services.get<location_repository_t> ());
+    assert (!peer_services.get<zlink::framework::location_repository_t> ());
     running_manual_client_server_app_t running_peer (peer);
     const auto peer_endpoint = peer_services.get_required<framework_runtime_t> ()
                                  .listener_status (listener_kind_t::client_server, client_channel)
@@ -92,7 +93,7 @@ bool verify_manual_client_server_listener_with_client (const char *client_channe
         options.add_client_server_channel (client_channel).client ().connect (peer_endpoint);
     });
     auto mixed_services = mixed.advanced ().services ().build_provider ();
-    assert (!mixed_services.get<location_repository_t> ());
+    assert (!mixed_services.get<zlink::framework::location_repository_t> ());
     running_manual_client_server_app_t running_mixed (mixed);
 
     std::string local_endpoint;
@@ -119,7 +120,7 @@ bool verify_manual_client_server_listener_with_client (const char *client_channe
         options.add_client_server_channel (server_channel).client ().connect (local_endpoint);
     });
     auto external_services = external.advanced ().services ().build_provider ();
-    assert (!external_services.get<location_repository_t> ());
+    assert (!external_services.get<zlink::framework::location_repository_t> ());
     running_manual_client_server_app_t running_external (external);
     const auto &external_runtime = external_services.get_required<client_server_runtime_t> ();
     const auto deadline = std::chrono::steady_clock::now () + 5s;
