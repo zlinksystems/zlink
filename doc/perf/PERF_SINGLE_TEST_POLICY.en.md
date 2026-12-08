@@ -478,9 +478,9 @@ diagnostic runs, not reference comparisons.
 | `PERF_SINGLE_SNDBUF` | Debug-only `SNDBUF` override | Disabled |
 | `PERF_SINGLE_RCVBUF` | Debug-only `RCVBUF` override | Disabled |
 | `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES` | Allows manual HWM/SNDBUF/RCVBUF overrides in the single runner | 0 |
-| `PERF_SINGLE_SNDTIMEO_MS` | Send timeout (ms) | 200 |
-| `PERF_SINGLE_RCVTIMEO_MS` | Receive timeout (ms) | 200 |
-| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB receive timeout (ms) | `PERF_SINGLE_RCVTIMEO_MS` |
+| `PERF_SINGLE_SNDTIMEO_MS` | Send timeout (ms). At least 1 (0 is a usage error) | 200 |
+| `PERF_SINGLE_RCVTIMEO_MS` | Receive timeout (ms). At least 1 (0 is a usage error) | 200 |
+| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB receive timeout (ms). At least 1 (0 is a usage error) | `PERF_SINGLE_RCVTIMEO_MS` |
 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` | PUBSUB post-ready settle (ms) | 1000 |
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | Maximum number of samples kept for percentile calculation by implementations other than the C perf engine | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | Default `ZLINK_XPUB_NODROP` for PUBSUB | (per binary) |
