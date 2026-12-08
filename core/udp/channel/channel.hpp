@@ -47,7 +47,7 @@ public:
     bool QueueUnreliable(uint8_t channel, uint16_t bind_generation,
                          uint16_t header_length, const uint8_t *body,
                          size_t body_size) {
-        if (body_size > 65536u || header_length > body_size || (body_size && !body)) return false;
+        if (body_size > MaxPayloadBytes || header_length > body_size || (body_size && !body)) return false;
         std::vector<uint8_t> copy;
         if (body_size) copy.assign(body, body + body_size);
         auto &sequence = next_sequence_[channel];
