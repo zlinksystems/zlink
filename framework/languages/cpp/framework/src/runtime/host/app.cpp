@@ -53,6 +53,10 @@ app_state_t::~app_state_t ()
 {
     delays.stop_and_join ();
     wait_relocation_cleanup ();
+    // Stop the queue before joining workers that may wait on it (idempotent
+    // after run's teardown, which already stopped it).
+    if (application_job_queue)
+        application_job_queue->stop ();
     if (relocation_operation.worker.joinable ())
         relocation_operation.worker.join ();
     if (termination_operation.worker.joinable ())
