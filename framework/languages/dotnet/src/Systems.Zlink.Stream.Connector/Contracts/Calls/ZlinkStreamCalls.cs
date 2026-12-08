@@ -15,6 +15,9 @@ public interface IZlinkStreamSendCall
 
     IZlinkStreamSendCall Compress();
 
+    /// <summary>Requests unreliable delivery on the specified logical channel.</summary>
+    IZlinkStreamSendCall Unreliable(byte channel);
+
     ValueTask Async(CancellationToken cancellationToken = default);
 }
 

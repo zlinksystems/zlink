@@ -3,7 +3,7 @@ using System.Net.Sockets;
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class StreamConnection(TcpClient tcpClient, System.IO.Stream stream)
-    : IZlinkStreamConnection
+    : IZlinkByteStreamConnection
 {
     public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
     {

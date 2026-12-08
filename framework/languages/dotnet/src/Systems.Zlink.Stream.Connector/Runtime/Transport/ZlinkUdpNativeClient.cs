@@ -13,10 +13,16 @@ internal enum ZlinkUdpEventType
 
 internal readonly record struct ZlinkUdpEvent(
     ZlinkUdpEventType Type,
-    int Channel = 0,
     byte[]? Data = null,
     string? DisconnectReason = null,
-    bool ConnectionDenied = false
+    bool ConnectionDenied = false,
+    ZlinkUdpPacketInfo? PacketInfo = null
+);
+
+internal readonly record struct ZlinkUdpPacketInfo(
+    byte Channel,
+    uint Sequence,
+    ushort BindingGeneration
 );
 
 internal interface IZlinkUdpClient : IDisposable
@@ -28,6 +34,13 @@ internal interface IZlinkUdpClient : IDisposable
     ZlinkUdpEvent Poll();
 
     bool TrySendReliable(ReadOnlyMemory<byte> frame);
+
+    void SendUnreliable(
+        byte channel,
+        ushort bindingGeneration,
+        ushort headerLength,
+        ReadOnlyMemory<byte> body
+    );
 }
 
 internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
@@ -35,6 +48,14 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     internal const int TokenSize = 2048;
     private const int ReliableChannel = 0;
     private const int SendBusy = -2;
+
+    private enum SubmitResult
+    {
+        Ok = 0,
+        NotConnected = 2,
+        InvalidArgument = 6,
+        MessageTooLarge = 14,
+    }
 
     // Mirrors ClientDisconnectReason in yojimbo, as exposed by the client ABI.
     private const int ConnectionDenied = 3;
@@ -80,9 +101,10 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
     public ZlinkUdpEvent Poll()
     {
-        if (Native.Poll(_client, out var entry, (UIntPtr)1) == UIntPtr.Zero)
+        if (Native.PollPacket(_client, out var packet, (UIntPtr)1) == UIntPtr.Zero)
             return default;
 
+        var entry = packet.Event;
         try
         {
             if (entry.Type == ZlinkUdpEventType.Disconnected)
@@ -94,8 +116,8 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
                     ConnectionDenied: entry.Reason == ConnectionDenied
                 );
 
-            if (entry.Type != ZlinkUdpEventType.Message || entry.Channel != ReliableChannel)
-                return new ZlinkUdpEvent(entry.Type, entry.Channel);
+            if (entry.Type != ZlinkUdpEventType.Message)
+                return new ZlinkUdpEvent(entry.Type);
 
             var length = entry.Length.ToUInt64();
             if (length > (ulong)_maxReceiveFrameSize || length > int.MaxValue)
@@ -107,7 +129,17 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             var frame = new byte[(int)length];
             if (frame.Length != 0)
                 Marshal.Copy(entry.Data, frame, 0, frame.Length);
-            return new ZlinkUdpEvent(entry.Type, entry.Channel, frame);
+            return new ZlinkUdpEvent(
+                entry.Type,
+                frame,
+                PacketInfo: packet.Unreliable == 0
+                    ? null
+                    : new ZlinkUdpPacketInfo(
+                        packet.Channel,
+                        packet.Sequence,
+                        packet.BindingGeneration
+                    )
+            );
         }
         finally
         {
@@ -115,7 +147,52 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         }
     }
 
-    public bool TrySendReliable(ReadOnlyMemory<byte> frame)
+    public bool TrySendReliable(ReadOnlyMemory<byte> frame) =>
+        Send(frame) switch
+        {
+            0 => true,
+            SendBusy => false,
+            _ => throw new IOException("The UDP client rejected the reliable frame."),
+        };
+
+    public void SendUnreliable(
+        byte channel,
+        ushort bindingGeneration,
+        ushort headerLength,
+        ReadOnlyMemory<byte> body
+    )
+    {
+        var code = (SubmitResult)Send(body, channel, bindingGeneration, headerLength);
+        if (code == SubmitResult.Ok)
+            return;
+
+        throw code switch
+        {
+            SubmitResult.MessageTooLarge => ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.FrameTooLarge,
+                "The UDP unreliable body exceeds the native send limit."
+            ),
+            SubmitResult.InvalidArgument => ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "The UDP unreliable header is outside the body."
+            ),
+            SubmitResult.NotConnected => ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.Disconnected,
+                "The UDP connection is closed."
+            ),
+            _ => ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.SendFailed,
+                "The UDP client could not queue the unreliable frame."
+            ),
+        };
+    }
+
+    private int Send(
+        ReadOnlyMemory<byte> frame,
+        byte? unreliableChannel = null,
+        ushort bindingGeneration = 0,
+        ushort headerLength = 0
+    )
     {
         if (!MemoryMarshal.TryGetArray(frame, out var segment))
             segment = new ArraySegment<byte>(frame.ToArray());
@@ -124,12 +201,18 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         try
         {
             var address = IntPtr.Add(pin.AddrOfPinnedObject(), segment.Offset);
-            return Native.Send(_client, ReliableChannel, address, (UIntPtr)segment.Count) switch
-            {
-                0 => true,
-                SendBusy => false,
-                _ => throw new IOException("The UDP client rejected the reliable frame."),
-            };
+            var length = (UIntPtr)segment.Count;
+            return unreliableChannel is { } channel
+                ? (int)
+                    Native.SendUnreliable(
+                        _client,
+                        channel,
+                        bindingGeneration,
+                        headerLength,
+                        address,
+                        length
+                    )
+                : Native.Send(_client, ReliableChannel, address, length);
         }
         finally
         {
@@ -153,6 +236,16 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         public int Channel;
         public IntPtr Data;
         public UIntPtr Length;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePacketEvent
+    {
+        public NativeEvent Event;
+        public uint Sequence;
+        public ushort BindingGeneration;
+        public byte Channel;
+        public byte Unreliable;
     }
 
     private static class Native
@@ -193,6 +286,20 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
         [DllImport(
             Library,
+            EntryPoint = "zlink_udp_client_send_unreliable",
+            CallingConvention = CallingConvention.Cdecl
+        )]
+        internal static extern SubmitResult SendUnreliable(
+            IntPtr client,
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            IntPtr body,
+            UIntPtr bodySize
+        );
+
+        [DllImport(
+            Library,
             EntryPoint = "zlink_udp_client_update",
             CallingConvention = CallingConvention.Cdecl
         )]
@@ -200,10 +307,14 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
         [DllImport(
             Library,
-            EntryPoint = "zlink_udp_client_poll",
+            EntryPoint = "zlink_udp_client_poll_packet",
             CallingConvention = CallingConvention.Cdecl
         )]
-        internal static extern UIntPtr Poll(IntPtr client, out NativeEvent entry, UIntPtr capacity);
+        internal static extern UIntPtr PollPacket(
+            IntPtr client,
+            out NativePacketEvent entry,
+            UIntPtr capacity
+        );
 
         [DllImport(
             Library,

@@ -751,7 +751,7 @@ public sealed partial class StreamConnectorTests
     ///     every written frame is recorded, writes can be held until released, and one write
     ///     can fail as a broken transport does.
     /// </summary>
-    private sealed class ScriptedConnection : IZlinkStreamConnection
+    private sealed class ScriptedConnection : IZlinkByteStreamConnection
     {
         private readonly Channel<object> _inbound = Channel.CreateUnbounded<object>();
         private readonly ConcurrentQueue<ZlinkStreamFrame> _written = new();

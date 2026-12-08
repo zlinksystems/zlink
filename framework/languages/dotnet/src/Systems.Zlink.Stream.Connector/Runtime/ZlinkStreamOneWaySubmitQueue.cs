@@ -48,14 +48,29 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
     }
 
     /// <summary>
-    ///     Accepts <paramref name="frame" /> and completes once it is written to the
-    ///     transport. Acceptance failures throw synchronously; waiting for the write is
-    ///     asynchronous.
+    ///     Completes when a reliable frame is written or UDP accepts an unreliable frame.
     /// </summary>
-    public ValueTask SendAsync(ZlinkStreamOutboundFrame frame, CancellationToken cancellationToken)
+    public ValueTask SendAsync(
+        ZlinkStreamOutboundFrame frame,
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null,
+        ushort? actorSlot = null
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
         var connection = GetConnection();
+        if (unreliableChannel is { } channel && connection is UdpStreamConnection udp)
+        {
+            if (actorSlot.HasValue)
+                throw ZlinkStreamConnector.Error(
+                    ZlinkStreamErrorCode.ValidationFailed,
+                    "UDP unreliable Actor sends require a negotiated Actor binding generation."
+                );
+
+            udp.SubmitUnreliable(frame, channel, cancellationToken);
+            return default;
+        }
+
         return SendAcceptedAsync(connection, frame, cancellationToken);
     }
 

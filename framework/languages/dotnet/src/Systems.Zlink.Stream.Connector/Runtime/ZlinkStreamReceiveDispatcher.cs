@@ -26,6 +26,17 @@ internal sealed class ZlinkStreamReceiveDispatcher(
     )
     {
         var header = headerCodec.Decode(frame.Header, captureFlow: false);
+        if (
+            frame.UdpInfo is { } info
+            && (
+                header.Kind != ZlinkStreamMessageKind.Send
+                || header.ActorSlot.HasValue
+                || info.BindingGeneration != 0
+                || ZlinkStreamAdmissionQueue.IsPush(header.Name)
+            )
+        )
+            return;
+
         if (header.Kind == ZlinkStreamMessageKind.Control)
         {
             await DispatchControlAsync(header, frame.Payload, cancellationToken)

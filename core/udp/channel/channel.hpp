@@ -37,21 +37,24 @@ public:
     static constexpr uint64_t QueueLifetimeMs = 100;
     static constexpr size_t PrefixBytes = 10;
 
-    explicit ChannelLayer(Clock clock) : clock_(std::move(clock)) {}
+    explicit ChannelLayer(Clock clock, uint64_t lifetime_ms = QueueLifetimeMs)
+        : clock_(std::move(clock)), lifetime_ms_(lifetime_ms) {}
 
     bool QueueUnreliable(uint8_t channel, uint16_t bind_generation,
                          uint16_t header_length, const uint8_t *body,
                          size_t body_size) {
         if (body_size > 65536u || header_length > body_size || (body_size && !body)) return false;
+        std::vector<uint8_t> copy;
+        if (body_size) copy.assign(body, body + body_size);
+        auto &sequence = next_sequence_[channel];
         auto &slot = pending_[channel];
         if (slot.present) ++metrics_.replaced;
         slot.present = true;
         slot.queued_at = clock_();
-        slot.sequence = next_sequence_[channel]++;
+        slot.sequence = sequence++;
         slot.binding_generation = bind_generation;
         slot.header_length = header_length;
-        if (body_size) slot.body.assign(body, body + body_size);
-        else slot.body.clear();
+        slot.body.swap(copy);
         return true;
     }
 
@@ -59,15 +62,16 @@ public:
     // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
     void ClearPending() { pending_.clear(); }
 
-    size_t SendPending(const Sender &send) {
+    size_t SendPending(const Sender &send, const std::function<bool()> &can_send = {}) {
         size_t sent = 0;
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &slot = it->second;
-            if (clock_() - slot.queued_at > QueueLifetimeMs) {
+            if (lifetime_ms_ && clock_() - slot.queued_at > lifetime_ms_) {
                 ++metrics_.expired;
                 it = pending_.erase(it);
                 continue;
             }
+            if (can_send && !can_send()) break;
             std::vector<uint8_t> wire(PrefixBytes + slot.body.size());
             wire[0] = 1;
             wire[1] = it->first;
@@ -85,13 +89,25 @@ public:
     bool ReceiveUnreliable(const uint8_t *wire, size_t size,
                            uint16_t current_binding_generation,
                            UnreliableFrame &out) {
+        return ReceiveUnreliableWithBinding(wire, size, &current_binding_generation, out);
+    }
+
+    // The STREAM transport leaves binding validation to its application.
+    bool ReceiveUnreliable(const uint8_t *wire, size_t size, UnreliableFrame &out) {
+        return ReceiveUnreliableWithBinding(wire, size, nullptr, out);
+    }
+
+private:
+    bool ReceiveUnreliableWithBinding(const uint8_t *wire, size_t size,
+                                      const uint16_t *current_binding_generation,
+                                      UnreliableFrame &out) {
         if (!wire || size < PrefixBytes || wire[0] != 1) return false;
         const uint8_t channel = wire[1];
         const uint32_t sequence = Get32(wire + 2);
         const uint16_t binding = Get16(wire + 6);
         const uint16_t header_length = Get16(wire + 8);
         if (size - PrefixBytes < header_length) return false;
-        if (binding != current_binding_generation) {
+        if (current_binding_generation && binding != *current_binding_generation) {
             ++metrics_.stale_binding;
             return false;
         }
@@ -109,6 +125,7 @@ public:
         return true;
     }
 
+public:
     const ChannelMetrics &Metrics() const { return metrics_; }
 
     // RFC 1982 serial arithmetic: only forward distances below half the
@@ -136,6 +153,7 @@ private:
         return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
     }
     Clock clock_;
+    uint64_t lifetime_ms_;
     std::map<uint8_t, Pending> pending_;
     std::map<uint8_t, uint32_t> next_sequence_;
     std::map<uint8_t, uint32_t> received_sequence_;

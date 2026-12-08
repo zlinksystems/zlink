@@ -348,11 +348,13 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
 
     ValueTask IZlinkStreamConnectorInternal.SubmitFrameAsync(
         ZlinkStreamOutboundFrame frame,
+        byte? unreliableChannel,
+        ushort? actorSlot,
         CancellationToken cancellationToken
     )
     {
         ThrowIfDisposed();
-        return _oneWaySubmits.SendAsync(frame, cancellationToken);
+        return _oneWaySubmits.SendAsync(frame, cancellationToken, unreliableChannel, actorSlot);
     }
 
     async ValueTask<ZlinkStreamEncodedPayload> IZlinkStreamConnectorInternal.RequestEncodedAsync(

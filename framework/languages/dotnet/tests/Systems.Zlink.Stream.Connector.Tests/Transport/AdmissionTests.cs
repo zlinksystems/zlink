@@ -412,7 +412,8 @@ public sealed partial class StreamConnectorTests
 
     private sealed record AdmissionWrite(TimeSpan At, ZlinkStreamHeader Header, byte[] Payload);
 
-    private sealed class AdmissionTestConnection(AdmissionTestClock clock) : IZlinkStreamConnection
+    private sealed class AdmissionTestConnection(AdmissionTestClock clock)
+        : IZlinkByteStreamConnection
     {
         private readonly ZlinkStreamHeaderCodec _codec = new();
         private readonly Channel<byte[]> _reads = Channel.CreateUnbounded<byte[]>();

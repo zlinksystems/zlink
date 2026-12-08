@@ -219,7 +219,7 @@ public sealed partial class StreamConnectorTests
         );
     }
 
-    private sealed class SlowCloseConnection(ScriptedConnection inner) : IZlinkStreamConnection
+    private sealed class SlowCloseConnection(ScriptedConnection inner) : IZlinkByteStreamConnection
     {
         public TaskCompletionSource CloseEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

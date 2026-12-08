@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.ExceptionServices;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
@@ -7,14 +8,12 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     // Client update period. The #6533 scope 3 loss measurements drove the client at a 2 ms tick
     // (issue #6533 body, scope 3 decision); other periods were not measured.
     private static readonly TimeSpan UpdateInterval = TimeSpan.FromMilliseconds(2);
-    private const int ReliableChannel = 0;
 
     // The client ABI permits one call at a time, including disposal.
     private readonly object _clientGate = new();
     private IZlinkUdpClient? _client = client;
     private ExceptionDispatchInfo? _updateError;
     private TaskCompletionSource<bool>? _nextUpdate;
-    private ReadOnlyMemory<byte> _pendingFrame;
 
     // Set under _clientGate when the reader takes the native Disconnected event. The native
     // client can keep reporting a busy send after it disconnects, so writers stop on this flag.
@@ -106,31 +105,80 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         }
     }
 
-    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(
+        int maxReceivePayloadSize,
+        CancellationToken cancellationToken
+    )
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        while (_pendingFrame.IsEmpty)
+        while (true)
         {
             var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
             if (entry.Type == ZlinkUdpEventType.Disconnected)
-                return 0;
+                throw ZlinkStreamConnector.Error(
+                    ZlinkStreamErrorCode.Disconnected,
+                    "Remote stream closed."
+                );
 
-            if (entry.Type != ZlinkUdpEventType.Message || entry.Channel != ReliableChannel)
+            if (entry.Type != ZlinkUdpEventType.Message)
                 continue;
 
-            var frame = entry.Data!;
-            if (!ZlinkStreamFrameCodec.TryDecode(frame, out _, out _))
-                throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.FrameDecodeFailed,
-                    "A reliable UDP message must contain one complete STREAM frame."
-                );
-            _pendingFrame = frame;
+            return DecodeFrame(entry, maxReceivePayloadSize);
         }
+    }
 
-        var count = Math.Min(_pendingFrame.Length, buffer.Length);
-        _pendingFrame.Slice(0, count).CopyTo(buffer);
-        _pendingFrame = _pendingFrame.Slice(count);
-        return count;
+    private static ZlinkStreamFrame DecodeFrame(ZlinkUdpEvent entry, int maxReceivePayloadSize)
+    {
+        var frame = entry.Data.AsMemory();
+        if (!ZlinkStreamFrameCodec.TryDecode(frame.Span, out var header, out var payload))
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.FrameDecodeFailed,
+                "A UDP message must contain one complete STREAM frame."
+            );
+
+        ZlinkStreamFrameCodec.ValidateReceivePayload((uint)payload.Length, maxReceivePayloadSize);
+        var first = ZlinkStreamFrameCodec.PrefixSize;
+        return new ZlinkStreamFrame(
+            frame.Slice(first, header.Length),
+            frame.Slice(first + header.Length, payload.Length),
+            entry.PacketInfo
+        );
+    }
+
+    public void SubmitUnreliable(
+        ZlinkStreamOutboundFrame frame,
+        byte channel,
+        CancellationToken cancellationToken
+    )
+    {
+        var packet = ZlinkStreamFrameSender.RentEncodedFrame(
+            frame.HeaderBytes,
+            frame.PayloadBytes,
+            out var buffer
+        );
+        try
+        {
+            lock (_clientGate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_client is null || _updateError is not null)
+                    throw ZlinkStreamConnector.Error(
+                        ZlinkStreamErrorCode.Disconnected,
+                        "The UDP connection is closed.",
+                        _updateError?.SourceException
+                    );
+
+                _client.SendUnreliable(
+                    channel,
+                    bindingGeneration: 0,
+                    (ushort)frame.HeaderBytes.Length,
+                    packet[ZlinkStreamFrameCodec.PrefixSize..]
+                );
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public async ValueTask WriteAsync(

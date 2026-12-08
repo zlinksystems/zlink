@@ -313,7 +313,7 @@ public sealed partial class StreamConnectorTests
         }
     }
 
-    private sealed class HeartbeatRecordingConnection : IZlinkStreamConnection
+    private sealed class HeartbeatRecordingConnection : IZlinkByteStreamConnection
     {
         internal List<(ReadOnlyMemory<byte> Buffer, byte[] Snapshot)> Writes { get; } = [];
 
@@ -2795,7 +2795,8 @@ public sealed partial class StreamConnectorTests
         );
     }
 
-    private sealed class FaultingCloseConnection(Exception closeFailure) : IZlinkStreamConnection
+    private sealed class FaultingCloseConnection(Exception closeFailure)
+        : IZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
 
@@ -2820,7 +2821,7 @@ public sealed partial class StreamConnectorTests
         }
     }
 
-    private sealed class RecordingCloseConnection : IZlinkStreamConnection
+    private sealed class RecordingCloseConnection : IZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
 
@@ -2846,7 +2847,7 @@ public sealed partial class StreamConnectorTests
     }
 
     private sealed class ReconnectWriteConnection(bool failAfterRelease = false)
-        : IZlinkStreamConnection
+        : IZlinkByteStreamConnection
     {
         public TaskCompletionSource EndRead { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2878,7 +2879,7 @@ public sealed partial class StreamConnectorTests
         public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 
-    private sealed class RecordingWriteConnection : IZlinkStreamConnection
+    private sealed class RecordingWriteConnection : IZlinkByteStreamConnection
     {
         private int _writeCount;
         public int WriteCount => Volatile.Read(ref _writeCount);
@@ -2904,7 +2905,7 @@ public sealed partial class StreamConnectorTests
         public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 
-    private sealed class BlockingWriteConnection : IZlinkStreamConnection
+    private sealed class BlockingWriteConnection : IZlinkByteStreamConnection
     {
         public TaskCompletionSource WriteStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2936,7 +2937,7 @@ public sealed partial class StreamConnectorTests
         }
     }
 
-    private sealed class OrderedDisposeConnection : IZlinkStreamConnection
+    private sealed class OrderedDisposeConnection : IZlinkByteStreamConnection
     {
         public TaskCompletionSource WriteStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

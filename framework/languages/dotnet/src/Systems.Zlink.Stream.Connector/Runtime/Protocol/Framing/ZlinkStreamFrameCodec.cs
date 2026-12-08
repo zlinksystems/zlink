@@ -4,7 +4,8 @@ namespace Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
 
 internal readonly record struct ZlinkStreamFrame(
     ReadOnlyMemory<byte> Header,
-    ReadOnlyMemory<byte> Payload
+    ReadOnlyMemory<byte> Payload,
+    ZlinkUdpPacketInfo? UdpInfo = null
 );
 
 internal static class ZlinkStreamFrameCodec
@@ -109,7 +110,7 @@ internal static class ZlinkStreamFrameCodec
     }
 
     public static async ValueTask<ZlinkStreamFrame> ReadAsync(
-        IZlinkStreamConnection connection,
+        IZlinkByteStreamConnection connection,
         int maxPayloadSize,
         CancellationToken cancellationToken
     )
@@ -150,7 +151,7 @@ internal static class ZlinkStreamFrameCodec
     }
 
     private static async ValueTask ReadExactAsync(
-        IZlinkStreamConnection connection,
+        IZlinkByteStreamConnection connection,
         Memory<byte> buffer,
         CancellationToken cancellationToken
     )

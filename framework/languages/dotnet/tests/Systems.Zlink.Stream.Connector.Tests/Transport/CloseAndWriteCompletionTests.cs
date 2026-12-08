@@ -430,7 +430,7 @@ public sealed partial class StreamConnectorTests
     ///     releases it or the connector closes the transport, which ends the write the way a
     ///     closed socket does.
     /// </summary>
-    private sealed class TransportCloseEndsWriteConnection : IZlinkStreamConnection
+    private sealed class TransportCloseEndsWriteConnection : IZlinkByteStreamConnection
     {
         private int _writeCount;
 
@@ -470,7 +470,7 @@ public sealed partial class StreamConnectorTests
     ///     A transport whose close does not finish until the test releases it. With
     ///     <c>failWrites</c> every frame write fails as a broken transport does.
     /// </summary>
-    private sealed class HeldCloseConnection(bool failWrites = false) : IZlinkStreamConnection
+    private sealed class HeldCloseConnection(bool failWrites = false) : IZlinkByteStreamConnection
     {
         public TaskCompletionSource CloseStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

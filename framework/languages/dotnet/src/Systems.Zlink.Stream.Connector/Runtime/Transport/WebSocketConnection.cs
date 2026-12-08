@@ -4,7 +4,7 @@ using System.Net.WebSockets;
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxReceivePayloadSize)
-    : IZlinkStreamConnection
+    : IZlinkByteStreamConnection
 {
     private const int ReceiveBufferSize = 8192;
     private readonly long _maxReceiveFrameSize = ZlinkStreamFrameCodec.GetMaxReceiveFrameSize(

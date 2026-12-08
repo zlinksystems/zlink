@@ -7,12 +7,74 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
 using Systems.Zlink.Stream.Connector.Runtime.Transport;
 using Xunit;
 
 public sealed partial class StreamConnectorTests
 {
     private static readonly TimeSpan UdpTestTimeout = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task UdpUnreliableSendUsesNativeChannelAndSharesTheReliableHandler()
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
+            native
+        );
+        var received = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+        var completed = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.On(
+            "udp-echo",
+            (message, _) =>
+            {
+                received.Enqueue(message.Payload.Payload.ToArray());
+                if (received.Count == 2)
+                    completed.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        var header = new ZlinkStreamHeaderCodec().Encode(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None,
+                null,
+                "udp-echo",
+                ZlinkStreamMetadata.Empty,
+                null,
+                null,
+                null,
+                null
+            )
+        );
+        native.Events.Enqueue(
+            new(
+                ZlinkUdpEventType.Message,
+                Data: ZlinkStreamFrameCodec.Encode(header.Span, "stale-binding"u8),
+                PacketInfo: new ZlinkUdpPacketInfo(255, 15, 1)
+            )
+        );
+        await connector
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "latest"u8.ToArray()))
+            .PacketName("udp-echo")
+            .Unreliable(255)
+            .Async();
+        await SendUdpEchoAsync(connector);
+
+        await completed.Task.WaitAsync(UdpTestTimeout);
+        Assert.Equal(255, Assert.Single(native.UnreliableChannels));
+        Assert.Single(native.Frames);
+        Assert.Equal(
+            new[] { "latest", "payload" },
+            received.Select(bytes => System.Text.Encoding.UTF8.GetString(bytes))
+        );
+    }
 
     [Fact]
     public async Task UdpReliableStreamFrameRoundTripSurvivesBusyAndReportsPeerDisconnect()
@@ -127,8 +189,10 @@ public sealed partial class StreamConnectorTests
         Assert.False(received.IsCompleted, "The split STREAM frame reached the packet handler.");
     }
 
-    [Fact]
-    public async Task UdpWithoutHandshakeFallsBackToTlsWithinTheConnectAttempt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UdpWithoutHandshakeFallsBackToTlsWithinTheConnectAttempt(bool unreliable)
     {
         using var certificate = CreateSelfSignedCertificate();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -150,7 +214,7 @@ public sealed partial class StreamConnectorTests
 
         await connector.Connect.Async();
         Assert.Equal(1, native.Disposals);
-        await SendUdpEchoAsync(connector);
+        await SendUdpEchoAsync(connector, unreliable);
         Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
         Assert.Empty(native.Frames);
         await server;
@@ -182,8 +246,10 @@ public sealed partial class StreamConnectorTests
         while (await stream.ReadAsync(buffer).AsTask().WaitAsync(UdpTestTimeout) != 0) { }
     }
 
-    [Fact]
-    public async Task UdpTransportErrorFallsBackToWss()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UdpTransportErrorFallsBackToWss(bool unreliable)
     {
         using var certificate = CreateSelfSignedCertificate();
         var builder = WebApplication.CreateBuilder();
@@ -218,7 +284,7 @@ public sealed partial class StreamConnectorTests
 
         await connector.Connect.Async();
         Assert.Equal(1, native.Disposals);
-        await SendUdpEchoAsync(connector);
+        await SendUdpEchoAsync(connector, unreliable);
         Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
     }
 
@@ -432,6 +498,38 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(payload, await received.WaitAsync(UdpTestTimeout));
     }
 
+    [NativeUdpFact]
+    public async Task NativeUdpServerEchoesUnreliableStreamFrame()
+    {
+        var endpoint = new Uri(Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_ENDPOINT")!);
+        var token = await File.ReadAllBytesAsync(
+            Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_TOKEN_FILE")!
+        );
+        await using var connector = ZlinkStreamConnectorFactory.Create(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), token, endpoint)
+        );
+        var received = ObserveUdpEcho(connector);
+        await connector.Connect.Async();
+
+        var oversized = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await connector
+                .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, new byte[891]))
+                .PacketName("udp-echo")
+                .Unreliable(255)
+                .Async()
+        );
+        Assert.Equal(ZlinkStreamErrorCode.FrameTooLarge, oversized.Error.Code);
+
+        var payload = new byte[1200];
+        await connector
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
+            .PacketName("udp-echo")
+            .Compress()
+            .Unreliable(255)
+            .Async();
+        Assert.Equal(payload, await received.WaitAsync(UdpTestTimeout));
+    }
+
     public sealed class NativeUdpFactAttribute : FactAttribute
     {
         public NativeUdpFactAttribute()
@@ -541,11 +639,16 @@ public sealed partial class StreamConnectorTests
         return received.Task;
     }
 
-    private static ValueTask SendUdpEchoAsync(IZlinkStreamConnector connector) =>
-        connector
+    private static ValueTask SendUdpEchoAsync(
+        IZlinkStreamConnector connector,
+        bool unreliable = false
+    )
+    {
+        var send = connector
             .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "payload"u8.ToArray()))
-            .PacketName("udp-echo")
-            .Async();
+            .PacketName("udp-echo");
+        return (unreliable ? send.Unreliable(255) : send).Async();
+    }
 
     private sealed class FakeUdpClient : IZlinkUdpClient
     {
@@ -555,6 +658,7 @@ public sealed partial class StreamConnectorTests
         internal TaskCompletionSource Disposed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Action<ZlinkUdpEvent>? OnEventPolled { get; init; }
+        internal List<byte> UnreliableChannels { get; } = [];
         internal bool ConnectImmediately { get; init; }
         internal bool FailUpdate { get; init; }
         internal int BusySends { get; init; }
@@ -592,6 +696,27 @@ public sealed partial class StreamConnectorTests
             Frames.Add(copy);
             Events.Enqueue(new(ZlinkUdpEventType.Message, Data: copy));
             return true;
+        }
+
+        public void SendUnreliable(
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            ReadOnlyMemory<byte> body
+        )
+        {
+            UnreliableChannels.Add(channel);
+            var frame = ZlinkStreamFrameCodec.Encode(
+                body.Span[..headerLength],
+                body.Span[headerLength..]
+            );
+            Events.Enqueue(
+                new(
+                    ZlinkUdpEventType.Message,
+                    Data: frame,
+                    PacketInfo: new ZlinkUdpPacketInfo(channel, 0, bindingGeneration)
+                )
+            );
         }
 
         public void Dispose()
