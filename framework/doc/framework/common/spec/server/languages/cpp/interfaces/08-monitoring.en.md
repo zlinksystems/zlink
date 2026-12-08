@@ -233,7 +233,8 @@ struct mesh_node_snapshot_t {
 
 class route_mesh_runtime_t {
 public:
-    virtual mesh_node_snapshot_t snapshot(std::string mesh_name) const = 0;
+    virtual std::shared_ptr<const mesh_node_snapshot_t> snapshot(
+      std::string mesh_name) const = 0;
     virtual std::unique_ptr<mesh_runtime_observation_t> observe(
       std::string mesh_name,
       std::size_t capacity,
@@ -242,6 +243,12 @@ public:
     virtual bool is_ready(std::string mesh_name) const = 0;
 };
 ```
+
+On success, `snapshot(...)` returns a non-null
+`std::shared_ptr<const mesh_node_snapshot_t>` that shares the lifetime of the
+published status. While the caller holds the pointer, that status remains
+available after later publications and after the runtime stops. Errors for an
+empty or unregistered mesh name don't change.
 
 `observe(...)` delivers `observed_status_t<TStatus>`. `status` has type `TStatus`,
 `loss` has type `observation_loss_t`, and both loss counters have type `std::uint64_t`.
