@@ -4,6 +4,19 @@ import pytest
 import zlink
 
 
+@pytest.mark.parametrize("size", [7, 1024])
+def test_message_payload_view_is_writable_byte_storage(size):
+    with zlink.Message.from_(b"x" * size) as message:
+        view = message.data
+        assert view.format == "B"
+        assert view.ndim == 1
+        assert not view.readonly
+        assert view is message.data
+        view[1:4] = b"XYZ"
+        assert message.to_bytes() == b"xXYZ" + b"x" * (size - 4)
+    assert message.data.tobytes() == b""
+
+
 def test_copy_to_respects_source_and_destination_byte_offsets():
     with zlink.Message.from_(b"abcdef") as message:
         destination = bytearray(b".......")

@@ -1605,7 +1605,7 @@ static PyObject *py_msg_size (PyObject *self, PyObject *arg)
 #include "hotpath.h"
 
 static PyMethodDef zlink_native_methods[] = {
-  {"message_data", py_message_data, METH_VARARGS, "Build the writable ctypes-backed Message view."},
+  {"message_data", py_message_data, METH_O, "Build the writable Message payload view."},
   {"msg_size", py_msg_size, METH_O, "Read the size of one native message."},
   {"msg_close", py_msg_close, METH_O, "Close one native message."},
   {"start_send", py_start_send, METH_VARARGS, "Materialize, submit and register one managed send."},
