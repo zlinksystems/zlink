@@ -4413,6 +4413,56 @@ internal sealed class RecordingLocationStore(
     }
 }
 
+/// <summary>
+/// Holds the response of an owner-lease read after the store has answered, so a test can move
+/// the clock while the reader still waits for the answer.
+/// </summary>
+internal sealed class OwnerLeaseReadGateStore(IZLinkLocationStore inner) : IZLinkLocationStore
+{
+    private readonly TaskCompletionSource _held = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _release = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private ZLinkStoreKey _key;
+    private int _armed;
+
+    internal Task Held => _held.Task;
+
+    internal void Arm(ZLinkStoreKey key)
+    {
+        _key = key;
+        Volatile.Write(ref _armed, 1);
+    }
+
+    internal void Release() => _release.TrySetResult();
+
+    public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+        ZLinkStoreKey key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = await inner.ReadAsync(key, cancellationToken);
+        if (Volatile.Read(ref _armed) == 1 && _key == key)
+        {
+            _held.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+        }
+        return result;
+    }
+
+    public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        ZLinkStoreWriteRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.WriteAsync(request, cancellationToken);
+
+    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+        ZLinkStoreScanRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.ScanAsync(request, cancellationToken);
+}
+
 internal sealed class SynchronizedRelocationStore
     : IZLinkRelocationRepository,
         IZLinkRelocationStore

@@ -34,6 +34,16 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
+    public async Task ActorJoin_keeps_preparation_when_owner_lease_read_is_in_flight_during_restore()
+    {
+        await RunActorJoinPreparationExpiryAsync(
+            expireBeforeRestore: false,
+            expireDuringRestore: true,
+            holdOwnerLeaseRead: true
+        );
+    }
+
+    [Fact]
     public async Task ActorJoin_rejects_restore_after_preparation_expiry_with_cleanup_pending()
     {
         await RunActorJoinPreparationExpiryAsync(
@@ -57,7 +67,8 @@ public sealed partial class RelocationBehaviorConformanceTests
         bool expireBeforeRestore,
         bool expireDuringRestore = false,
         bool deferExpiryTimers = false,
-        bool holdAdmissionLane = false
+        bool holdAdmissionLane = false,
+        bool holdOwnerLeaseRead = false
     )
     {
         var actorId = $"preparation-expiry-{Guid.NewGuid():N}";
@@ -93,6 +104,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var leaseReadGate = new OwnerLeaseReadGateStore(store);
         var targetCommits = 0;
         if (expireDuringRestore || holdAdmissionLane)
             store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
@@ -126,7 +138,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
-            store,
+            holdOwnerLeaseRead ? leaseReadGate : store,
             roots,
             registerTargetSpot: true,
             timeProvider: clock,
@@ -274,8 +286,25 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 await trace.WaitAsync("targetStateRestoring");
                 Assert.False(trace.HasTargetAuthorityMutation);
+                if (holdOwnerLeaseRead)
+                {
+                    // Hold the target's read of the source owner lease in flight, as the
+                    // auto-connect check does, while the clock moves past the lease lifetime.
+                    var authority = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                        await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                        )
+                    );
+                    leaseReadGate.Arm(
+                        ZLinkProviderLocationRepository.OwnerKey(authority.Snapshot.OwnerId)
+                    );
+                    // Expire the cached lease snapshot so the next check reads the store.
+                    clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(50));
+                    await leaseReadGate.Held.WaitAsync(wait.Token);
+                }
                 // Run the target timer callbacks while the Restore gate still holds the import.
                 await Task.Run(() => clock.AdvanceMonotonic(preparationTimeout));
+                leaseReadGate.Release();
                 releaseRestore.SetResult();
             }
             await trace.WaitAsync("publicJoinCompleted");
@@ -331,6 +360,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             await heldAdmissionLane;
             releaseCapture.TrySetResult();
             releaseRestore.TrySetResult();
+            leaseReadGate.Release();
         }
     }
 }
