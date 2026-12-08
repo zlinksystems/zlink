@@ -293,7 +293,7 @@ class ops_monitor_service_t final : public fw::hosted_service_t
         // --8<-- [end:doc-zw-observe-peers]
         // --8<-- [start:doc-zw-snapshot-peers]
         try {
-            apply_snapshot (runtime.snapshot (names_t::mesh));
+            apply_snapshot (*runtime.snapshot (names_t::mesh));
         }
         catch (...) {
         }

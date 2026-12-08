@@ -684,7 +684,17 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     current: ZLinkRouteMeshStatus
   ): ZLinkRouteMeshStatus {
     const published = state.lastSnapshot;
-    const next = { ...current, sequence: (published?.sequence ?? 0n) + 1n, observedAt: new Date() };
+    const observedAt = Date.now();
+    current.peers.forEach(Object.freeze);
+    current.channels.forEach(Object.freeze);
+    const next = Object.freeze({
+      ...current,
+      peers: Object.freeze(current.peers),
+      channels: Object.freeze(current.channels),
+      placement: Object.freeze(current.placement),
+      sequence: (published?.sequence ?? 0n) + 1n,
+      get observedAt() { return new Date(observedAt); }
+    });
     state.lastSnapshot = next;
     for (const observer of [...state.observers]) this.publishStatus(meshName, observer, next);
     return next;

@@ -1573,6 +1573,40 @@ test(routeMeshAllocationTest, () => {
   }
 });
 
+test('RouteMesh publishes read-only status that survives later publication and shutdown', () => {
+  const { runtime, peers } = createRouteMeshQueryFixture(1, 1, true);
+  const first = runtime.snapshot('game');
+  const sequence = first.sequence;
+  const observedAt = first.observedAt.getTime();
+  const originalPeer = first.peers[0].nodeRid;
+  for (const [target, key, value] of [
+    [first, 'sequence', 0n],
+    [first.peers, '0', null],
+    [first.peers[0], 'nodeRid', 'changed-by-caller'],
+    [first.channels, '0', null],
+    [first.channels[0], 'channelName', 'changed-by-caller'],
+    [first.placement, 'activeActorCount', 100]
+  ]) {
+    assert.equal(Reflect.set(target, key, value), false, String(key));
+  }
+  first.observedAt.setTime(0);
+  const unchanged = runtime.snapshot('game');
+  assert.equal(unchanged.sequence, sequence);
+  assert.equal(unchanged.observedAt.getTime(), observedAt);
+
+  peers[0].routingId = 'replacement';
+  const replacement = runtime.snapshot('game');
+  assert.equal(replacement.sequence, sequence + 1n);
+  assert.equal(replacement.peers[0].nodeRid, 'replacement');
+  runtime.stopObservers();
+  assert.equal(runtime.snapshot('game').state, framework.ZLinkTopologyState.Stopped);
+  assert.equal(first.sequence, sequence);
+  assert.equal(first.observedAt.getTime(), observedAt);
+  assert.equal(first.peers[0].nodeRid, originalPeer);
+  assert.equal(first.channels[0].channelName, 'channel-0');
+  assert.equal(first.placement.activeActorCount, 0);
+});
+
 test('RouteMesh queries publish one sequence for each peer, channel, or placement change', async () => {
   const { runtime, node, peers, advertised, counts } = createRouteMeshQueryFixture(4, 1, true);
   let published = runtime.snapshot('game');
@@ -1606,7 +1640,7 @@ test('RouteMesh queries publish one sequence for each peer, channel, or placemen
   counts.activeSpotCount = 1;
   assert.equal(next().placement.activeSpotCount, 1);
   assert.equal(runtime.isReady('game'), true);
-  assert.equal(runtime.snapshot('game').observedAt, published.observedAt);
+  assert.equal(runtime.snapshot('game').observedAt.getTime(), published.observedAt.getTime());
   const events = runtime.observe('game')[Symbol.asyncIterator]();
   try {
     assert.equal((await events.next()).value.status, published);
