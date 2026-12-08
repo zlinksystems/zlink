@@ -4,10 +4,12 @@
 #include "reliable.h"
 #include "../client/include/zlink_udp_client.h"
 #include "../server/message.hpp"
+#include "../server/fast_tick.hpp"
 #include "../channel/channel.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <cstdlib>
 #include <thread>
@@ -41,6 +43,13 @@ bool test_send_budget = false;
 bool test_throughput = false;
 bool receipt_only = false;
 int timeout_seconds = 8;
+// Tick experiments (#6533). Defaults keep the harness behaviour: send -> receive -> advance,
+// 16 ms with a bandwidth cap (else 2 ms), and a 1 ms polling wait.
+int tick_ms = 0;                  // --tick-ms: override the tick period of this peer
+bool server_product_order = false; // --server-product-order: advance -> receive -> app -> send (server.cpp Tick)
+int server_fast_tick_ms = 0;      // --server-fast-tick-ms: adaptive fast tick to busy clients (needs product order)
+bool server_timer_wait = false;   // --server-timer-wait: sleep until the next tick like the asio timer
+int idle_ms = 0;                  // --idle-ms: client waits after connecting; server reports idle CPU
 int outage_ms = 0;
 uint32_t reliable_window = 0;
 constexpr int LinkDelayMs = 40;
@@ -203,14 +212,27 @@ public:
         return YOJIMBO_NEW(allocator, zlink_udp::PayloadFactory, allocator);
     }
     bool UseCustomPacketIO() const override { return true; }
-    void SendPacket(const Address &to,const uint8_t *data,int bytes) override { link.Send(to,data,bytes); }
-    int ReceivePacket(Address &from,uint8_t *data,int max) override { return link.Receive(from,data,max); }
+    void SendPacket(const Address &to,const uint8_t *data,int bytes) override { ++sent_packets; link.Send(to,data,bytes); }
+    int ReceivePacket(Address &from,uint8_t *data,int max) override {
+        const int bytes = link.Receive(from,data,max);
+        // The harness has one client, slot 0; a multi-client server maps the address to its slot.
+        if (fast_tick && bytes > 0) fast_tick->NoteDatagram(0, bytes, received_at ? received_at() : 0.0);
+        return bytes;
+    }
     PacketLink link;
+    uint64_t sent_packets = 0;
+    zlink_udp::FastTickPolicy *fast_tick = nullptr;
+    double (*received_at)() = nullptr;
 };
-class TestServer final : public Server {
+class TestServer final : public zlink_udp::FastTickServer {
 public:
-    using Server::Server;
+    using FastTickServer::FastTickServer;
 };
+double ProcessCpuSeconds() {
+    timespec t{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return double(t.tv_sec) + double(t.tv_nsec) / 1e9;
+}
 class TestClient final : public Client {
 public:
     using Client::Client;
@@ -455,15 +477,61 @@ int server_main() {
     double unreliable_gap_max_ms = 0.0;
     zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
     std::chrono::steady_clock::time_point completion_started;
-    auto next_tick = std::chrono::steady_clock::now();
-    while (true) {
-        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
-        next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
+    using SteadyClock = std::chrono::steady_clock;
+    const auto base_period = std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
+    const auto fast_period = std::chrono::milliseconds(server_fast_tick_ms);
+    zlink_udp::FastTickPolicy fast_tick;
+    if (server_fast_tick_ms) { adapter.fast_tick = &fast_tick; adapter.received_at = Now; }
+    struct OneClient {
+        TestServer &server;
+        void SendPackets() { server.SendPacketsTo(0); }
+    } fast_peer{server};
+    uint64_t ticks = 0, fast_ticks = 0, fast_sends = 0;
+    auto send_all = [&] {
         if (test_throughput && server.IsClientConnected(0))
             adapter.link.SendPacedTick(server, server.HasMessagesToSend(0, ReliableChannel));
         else
             server.SendPackets();
-        server.ReceivePackets(); server.AdvanceTime(Now());
+        if (server_fast_tick_ms) fast_tick.NoteSent(server, 0);
+    };
+    auto send_fast = [&] {
+        if (!fast_tick.ShouldSendFast(server, 0, Now())) return;
+        ++fast_sends;
+        if (test_throughput) adapter.link.SendPacedTick(fast_peer, server.HasMessagesToSend(0, ReliableChannel));
+        else server.SendPacketsTo(0);
+    };
+    // CPU phases: idle = connect+300 ms .. connect+idle_ms, busy = end of idle .. last reliable frame.
+    struct Phase { double cpu = 0; SteadyClock::time_point at{}; uint64_t tx = 0, ticks = 0; bool set = false; };
+    Phase connected_phase, idle_start, idle_end, busy_end;
+    auto mark = [&](Phase &phase) {
+        if (phase.set) return;
+        phase = Phase{ProcessCpuSeconds(), SteadyClock::now(), adapter.sent_packets, ticks, true};
+    };
+    auto next_base = SteadyClock::now();
+    auto next_tick = next_base;
+    while (true) {
+        const auto now = SteadyClock::now();
+        if (now < next_tick) {
+            if (server_timer_wait) std::this_thread::sleep_until(next_tick);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        const bool base_tick = now >= next_base;
+        if (base_tick) next_base += base_period;
+        ++ticks;
+        if (!base_tick) ++fast_ticks;
+        if (server_product_order) {
+            server.AdvanceTime(Now()); server.ReceivePackets();
+        } else {
+            send_all();
+            server.ReceivePackets(); server.AdvanceTime(Now());
+        }
+        if (server.IsClientConnected(0)) {
+            mark(connected_phase);
+            const auto since = SteadyClock::now() - connected_phase.at;
+            if (idle_ms && since >= std::chrono::milliseconds(300)) mark(idle_start);
+            if (since >= std::chrono::milliseconds(idle_ms)) mark(idle_end);
+        }
         for (int channel : {ReliableChannel, UnreliableChannel}) {
             while (Message *base = server.ReceiveMessage(0, channel)) {
                 if (!zlink_udp::IsPayloadMessage(base)) { server.ReleaseMessage(0, base); server.Stop(); return 3; }
@@ -518,16 +586,38 @@ int server_main() {
             server.Stop();
             return 9;
         }
+        if (server_product_order) {
+            if (base_tick) send_all();
+            else send_fast();
+        }
         // The server keeps running (and retransmitting echoes) until the client has received
         // everything and disconnects; a fixed grace period raced the last echoes under 5% loss.
         if (reliable_received == ReliableCount && last_unreliable == UnreliableCount) {
             if (completion_started == std::chrono::steady_clock::time_point()) completion_started = std::chrono::steady_clock::now();
+            if (!server.IsClientConnected(0) || !server.HasMessagesToSend(0, ReliableChannel)) mark(busy_end);
             if (!server.IsClientConnected(0)) break;
             if (std::chrono::steady_clock::now() - completion_started > std::chrono::seconds(15)) {
                 std::fprintf(stderr, "server: client did not finish within 15 s of server completion\n");
                 server.Stop(); return 6;
             }
         }
+        if (server_fast_tick_ms && fast_tick.AnyBusy(server, 1, Now()))
+            next_tick = std::min(next_tick + fast_period, next_base);
+        else
+            next_tick = next_base;
+    }
+    if (idle_end.set && busy_end.set) {
+        const auto wall = [](const Phase &a, const Phase &b) { return std::chrono::duration<double>(b.at - a.at).count(); };
+        const Phase &busy_start = idle_end;
+        std::printf("server cpu order=%s tick_ms=%lld fast_tick_ms=%d timer_wait=%d idle_cpu_s=%.6f idle_wall_s=%.3f idle_tx=%llu idle_ticks=%llu "
+                    "busy_cpu_s=%.6f busy_wall_s=%.3f busy_tx=%llu busy_ticks=%llu total_cpu_s=%.6f ticks=%llu fast_ticks=%llu fast_sends=%llu\n",
+                    server_product_order ? "product" : "harness", (long long)base_period.count(), server_fast_tick_ms, server_timer_wait ? 1 : 0,
+                    idle_start.set ? busy_start.cpu - idle_start.cpu : 0.0, idle_start.set ? wall(idle_start, busy_start) : 0.0,
+                    (unsigned long long)(idle_start.set ? busy_start.tx - idle_start.tx : 0),
+                    (unsigned long long)(idle_start.set ? busy_start.ticks - idle_start.ticks : 0),
+                    busy_end.cpu - busy_start.cpu, wall(busy_start, busy_end),
+                    (unsigned long long)(busy_end.tx - busy_start.tx), (unsigned long long)(busy_end.ticks - busy_start.ticks),
+                    ProcessCpuSeconds(), (unsigned long long)ticks, (unsigned long long)fast_ticks, (unsigned long long)fast_sends);
     }
     server.Stop();
     adapter.link.Report("server link");
@@ -561,10 +651,11 @@ int client_main() {
     double unreliable_gap_max_ms = 0.0;
     auto next_state = std::chrono::steady_clock::now();
     auto next_tick = next_state;
+    std::chrono::steady_clock::time_point connected_at;
     auto next_legacy_report = next_state + std::chrono::seconds(5);
     while (true) {
         if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
-        next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
+        next_tick += std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
         if (test_throughput && client.IsConnected())
             adapter.link.SendPacedTick(client, client.HasMessagesToSend(ReliableChannel));
         else
@@ -577,7 +668,9 @@ int client_main() {
             break;
         }
         if (client.IsConnected()) {
-            if (test_throughput && !requests.Submit(reliable_received, [&](const auto &bytes) {
+            if (connected_at == std::chrono::steady_clock::time_point()) connected_at = std::chrono::steady_clock::now();
+            const bool idle = std::chrono::steady_clock::now() - connected_at < std::chrono::milliseconds(idle_ms);
+            if (test_throughput && !idle && !requests.Submit(reliable_received, [&](const auto &bytes) {
                 if (requests.sent == 0) reliable_started = std::chrono::steady_clock::now();
                 return SubmitBudgeted(budget, bytes.size(),
                     [&] { return zlink_udp::CreatePayload(client, ReliableChannel, bytes.data(), bytes.size()); },
@@ -770,10 +863,16 @@ int main(int argc, char **argv) {
             ThroughputSeed=static_cast<uint32_t>(seed);
         }
         else if (!std::strcmp(argv[i], "--receipt-only")) receipt_only=true;
+        else if (!std::strcmp(argv[i], "--tick-ms") && i+1<argc) tick_ms=std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--server-product-order")) server_product_order=true;
+        else if (!std::strcmp(argv[i], "--server-fast-tick-ms") && i+1<argc) server_fast_tick_ms=std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--server-timer-wait")) server_timer_wait=true;
+        else if (!std::strcmp(argv[i], "--idle-ms") && i+1<argc) idle_ms=std::atoi(argv[++i]);
         else if (argv[i][0]!='-' && port==49381) port=std::atoi(argv[i]);
         else return 64;
     }
     if (port <= 0 || port > 65535 || ReliableCount == 0 || timeout_seconds <= 0 || outage_ms < 0) return 64;
+    if (tick_ms < 0 || idle_ms < 0 || server_fast_tick_ms < 0 || (server_fast_tick_ms && !server_product_order)) return 64;
     // A low-bandwidth run limits in-flight block messages so the unreliable state
     // channel continues to transmit while reliable fragments occupy the link.
     if (!reliable_window) reliable_window = bandwidth_bps ? 1 : 256;
