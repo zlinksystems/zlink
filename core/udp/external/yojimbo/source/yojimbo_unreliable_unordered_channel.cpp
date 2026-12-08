@@ -213,12 +213,6 @@ namespace yojimbo
             messages[numMessages++] = message;
         }
 
-        if ( m_config.discardUnsentMessages )
-        {
-            while ( !m_messageSendQueue->IsEmpty() )
-                m_messageFactory->ReleaseMessage( m_messageSendQueue->Pop() );
-        }
-
         if ( numMessages == 0 )
             return 0;
 

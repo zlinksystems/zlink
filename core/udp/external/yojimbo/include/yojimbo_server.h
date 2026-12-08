@@ -99,7 +99,6 @@ namespace yojimbo
         ~Server();
 
         bool Start( int maxClients ) YOJIMBO_OVERRIDE;
-        bool StartWithTokenValidation( int maxClients, const uint8_t * previousPrivateKey );
 
         void Stop() YOJIMBO_OVERRIDE;
 
@@ -148,9 +147,6 @@ namespace yojimbo
         void ConnectDisconnectCallbackFunction( int clientIndex, int connected );
 
         void SendLoopbackPacketCallbackFunction( int clientIndex, const uint8_t * packetData, int packetBytes, uint64_t packetSequence );
-
-        bool StartInternal( int maxClients, const uint8_t * previousPrivateKey, bool validateToken );
-        static void StaticTokenRejected( void * context, netcode_address_t * from );
 
         static void StaticConnectDisconnectCallbackFunction( void * context, int clientIndex, int connected );
 
