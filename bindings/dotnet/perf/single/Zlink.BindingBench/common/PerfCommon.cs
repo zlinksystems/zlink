@@ -118,11 +118,9 @@ internal sealed class SingleBatch
             for (int i = 0; i < Count; i++)
                 RequireSent(send(StampPayload()));
 
-            Record(ReceiveBatchGap(receive, receivePoller, events), Stopwatch.GetTimestamp());
-            for (int i = 1; i < Count; i++)
+            for (int i = 0; i < Count; i++)
             {
-                var parts = receive(RecvFlags.DontWait)
-                    ?? ReceiveBatchGap(receive, receivePoller, events);
+                var parts = ReceiveBatchPart(receive, receivePoller, events, first: i == 0);
                 Record(parts, Stopwatch.GetTimestamp());
             }
         });
@@ -137,18 +135,32 @@ internal sealed class SingleBatch
             throw new InvalidOperationException("Socket submit returned BACKPRESSURED.");
     }
 
-    internal IReadOnlyList<Message> ReceiveBatchGap(ReceivePart receive, IPoller poller,
-        PollEvent[] events)
+    internal IReadOnlyList<Message> ReceiveBatchPart(ReceivePart receive, IPoller poller,
+        PollEvent[] events, bool first)
     {
-        if (_phase != ActivePhase)
-            return receive(RecvFlags.None)
-                ?? throw new InvalidOperationException("Blocking warmup receive returned no data.");
+        TimeSpan timeout = BatchWaitTimeout();
+        if (!first)
+        {
+            if (receive(RecvFlags.DontWait) is { } drained)
+                return drained;
+            timeout = BatchWaitTimeout();
+        }
 
+        if (timeout == Timeout.InfiniteTimeSpan)
+            return receive(RecvFlags.None)
+                ?? throw new InvalidOperationException("Blocking batch receive returned no data.");
+
+        // A bounded poll lets the socket keep infinite receive timeout during active.
         while (true)
         {
-            if (poller.Wait(events, BatchWaitTimeout()) > 0
-                && receive(RecvFlags.DontWait) is { } parts)
-                return parts;
+            int ready = poller.Wait(events, timeout);
+            timeout = BatchWaitTimeout();
+            if (ready > 0)
+            {
+                if (receive(RecvFlags.DontWait) is { } parts)
+                    return parts;
+                timeout = BatchWaitTimeout();
+            }
         }
     }
 

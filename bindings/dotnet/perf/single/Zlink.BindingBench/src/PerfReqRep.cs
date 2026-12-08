@@ -92,8 +92,7 @@ internal static class PerfReqRep
 
             for (int i = 0; i < batch.Count; i++)
             {
-                var parts = (i == 0 ? null : receive(RecvFlags.DontWait))
-                    ?? batch.ReceiveBatchGap(receive, receivePoller, events);
+                var parts = batch.ReceiveBatchPart(receive, receivePoller, events, first: i == 0);
                 // Echo the received parts so the requester can complete the
                 // exchange and apply the same measurement rules as one-way.
                 var reply = requestEnvelope.Reply().Message(parts[0]);

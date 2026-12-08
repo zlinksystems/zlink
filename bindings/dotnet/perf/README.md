@@ -75,6 +75,9 @@ The single runner builds the .NET 8 Release benchmark by default. Use
 `--reuse-build` to run an existing output or `--build-dir PATH` to select its
 directory. The runner uses the workspace Core by default and accepts
 `--core-version VERSION` to select a released Core runtime.
+The report records the Core source revision and build type. Workspace revisions
+include a `-dirty` suffix when the Core worktree has changes. The build type is
+`unknown` when the selected Core runtime has no build configuration metadata.
 
 ### Single measurement
 
@@ -100,10 +103,11 @@ observed batch size and HWM for the sender and receiver. The default application
 message has two parts
 `[payload, empty]`. The default context I/O thread count is one.
 
-Waits during active measurement have no receive timeout.
-`PERF_SINGLE_RCVTIMEO_MS` bounds receive and completion waits during batch finish,
-including the first receive if it starts after the deadline.
-`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
+Waits during active measurement have no receive timeout. After the deadline,
+receive and completion waits share the remaining batch finish budget, including
+the first receive. That budget ends at the deadline plus `PERF_SINGLE_RCVTIMEO_MS`.
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the budget for PUBSUB. The send and
+receive timeout variables accept positive integers.
 [Single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
 
 The benchmark uses the Core request timeout default.

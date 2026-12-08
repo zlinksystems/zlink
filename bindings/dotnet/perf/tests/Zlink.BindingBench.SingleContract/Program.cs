@@ -191,19 +191,31 @@ static void CheckZeroValidMessages(PerfOptions options, ISocket sender, ISocket 
 
 static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPairSocket receiver)
 {
+    options = options with { RcvTimeoutMs = 600 };
     SingleSockets.Connect(options, receiver, sender);
     using var received = Received.Create();
     using var poller = Zlink.CreatePoller();
     poller.Add(receiver, PollEventFlags.PollIn, 0);
     var events = new PollEvent[1];
-    SingleBatch.ReceivePart receive = flags =>
-        receiver.Recv(received, flags) ? received.Parts : null;
-
-    foreach (bool sendFirst in new[] { false, true })
+    var receiveCalls = new List<RecvFlags>();
+    bool forceDrainGap = false;
+    IReadOnlyList<Message>? Receive(RecvFlags flags)
     {
-        var batch = new SingleBatch(options, 2);
+        receiveCalls.Add(flags);
+        if (forceDrainGap && flags == RecvFlags.DontWait)
+        {
+            forceDrainGap = false;
+            return null;
+        }
+        return receiver.Recv(received, flags) ? received.Parts : null;
+    }
+
+    foreach (bool firstMissing in new[] { true, false })
+    {
+        var batch = new SingleBatch(options, 5);
         long activeStarted = 0;
         bool enteredFinish = false;
+        receiveCalls.Clear();
 
         ExpectFailure<TimeoutException>(() => batch.Run(sender, receiver, () =>
         {
@@ -218,26 +230,52 @@ static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPa
 
             activeStarted = Stopwatch.GetTimestamp();
             Require(batch.BatchWaitTimeout() == Timeout.InfiniteTimeSpan, "Active wait must be unbounded.");
-            if (sendFirst)
+            if (!firstMissing)
             {
                 SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
-                batch.ReceiveBatchGap(receive, poller, events);
+                batch.ReceiveBatchPart(Receive, poller, events, first: true);
+                SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
+                batch.ReceiveBatchPart(Receive, poller, events, first: false);
+                forceDrainGap = true;
+                SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
+                batch.ReceiveBatchPart(Receive, poller, events, first: false);
+                Require(receiveCalls.SequenceEqual(
+                        new[] { RecvFlags.None, RecvFlags.DontWait, RecvFlags.DontWait, RecvFlags.None }),
+                    "Expected a blocking first receive, a drain hit and a drain gap with a blocking fallback.");
             }
 
-            // Leave the first or second message missing when the batch crosses into finish.
             Thread.Sleep(TimeSpan.FromSeconds(options.DurationSeconds));
             TimeSpan finishWait = batch.BatchWaitTimeout();
             Require(finishWait > TimeSpan.Zero && finishWait <= TimeSpan.FromMilliseconds(options.RcvTimeoutMs),
                 $"Expected a bounded finish wait, got {finishWait.TotalMilliseconds:F0} ms.");
             enteredFinish = true;
-            batch.ReceiveBatchGap(receive, poller, events);
+            if (!firstMissing)
+            {
+                Thread.Sleep(options.RcvTimeoutMs / 2);
+                SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
+                batch.ReceiveBatchPart(Receive, poller, events, first: false);
+                Require(batch.BatchWaitTimeout() <= finishWait - TimeSpan.FromMilliseconds(options.RcvTimeoutMs / 2),
+                    "A successful finish receive must leave only the remaining batch budget.");
+            }
+            batch.ReceiveBatchPart(Receive, poller, events, first: firstMissing);
         }), "Timed out finishing the receive batch.");
 
         double elapsedMs = Stopwatch.GetElapsedTime(activeStarted).TotalMilliseconds;
-        Require(enteredFinish && elapsedMs >= options.DurationSeconds * 1000 + options.RcvTimeoutMs - 50,
-            $"Receive gap failed before the batch finish window ({elapsedMs:F0} ms).");
-        string position = sendFirst ? "remainder" : "first";
-        Console.WriteLine($"PASS unbounded active wait and bounded {position} receive during batch finish ({elapsedMs:F0} ms)");
+        int expectedMs = options.DurationSeconds * 1000 + options.RcvTimeoutMs;
+        Require(enteredFinish && elapsedMs >= expectedMs - 50 && elapsedMs < expectedMs + 250,
+            $"Receive did not time out at the batch finish deadline ({elapsedMs:F0} ms).");
+        int observedCalls = firstMissing ? 0 : 6;
+        Require(receiveCalls.Count == observedCalls
+            && (firstMissing || receiveCalls[^1] == RecvFlags.DontWait),
+            "The missing message must use a bounded poll, with a nonblocking attempt for the remainder.");
+        SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, batch.StampPayload()));
+        ExpectFailure<TimeoutException>(
+            () => batch.ReceiveBatchPart(Receive, poller, events, first: firstMissing),
+            "Timed out finishing the receive batch.");
+        Require(receiveCalls.Count == observedCalls && receiver.Recv(received, RecvFlags.DontWait),
+            "A queued message must remain unread once the finish deadline has expired.");
+        string position = firstMissing ? "first" : "remainder";
+        Console.WriteLine($"PASS unbounded active wait and shared finish deadline for {position} receive ({elapsedMs:F0} ms)");
     }
 }
 
