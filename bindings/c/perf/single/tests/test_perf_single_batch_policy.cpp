@@ -97,25 +97,48 @@ void check_receive_timeout ()
                  == ZLINK_CONFIG_OK && actual == expected,
                "unexpected receive timeout");
     };
-    received_parts_t first;
-    receive_one (first, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-        check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
+    const auto check_drain = [&] (batch_t &window, int expected) {
+        int attempts = 0;
+        const auto result = receive_batch_item (
+          window, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+              if (++attempts == 1) {
+                  check (flags == ZLINK_RECV_FLAGS_DONTWAIT, "batch drain must try nonblocking");
+                  check_timeout (-1);
+                  return ZLINK_RECV_NO_DATA;
+              }
+              check (flags == ZLINK_RECV_FLAGS_NONE, "stalled drain must block");
+              check_timeout (expected);
+              return ZLINK_RECV_OK;
+          });
+        check (result == ZLINK_RECV_OK && attempts == 2, "expected a blocking fallback");
         check_timeout (-1);
-        return ZLINK_RECV_OK;
-    });
-    first.owns_parts = false;
-
-    received_parts_t remaining;
-    receive_one (remaining, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-        if (flags == ZLINK_RECV_FLAGS_DONTWAIT) {
+    };
+    batch_t batch (64, 2);
+    int windows = 0;
+    batch.measure (1, [&] (batch_t &window) {
+        check_drain (window, -1);
+        // Carry one batch past each window. Only the active window has a
+        // batch finish phase.
+        perf_idle_wait_ms (SINGLE_WARMUP_MS + 1);
+        check_drain (window, ++windows == 2 ? 1 : -1);
+        const auto result = receive_batch_item (
+          window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+              check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
+              check_timeout (-1);
+              return ZLINK_RECV_OK;
+          });
+        check (result == ZLINK_RECV_OK, "expected first receive to succeed");
+        if (windows == 2) {
+            received_parts_t missing;
+            check (receive_batch_item (
+                     window, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+                         return receive_raw (receiver.get (), missing, flags);
+                     }) == ZLINK_RECV_NO_DATA,
+                   "batch finish must time out when the remaining message never arrives");
             check_timeout (-1);
-            return ZLINK_RECV_NO_DATA;
         }
-        check_timeout (1);
-        return ZLINK_RECV_OK;
     });
-    remaining.owns_parts = false;
-    check_timeout (-1);
+    check (windows == 2, "expected warmup and active windows");
 }
 
 void check_invalid_records_are_excluded (bool reqrep)
@@ -166,7 +189,7 @@ void check_invalid_records_are_excluded (bool reqrep)
             zlink_completion_id_t completion_id = 0;
             const auto result = reqrep
                                   ? zlink_request (sender.get (), NULL, parts, count,
-                                                   ZLINK_SEND_FLAGS_NONE, REQUEST_CASE_TIMEOUT_MS,
+                                                   ZLINK_SEND_FLAGS_NONE, USE_CORE_REQUEST_TIMEOUT,
                                                    NULL, &completion_id)
                                   : perf_zlink_send_parts (sender.get (), parts, count,
                                                            ZLINK_SEND_FLAGS_NONE);

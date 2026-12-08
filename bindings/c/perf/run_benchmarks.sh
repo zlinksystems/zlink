@@ -222,7 +222,7 @@ Options:
   --build-dir PATH            Official platform build directory (Linux: <repo>/bindings/c/build; Windows: <repo>/bindings/c/build/windows-x64).
   --reuse-build               Reuse existing build directory as-is (skip configure/build).
   --clean-build               Remove build directory and do a clean build.
-  --output PATH               Tee console logs to a file.
+  --output PATH               Save a copy of the single report.
   --results-dir PATH          Override result root directory.
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
@@ -951,6 +951,9 @@ if [[ -n "${RESULTS_TAG}" ]]; then
   RUN_CMD+=("--results-tag" "${RESULTS_TAG}")
 fi
 RUN_CMD+=("--result-file" "${RESULT_FILE}")
+if [[ -n "${OUTPUT_FILE}" ]]; then
+  RUN_CMD+=("--output" "${OUTPUT_FILE}")
+fi
 if [[ -n "${SINGLE_BATCH}" ]]; then
   RUN_CMD+=("--batch" "${SINGLE_BATCH}")
 fi
@@ -1088,9 +1091,4 @@ done
 echo
 
 SHOW_TOTAL_TIME=1
-if [[ -n "${OUTPUT_FILE}" ]]; then
-  mkdir -p "$(dirname "${OUTPUT_FILE}")"
-  env "${RUN_ENV[@]}" "${RUN_CMD[@]}" | tee "${OUTPUT_FILE}"
-else
-  env "${RUN_ENV[@]}" "${RUN_CMD[@]}"
-fi
+env "${RUN_ENV[@]}" "${RUN_CMD[@]}"

@@ -39,7 +39,7 @@ Options:
   -BuildDir PATH               Official build directory (default: bindings\c\build).
   -Build, -CleanBuild          Remove the build directory and do a clean build.
   -ReuseBuild                  Reuse the existing build directory without building.
-  -OutputFile PATH             Tee console logs to a file.
+  -OutputFile PATH             Save a copy of the single report.
   -ResultsDir PATH             Override result root directory.
   -ResultsTag NAME             Optional tag in saved result filename.
   -Runs N                      Iterations per pattern/transport/size (default: 1).
@@ -583,6 +583,9 @@ if ($ResultsTag) {
     $RunArgs += @("--results-tag", $ResultsTag)
 }
 $RunArgs += @("--result-file", $ResultFile)
+if ($OutputFile) {
+    $RunArgs += @("--output", $OutputFile)
+}
 
 $RunEnv = @{}
 if (-not $IoThreads) { $IoThreads = $env:PERF_IO_THREADS }
@@ -729,15 +732,7 @@ foreach ($key in $RunEnv.Keys) {
 }
 
 try {
-    if ($OutputFile) {
-        $OutputDir = Split-Path $OutputFile -Parent
-        if ($OutputDir -and -not (Test-Path $OutputDir)) {
-            New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
-        }
-        & $PythonExe $BenchComparisonScript @RunArgs | Tee-Object -FilePath $OutputFile
-    } else {
-        & $PythonExe $BenchComparisonScript @RunArgs
-    }
+    & $PythonExe $BenchComparisonScript @RunArgs
     $ExitCode = $LASTEXITCODE
 } finally {
     foreach ($key in $RunEnv.Keys) {

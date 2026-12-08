@@ -50,29 +50,6 @@ struct received_parts_t
     std::vector<zlink_msg_t> overflow;
 };
 
-template <typename Receive>
-inline void receive_one (received_parts_t &message, bool first, void *socket, int finish_timeout,
-                         Receive receive)
-{
-    auto result = receive (first ? ZLINK_RECV_FLAGS_NONE : ZLINK_RECV_FLAGS_DONTWAIT);
-    // §1.4 gives the first receive an indefinite wait. Only a stalled drain
-    // with a batch finish timeout needs to change the socket option.
-    if (!first && result == ZLINK_RECV_NO_DATA) {
-        result = finish_timeout < 0
-                   ? receive (ZLINK_RECV_FLAGS_NONE)
-                   : receive_batch_finish (socket, finish_timeout, receive);
-    }
-
-    // Core retains an oversized record. Consume its parts so the next receive
-    // can advance and the caller can exclude this record from measurement.
-    if (result == ZLINK_RECV_BUFFER_TOO_SMALL && message.count > message.capacity ()) {
-        message.grow ();
-        result = receive (ZLINK_RECV_FLAGS_NONE);
-    }
-    require_single (result == ZLINK_RECV_OK, "receive batch message");
-    message.owns_parts = true;
-}
-
 struct batch_t
 {
     batch_t (size_t size, size_t count) :
@@ -121,7 +98,10 @@ struct batch_t
                     run_batch);
     }
 
-    bool finishing () const { return metric::now_ns () >= deadline; }
+    bool finishing () const
+    {
+        return phase == metric::phase_active && metric::now_ns () >= deadline;
+    }
 
     const size_t msg_size;
     const size_t payload_size;
@@ -147,6 +127,38 @@ struct batch_t
     metric::phase_t phase = metric::phase_warmup;
 };
 
+template <typename Receive>
+inline zlink_recv_result_t receive_batch_item (const batch_t &batch, bool first,
+                                                void *socket, int finish_timeout,
+                                                Receive receive)
+{
+    // §1.4 requires the first receive to block. Consult the active deadline
+    // only when a nonblocking drain cannot make progress.
+    if (first)
+        return receive (ZLINK_RECV_FLAGS_NONE);
+    const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
+    if (result != ZLINK_RECV_NO_DATA)
+        return result;
+    if (batch.finishing ())
+        return receive_batch_finish (socket, finish_timeout, receive);
+    return receive (ZLINK_RECV_FLAGS_NONE);
+}
+
+template <typename Receive>
+inline void receive_one (received_parts_t &message, const batch_t &batch, bool first,
+                         void *socket, int finish_timeout, Receive receive)
+{
+    auto result = receive_batch_item (batch, first, socket, finish_timeout, receive);
+    // Core retains an oversized record. Consume its parts so the next receive
+    // can advance and the caller can exclude this record from measurement.
+    if (result == ZLINK_RECV_BUFFER_TOO_SMALL && message.count > message.capacity ()) {
+        message.grow ();
+        result = receive (ZLINK_RECV_FLAGS_NONE);
+    }
+    require_single (result == ZLINK_RECV_OK, "receive batch message");
+    message.owns_parts = true;
+}
+
 template <typename Submit, typename Receive>
 inline void run_one_way_batch (batch_t &batch, void *receiver, int finish_timeout,
                                Submit submit, Receive receive)
@@ -154,7 +166,7 @@ inline void run_one_way_batch (batch_t &batch, void *receiver, int finish_timeou
     batch.send_all (submit);
     for (size_t i = 0; i < batch.n; ++i) {
         received_parts_t message;
-        receive_one (message, i == 0, receiver, finish_timeout, [&] (zlink_recv_flags_t flags) {
+        receive_one (message, batch, i == 0, receiver, finish_timeout, [&] (zlink_recv_flags_t flags) {
             return receive (message, flags);
         });
         batch.record (message.data (), message.count, metric::now_ns ());

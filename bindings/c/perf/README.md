@@ -98,8 +98,10 @@ defines the warmup duration, one-way batch formula, and REQREP size table.
 REQREP accepts only the sizes listed there, including when a batch override
 is set. Use `--batch` (`-Batch` in PowerShell) or `PERF_SINGLE_BATCH` to
 apply a positive diagnostic batch size.
-The binary's `SOCKET_OPTIONS` lines and the report's Socket Options section
-list the actual SNDHWM, RCVHWM, and N for each socket. The benchmark applies
+The benchmark emits `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>`
+on stderr for each socket. The runner adds the pattern, transport, message size,
+and run number and passes the rows to the shared single report renderer. The
+Socket Options section lists the actual SNDHWM, RCVHWM, and N. The benchmark applies
 both HWMs as 0 (unlimited) before bind or connect and checks both sockets'
 readbacks unless manual overrides are enabled. Any BACKPRESSURED submission
 fails the case. Single defaults to one Core I/O thread. Use `--io-threads` or
@@ -109,9 +111,10 @@ The measured wire message has two application parts, a payload with the
 29-byte measurement header and an empty tail. Use `--part-count 1` only for
 direct-send diagnostics. Socket send and receive timeouts default to 200 ms
 and can be set with `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS`.
-The first receive and active REQREP completion waits block indefinitely.
-`RCVTIMEO` bounds blocking waits for the rest of a one-way batch or for
-remaining REQREP completions once the measurement window has closed.
+Receive waits, including REQREP request and completion waits, block
+indefinitely within the measurement window. `RCVTIMEO` bounds receive waits
+when an in-progress batch crosses the window deadline. REQREP uses the
+Core default request timeout.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the SUB batch finish timeout.
 `PERF_SINGLE_TIMEOUT_SECONDS` bounds the whole case. The
 [single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
