@@ -104,7 +104,7 @@ void check_batch_receive_timeout (bool first_after_deadline)
         return receiver.recv (received, flags);
     };
 
-    constexpr auto finish_timeout = 20ms;
+    const auto finish_timeout = first_after_deadline ? 200ms : 20ms;
     bool received_first = false;
     auto active_started = std::chrono::steady_clock::time_point{};
     measurement_t measurement (64);
@@ -120,27 +120,25 @@ void check_batch_receive_timeout (bool first_after_deadline)
             }
 
             active_started = std::chrono::steady_clock::now ();
-            if (first_after_deadline) {
-                std::this_thread::sleep_until (active_started + 1005ms);
-            } else {
-                sender.send ().message (zlink::message_t::from ("first")).submit ();
-                receive_batch_message (message, receive, measurement, poller, finish_timeout);
-                require (message.parts ().size () == 1
-                           && message.parts ().front ().to_string () == "first",
-                         "missing first batch part");
-                received_first = true;
-                message.close ();
-            }
-            receive_batch_message (message, receive, measurement, poller, finish_timeout);
+            if (first_after_deadline)
+                std::this_thread::sleep_until (active_started + 1120ms);
+            sender.send ().message (zlink::message_t::from ("first")).submit ();
+            receive_batch_message (message, receive, measurement, poller, finish_timeout, true);
+            require (message.parts ().size () == 1
+                       && message.parts ().front ().to_string () == "first",
+                     "missing first batch part");
+            received_first = true;
+            message.close ();
+            receive_batch_message (message, receive, measurement, poller, finish_timeout, false);
         });
     }
     catch (const zlink::recv_error_t &error) {
         require (error.result () == zlink::recv_result_t::no_data, "unexpected receive error");
-        require (received_first != first_after_deadline, "unexpected completed receive");
+        require (received_first, "expected the first receive to complete");
         const auto elapsed = std::chrono::steady_clock::now () - active_started;
         require (elapsed >= 950ms + finish_timeout, "RCVTIMEO expired before batch finish");
-        require (elapsed < 1500ms, "receive exceeded the batch finish deadline");
-        std::cout << (first_after_deadline ? "first receive after deadline"
+        require (elapsed < 1075ms + finish_timeout, "receive exceeded the batch finish deadline");
+        std::cout << (first_after_deadline ? "late first receive with missing remainder"
                                           : "active receive with missing remainder")
                   << " failed after "
                   << std::chrono::duration_cast<std::chrono::milliseconds> (elapsed).count ()

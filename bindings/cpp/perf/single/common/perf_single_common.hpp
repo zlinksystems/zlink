@@ -46,6 +46,11 @@ class measurement_t
     zlink::message_t make_payload ();
     void record (const std::vector<zlink::message_t> &parts, int64_t received_at);
     bool wait_for_batch_input (zlink::poller_t &poller, std::chrono::milliseconds timeout) const;
+    bool batch_finish_expired (int64_t received_at, std::chrono::milliseconds timeout) const
+    {
+        return current_phase == metric::phase_active &&
+               std::chrono::nanoseconds (received_at - deadline) >= timeout;
+    }
     void report_socket (const char *role, zlink::socket_t &socket) const;
 
     const size_t batch_size;
@@ -98,16 +103,20 @@ inline void check_receive (int rc)
 }
 
 template <typename Envelope, typename Receive>
-void receive_batch_message (Envelope &message, Receive &receive,
-                            const measurement_t &measurement, zlink::poller_t &poller,
-                            std::chrono::milliseconds timeout)
+int64_t receive_batch_message (Envelope &message, Receive &receive,
+                               const measurement_t &measurement, zlink::poller_t &poller,
+                               std::chrono::milliseconds timeout, bool first)
 {
     using flags = zlink::recv_flags_t;
-    int rc = receive (message, flags::dontwait);
-    if (rc == static_cast<int> (zlink::recv_result_t::no_data)
-        && measurement.wait_for_batch_input (poller, timeout))
+    const int no_data = static_cast<int> (zlink::recv_result_t::no_data);
+    int rc = first ? no_data : receive (message, flags::dontwait);
+    if (rc == no_data && measurement.wait_for_batch_input (poller, timeout))
         rc = receive (message, flags::dontwait);
     check_receive (rc);
+    const auto received_at = metric::now_ns ();
+    if (measurement.batch_finish_expired (received_at, timeout))
+        check_receive (no_data);
+    return received_at;
 }
 
 template <typename Envelope, typename Socket, typename Send, typename Receive>
@@ -123,8 +132,9 @@ bool run_one_way (measurement_t &measurement, const char *pattern,
         for (size_t i = 0; i < measurement.batch_size; ++i)
             send (measurement.make_payload (), measurement.multipart);
         for (size_t i = 0; i < measurement.batch_size; ++i) {
-            receive_batch_message (message, receive, measurement, poller, timeout);
-            measurement.record (message.parts (), metric::now_ns ());
+            const auto received_at =
+              receive_batch_message (message, receive, measurement, poller, timeout, i == 0);
+            measurement.record (message.parts (), received_at);
             message.close ();
         }
     });

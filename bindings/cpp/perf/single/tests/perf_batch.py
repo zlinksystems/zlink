@@ -3,6 +3,8 @@
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 
 def check_case(binary, pattern, size, batch, override):
@@ -80,3 +82,27 @@ for name, binary in (
     assert invalid.returncode != 0
     assert name in invalid.stderr
     assert not invalid.stdout
+
+with tempfile.TemporaryDirectory(prefix="cpp-single-report-test-") as directory:
+    report = Path(directory) / "report.txt"
+    copy = Path(directory) / "copy.txt"
+    runner = Path(__file__).resolve().parents[1] / "run_comparison.py"
+    subprocess.run(
+        [sys.executable, str(runner), "PAIR", "--build-dir", str(Path(sys.argv[1]).parent),
+         "--duration", "1", "--runs", "1", "--result-file", str(report), "--output", str(copy)],
+        env={**env, "PERF_TRANSPORTS": "inproc", "PERF_MSG_SIZES": "64", "PERF_SINGLE_BATCH": "1024",
+             "PERF_SINGLE_PUBSUB_RCVTIMEO_MS": "321"},
+        check=True,
+        timeout=10,
+    )
+    rendered = report.read_text(encoding="utf-8")
+    assert copy.read_bytes() == report.read_bytes()
+    lines = rendered.splitlines()
+    for line in (
+        "- timeout_seconds: 30",
+        "- pubsub_rcvtimeo_ms: 321",
+        "| PAIR | inproc | 64 | 1 | sender | 0 | 0 | 1024 |",
+        "| PAIR | inproc | 64 | 1 | receiver | 0 | 0 | 1024 |",
+        "- status: complete",
+    ):
+        assert line in lines, (line, rendered)

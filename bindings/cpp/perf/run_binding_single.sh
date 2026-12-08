@@ -586,14 +586,6 @@ if [[ "${BUILD_MODE}" == "reuse" ]]; then
   fi
 fi
 
-prepare_cpp_runtime_dir() {
-  local core_build_dir=""
-  local runtime_lib=""
-  core_build_dir="$(resolve_configured_core_build_dir "${BUILD_DIR}")"
-  runtime_lib="$(resolve_core_runtime_library "${core_build_dir}")"
-  "${SCRIPT_DIR}/prepare_cpp_runtime.py" --suite single --runtime-lib "${runtime_lib}"
-}
-
 PYTHON_BIN=()
 if [[ "${IS_WINDOWS}" -eq 1 ]]; then
   if command -v py >/dev/null 2>&1; then
@@ -624,10 +616,11 @@ fi
 print_core_runtime_binding "${BUILD_DIR}"
 ensure_core_runtime_not_stale "${BUILD_DIR}" "run_benchmarks.sh"
 ensure_cpp_core_build_runtime_enabled "${BUILD_DIR}"
-prepare_core_runtime_metadata
 
 PATTERN_CSV="$(IFS=,; echo "${PATTERN_LIST[*]}")"
-RUNTIME_BUILD_DIR="$(prepare_cpp_runtime_dir)"
+PERF_CORE_RUNTIME_PATH="$(resolve_core_runtime_library "$(resolve_configured_core_build_dir "${BUILD_DIR}")")"
+RUNTIME_BUILD_DIR="$("${PYTHON_BIN[@]}" "${SCRIPT_DIR}/prepare_cpp_runtime.py" \
+  --suite single --runtime-lib "${PERF_CORE_RUNTIME_PATH}")"
 RUNTIME_BIN_DIR="${RUNTIME_BUILD_DIR}/bin"
 
 RUN_CMD=("${PYTHON_BIN[@]}" "${PERF_COMPARISON_SCRIPT}" "${PATTERN_CSV}" "--build-dir" "${RUNTIME_BIN_DIR}" "--runs" "${RUNS}")
@@ -654,17 +647,6 @@ RUN_ENV+=(PYTHONUNBUFFERED=1)
 RUN_ENV+=(PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}")
 RUN_ENV+=(PERF_CORE_VERSION="${ZLINK_CORE_VERSION}")
 RUN_ENV+=(PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH}")
-RUN_ENV+=(PERF_CORE_REVISION="${PERF_CORE_PROVENANCE_REVISION:-unknown}")
-RUN_ENV+=(PERF_CORE_DIRTY="${PERF_CORE_DIRTY_VALUE}")
-if [[ "${IS_WINDOWS}" -eq 1 ]]; then
-  RUN_ENV+=(PERF_BUILD_TYPE=Release)
-else
-  BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${BUILD_DIR}/CMakeCache.txt")"
-  RUN_ENV+=(PERF_BUILD_TYPE="${BUILD_TYPE:-Release}")
-fi
-if [[ -n "${PERF_CORE_RELEASE_TAG_VALUE}" ]]; then
-  RUN_ENV+=(PERF_CORE_RELEASE_TAG="${PERF_CORE_RELEASE_TAG_VALUE}")
-fi
 if [[ -n "${PERF_IO_THREADS}" ]]; then
   RUN_ENV+=(PERF_IO_THREADS="${PERF_IO_THREADS}")
 fi

@@ -20,15 +20,20 @@ int run_standard_bench_main (int argc, char **argv, const char *pattern, run_fn_
         if (show_settings) {
             const auto sndtimeo = single_send_timeout ();
             const auto rcvtimeo = batch_receive_timeout ();
-            if (std::string_view (pattern) == "PUBSUB")
-                batch_receive_timeout (true);
+            const auto pubsub_rcvtimeo = batch_receive_timeout (true);
             std::cout << SINGLE_WARMUP_MS.count () << ',' << sndtimeo.count () << ','
-                      << rcvtimeo.count () << '\n';
+                      << rcvtimeo.count () << ',' << pubsub_rcvtimeo.count () << '\n';
             return 0;
         }
 
         const std::string lib = argv[1];
         const std::string transport = argv[2];
+#ifdef _WIN32
+        if (transport == "ipc") {
+            std::cout << "SKIP," << lib << ',' << pattern << ',' << transport << ",Windows ipc\n";
+            return 0;
+        }
+#endif
         const std::string_view size_arg = argv[3];
         size_t size = 0;
         const auto end = size_arg.data () + size_arg.size ();

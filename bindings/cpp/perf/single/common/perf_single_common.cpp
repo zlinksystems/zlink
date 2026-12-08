@@ -288,7 +288,7 @@ bool measurement_t::wait_for_batch_input (zlink::poller_t &poller,
 
     const auto finish_remaining = std::chrono::ceil<std::chrono::milliseconds> (
       timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
-    return poller.wait (&event, 1, std::max (0ms, finish_remaining)) != 0;
+    return finish_remaining > 0ms && poller.wait (&event, 1, finish_remaining) != 0;
 }
 
 void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const

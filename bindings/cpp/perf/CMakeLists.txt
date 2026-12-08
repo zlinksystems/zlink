@@ -93,6 +93,8 @@ add_cpp_single_bench(cpp_perf_router_router
   "${PERF_ROOT_DIR}/single/src/perf_router_router.cpp")
 add_cpp_single_bench(cpp_perf_router_router_reqrep
   "${PERF_ROOT_DIR}/single/src/perf_router_router_reqrep.cpp")
+file(GENERATE OUTPUT "$<TARGET_FILE_DIR:cpp_perf_pair>/core-runtime.txt"
+  CONTENT "$<TARGET_FILE:${ZLINK_CPP_CORE_TARGET}>\n")
 # Multi server suite
 add_cpp_multi_server_bench(cpp_comp_src_dealer_dealer_server
   "${PERF_ROOT_DIR}/multi/src/perf_dealer_dealer_server.cpp")
