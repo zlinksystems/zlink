@@ -8,16 +8,14 @@ title: "입력과 스냅샷"
 
 > 이 문서는 client가 서버로 보내는 입력과 서버가 client로 보내는 스냅샷의 처리 규칙을 정한다. 필드 이름과 표기는 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)이 소유하고, 이 문서는 필드의 뜻과 서버·client의 동작만 정한다.
 
-> '(제안)' 표시는 인터페이스 재설계안으로 바뀌는 부분이며 아직 구현하지 않았다. 표시가 없는 내용은 지금 구현과 같다.
-
 ## 1. 입력의 두 종류
 
 한 입력 패킷(`NetworkSyncInputV1`)은 두 가지를 담는다.
 
 - 유지 입력(`input`): 목표 틱(`target_tick`)에 적용할 플레이어의 입력 상태이다. 입력이 없는 틱에는 직전 값을 유지할 수 있다.
-- 일회성 행동(`actions`): 발사처럼 한 번만 실행해야 하는 행동의 목록이다. 직전 값을 유지하지 않는다. 행동마다 `action_id`를 가진다.
+- 일회성 행동(`actions`): 발사처럼 한 번만 실행해야 하는 행동의 목록이다. 직전 값을 유지하지 않는다. 행동마다 `action_id`를 가진다. 행동마다 발생 시점의 view를 보관해 전송하며, 재전송에도 처음의 view를 쓴다([지연 보상 §1](07-lag-compensation.ko.md#1-화면-시점)).
 
-입력 패킷에는 현재 `match_id`와 `epoch`, client가 보낸 시각 `t1_us`, 마지막으로 받은 스냅샷의 틱 번호 `last_snapshot_tick`(없을 수 있음)도 들어 있다.
+입력 패킷에는 현재 `match_id`와 `epoch`, client가 보낸 시각 `t1_us`, 마지막으로 받은 스냅샷의 틱 번호 `last_snapshot_tick`(없을 수 있음)도 들어 있다. 전체 재요청은 이 필드를 `null`로 보낸다([델타 스냅샷 §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
 ## 2. 입력의 수용
 
@@ -32,8 +30,8 @@ title: "입력과 스냅샷"
 7. 입력의 목표 틱이 이미 시작했거나 지금 시각과 같으면(논리 시작 시각까지 남은 시간이 0 이하) `Late`이다. 상세는 [과부하와 늦은 행동](09-overload-and-late-actions.ko.md)이 소유한다.
 8. 목표 틱이 서버의 마지막 실행 틱보다 한 초 분량(초당 틱 수만큼의 틱)을 넘게 앞서면 `TooFarAhead`이다.
 9. 같은 Actor의 같은 목표 틱에 이미 입력이 있으면 `DuplicateTick`이다.
-10. 일회성 행동의 `action_id`가 이 Actor가 이 epoch에서 받아들인 마지막 번호보다 크지 않거나, 같은 패킷 안에서 앞 행동의 번호보다 크지 않으면 `DuplicateAction`이다. 이 경우 입력 전체를 받아들이지 않는다.
-11. 위를 모두 통과하면 `Accepted`이다. 서버는 입력과 행동을 그 틱의 대기 목록에 넣는다.
+10. 이미 받아들인 `action_id`의 행동은 그 행동만 건너뛴다. 같은 패킷의 새 `action_id` 행동과 입력은 계속 처리한다. 패킷 안에서 앞 행동보다 번호가 크지 않은 `action_id`가 있으면 `DuplicateAction`이며 입력 전체를 받아들이지 않는다. (확정: 대표님 09:06·PM 09:08)
+11. 위를 모두 통과하면 `Accepted`이다. 서버는 입력과 건너뛰지 않은 행동을 그 틱의 대기 목록에 넣는다(확정: 대표님 09:06·PM 09:08).
 
 서버는 한 번 받아들인 `action_id` 가운데 가장 큰 값만 기억한다. 한 입력 패킷의 행동은 번호가 커지는 순서여야 한다.
 
@@ -53,12 +51,12 @@ wire에는 아래 네 가지 결과(`disposition`)만 내보낸다.
 서버는 틱을 실행할 때 플레이어마다 입력을 하나 정한다.
 
 - 그 틱에 받아들인 입력이 있으면 그 입력과 행동을 쓴다.
-- 없으면, 마지막으로 입력을 적용한 틱이 있고 현재 틱과의 차이가 유지 시간 이내이면 그 마지막 입력을 다시 쓴다. 유지 시간은 옵션 `InputHold`이며 기본 150밀리초이다. 틱 수로는 `⌈InputHold / 틱 하나의 길이⌉`이다(제안. 지금은 5틱 고정이다). 초당 틱 30이면 `⌈150밀리초 / 33.33밀리초⌉ = 5`틱으로 지금과 같고, 초당 틱 60이면 9틱이다.
-- 그 밖이면 게임의 빠진 입력 callback(`MissingInput`)이 만든 값을 쓴다. 이 callback은 구현하지 않아도 되며, 구현하지 않으면 `default(TInput)`을 쓴다(제안. 지금은 `GetMissingInput`이고 반드시 구현해야 한다).
+- 없으면, 마지막으로 입력을 적용한 틱이 있고 현재 틱과의 차이가 유지 시간 이내이면 그 마지막 입력을 다시 쓴다. 유지 시간은 옵션 `InputHold`이며 기본 150밀리초이다. 틱 수로는 `⌈InputHold / 틱 하나의 길이⌉`이다. 초당 틱 30이면 `⌈150밀리초 / 33.33밀리초⌉ = 5`틱이고, 초당 틱 60이면 9틱이다.
+- 그 밖이면 게임의 빠진 입력 callback(`MissingInput`)이 만든 값을 쓴다. 이 callback은 구현하지 않아도 되며, 구현하지 않으면 `default(TInput)`을 쓴다.
 
 받아들인 입력 없이 정한 입력은 대체 입력이다. 서버는 대체 입력을 쓴 틱을 마지막 적용 틱으로 기록하지 않는다. 다음 스냅샷의 `used_fallback_input`이 대체 입력 여부를 알린다.
 
-서버는 `Step`의 입력 뷰에 입력 출처 `Source`를 싣는다(제안). 지금의 `UsedFallbackInput`(참/거짓)을 대신한다.
+서버는 `Step`의 입력 뷰에 입력 출처 `Source`를 싣는다.
 
 - `Received`: 그 틱에 받아들인 입력이다.
 - `Held`: 직전 입력을 유지한 값이다.
@@ -70,7 +68,7 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 ## 4. 스냅샷
 
-서버는 스냅샷을 보낼 때가 되면 게임이 만든 상태 전체를 한 번 만들고, 같은 상태를 모든 수신자에게 보낸다. 델타는 보내지 않는다. 이것은 게임이 선택 인터페이스를 구현하지 않았을 때의 동작이다. 게임이 수신자별 상태(`INetworkSyncInterest`, [관심 영역](13-area-of-interest.ko.md))나 델타(`INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`, [델타 스냅샷](12-delta-snapshot.ko.md))를 구현하면 그 문서가 정한 대로 달라진다(제안). 스냅샷(`NetworkSyncSnapshotV1`)에는 아래가 들어 있다.
+서버는 스냅샷을 보낼 때가 되면 게임이 만든 상태 전체를 한 번 만들고, 같은 상태를 모든 수신자에게 보낸다. 델타는 보내지 않는다. 이것은 게임이 선택 인터페이스를 구현하지 않았을 때의 동작이다. 게임이 수신자별 상태(`INetworkSyncInterest`, [관심 영역](13-area-of-interest.ko.md))나 델타(`INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`, [델타 스냅샷](12-delta-snapshot.ko.md))를 구현하면 그 문서가 정한 대로 달라진다. 스냅샷(`NetworkSyncSnapshotV1`)에는 아래가 들어 있다.
 
 - `anchor`: [타임라인 앵커](03-timeline-anchor.ko.md)가 정한 기준점이다. `tick`은 이 스냅샷이 담은 상태의 틱이다.
 - `state`: 게임이 만든 상태이다.
@@ -93,9 +91,9 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 ## 6. 미정
 
-- 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타 스냅샷은 [12](12-delta-snapshot.ko.md), 관심 영역은 [13](13-area-of-interest.ko.md)이 제안을 적는다.
-- `InputHold`(제안)의 허용 범위(0 이상으로 할지, 상한을 둘지)와 `⌈ ⌉` 올림이 맞는지는 정하지 않았다. 기본 150밀리초는 30틱 기준 4.5틱이어서 올림하면 지금의 5틱과 같다. 60틱에서 9틱이 맞는 동작인지는 측정하지 않았다.
-- `GetMissingInput`을 `MissingInput`으로 이름을 바꾸고 선택으로 만드는 호환 영향(abstract에서 virtual)은 [공개 인터페이스 §12](11-public-interface.ko.md#12-현재-구현과의-차이제안)에 적는다. `default(TInput)`이 "아무것도 안 누름"인 게임이 대부분인지는 확인하지 않았다(미확인).
+- 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타 스냅샷은 [12](12-delta-snapshot.ko.md), 관심 영역은 [13](13-area-of-interest.ko.md)이 정한다.
+- `InputHold`의 상한과 `⌈ ⌉` 올림이 맞는지는 정하지 않았다(0 이상 검사는 [공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 기본 150밀리초는 30틱 기준 4.5틱이어서 올림하면 5틱이다. 60틱에서 9틱이 맞는 동작인지는 측정하지 않았다.
+- `GetMissingInput`을 `MissingInput`으로 이름을 바꾸고 선택으로 만든 변경(abstract에서 virtual)은 [공개 인터페이스 §12](11-public-interface.ko.md#12-바뀐-점0360)에 적는다. `default(TInput)`이 "아무것도 안 누름"인 게임이 대부분인지는 확인하지 않았다(미확인).
 - 입력 크기는 서버 플러그인이 Spot에 넘기기 전 한 곳에서 검사한다. 한도를 게임이 바꾸는 방법은 정하지 않았다.
 
 ## 7. 검증 요구
@@ -111,13 +109,13 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 - 1초 안에 121번째 입력은 `Rejected`이다.
 
 **틱 입력**
-- 입력이 없는 틱에는 마지막 입력이 `InputHold` 이내(초당 틱 30, 기본값이면 5틱)까지 다시 쓰이고, 그 뒤부터 `MissingInput`의 값이 쓰인다(제안).
-- `MissingInput`을 구현하지 않은 게임은 유지 시간이 지난 뒤 `default(TInput)`을 받는다(제안).
-- 입력 뷰의 `Source`는 받은 틱에 `Received`, 유지한 틱에 `Held`, 대체한 틱에 `Missing`이다(제안).
+- 입력이 없는 틱에는 마지막 입력이 `InputHold` 이내(초당 틱 30, 기본값이면 5틱)까지 다시 쓰이고, 그 뒤부터 `MissingInput`의 값이 쓰인다.
+- `MissingInput`을 구현하지 않은 게임은 유지 시간이 지난 뒤 `default(TInput)`을 받는다.
+- 입력 뷰의 `Source`는 받은 틱에 `Received`, 유지한 틱에 `Held`, 대체한 틱에 `Missing`이다.
 - 대체 입력(`Held` 또는 `Missing`)을 쓴 틱 뒤의 스냅샷은 `used_fallback_input`이 참이다.
 
 **스냅샷**
-- 같은 틱의 스냅샷은 모든 수신자에게 같은 `state`를 담는다.
+- 같은 틱의 전체 스냅샷은 모든 수신자에게 같은 `state`를 담는다(관심 영역을 쓰면 예외).
 - 대기 중인 스냅샷이 있는 동안 새 스냅샷을 만들면 새 것만 나간다.
 - 받아들인 행동이 없는 Actor의 스냅샷은 `last_action_id`가 없음이다.
 - 스냅샷을 보내기 전에 입력이 둘 처리되면 나중에 처리한 입력의 결과만 `input_feedback`에 있다.

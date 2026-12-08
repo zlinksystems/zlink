@@ -12,7 +12,7 @@ title: "Reconnect"
 
 - The connector does not keep messages sent during reconnect and fails them. The plugin does not collect and resend inputs from before the disconnect.
 - The player of the disconnected Actor stays in the match. The server fills the ticks where that player has no input with the rules of [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick).
-- The server calls the hook `OnPlayerDisconnectedAsync(actor, ct)` (named `OnDisconnectActorAsync` in the redesign, [Public interface §2.1](11-public-interface.en.md#21-callback-timing-and-contract)) on the game to report the disconnect. The game decides, inside this hook, the time policy for pausing or removing the disconnected player. The plugin has no timer.
+- The server calls the hook `OnDisconnectActorAsync(actor, ct)` ([Public interface §2.1](11-public-interface.en.md#21-callback-timing-and-contract)) on the game to report the disconnect. The game decides, inside this hook, the time policy for pausing or removing the disconnected player. The plugin has no timer.
 - If a new connection is connected to the same Actor first, the disconnect of the old connection is not reported to the game.
 
 ## 2. When reattaching
@@ -27,7 +27,7 @@ When the connection state changes to reconnecting or from disconnected to connec
 
 ## 3. When leaving a match and rejoining
 
-- When a player leaves the match (the hook the game receives is `OnPlayerLeftAsync`, named `OnLeaveActorAsync` in the redesign), the server clears that player's last `action_id` record and snapshot receive state.
+- When a player leaves the match (the hook the game receives is `OnLeaveActorAsync`), the server clears that player's last `action_id` record and snapshot receive state.
 - When the player rejoins, the server has no `action_id` record for that Actor, so it accepts any number. The client clears the number only when the connection changes or the epoch changes, and if it only moved matches on the same connection, it continues counting the number. Either way it is not judged a duplicate.
 - A disconnect does not go through this path.
 

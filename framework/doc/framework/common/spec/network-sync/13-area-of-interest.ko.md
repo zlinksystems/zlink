@@ -6,12 +6,11 @@ title: "관심 영역"
 
 # 관심 영역
 
-> 이 문서는 수신자마다 가까이 있는 객체만 보내는 관심 영역(AOI)의 설계를 정한다. 지금은 구현이 없다([기법과 적용 범위 §5.5](10-techniques-and-coverage.ko.md#55-관심-영역)). 이 문서의 내용은 구현 전에 정한 제안이다. 게임은 선택 인터페이스 `INetworkSyncInterest<TState>`([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안))를 구현해서 관심 영역을 고른다. 구현하지 않는 게임은 지금처럼 모든 수신자가 같은 전체 상태를 받는다.
+> 이 문서는 수신자마다 가까이 있는 객체만 보내는 관심 영역(AOI)의 설계를 정한다. 0.36.0에서 구현했고([기법과 적용 범위 §5.5](10-techniques-and-coverage.ko.md#55-관심-영역)) 동작은 이 문서가 소유한다. 게임은 선택 인터페이스 `INetworkSyncInterest<TState>`([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스))를 구현해서 관심 영역을 고른다. 구현하지 않는 게임은 모든 수신자가 같은 전체 상태를 받는다.
 
-## 1. 현재 동작과 한계
+## 1. 관심 영역을 고르지 않은 게임의 동작
 
-- 서버는 스냅샷을 만들 때 `CaptureSnapshot()`(재설계안의 이름은 `Capture()`)을 한 번만 부르고 같은 전체 상태를 모든 수신자의 대기 슬롯에 넣는다(`plugins/network-sync/server/Server/NetworkSyncSpot.cs:148-153`).
-- 수신자마다 다른 상태를 보내려면 이 구조를 바꿔야 한다([기법과 적용 범위 §5.5](10-techniques-and-coverage.ko.md#55-관심-영역)).
+- 서버는 스냅샷을 만들 때 `Capture()`를 한 번만 부르고 같은 전체 상태를 모든 수신자의 대기 슬롯에 넣는다. `INetworkSyncInterest`를 구현한 게임은 수신자마다 `CaptureFor`를 부른다(`plugins/network-sync/server/Server/NetworkSyncSpot.cs:248-257`).
 - 필터 없이 모든 상태를 보내므로 맵이 넓고 객체가 많을수록 송신량이 늘고, client가 볼 수 없는 객체의 정보도 전달된다.
 
 ## 2. 무엇을 정하는가
@@ -19,16 +18,16 @@ title: "관심 영역"
 - 어떤 객체가 어떤 수신자의 관심 영역에 드는지는 게임이 정한다. 플러그인은 객체의 위치나 시야를 알지 못한다(`TState`는 제네릭 타입 인자이다).
 - 플러그인이 정하는 것은 수신자마다 다른 상태를 만들게 하는 호출, 그 값을 보내는 시점, 들어오고 나가는 객체를 client가 처리하는 규칙이다.
 
-## 3. 호출(제안)
+## 3. 호출
 
-- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState CaptureFor(string recipientActorId)`를 준다. 인자 없는 `INetworkSyncGame.Capture()`와 이름을 달리해 오버로드를 피했다(확정: 07:52 추천 결정). `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남는다. 인터페이스를 구현하면 서버는 `Capture()`를 부르지 않고, 기반 클래스에서 `Capture()`가 `virtual`이므로 게임은 `Capture()`를 구현하지 않아도 된다(확정: 07:08 승인). 인터페이스도 `Capture()` 재정의도 없는 Spot은 구성 단계에서 `InvalidOperationException`("Capture() 또는 INetworkSyncInterest 중 하나가 필요")으로 거부한다(PM 결정, 대표님 확인 필요. [공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)).
+- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState CaptureFor(string recipientActorId)`를 준다. 인자 없는 `INetworkSyncGame.Capture()`와 이름을 달리해 오버로드를 피했다(확정: 07:52 추천 결정). `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남는다. 인터페이스를 구현하면 서버는 `Capture()`를 부르지 않고, 기반 클래스에서 `Capture()`가 `virtual`이므로 게임은 `Capture()`를 구현하지 않아도 된다(확정: 07:08 승인). 인터페이스도 `Capture()` 재정의도 없는 Spot은 구성 단계에서 `InvalidOperationException`("Capture() 또는 INetworkSyncInterest 중 하나가 필요")으로 거부한다(확정: 대표님 추천안 승인 08:48. [공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)).
 - 서버는 스냅샷 시점마다 수신자마다 `CaptureFor`를 한 번씩 부른다. 호출 수는 수신자 수에 비례한다.
 - `CaptureFor`의 반환 값은 캡처한 뒤 바뀌지 않는 값이어야 한다([공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)와 같다).
 
 ## 4. client가 보는 상태
 
-- 객체가 영역에 들어오면 그 스냅샷부터 상태에 나타나고, 나가면 그 스냅샷부터 사라진다. client는 두 스냅샷 사이 보간에서 한쪽에만 있는 객체를 보간하지 않는다(게임이 정한다).
-- 영역 밖에서는 객체의 위치를 알 수 없으므로 예측과 지연 보상은 영역 안의 객체에만 적용된다. 지연 보상 기록(`INetworkSyncRewindable.CaptureRewind()`)은 게임이 정한 상태를 기록하며 수신자별 스냅샷 상태와 별개이다([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 판정은 게임이 하므로 영역을 쓸지는 게임이 정한다(미확인: 영역 밖 객체를 기록에 넣는 규칙은 스펙에 없다).
+- 각 수신자의 상태는 해당 수신자에게 보이는 객체의 완전한 투영이다. 객체 ID, 제거와 다시 진입했을 때의 처리는 게임 책임이다(확정: PM 판정 2026-12-07).
+- 되감기 기록은 전역이며 수신자별로 나누지 않는다. 행동 당시 객체가 그 수신자에게 보였는지 검증하는 책임은 게임에 있다(확정: PM 판정 2026-12-07).
 
 ## 5. 다른 기능과의 관계
 
@@ -38,10 +37,10 @@ title: "관심 영역"
 ## 6. 미정과 검증 요구
 
 **미정**
-- 영역 판정 보조(격자·거리)를 아래층(플러그인)과 위층(게임 보조 기능) 중 어디에 둘지, 제공할지([기법과 적용 범위 §7](10-techniques-and-coverage.ko.md#7-미정)). 수신자별 상태를 받는 인터페이스 자체는 아래층에 둔다(제안)
+- 영역 판정 보조(격자·거리)를 아래층(플러그인)과 위층(게임 보조 기능) 중 어디에 둘지, 제공할지([기법과 적용 범위 §7](10-techniques-and-coverage.ko.md#7-미정)). 수신자별 상태를 받는 인터페이스 자체는 아래층에 둔다
 - 영역을 드나드는 객체의 보간 규칙
 
-**검증 요구(구현 시)**
+**검증 요구**
 - 수신자마다 다른 `state`를 받는다.
 - 영역 밖 객체의 상태는 그 수신자의 스냅샷에 없다.
 - `INetworkSyncInterest`를 구현하지 않는 게임은 지금과 같은 전체 스냅샷을 받는다.
