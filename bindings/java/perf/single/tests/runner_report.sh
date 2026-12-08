@@ -36,9 +36,11 @@ PYTHON
 export PERF_TEST_UNAME="$(command -v uname)" PERF_TEST_TIMEOUTS="${scratch}/timeouts"
 cat > "${scratch}/bin/uname" <<'UNAME'
 #!/usr/bin/env bash
-if [[ "${PERF_TEST_PLATFORM:-}" == windows && "${1:-}" == -s ]]; then
-  printf 'MINGW64_NT\n'
-  exit 0
+if [[ "${1:-}" == -s ]]; then
+  case "${PERF_TEST_PLATFORM:-}" in
+    windows) printf 'MINGW64_NT\n'; exit 0 ;;
+    macos) printf 'Darwin\n'; exit 0 ;;
+  esac
 fi
 exec "${PERF_TEST_UNAME}" "$@"
 UNAME
@@ -84,15 +86,24 @@ if [[ "${PERF_TEST_MISSING_RECEIVER:-0}" != 1 ]]; then
   printf 'SOCKET_OPTIONS,receiver,0,0,17\n' >&2
 fi
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
-  printf 'RESULT,current,%s,%s,%s,%s,1\n' "${pattern}" "${transport}" "${size}" "${metric}"
+  value=1
+  if [[ "${metric}" == throughput ]]; then
+    value="${PERF_TEST_THROUGHPUT:-1}"
+  fi
+  printf 'RESULT,current,%s,%s,%s,%s,%s\n' "${pattern}" "${transport}" "${size}" "${metric}" "${value}"
 done
+case "${PERF_TEST_EXTRA_RESULT:-}" in
+  duplicate) printf 'RESULT,current,%s,%s,%s,throughput,2\n' "${pattern}" "${transport}" "${size}" ;;
+  unknown) printf 'RESULT,current,%s,%s,%s,speed,2\n' "${pattern}" "${transport}" "${size}" ;;
+  no_case) printf 'RESULT,current,%s,inproc,%s,throughput,2\n' "${pattern}" "${size}" ;;
+esac
 LAUNCHER
 chmod +x "${scratch}/jdk/bin/java" "${scratch}/bin/"{python3,uname,timeout} "${launcher}"
 
 export JAVA_HOME="${scratch}/jdk" PATH="${scratch}/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1
 export ZLINK_CORE_SOURCE=release ZLINK_CORE_RELEASE_VERSION="${core_version}" ZLINK_CORE_PACKAGE_PREFIX="${prefix}"
 unset PERF_SINGLE_BATCH PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES PERF_SINGLE_RCVTIMEO_MS PERF_SINGLE_PUBSUB_RCVTIMEO_MS
-unset PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_TIMEOUT_SECONDS
+unset PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_TIMEOUT_SECONDS PERF_TRANSPORTS
 export PERF_FAIL_FAST=0 PERF_TASKSET=0 PERF_TRANSPORT_TRANSITION_MS=3000
 
 run_report() {
@@ -292,6 +303,28 @@ PERF_TEST_PLATFORM=windows PERF_TRANSPORT_TRANSITION_MS=0 \
   run_report windows_tcp_and_ipc 0 --pattern PAIR --transports tcp,ipc --msg-sizes 64
 assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- actual_result_lines: 5'
+
+PERF_TEST_PLATFORM=windows run_report windows_defaults 0 --pattern PAIR --msg-sizes 64
+diff -u <(printf '%s\n' tcp tls ws wss inproc) <(cut -d, -f2 "${PERF_TEST_CASES}")
+assert_line '- actual_result_lines: 25'
+
+PERF_TEST_PLATFORM=macos run_report macos_defaults 0 --pattern PAIR --msg-sizes 64
+diff -u <(printf '%s\n' tcp tls ws wss inproc ipc) <(cut -d, -f2 "${PERF_TEST_CASES}")
+assert_line '| PAIR | ipc | 64 | 1 | receiver | 0 | 0 | 17 |' "${scratch}/sockets"
+assert_line '- actual_result_lines: 30'
+
+PERF_TEST_THROUGHPUT=NaN run_report invalid_metric 1 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line "- PAIR current tcp 64B: run 1: invalid throughput value 'NaN'"
+assert_line '- actual_result_lines: 0'
+
+PERF_TEST_EXTRA_RESULT=duplicate run_report duplicate_metric 2 --pattern PAIR --transports tcp --msg-sizes 64
+grep -Fq 'duplicate throughput for run 1' "${scratch}/stderr"
+
+PERF_TEST_EXTRA_RESULT=unknown run_report unknown_metric 2 --pattern PAIR --transports tcp --msg-sizes 64
+grep -Fq 'unknown metric speed' "${scratch}/stderr"
+
+PERF_TEST_EXTRA_RESULT=no_case run_report metric_without_case 2 --pattern PAIR --transports tcp --msg-sizes 64
+grep -Fq 'PAIR,inproc,64 has no case row' "${scratch}/stderr"
 
 run_report unsupported_only 1 --pattern PAIR --transports wss --msg-sizes 65536
 assert_line '- status: partial'

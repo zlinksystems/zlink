@@ -228,10 +228,10 @@ detect_platform() {
 }
 
 default_transports() {
-  if [[ "$(uname -s)" == "Linux" ]]; then
-    echo "tcp,tls,ws,wss,inproc,ipc"
-  else
+  if [[ "${platform}" == windows ]]; then
     echo "tcp,tls,ws,wss,inproc"
+  else
+    echo "tcp,tls,ws,wss,inproc,ipc"
   fi
 }
 
@@ -344,7 +344,6 @@ tmp_socket_options="$(mktemp)"
 tmp_stderr="$(mktemp)"
 trap 'rm -f "${tmp_metrics}" "${tmp_cases}" "${tmp_socket_options}" "${tmp_stderr}"' EXIT
 
-metrics_regex='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
 runner_cmd=("${RUNNER}")
 if [[ "${PIN_CPU}" == "1" ]]; then
   if [[ "$(uname -s)" != "Linux" ]]; then
@@ -424,22 +423,18 @@ for pattern in "${patterns[@]}"; do
         elif [[ "${status}" -ne 0 ]]; then
           case_reason="$(failure_reason_from_output "${output}")"
         else
-          if metrics="$(awk -F',' -v pattern="${pattern}" -v transport="${transport}" \
-            -v size="${size}" -v run="${run}" -v names="${metrics_regex}" '
-            NF == 7 && $1 == "RESULT" && $2 == "current" && $3 == toupper(pattern) &&
-              $4 == tolower(transport) && $5 == size && $6 ~ names &&
-              $7 ~ /^-?[0-9]+(\.[0-9]+)?[[:space:]]*$/ {
-                if (seen[$6]++) duplicate = 1
-                metrics[++count] = pattern "," transport "," size "," run "," $6 "," $7
-              }
-            END {
-              if (duplicate || count != 5) exit 1
-              for (i = 1; i <= count; i++) print metrics[i]
-            }' <<< "${output}")"; then
+          # Keep the reported case and metric fields for the shared renderer to validate.
+          metrics="$(awk -F',' -v run="${run}" '
+            /^RESULT,current,/ {
+              key = $3 "," $4 "," $5
+              sub(/\r$/, "")
+              sub(/^RESULT,current,[^,]*,[^,]*,[^,]*,/, "")
+              print key "," run "," $0
+            }' <<< "${output}")"
+          if [[ -n "${metrics}" ]]; then
             case_metrics+="${metrics}"$'\n'
-            continue
           fi
-          case_reason="missing_required_result_lines"
+          continue
         fi
         case_status=fail
         printf 'Failed %s %s %sB (run %s, exit %s) %s\n' \
