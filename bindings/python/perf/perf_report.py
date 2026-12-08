@@ -135,11 +135,6 @@ def _read_single_socket_options(path, *, allow_manual_socket_overrides):
     return socket_rows, observed, failures
 
 
-def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
-    # The existing Python single runner still calls this entry point.
-    return single_socket_option_lines()
-
-
 def multi_auto_hwm_lines(pattern, msg_sizes, rows=None):
     yield "    Auto-HWM detail:"
     yield (
@@ -1126,12 +1121,6 @@ def main(argv=None):
     single_sockets = subparsers.add_parser("single-socket-options")
     _add_single_socket_options_args(single_sockets)
 
-    # The existing Go single runner still invokes this command.
-    legacy_single = subparsers.add_parser("single-auto-hwm")
-    legacy_single.add_argument("--patterns", required=True)
-    legacy_single.add_argument("--msg-sizes", required=True)
-    legacy_single.add_argument("--raw-results", default="")
-
     multi = subparsers.add_parser("multi-auto-hwm")
     multi.add_argument("--pattern", required=True)
     multi.add_argument("--msg-sizes", required=True)
@@ -1194,9 +1183,6 @@ def main(argv=None):
     render_multi.add_argument("--connect-concurrency", default="128 (default)")
 
     args = parser.parse_args(argv)
-    if args.command == "single-auto-hwm":
-        print("\n".join(single_auto_hwm_detail_lines(args.patterns, args.msg_sizes)))
-        return
     if args.command == "single-socket-options":
         try:
             socket_rows, _, failures = _read_single_socket_options(

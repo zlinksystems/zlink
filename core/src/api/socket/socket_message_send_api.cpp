@@ -12,6 +12,7 @@
 #include "core/msg.hpp"
 #include "core/multipart_send_txn.hpp"
 #include "utils/routing_id.hpp"
+#include "sockets/stream/stream.hpp"
 
 namespace
 {
@@ -376,6 +377,43 @@ zlink_submit_result_t zlink_send_rid (
             handle, target_rid_, parts_, part_count_, flags_, user_context_,
             completion_id_out_);
       });
+}
+
+zlink_submit_result_t zlink_stream_send_unreliable (
+  void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
+  uint16_t binding_generation_, uint16_t header_length_,
+  const void *body_, size_t body_size_)
+{
+    const socket_handle_t handle = as_socket_handle (stream_);
+    if (!handle.socket) {
+        if (errno == ESHUTDOWN)
+            errno = EFAULT;
+        return zlink::submit_result_internal::from_errno (errno);
+    }
+    if (socket_type (handle) != ZLINK_CORE_SOCKET_STREAM) {
+        errno = EFAULT;
+        return ZLINK_SUBMIT_INVALID_HANDLE;
+    }
+#ifdef ZLINK_HAVE_UDP
+    try {
+        return zlink::submit_result_internal::from_rc (
+          static_cast<zlink::stream_t *> (handle.socket)->send_unreliable (
+            target_rid_, channel_, binding_generation_, header_length_,
+            body_, body_size_));
+    } catch (const std::bad_alloc &) {
+        errno = ENOMEM;
+        return ZLINK_SUBMIT_OUT_OF_MEMORY;
+    }
+#else
+    LIBZLINK_UNUSED (target_rid_);
+    LIBZLINK_UNUSED (channel_);
+    LIBZLINK_UNUSED (binding_generation_);
+    LIBZLINK_UNUSED (header_length_);
+    LIBZLINK_UNUSED (body_);
+    LIBZLINK_UNUSED (body_size_);
+    errno = ENOTSUP;
+    return ZLINK_SUBMIT_NOT_SUPPORTED;
+#endif
 }
 
 zlink_submit_result_t zlink_publish (

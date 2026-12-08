@@ -1,3 +1,4 @@
+import { ZLINK_MAX_SEND_TIMEOUT_MS } from '../../contracts/Configuration/SendTimeoutValidation';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
   relocationReplyDataLost,
@@ -1213,6 +1214,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return true;
     }
     if (request.kind === 'prepare') {
+      const receivedAtMs = performance.now();
       if (record.sourceNodeRid === null) {
         throw new Error('Relocation prepare has no authenticated source node.');
       }
@@ -1267,7 +1269,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             operationKey,
             request,
             record.sourceNodeRid,
-            signal
+            signal,
+            receivedAtMs
           );
         } catch (error) {
           promise = Promise.reject(error);
@@ -3758,7 +3761,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     stagingId: string,
     request: ServiceMaintenanceRelocationPrepare,
     sourceNodeRid: RoutingId,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    receivedAtMs = performance.now()
   ): Promise<ServiceMaintenanceRelocationReady> {
     // Host relocation flow 05: a sealed target refuses a new PREPARE before any
     // staging. The typed ShuttingDown reaches the source as relocationFailed.
@@ -3801,37 +3805,78 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (pendingAssembly === undefined) {
       throw new Error(`Relocation '${stagingId}' has no matching payload assembly.`);
     }
-    // The directly transferred payload replaces the shared durable root: the
-    // Restore starts only after every chunk arrived and the assembled bytes
-    // matched the manifest checksum exactly once.
-    let payload: Buffer;
-    try {
-      payload = await pendingAssembly.assembly.payload();
-    } catch (error) {
-      // Target shutdown preserves its lifecycle failure instead of reporting payload corruption.
-      this.targetAssemblies.delete(stagingId);
-      if (this.targetPreparationStop.signal.aborted) throw this.targetPreparationStop.signal.reason;
-      if (this.disposed) throw error;
-      const message =
-        error !== null && typeof error === 'object' && 'message' in error
-          ? ((error as { readonly message?: unknown }).message ?? error)
-          : error;
-      throw new ServiceRelocationDataLostError(String(message));
-    }
-    // Aggregate inventory generation and Restore attempt are independent (§8.3).
-    const envelope = decodeServiceRelocationEnvelope(payload, 1n, request.object.kind);
-    const recovery = canonicalActorJoinRecovery(envelope.participants);
-    let releaseJoinAdmission: () => void = () => undefined;
+    const manager = this.options.spotManager();
+    const handoffId =
+      request.object.kind === 'actor'
+        ? serviceRelocationIdFromWire(request.relocation)?.replaceAll('-', '')
+        : undefined;
+    const admission =
+      handoffId === undefined ? undefined : manager?.formalRemoteActorAdmissions.get(handoffId);
+    let releaseJoinAdmission: (() => void) | undefined;
     let materialized:
       (Pick<LocalStage, 'owner' | 'staging'> & { readonly target: LocalTargetPort }) | undefined;
     let reservation: TargetRelocationReservation | undefined;
     let releaseActivation: () => void = () => undefined;
     try {
-      if (recovery !== undefined) {
-        releaseJoinAdmission = this.requireSpotManager().beginActorJoinRelocation(
+      if (handoffId !== undefined && admission !== undefined && request.object.kind === 'actor') {
+        const prepared = admission.admission;
+        if (
+          prepared.actorId !== request.object.actorId ||
+          prepared.actorRef.objectGeneration !== request.object.objectGeneration ||
+          prepared.actorRef.meshName !== meshName ||
+          prepared.sourceActorNodeRid === undefined ||
+          !routingIdsEqual(prepared.sourceActorNodeRid, sourceNodeRid) ||
+          !routingIdsEqual(request.coordinator.nodeRid, sourceNodeRid) ||
+          request.coordinator.nodeGeneration !== request.sourceNodeGeneration
+        ) {
+          throw new ServiceRelocationDataLostError(
+            'Relocation Prepare does not match the Actor Join admission.'
+          );
+        }
+        const remainingMs = Number(request.deadlineUnixMs - BigInt(Date.now()));
+        const assemblyDeadline = () =>
+          new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            'Relocation source operation deadline exceeded during payload assembly.'
+          );
+        // Claim in the receiving turn, before awaiting any state chunks.
+        releaseJoinAdmission = manager!.beginActorJoinRelocation(
           meshName,
-          recovery.targetSpotId,
-          recovery.request.handoffId
+          prepared.spotId,
+          handoffId,
+          receivedAtMs,
+          {
+            remainingMs: Math.max(1, Math.min(ZLINK_MAX_SEND_TIMEOUT_MS, remainingMs)),
+            expire: () => pendingAssembly.assembly.fail(assemblyDeadline())
+          }
+        );
+        if (remainingMs <= 0) throw assemblyDeadline();
+      }
+
+      let payload: Buffer;
+      try {
+        payload = await raceAbort(pendingAssembly.assembly.payload(), signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (this.disposed || error instanceof ZLinkFrameworkException) throw error;
+        throw new ServiceRelocationDataLostError(
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+      // Aggregate inventory generation and Restore attempt are independent (§8.3).
+      const envelope = decodeServiceRelocationEnvelope(payload, 1n, request.object.kind);
+      const recovery = canonicalActorJoinRecovery(envelope.participants);
+      if (
+        recovery?.request.handoffId !==
+          (releaseJoinAdmission === undefined ? undefined : handoffId) ||
+        (handoffId !== undefined &&
+          admission !== undefined &&
+          (admission.state !== 'restoring' ||
+            manager?.formalRemoteActorAdmissions.get(handoffId) !== admission))
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Actor Join recovery has no admission claimed by this Restore attempt.'
         );
       }
       const inventory = await this.resolveTargetParticipantInventory(
@@ -3925,12 +3970,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         cutoverReceived: false,
         boundaryRelay: [],
         releaseActivation,
-        releaseJoinAdmission
+        releaseJoinAdmission: releaseJoinAdmission ?? (() => undefined)
       };
       this.targetStages.set(stagingId, stage);
     } catch (error) {
       this.targetAssemblies.delete(stagingId);
-      releaseJoinAdmission();
+      releaseJoinAdmission?.();
       releaseActivation();
       if (reservation !== undefined) {
         await this.abortTargetReservation(reservation, signal).catch(() => undefined);

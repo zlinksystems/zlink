@@ -113,7 +113,8 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
-  SERVICE_WIRE_REQUIRED_CAPABILITY
+  SERVICE_WIRE_REQUIRED_CAPABILITY,
+  ServiceWireFrameworkErrorCode
 } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
@@ -2394,6 +2395,199 @@ test('canonical ActorJoin fails Unavailable if target preparation expires before
   }
 });
 
+test('canonical ActorJoin PREPARE takes over before the first state chunk', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  let firstChunkWaiting!: () => void;
+  let deliverFirstChunk!: () => void;
+  const atFirstChunk = new Promise<void>((resolve) => {
+    firstChunkWaiting = resolve;
+  });
+  const firstChunkGate = new Promise<void>((resolve) => {
+    deliverFirstChunk = resolve;
+  });
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeFirstStateDelivery() {
+      firstChunkWaiting();
+      return firstChunkGate;
+    }
+  });
+  const relocation = harness.relocate();
+  try {
+    await Promise.race([
+      atFirstChunk,
+      relocation.then(() => assert.fail('first state chunk was not gated'))
+    ]);
+    assert.equal(harness.targetAssemblyCount(), 1);
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+
+    now += targetRequestTimeoutMs + 1;
+    t.mock.timers.tick(targetRequestTimeoutMs + 1);
+    const admissionWhileWaiting = harness.canonicalAdmissionState();
+    t.mock.timers.reset();
+    deliverFirstChunk();
+
+    const relocated = await relocation;
+    await harness.targetIdle();
+    assert.equal(String(relocated.actorRef.nodeRid), 'target');
+    assert.equal(admissionWhileWaiting, 'restoring');
+    assert.equal(harness.events.filter((event) => event === 'restore:hidden').length, 1);
+    assert.equal(harness.location.commits, 1);
+  } finally {
+    deliverFirstChunk();
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin rejects PREPARE at the preparation deadline before cleanup runs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const targetRequestTimeoutMs = 25;
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      now += targetRequestTimeoutMs;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+    },
+    beforeFirstStateDelivery() {
+      t.mock.timers.reset();
+      return Promise.resolve();
+    }
+  });
+  try {
+    await assert.rejects(harness.relocate(), (error: unknown) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      return true;
+    });
+    assert.equal(harness.location.commits, 0);
+    assert.ok(!harness.events.includes('restore:hidden'));
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin uses PREPARE receipt time when the receiving turn runs past expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const targetRequestTimeoutMs = 25;
+  let admissionAfterExpiry: string | undefined;
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs,
+    beforeControlSubmit(kind) {
+      if (kind !== 'prepare') return;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      now = targetRequestTimeoutMs - 1;
+      t.mock.timers.tick(now);
+    },
+    beforeFirstStateDelivery() {
+      // Run the now-due timers once the receiving turn has returned.
+      t.mock.timers.tick(2);
+      admissionAfterExpiry = harness.canonicalAdmissionState();
+      t.mock.timers.reset();
+      return Promise.resolve();
+    }
+  });
+  const handlePrepare = harness.targetRuntime.handlePrepareControl.bind(harness.targetRuntime);
+  t.mock.method(
+    harness.targetRuntime,
+    'handlePrepareControl',
+    (...args: Parameters<typeof handlePrepare>) => {
+      // PREPARE has arrived. Timer callbacks are still gated by this turn.
+      now += 2;
+      assert.equal(harness.canonicalAdmissionState(), 'admitted');
+      return handlePrepare(...args);
+    }
+  );
+  try {
+    const relocated = await harness.relocate();
+    await harness.targetIdle();
+    assert.equal(String(relocated.actorRef.nodeRid), 'target');
+    assert.equal(admissionAfterExpiry, 'restoring');
+    assert.equal(harness.events.filter((event) => event === 'restore:hidden').length, 1);
+    assert.equal(harness.location.commits, 1);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('canonical ActorJoin payload assembly fails DeadlineExceeded at the source deadline', async (t) => {
+  const start = 1_700_000_000_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  t.mock.method(performance, 'now', () => Date.now() - start);
+  const diagnostics = t.mock.method(diagnosticLog, 'logDiagnostic');
+  let firstChunkWaiting!: () => void;
+  let deliverFirstChunk!: () => void;
+  const atFirstChunk = new Promise<void>((resolve) => {
+    firstChunkWaiting = resolve;
+  });
+  const firstChunkGate = new Promise<void>((resolve) => {
+    deliverFirstChunk = resolve;
+  });
+  const harness = createActorJoinHostHarness({
+    canonicalRecovery: true,
+    targetRequestTimeoutMs: 25,
+    beforeFirstStateDelivery() {
+      firstChunkWaiting();
+      return firstChunkGate;
+    }
+  });
+  const relocation = harness.relocate();
+  const settled = Promise.allSettled([relocation]);
+  try {
+    await Promise.race([
+      atFirstChunk,
+      relocation.then(() => assert.fail('first state chunk was not gated'))
+    ]);
+    const prepare = decodeServiceRelocationControlRequest(
+      Buffer.from(harness.prepareFingerprints[0]!, 'base64')
+    );
+    assert.equal(prepare?.kind, 'prepare');
+    assert.equal(harness.targetAssemblyCount(), 1);
+    const admissionBeforeDeadline = harness.canonicalAdmissionState();
+    assert.deepEqual(harness.readyReplies, []);
+
+    const remainingMs = Number(prepare.deadlineUnixMs - BigInt(Date.now()));
+    assert.ok(remainingMs > 1);
+    t.mock.timers.tick(remainingMs - 1);
+    await turn();
+    assert.equal(harness.targetAssemblyCount(), 1);
+    assert.deepEqual(harness.readyReplies, []);
+
+    t.mock.timers.tick(1);
+    await turn();
+    // Observe the target's reply independently of the source request's own timeout.
+    assert.equal(harness.readyReplies.length, 1, 'the target must fail while the chunk is held');
+    const reply = decodeServiceRelocationControlResponse(harness.readyReplies[0]!);
+    assert.equal(reply.kind, 'failed');
+    assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+    const failure = diagnostics.mock.calls.find(
+      ({ arguments: [, , , marker] }) => marker === '[zlink.runtime.relocation.restore_failed]'
+    )?.arguments[4]?.error;
+    assert.ok(failure instanceof ZLinkFrameworkException);
+    assert.equal(failure.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+    assert.equal(admissionBeforeDeadline, 'restoring');
+    assert.equal(harness.targetAssemblyCount(), 0);
+    assert.equal(harness.canonicalAdmissionState(), undefined);
+    assert.ok(!harness.events.includes('restore:hidden'));
+    assert.equal(harness.location.commits, 0);
+  } finally {
+    deliverFirstChunk();
+    await harness.dispose();
+    await settled;
+  }
+});
+
 test('canonical ActorJoin factory failure releases the claimed admission', async () => {
   const harness = createActorJoinHostHarness({ canonicalRecovery: true });
   harness.targetActorManager.prepareRelocationActor = async () => {
@@ -3149,6 +3343,7 @@ interface ActorJoinHarnessOptions {
   readonly requestPeerReconcile?: () => Promise<void>;
   readonly transport?: NativeRouteChangePeers;
   readonly beforeControlSubmit?: (kind: string) => void;
+  readonly beforeFirstStateDelivery?: () => Promise<void>;
   readonly missingAfterTargetCommit?: boolean;
   readonly beforeSourceSettlementRead?: () => Promise<void>;
   readonly sourceLeaveFailure?: Error;
@@ -3650,6 +3845,16 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         return options.transport.source.raw
           .sendService(_targetRid, [bytes])
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
+      }
+      const gate =
+        control?.kind === 'state' && control.chunkOrdinal === 0
+          ? options.beforeFirstStateDelivery?.()
+          : undefined;
+      if (gate !== undefined) {
+        return gate.then(() => {
+          deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries);
+          return SubmitResult.Ok;
+        });
       }
       queueMicrotask(() => deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries));
       return SubmitResult.Ok;
@@ -4308,9 +4513,11 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     readyReplies,
     location,
     targetActorManager,
+    targetRuntime,
     targetAuthorityGeneration: () =>
       targetCanonicalRuntime.actor(actorId)?.authorityOwnerGeneration,
     canonicalRecoveryIdentity: () => restoredCanonicalRecovery,
+    targetAssemblyCount: () => targetRuntime[inspectRuntime]().targetAssemblies,
     canonicalAdmissionState: () =>
       canonicalHandoffId === undefined ? undefined : admissions.get(canonicalHandoffId)?.state,
     canonicalAdmissionActorNodeRid: () => {

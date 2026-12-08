@@ -88,6 +88,11 @@ const option_descriptor_t dealer_option_table[] = {
 const option_descriptor_t stream_option_table[] = {
   {ZLINK_STREAM_OPT_NOTIFY, ZLINK_INTERNAL_OPT_STREAM_NOTIFY},
   {ZLINK_STREAM_OPT_RECV_MODE, ZLINK_INTERNAL_OPT_STREAM_RECV_MODE},
+  {ZLINK_STREAM_OPT_UDP_PRIVATE_KEY, ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY},
+  {ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY, ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY},
+  {ZLINK_STREAM_OPT_UDP_PROTOCOL_ID, ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID},
+  {ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY, ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY},
+  {ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS, ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS},
 };
 
 const option_descriptor_t pub_option_table[] = {
@@ -128,7 +133,16 @@ int map_dealer_option (zlink_dealer_option_t option_)
 int map_stream_option (zlink_stream_option_t option_)
 {
     const option_descriptor_t *descriptor = lookup_option_descriptor (stream_option_table, option_);
-    return descriptor ? descriptor->internal_option : -1;
+    if (!descriptor)
+        return -1;
+#ifndef ZLINK_HAVE_UDP
+    if (option_ >= ZLINK_STREAM_OPT_UDP_PRIVATE_KEY
+        && option_ <= ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS) {
+        errno = ENOTSUP;
+        return -1;
+    }
+#endif
+    return descriptor->internal_option;
 }
 
 int map_pub_option (int option_)

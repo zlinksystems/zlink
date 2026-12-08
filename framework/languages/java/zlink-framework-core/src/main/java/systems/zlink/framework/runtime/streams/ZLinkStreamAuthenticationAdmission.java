@@ -90,7 +90,11 @@ final class ZLinkStreamAuthenticationAdmission {
 
     boolean appliesTo(ZLinkStreamHeader header) {
         return header.kind() == ZLinkStreamMessageKind.REQUEST
-                && header.packetName().equals(settings.packetName());
+                && matchesPacketName(header.packetName());
+    }
+
+    boolean matchesPacketName(String packetName) {
+        return packetName.equals(settings.packetName());
     }
 
     Lease tryAdmit() {

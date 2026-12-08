@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "stream_connect_token_fixture.hpp"
 #include "metric_test_reader.hpp"
+#include <zlink_udp_issuer.h>
 
 #include <cstring>
 #include <iostream>
@@ -41,7 +42,8 @@ void validation ()
     const auto current = issue ();
     const auto previous = issue (2);
     const auto too_old = issue (1, spot_address, -6s);
-    const auto too_long = issue (1, spot_address, 0s, 90);
+    // The issuer caps lifetime at 60 s; issuing 2 s in the past gives an observed lifetime of 62 s.
+    const auto too_long = issue (1, spot_address, -2s, ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS);
     const auto future = issue (1, spot_address, 10s);
     require (!stream.connect_tokens ().try_verify (current, client_id),
              "verification outside dispatch returned empty");

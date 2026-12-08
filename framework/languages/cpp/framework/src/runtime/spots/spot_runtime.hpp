@@ -2295,8 +2295,11 @@ class spot_node_runtime_t
                                              std::function<task_t<void> ()> admission,
                                              std::function<void (result_t<void>)> rejected,
                                              std::function<void ()> completed = {});
-    std::optional<bool> validate_actor_join_relocation_prepare (
-      const runtime::protocol::relocation_prepare_t &prepare) const;
+    task_t<std::optional<result_t<void>>> validate_actor_join_relocation_prepare (
+      const runtime::protocol::relocation_prepare_t &prepare,
+      std::chrono::steady_clock::time_point received_at = {},
+      std::chrono::steady_clock::time_point deadline = {},
+      std::shared_ptr<task_completion_source_t<void>> ready = {}) const;
     // A successful result is true when this attempt installed Join recovery.
     task_t<bool>
     consume_actor_join_recovery_async (runtime::stateful::frozen_object_state_t &frozen,

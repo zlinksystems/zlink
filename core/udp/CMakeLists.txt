@@ -32,16 +32,8 @@ if(NOT ZLINK_UDP_CRYPTO STREQUAL "openssl" AND NOT ZLINK_UDP_CRYPTO STREQUAL "so
 endif()
 
 set(YOJIMBO_DIR "${ZLINK_UDP_EXTERNAL_DIR}/yojimbo")
-set(YOJIMBO_INCLUDES
-    "${YOJIMBO_DIR}" "${YOJIMBO_DIR}/include" "${YOJIMBO_DIR}/netcode"
-    "${YOJIMBO_DIR}/reliable" "${YOJIMBO_DIR}/serialize" "${YOJIMBO_DIR}/tlsf")
-add_library(yojimbo STATIC)
-file(GLOB YOJIMBO_CPP CONFIGURE_DEPENDS "${YOJIMBO_DIR}/source/*.cpp")
-target_sources(yojimbo PRIVATE ${YOJIMBO_CPP} "${YOJIMBO_DIR}/tlsf/tlsf.c"
-    "${YOJIMBO_DIR}/netcode/netcode.c" "${YOJIMBO_DIR}/reliable/reliable.c")
-target_include_directories(yojimbo PUBLIC ${YOJIMBO_INCLUDES})
-target_compile_features(yojimbo PUBLIC cxx_std_11)
-target_compile_definitions(yojimbo PRIVATE NETCODE_ENABLE_TESTS=0 RELIABLE_ENABLE_TESTS=0)
+include(cmake/yojimbo.cmake)
+zlink_add_yojimbo(yojimbo STATIC "${YOJIMBO_DIR}")
 if(WIN32)
     target_link_libraries(yojimbo PUBLIC ws2_32)
 else()
@@ -70,9 +62,13 @@ target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
 target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
 target_compile_definitions(zlink_udp_issuer PRIVATE
     $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
+# The always-shared test reader links the crypto library, so it is PIC in every build.
+set_target_properties(zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(BUILD_SHARED_LIBS)
     set_target_properties(zlink_udp_issuer PROPERTIES C_VISIBILITY_PRESET hidden)
-    set_target_properties(yojimbo zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON
+    set_target_properties(yojimbo PROPERTIES POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+    set_target_properties(zlink_udp_crypto PROPERTIES
         C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
     target_compile_definitions(zlink_udp_issuer PUBLIC ZLINK_UDP_ISSUER_SHARED
         PRIVATE ZLINK_UDP_ISSUER_BUILD)
@@ -210,6 +206,10 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
                 "$<TARGET_FILE:udp_client_timeout_probe>" "$<TARGET_FILE:udp_auth_probe>")
         set_tests_properties(udp_client_${scenario} PROPERTIES TIMEOUT 20)
     endforeach()
+    add_test(NAME udp_server_adaptive_fast_tick
+        COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_fast_tick.py"
+            "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_yjmb_client>")
+    set_tests_properties(udp_server_adaptive_fast_tick PROPERTIES TIMEOUT 30)
     add_test(NAME udp_server_capacity
         COMMAND "${Python3_EXECUTABLE}" -u "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server_capacity_128.py"
             "$<TARGET_FILE:zlink_udp_server>" "$<TARGET_FILE:udp_token_issuer>" "$<TARGET_FILE:udp_capacity_probe>")
@@ -237,7 +237,7 @@ if(NOT ZLINK_UDP_CROSS_CHILD)
             "$<IF:$<CONFIG:Debug>,-DCMAKE_BUILD_TYPE=Debug,-DCMAKE_BUILD_TYPE=Release>"
             "-DCMAKE_C_FLAGS_DEBUG=${CMAKE_C_FLAGS_DEBUG}"
             "-DCMAKE_CXX_FLAGS_DEBUG=${CMAKE_CXX_FLAGS_DEBUG}")
-    set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 ENVIRONMENT "ZLINK_UDP_AUTH_TRAFFIC=1" FIXTURES_SETUP udp_cross_binaries)
+    set_tests_properties(udp_crypto_cross_and_yojimbo_interop PROPERTIES TIMEOUT 300 FIXTURES_SETUP udp_cross_binaries)
     add_test(NAME udp_low_bandwidth_liveness_window1_sequential
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_low_bandwidth.py"
             "${CMAKE_CURRENT_BINARY_DIR}/cross/openssl/udp_yjmb_server"
