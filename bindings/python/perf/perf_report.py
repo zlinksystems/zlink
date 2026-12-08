@@ -366,7 +366,7 @@ def _single_effective_options(args, section):
         "- suite: single",
         f"- runs: {args.runs}",
         f"- duration_seconds: {args.duration}",
-        "- timeout_seconds: 30",
+        f"- timeout_seconds: {args.timeout_seconds}",
         f"- io_threads: {args.io_threads or '1'}",
         f"- hwm: {hwm}",
         f"- sndhwm: {args.send_hwm or hwm}",
@@ -409,10 +409,11 @@ def render_single_report(args):
             f"META,os,{platform.system()} {platform.release()}",
             f"META,cpu,{_cpu_name()}",
             f"META,cores,{os.cpu_count() or 0}",
-            "META,build,Release",
+            f"META,build,{args.build_type}",
             f"META,commit,{_git_commit()}",
             f"META,core_source,{os.environ.get('PERF_CORE_SOURCE', 'unknown')}",
             f"META,core_version,{os.environ.get('PERF_CORE_VERSION', 'unknown')}",
+            f"META,core_revision,{args.core_revision}",
             f"META,core_runtime,{os.environ.get('PERF_CORE_RUNTIME', 'unknown')}",
             f"META,timestamp,{datetime.now().astimezone().isoformat(timespec='seconds')}",
             f"META,runs,{runs}",
@@ -1005,6 +1006,10 @@ def main(argv=None):
     render_single.add_argument("--sndbuf", default="")
     render_single.add_argument("--rcvbuf", default="")
     render_single.add_argument("--warmup-ms", type=int, required=True)
+    # The runner computes the case timeout from the policy formula; the renderer only shows it.
+    render_single.add_argument("--timeout-seconds", type=int, required=True)
+    render_single.add_argument("--core-revision", default="unknown")
+    render_single.add_argument("--build-type", default="Release")
     _add_single_socket_options_args(render_single)
 
     render_multi = subparsers.add_parser("render-multi")

@@ -36,7 +36,7 @@ EFFECTIVE_OPTIONS = """- lang: rust
 - suite: single
 - runs: 2
 - duration_seconds: 5
-- timeout_seconds: 30
+- timeout_seconds: 77
 - io_threads: 1
 - hwm: 0
 - sndhwm: 0
@@ -83,6 +83,9 @@ def single_report_inputs(tmp_path):
         "--runs", "2",
         "--duration", "5",
         "--warmup-ms", "1234",
+        "--timeout-seconds", "77",
+        "--core-revision", "abc123-dirty",
+        "--build-type", "Debug",
         "--socket-options", str(socket_options),
         "--lang", "rust",
         "--sndtimeo-ms", "200",
@@ -108,6 +111,8 @@ def test_render_single_report_v3_golden(single_report_inputs, capsys):
         f"## Effective Options (result)\n{EFFECTIVE_OPTIONS}\n"
     )
     assert "auto-hwm" not in rendered.lower()
+    assert "META,build,Debug" in rendered.splitlines()
+    assert "META,core_revision,abc123-dirty" in rendered.splitlines()
 
 
 def test_render_single_socket_options_section(single_report_inputs, capsys):

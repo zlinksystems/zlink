@@ -143,7 +143,7 @@ while now < active_deadline:
 
 | 항목 | 규칙 |
 |------|------|
-| 묶음 첫 메시지 대기 | poller wait timeout **`-1`** 또는 blocking recv |
+| 묶음 첫 메시지 대기 | active 안에서는 poller wait timeout **`-1`** 또는 blocking recv. deadline이 지난 뒤의 모든 수신(묶음 첫 수신 포함)은 `RCVTIMEO` 상한을 받는다 |
 | active deadline 이후 | 새 묶음을 시작하지 않는다. 진행 중 묶음의 남은 메시지를 받고 종료한다 |
 | 종료 신호 | 없음. 한 스레드가 송·수신을 모두 쥐므로 wire stop token·`sender_done` 플래그·별도 fd를 쓰지 않는다 |
 
@@ -450,7 +450,7 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 |------|------|--------|
 | `PERF_SINGLE_DURATION_SECONDS` | active 구간 시간(초) | 5 |
 | `PERF_SINGLE_TIMEOUT_SECONDS` | 프로세스 timeout(초) | `max(30, duration*6+15)` |
-| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다. `ws`·`wss` 다음 `inproc` case 전에는 최소 30,000 ms를 기다린다(websocket 정리가 가장 민감한 `inproc`에 섞이지 않게, C 기준 `bindings/c/perf/single/run_comparison.py:1516-1521`) | 3000 (`ws`·`wss` → `inproc`: 최소 30000) |
+| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다. `ws`·`wss` 다음 `inproc` case 전에는 최소 30,000 ms를 기다린다(websocket 정리가 가장 민감한 `inproc`에 섞이지 않게, C 기준 상수 `SINGLE_WS_TO_INPROC_COOLDOWN_MS`) | 3000 (`ws`·`wss` → `inproc`: 최소 30000) |
 
 ### 7.2 hwm/timeout
 
