@@ -354,8 +354,7 @@ final class ZLinkStreamConnectionLifecycle {
         return ZLinkWebSocketTransportConnection.connectStage(
                 ZLinkStreamExecutionResources.webSocketClient(
                         configuration.transport().skipServerCertificateValidation()),
-                configuration.endpoint(),
-                configuration.limits().receivePayload());
+                configuration.endpoint());
     }
 
     void activateConnection(ZLinkStreamTransportConnection transport) {

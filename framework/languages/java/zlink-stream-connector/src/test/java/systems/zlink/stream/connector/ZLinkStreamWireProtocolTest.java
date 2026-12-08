@@ -111,7 +111,7 @@ final class ZLinkStreamWireProtocolTest {
         byte[] header = hex("01 00 00 05 52 65 61 64 79");
         byte[] payload = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
 
-        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(header, payload, 64 * 1024);
+        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(header, payload);
 
         assertArrayEquals(hex("00 09 00 00 00 0b"), Arrays.copyOf(frame, 6));
         ZLinkStreamWireProtocol.Frame decoded = ZLinkStreamWireProtocol.decodeFrame(frame);
@@ -120,15 +120,12 @@ final class ZLinkStreamWireProtocolTest {
     }
 
     @Test
-    void frameProtocol_rejectsPayloadAboveReceiveLimitBeforeBodyAllocation() {
-        byte[] prefixOnly = hex("00 00 00 00 00 02");
-
-        //  Spec 32 9: a payload over the receive limit is FrameTooLarge.
+    void frameProtocol_rejectsBodyLengthThatCannotFitInAnInt() {
         assertEquals(
                 ZLinkStreamErrorCode.FRAME_TOO_LARGE,
                 assertThrows(
                                 ZLinkStreamException.class,
-                                () -> ZLinkStreamWireProtocol.decodeFrame(prefixOnly, 1))
+                                () -> ZLinkStreamWireProtocol.checkedBodyLength(1, Integer.MAX_VALUE))
                         .errorCode());
     }
 

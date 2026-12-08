@@ -691,9 +691,7 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
         byte[] frame;
         try {
             encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
-            frame =
-                    ZLinkStreamWireProtocol.encodeFrame(
-                            encodedHeader, payload, configuration.limits().sendPayload());
+            frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;
         } catch (IllegalArgumentException | IllegalStateException invalid) {
