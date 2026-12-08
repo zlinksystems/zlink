@@ -1249,14 +1249,38 @@ actor_transfer_coordinator_t::begin_commit (const std::string &transfer_id,
     auto result =
       _lane
         .run ([&] {
-            return begin_commit_on_lane (transfer_id, source_actor, target_spot_id,
-                                         std::chrono::steady_clock::time_point::max (), {});
+            return begin_commit_on_lane (transfer_id, source_actor, target_spot_id, std::nullopt);
         })
         .get ();
     auto &[admission, discarded] = result;
     if (discarded)
         discarded_backlog = std::move (*discarded);
     return std::move (admission);
+}
+
+task_t<result_t<void>> actor_transfer_coordinator_t::take_join_preparation_async (
+  std::string transfer_id, std::string reservation_token,
+  std::chrono::steady_clock::time_point received_at,
+  std::chrono::steady_clock::time_point deadline)
+{
+    return _lane.run_task ([this, transfer_id = std::move (transfer_id),
+                            reservation_token = std::move (reservation_token),
+                            received_at, deadline] {
+        const auto found = _admissions.find (transfer_id);
+        if (found == _admissions.end ()
+            || found->second.admission.reservation_token != reservation_token
+            || found->second.admission.deadline <= received_at)
+            return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                            "Actor Join preparation is unavailable");
+        if (deadline <= std::chrono::steady_clock::now ())
+            return result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
+                                            "Actor Join Restore deadline elapsed");
+        // The existing assembly slot now owns the preparation. A returning
+        // Actor can still be using its previous source move slot on this node.
+        found->second.admission.deadline = deadline;
+        wake_management_on_lane ();
+        return result_t<void>::success ();
+    });
 }
 
 task_t<bool>
@@ -1269,26 +1293,24 @@ actor_transfer_coordinator_t::begin_commit_async (std::string transfer_id,
     return _lane.run_task ([this, transfer_id = std::move (transfer_id),
                             source_actor = std::move (source_actor),
                             target_spot_id = std::move (target_spot_id), deadline, cancellation] {
-        return begin_commit_on_lane (transfer_id, source_actor, target_spot_id, deadline,
-                                     cancellation)
-          .first.has_value ();
+        return !cancellation.stop_requested ()
+               && begin_commit_on_lane (transfer_id, source_actor, target_spot_id, deadline)
+                    .first.has_value ();
     });
 }
 
 actor_transfer_coordinator_t::begin_commit_result_t
-actor_transfer_coordinator_t::begin_commit_on_lane (const std::string &transfer_id,
-                                                    const actor_ref_t &source_actor,
-                                                    const spot_id_t &target_spot_id,
-                                                    std::chrono::steady_clock::time_point deadline,
-                                                    std::stop_token cancellation)
+actor_transfer_coordinator_t::begin_commit_on_lane (
+  const std::string &transfer_id, const actor_ref_t &source_actor, const spot_id_t &target_spot_id,
+  std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     assert (_lane.is_on_lane ());
     const auto found = _admissions.find (transfer_id);
-    if (found == _admissions.end () || cancellation.stop_requested ()
-        || std::min (deadline, found->second.admission.deadline)
-             <= std::chrono::steady_clock::now ())
+    if (found == _admissions.end ())
         return {};
     const auto &admission = found->second.admission;
+    if (deadline.value_or (admission.deadline) <= std::chrono::steady_clock::now ())
+        return {};
     if (!matches_target (admission, source_actor, target_spot_id)
         || _moves.contains (admission.actor_key))
         return {};

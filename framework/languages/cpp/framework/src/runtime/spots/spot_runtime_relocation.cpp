@@ -939,63 +939,93 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
     co_return false;
 }
 
-std::optional<bool> spot_node_runtime_t::validate_actor_join_relocation_prepare (
-  const runtime::protocol::relocation_prepare_t &prepare) const
+task_t<std::optional<result_t<void>>> spot_node_runtime_t::validate_actor_join_relocation_prepare (
+  const runtime::protocol::relocation_prepare_t &prepare,
+  std::chrono::steady_clock::time_point received_at,
+  std::chrono::steady_clock::time_point deadline,
+  std::shared_ptr<task_completion_source_t<void>> ready) const
 {
+    const auto state = _state;
     if (prepare.object.kind != runtime::protocol::relocation_object_kind_t::actor)
-        return std::nullopt;
+        co_return std::nullopt;
     const auto handoff_id = runtime::protocol::actor_join_handoff_id (prepare.relocation);
-    const auto admission = _state->actor_transfer_coordinator->admission (handoff_id);
+    const auto coordinator = state->actor_transfer_coordinator;
+    const auto admission = co_await coordinator->admission_async (handoff_id);
     if (!admission || !admission->canonical_application_join)
-        return std::nullopt;
+        co_return std::nullopt;
     struct validation_projection_t
     {
-        std::shared_ptr<spot_context_state_t> target;
         std::shared_ptr<service::mesh_node_t> native_node;
         bool matches = false;
     };
-    const auto projection =
-      _state->lane
-        .run ([&] {
-            validation_projection_t result;
-            const auto target_context =
-              _state->spot_contexts_by_id.find (std::string (admission->target_spot_id));
-            if (target_context == _state->spot_contexts_by_id.end ()
-                || !target_context->second._state)
-                return result;
-            const auto &target = *target_context->second._state;
-            result.target = target_context->second._state;
-            if (target.node)
-                result.native_node = target.node->native_node.lock ();
-            const auto source_node =
-              zlink::routing_id_t::from (std::string (admission->source_actor.node_rid ().value ()))
-                .to_bytes ();
-            const auto local_node = _state->snapshot.routing_id
-                                      ? _state->snapshot.routing_id->to_bytes ()
-                                      : std::vector<std::uint8_t>{};
-            result.matches =
-              !local_node.empty () && !target.is_instance_spot ()
-              && (target.is_entry_spot () ? prepare.target.target_node_generation
-                                          : target.object_generation)
-                   == admission->target_spot_generation
-              && prepare.object.object_id == admission->source_actor.actor_id ().value ()
-              && prepare.object.object_generation == admission->source_actor.object_generation ()
-              && prepare.object.expected_authority_owner_generation
-                   == admission->source_actor_authority_owner_generation
-              && prepare.source_node_routing_id == source_node
-              && prepare.source_node_generation == admission->source_node_generation
-              && prepare.coordinator.node_routing_id == source_node
-              && prepare.coordinator.node_generation == admission->source_node_generation
-              && prepare.coordinator.lease_generation == admission->source_owner_lease_generation
-              && prepare.target.target_node_routing_id == local_node;
+    const auto projection = co_await state->lane.run_task ([&] {
+        validation_projection_t result;
+        const auto target_context =
+          state->spot_contexts_by_id.find (std::string (admission->target_spot_id));
+        if (target_context == state->spot_contexts_by_id.end ()
+            || !target_context->second._state)
             return result;
-        })
-        .get ();
-    if (!projection.target || !projection.matches)
-        return false;
+        const auto &target = *target_context->second._state;
+        if (target.node)
+            result.native_node = target.node->native_node.lock ();
+        const auto source_node =
+          zlink::routing_id_t::from (std::string (admission->source_actor.node_rid ().value ()))
+            .to_bytes ();
+        const auto local_node = state->snapshot.routing_id
+                                  ? state->snapshot.routing_id->to_bytes ()
+                                  : std::vector<std::uint8_t>{};
+        result.matches =
+          !local_node.empty () && !target.is_instance_spot ()
+          && (target.is_entry_spot () ? prepare.target.target_node_generation
+                                      : target.object_generation)
+               == admission->target_spot_generation
+          && prepare.object.object_id == admission->source_actor.actor_id ().value ()
+          && prepare.object.object_generation == admission->source_actor.object_generation ()
+          && prepare.object.expected_authority_owner_generation
+               == admission->source_actor_authority_owner_generation
+          && prepare.source_node_routing_id == source_node
+          && prepare.source_node_generation == admission->source_node_generation
+          && prepare.coordinator.node_routing_id == source_node
+          && prepare.coordinator.node_generation == admission->source_node_generation
+          && prepare.coordinator.lease_generation == admission->source_owner_lease_generation
+          && prepare.target.target_node_routing_id == local_node;
+        return result;
+    });
     const auto target_node_generation =
       projection.native_node ? projection.native_node->status ().lifecycle_generation () : 0;
-    return prepare.target.target_node_generation == target_node_generation;
+    if (!projection.matches || prepare.target.target_node_generation != target_node_generation)
+        co_return result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                          "Actor Join Restore does not match its preparation");
+
+    if (ready) {
+        auto taken = co_await coordinator->take_join_preparation_async (
+          handoff_id, admission->reservation_token, received_at, deadline);
+        if (!taken)
+            co_return taken;
+
+        // Failed assembly also releases a preparation that never installed recovery.
+        auto completion = ready->task ();
+        detail::observe_task_terminal (
+          completion, [weak = std::weak_ptr (state), handoff_id] (const result_t<void> &result) {
+              if (result)
+                  return;
+              if (const auto node = weak.lock ()) {
+                  const auto discard = [] (std::shared_ptr<spot_node_builder_state_t> node,
+                                            std::string handoff) -> task_t<void> {
+                      auto discarded =
+                        co_await node->actor_transfer_coordinator->fail_commit_async (handoff, false);
+                      if (discarded)
+                          co_await fail_handoff_backlog (node, std::move (*discarded));
+                  };
+                  auto cleanup = discard (node, handoff_id);
+                  detail::observe_task_terminal (cleanup, [node] (const result_t<void> &done) {
+                      if (!done)
+                          node->runtime_failures ()->report (done.exception ());
+                  });
+              }
+          });
+    }
+    co_return result_t<void>::success ();
 }
 
 task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
@@ -1050,7 +1080,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         std::optional<pending_actor_admission_t> admission;
         if (!recovery) {
             // A canonical Join must carry the durable recovery record.
-            const auto join_prepare = self.validate_actor_join_relocation_prepare (prepare);
+            const auto join_prepare = co_await self.validate_actor_join_relocation_prepare (prepare);
             if (join_prepare)
                 throw rejected ();
         } else {
@@ -1093,8 +1123,6 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         if (!valid)
             throw rejected ();
 
-        if (admission)
-            deadline = std::min (deadline, admission->deadline);
         auto completed = co_await runtime::observe_until (
           coordinator->wait_for_source_completion (
             key,
@@ -1158,7 +1186,6 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         if (!co_await coordinator->begin_commit_async (
               handoff, admission->source_actor, admission->target_spot_id, deadline, cancellation))
             throw rejected ();
-
         std::exception_ptr install_error;
         try {
             const auto installed = co_await state->lane.run_task ([&] {
@@ -1190,9 +1217,6 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         catch (...) {
             install_error = std::current_exception ();
         }
-        auto discarded = co_await coordinator->fail_commit_async (handoff, false);
-        if (discarded)
-            fail_handoff_backlog (state, std::move (*discarded));
         if (install_error)
             std::rethrow_exception (install_error);
         throw rejected ();

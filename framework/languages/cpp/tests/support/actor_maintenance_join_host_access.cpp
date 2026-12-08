@@ -136,11 +136,12 @@ void public_host_runtime_test_access_t::observe_remote_join (
         };
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator), actor_id,
-           prepared = std::move (prepared)] (const auto &prepare) {
+           prepared = std::move (prepared)] (const auto &prepare, auto received_at,
+                                             auto deadline, auto ready) {
               if (prepare.object.kind == protocol::relocation_object_kind_t::actor
                   && prepare.object.object_id == actor_id)
                   prepared ();
-              return validate (prepare);
+              return validate (prepare, received_at, deadline, std::move (ready));
           };
         host._actor_join_recovery_consumer =
           [consume = std::move (host._actor_join_recovery_consumer),
@@ -171,11 +172,14 @@ void public_host_runtime_test_access_t::after_actor_join_prepare (
     lifecycle_turn (host, [&] {
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator),
-           actor_id = std::move (actor_id), received = std::move (received)] (const auto &prepare) {
-              const auto valid = validate (prepare);
+           actor_id = std::move (actor_id), received = std::move (received)] (
+            const auto &prepare, auto received_at, auto deadline,
+            auto ready) -> task_t<std::optional<result_t<void>>> {
+              const auto valid =
+                co_await validate (prepare, received_at, deadline, std::move (ready));
               if (valid && *valid && prepare.object.object_id == actor_id)
                   received ();
-              return valid;
+              co_return valid;
           };
     });
 }

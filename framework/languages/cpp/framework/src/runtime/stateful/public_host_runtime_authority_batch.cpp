@@ -447,6 +447,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (mailbox_record.parts ().empty () || !mailbox_record.reply_token ()
                     || !session_route_owner_resolver)
                     continue;
+                const auto now = std::chrono::steady_clock::now ();
+                const auto received_at = mailbox_record.received_at
+                                           ? now - std::chrono::duration_cast<
+                                                     std::chrono::steady_clock::duration> (
+                                                     std::chrono::system_clock::now ()
+                                                     - *mailbox_record.received_at)
+                                           : now;
                 const auto control = protocol::decode_relocation_control (
                   protocol::message_bytes (mailbox_record.parts ().front ()));
                 const auto *prepare = std::get_if<protocol::relocation_prepare_t> (&control);
@@ -463,23 +470,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     || prepare->source_node_generation != mailbox_record.source_node_generation)
                     continue;
 
-                if (_actor_join_relocation_prepare_validator) {
-                    const auto join_prepare = _actor_join_relocation_prepare_validator (*prepare);
-                    if (join_prepare && !*join_prepare) {
-                        (void) _transport->reply_relocation_failed (
-                          mailbox_record,
-                          protocol::relocation_failed_t{
-                            prepare->relocation, prepare->target_attempt_generation,
-                            prepare->coordinator, prepare->target, prepare->object,
-                            protocol::relocation_role_t::target,
-                            messaging::request_failure_mapper_t{}.target_failure_code (
-                              framework_error_kind_t::protocol_error,
-                              static_cast<std::uint32_t> (
-                                protocol::framework_error_code::requestProtocolError))});
-                        continue;
-                    }
-                }
-
                 const relocation_attempt_key_t key{prepare->relocation.high,
                                                    prepare->relocation.low,
                                                    prepare->target_attempt_generation};
@@ -490,56 +480,65 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     conflict,
                     rejected
                 };
-                const auto prepare_state =
+                const auto deadline =
+                  messaging::request_deadline_from_unix_ms (prepare->deadline_unix_ms);
+                const auto [prepare_state, prior_ready, other_attempt] =
                   co_await _relocation_session_terminal_lane.run_task ([&] {
-                      using state_t =
-                        std::pair<prepare_state_t, std::shared_ptr<task_completion_source_t<void>>>;
+                      using state_t = std::tuple<prepare_state_t,
+                                                 std::shared_ptr<task_completion_source_t<void>>,
+                                                 bool>;
                       const auto attempt = _relocation_target_attempts.find (key);
                       if (attempt != _relocation_target_attempts.end ())
                           return attempt->second.prepare == *prepare && attempt->second.pending
                                    ? state_t{prepare_state_t::duplicate,
-                                             attempt->second.pending->ready}
-                                   : state_t{prepare_state_t::conflict, nullptr};
+                                             attempt->second.pending->ready, false}
+                                   : state_t{prepare_state_t::conflict, nullptr, false};
                       const auto assembly = _relocation_assemblies.find (key);
                       if (assembly != _relocation_assemblies.end ()) {
                           if (assembly->second.prepare != *prepare)
-                              return state_t{prepare_state_t::conflict, nullptr};
-                          assembly->second.expires_at =
-                            std::chrono::steady_clock::now () + relocation_assembly_retention;
-                          lower_relocation_next_due_on_lane (assembly->second.expires_at);
-                          return state_t{prepare_state_t::duplicate, assembly->second.ready};
+                              return state_t{prepare_state_t::conflict, nullptr, false};
+                          return state_t{prepare_state_t::duplicate, assembly->second.ready,
+                                         false};
                       }
                       if (prepare->payload_total_length == 0
                           || prepare->payload_total_length > protocol::relocationLogicalBytes
                           || prepare->payload_chunk_count == 0
                           || prepare->payload_chunk_count > protocol::relocationChunkCount)
-                          return state_t{prepare_state_t::conflict, nullptr};
+                          return state_t{prepare_state_t::conflict, nullptr, false};
                       if (_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
                           || local.state == node_status_t::state_t::draining
                           || local.state == node_status_t::state_t::stopped
                           || local.state == node_status_t::state_t::error)
-                          return state_t{prepare_state_t::rejected, nullptr};
-                      lower_relocation_next_due_on_lane (relocation_due_now);
-                      _relocation_assemblies.emplace (
-                        key, pending_relocation_assembly_t{
-                               *prepare, std::move (mailbox_record),
-                               stateful::relocation_state_assembly_t{
-                                 prepare->relocation,
-                                 prepare->target_attempt_generation,
-                                 prepare->coordinator,
-                                 prepare->object,
-                                 {prepare->payload_total_length, prepare->payload_chunk_count,
-                                  prepare->payload_checksum_crc32c}},
-                               std::chrono::steady_clock::now () + relocation_assembly_retention});
-                      return state_t{prepare_state_t::fresh, nullptr};
+                          return state_t{prepare_state_t::rejected, nullptr, false};
+                      if (prepare->object.kind != protocol::relocation_object_kind_t::actor)
+                          return state_t{prepare_state_t::fresh, nullptr, false};
+                      const relocation_attempt_key_t first{prepare->relocation.high,
+                                                           prepare->relocation.low, 0};
+                      const auto same_relocation = [&] (const auto &candidate) {
+                          return std::get<0> (candidate) == prepare->relocation.high
+                                 && std::get<1> (candidate) == prepare->relocation.low;
+                      };
+                      const auto first_assembly = _relocation_assemblies.lower_bound (first);
+                      if (first_assembly != _relocation_assemblies.end ()
+                          && same_relocation (first_assembly->first))
+                          return state_t{prepare_state_t::fresh, nullptr, true};
+                      for (auto it = _relocation_target_attempts.lower_bound (first);
+                           it != _relocation_target_attempts.end () && same_relocation (it->first);
+                           ++it) {
+                          if (!relocation_target_terminal (it->second))
+                              return state_t{prepare_state_t::fresh, nullptr, true};
+                      }
+                      return state_t{prepare_state_t::fresh, nullptr, false};
                   });
-                if (prepare_state.first == prepare_state_t::duplicate) {
-                    observe_relocation_ready (prepare_state.second, std::move (mailbox_record),
-                                              *prepare);
-                } else if (prepare_state.first != prepare_state_t::fresh) {
-                    const auto failure = prepare_state.first == prepare_state_t::conflict
-                                           ? framework_error_kind_t::protocol_error
-                                           : framework_error_kind_t::shutting_down;
+
+                const auto ready = prepare_state == prepare_state_t::fresh
+                                     ? std::make_shared<task_completion_source_t<void>> ()
+                                     : nullptr;
+                std::optional<result_t<void>> join_prepare;
+                if (_actor_join_relocation_prepare_validator)
+                    join_prepare = co_await _actor_join_relocation_prepare_validator (
+                      *prepare, received_at, deadline, other_attempt ? nullptr : ready);
+                const auto reply_failed = [&] (framework_error_kind_t failure) {
                     (void) _transport->reply_relocation_failed (
                       mailbox_record,
                       protocol::relocation_failed_t{
@@ -547,6 +546,58 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         prepare->coordinator, prepare->target, prepare->object,
                         protocol::relocation_role_t::target,
                         messaging::request_failure_mapper_t{}.target_failure_code (failure)});
+                };
+                if (join_prepare && !*join_prepare) {
+                    reply_failed (join_prepare->error_kind ());
+                } else if (join_prepare && other_attempt) {
+                    reply_failed (framework_error_kind_t::unavailable);
+                } else if (prepare_state == prepare_state_t::fresh) {
+                    // PREPARE and State use the same infrastructure mailbox owner.
+                    // Keep its claim until the admitted assembly is visible.
+                    const auto installed =
+                      co_await _relocation_session_terminal_lane.run_task ([&] {
+                          if (_options.mesh.shutdown_admission_seal->load (
+                                std::memory_order_acquire))
+                              return false;
+                          const auto expires_at =
+                            join_prepare ? deadline : std::chrono::steady_clock::now ()
+                                                        + relocation_assembly_retention;
+                          _relocation_assemblies.emplace (
+                            key, pending_relocation_assembly_t{
+                                   *prepare, std::move (mailbox_record),
+                                   stateful::relocation_state_assembly_t{
+                                     prepare->relocation,
+                                     prepare->target_attempt_generation,
+                                     prepare->coordinator,
+                                     prepare->object,
+                                     {prepare->payload_total_length, prepare->payload_chunk_count,
+                                      prepare->payload_checksum_crc32c}},
+                                   expires_at, ready});
+                          lower_relocation_next_due_on_lane (expires_at);
+                          return true;
+                      });
+                    if (!installed) {
+                        ready->complete (result_t<void>::failure (
+                          framework_error_kind_t::shutting_down, "Relocation admission stopped"));
+                        reply_failed (framework_error_kind_t::shutting_down);
+                    }
+                } else if (prepare_state == prepare_state_t::duplicate) {
+                    if (!join_prepare)
+                        co_await _relocation_session_terminal_lane.run_task ([&] {
+                            const auto assembly = _relocation_assemblies.find (key);
+                            if (assembly == _relocation_assemblies.end ()
+                                || assembly->second.ready != prior_ready)
+                                return;
+                            assembly->second.expires_at =
+                              std::chrono::steady_clock::now () + relocation_assembly_retention;
+                            lower_relocation_next_due_on_lane (assembly->second.expires_at);
+                        });
+                    observe_relocation_ready (prior_ready, std::move (mailbox_record),
+                                              *prepare);
+                } else {
+                    reply_failed (prepare_state == prepare_state_t::conflict
+                                    ? framework_error_kind_t::protocol_error
+                                    : framework_error_kind_t::shutting_down);
                 }
                 continue;
             }
