@@ -24,12 +24,10 @@ int main(int argc, char **argv) {
     if (t.empty()) return 65;
     auto *c = zlink_udp_client_create(protocol, std::stoull(argv[2], nullptr, 0));
     if (!c || zlink_udp_client_connect(c, t.data(), t.size()) != 0) return 66;
-    const auto start = std::chrono::steady_clock::now();
-    auto now = [&] { return 100.0 + std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
     auto pump = [&](double seconds) {
-        const double end = now() + seconds;
-        while (now() < end) {
-            if (zlink_udp_client_update(c, now()) != 0) return false;
+        const double end = zlink_udp_client_now() + seconds;
+        while (zlink_udp_client_now() < end) {
+            if (zlink_udp_client_update_now(c) != 0) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         return true;
@@ -37,7 +35,7 @@ int main(int argc, char **argv) {
     zlink_udp_event e{};
     bool connected = false;
     for (int i = 0; i < 3000 && !connected; ++i) {
-        if (zlink_udp_client_update(c, now()) != 0) return 67;
+        if (zlink_udp_client_update_now(c) != 0) return 67;
         while (zlink_udp_client_poll(c, &e, 1)) { connected |= e.type == ZLINK_UDP_CONNECTED; zlink_udp_event_release(&e); }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -47,13 +45,13 @@ int main(int argc, char **argv) {
     const int Count = 10;
     for (int i = 0; i < Count; ++i) {
         const std::string m = "m" + std::to_string(i);
-        if (zlink_udp_client_send(c, 0, reinterpret_cast<const uint8_t *>(m.data()), m.size()) != 0) return 69;
+        if (zlink_udp_client_send(c, reinterpret_cast<const uint8_t *>(m.data()), m.size()) != 0) return 69;
     }
     if (!pump(1.0)) return 70;
     int next = 0;
-    const double deadline = now() + 3.0;
-    while (next < Count && now() < deadline) {
-        if (zlink_udp_client_update(c, now()) != 0) return 71;
+    const double deadline = zlink_udp_client_now() + 3.0;
+    while (next < Count && zlink_udp_client_now() < deadline) {
+        if (zlink_udp_client_update_now(c) != 0) return 71;
         while (zlink_udp_client_poll(c, &e, 1)) {
             if (e.type == ZLINK_UDP_MESSAGE && e.channel == 0) {
                 const std::string got(reinterpret_cast<char *>(e.data), e.len), want = "m" + std::to_string(next);
@@ -67,7 +65,7 @@ int main(int argc, char **argv) {
     if (next != Count) { std::fprintf(stderr, "FAIL reliable messages received %d/%d\n", next, Count); return 73; }
 
     // Fill the queue again, then time the connection out by advancing client time.
-    for (int i = 0; i < 5; ++i) if (zlink_udp_client_send(c, 0, reinterpret_cast<const uint8_t *>("f"), 1) != 0) return 74;
+    for (int i = 0; i < 5; ++i) if (zlink_udp_client_send(c, reinterpret_cast<const uint8_t *>("f"), 1) != 0) return 74;
     if (!pump(0.5)) return 75;
     // Hand over to the harness: it kills the server, then creates the go file.
     { std::ofstream ready(argv[4]); ready.put('1'); }
@@ -75,7 +73,7 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (!std::filesystem::exists(argv[5])) return 77;
     if (!pump(0.2)) return 79;  // absorb packets the server sent before it died
-    const double later = now() + 60.0;  // past the 10 s token timeout; nothing can arrive now
+    const double later = zlink_udp_client_now() + 60.0;  // past the 10 s token timeout; nothing can arrive now
     for (int i = 0; i < 10; ++i) if (zlink_udp_client_update(c, later + i * 0.1) != 0) return 78;
     bool disconnected = false; int messages = 0;
     while (zlink_udp_client_poll(c, &e, 1)) {

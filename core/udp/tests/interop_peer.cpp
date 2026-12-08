@@ -386,7 +386,7 @@ int BudgetClient() {
     auto tick = std::chrono::steady_clock::now();
     while (received < ReliableCount) {
         relay();
-        if (zlink_udp_client_update(client.get(), Now()) != 0) return 11;
+        if (zlink_udp_client_update_now(client.get()) != 0) return 11;
         zlink_udp_event event{};
         while (zlink_udp_client_poll(client.get(), &event, 1)) {
             if (event.type == ZLINK_UDP_CONNECTED) connected = true;
@@ -402,7 +402,7 @@ int BudgetClient() {
             if (!valid) return 12;
         }
         if (connected && !window.Submit(received, [&](const auto &bytes) {
-            return zlink_udp_client_send(client.get(), ReliableChannel, bytes.data(), bytes.size());
+            return zlink_udp_client_send(client.get(), bytes.data(), bytes.size());
         })) return 9;
         tick += std::chrono::milliseconds(16);
         std::this_thread::sleep_until(tick);

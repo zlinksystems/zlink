@@ -5,6 +5,7 @@ EXPORTS
     zlink_udp_client_connect
     zlink_udp_client_send
     zlink_udp_client_send_unreliable
+    zlink_udp_client_now
     zlink_udp_client_update
     zlink_udp_client_update_now
     zlink_udp_client_poll

@@ -6,6 +6,8 @@ namespace Systems.Zlink.Stream.Connector.Runtime;
 internal readonly record struct ZlinkStreamUnreliableDrops(
     ulong StaleSequence,
     ulong InvalidFrame,
+    ulong OversizedFrame,
+    ulong DiscardedByLegacyPoll,
     long InvalidKind,
     long AdmissionPush,
     long UnknownActorSlot,
@@ -40,6 +42,8 @@ internal sealed class ZlinkStreamReceiveDispatcher(
         new(
             native.StaleSequence,
             native.InvalidFrame,
+            native.OversizedFrame,
+            native.DiscardedByLegacyPoll,
             Interlocked.Read(ref _invalidKind),
             Interlocked.Read(ref _admissionPush),
             Interlocked.Read(ref _unknownActorSlot),

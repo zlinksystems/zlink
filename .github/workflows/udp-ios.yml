@@ -47,6 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           A=build-ios/libzlink_udp_client.a
+          symbols="$(nm -gUj "$A")"
+          printf '%s\n' "$symbols" | sed -n 's/^_\(zlink_udp_.*\)$/\1/p' | LC_ALL=C sort > build-ios/zlink_udp_client.exports
+          diff -u build-ios/zlink_udp_client.symbols build-ios/zlink_udp_client.exports
           {
             echo "## iOS arm64 static library (iphoneos SDK) -- build only, simulator/device NOT run here"
             echo
@@ -58,23 +61,18 @@ jobs:
             echo "- device_probe file: \`$(file build-ios/device_probe | sed 's/^[^:]*: //')\`"
             echo "- vtool platform: \`$(vtool -show-build build-ios/device_probe | tr -s ' \n' ' ')\`"
             echo
-            echo "### zlink_udp_client_* exported symbols (nm -g, defined)"
+            echo "### UDP client C ABI symbols (header and archive)"
             echo '```'
-            nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u
+            cat build-ios/zlink_udp_client.exports
             echo '```'
             echo "### size (Mach-O __TEXT/__DATA sums over archive members)"
             echo '```'
             size "$A" 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1; d+=$2} END {print "__TEXT=" t " __DATA=" d " (sum over archive members, bytes)"}' || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          SYMS=$(nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u)
-          for s in create destroy connect send update poll disconnect_reason_string; do
-            echo "$SYMS" | grep -q " T _zlink_udp_client_$s\$" || { echo "MISSING symbol zlink_udp_client_$s"; exit 1; }
-          done
-          echo "$SYMS" | grep -q ' T _zlink_udp_event_release$' || { echo "MISSING zlink_udp_event_release"; exit 1; }
           {
             echo
-            echo "All 8 C ABI symbols present (zlink_udp_client_{create,destroy,connect,send,update,poll,disconnect_reason_string}, zlink_udp_event_release)."
+            echo "The archive exports every UDP client C ABI symbol declared in the public header."
             echo
             echo "**Limits**: This job proves only that the C ABI client builds as an arm64 iphoneos static library and exposes its C symbols."
             echo "Unity IL2CPP static linking with \`DllImport(\"__Internal\")\` needs Unity and is not checked. Real device behaviour is not checked."
