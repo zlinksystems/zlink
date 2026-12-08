@@ -142,6 +142,7 @@ try {
     const bool close_loser = scenario == "udp-after-close" || scenario == "reliable-after-close";
     require (udp_first || close_loser || scenario == "reliable-replay", "unknown scenario");
 
+    const completion_owner_t completion_owner;
     boost::asio::io_context io;
     boost::asio::ip::udp::socket reservation (io, {boost::asio::ip::udp::v4 (), 0});
     const auto address = "127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
