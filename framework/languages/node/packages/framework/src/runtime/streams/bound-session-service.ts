@@ -83,7 +83,10 @@ export class ZLinkBoundSessionService {
   ): Promise<ZLinkSubmitResult> {
     throwIfAborted(signal);
     if (unreliableChannel !== undefined) {
-      return this.submitLocalBoundSession(actorId, message, packetName, metadata, signal, unreliableChannel);
+      const result = await this.submitLocalBoundSession(
+        actorId, message, packetName, metadata, signal, unreliableChannel
+      );
+      if (result.status !== ZLinkSubmitStatus.TargetNotFound) return result;
     }
     const route = await this.routes.requireRoute(actorId);
     const frame = this.frameMessages.createJsonFrameMessage(

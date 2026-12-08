@@ -1708,11 +1708,16 @@ export class ZLinkStreamSessionNodeRuntime {
         session = this.getOrCreateSession(routingId);
         throw error;
       }
-      if (packet.unreliable !== undefined && decodedHeader.kind !== ZLinkStreamMessageKind.Send) {
+      const admission = this.options.authenticationAdmission;
+      if (
+        packet.unreliable !== undefined &&
+        (decodedHeader.kind !== ZLinkStreamMessageKind.Send ||
+          decodedHeader.name === enqueuePacketName ||
+          admission?.matchesPacketName(decodedHeader.name) === true)
+      ) {
         this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'invalid_kind' });
         return bytes;
       }
-      const admission = this.options.authenticationAdmission;
       const queue = this.options.admissionQueue;
       const socket = this.options.socket;
       let queueAdmission: Parameters<ZLinkStreamSessionRuntime['enqueuePacket']>[5];

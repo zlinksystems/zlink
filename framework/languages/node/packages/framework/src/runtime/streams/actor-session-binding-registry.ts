@@ -23,6 +23,7 @@ import {
 } from '../foundation/service-stateful-wire-codec';
 import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
 import { ZLinkRemoteBoundSessionFenceError } from '../actors/bound-session-wire';
+import { ZLinkActorGenerationCleanupError } from './managed-stream';
 
 export interface ZLinkPreparedSessionRelocationSeal {
   readonly response: ServiceSessionRelocationSealed;
@@ -282,12 +283,13 @@ export class ZLinkActorSessionBindingRegistry<
         if (udpBindingGeneration !== undefined) udpSlotAnnouncement = announcement;
         void announcement.catch(async (error) => {
             this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);
-            // The transport already retired any partially announced slot.
             await this.unbind(
               actor.actorId,
               context,
               bindingToken,
-              ZLinkActorSessionBindingTermination.PhysicalDisconnect
+              error instanceof ZLinkActorGenerationCleanupError
+                ? ZLinkActorSessionBindingTermination.BindingEnd
+                : ZLinkActorSessionBindingTermination.PhysicalDisconnect
             ).catch((unbindError) =>
               this.errorSink?.()?.reportRuntimeTaskException('session actor bound', unbindError)
             );
@@ -552,7 +554,17 @@ export class ZLinkActorSessionBindingRegistry<
           const announcement = route.udpSlotAnnouncement;
           return announcement === undefined
             ? controls.enqueueUnbound(slot)
-            : startOutsideStateLane(() => announcement.then(() => controls.enqueueUnbound(slot)));
+            : startOutsideStateLane(() =>
+                announcement.then(
+                  () => controls.enqueueUnbound(slot),
+                  (error: unknown) => {
+                    // The announcement already reports its failure. Only failed cleanup leaves a slot open.
+                    if (error instanceof ZLinkActorGenerationCleanupError) {
+                      return controls.enqueueUnbound(slot);
+                    }
+                  }
+                )
+              );
         }
       } catch (error) {
         return Promise.reject(error);

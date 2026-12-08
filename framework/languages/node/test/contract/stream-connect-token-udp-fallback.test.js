@@ -18,6 +18,8 @@ function createFixture(t) {
   const boundEndpoints = new Set();
   const packets = [];
   const validations = [];
+  const snapshots = [];
+  const unreliableDrops = [];
   let openCount = 0;
   const dispatchErrors = [];
   let monitorHandler;
@@ -54,15 +56,25 @@ function createFixture(t) {
       attempts.get(this.context.routingId).disconnected.resolve();
     }
 
-    async onDispatch(_dispatch, payload) {
+    async onDispatch(dispatch, payload) {
+      if (dispatch.packetName === 'Snapshot') {
+        snapshots.push(dispatch.unreliable);
+        return;
+      }
       const attempt = attempts.get(this.context.routingId);
       const login = payload.decode();
+      if (login.token === undefined) {
+        snapshots.push(dispatch.unreliable);
+        return;
+      }
       const claims = this.context.connectTokens.tryVerify(
         Buffer.from(login.token, 'base64'),
         BigInt(login.clientId)
       );
       attempt.verified = claims !== undefined;
-      if (!claims || attempt.failure === 'rejected') return;
+      attempt.verifiedToken.resolve();
+      if (attempt.holdAuthentication) await attempt.resumeAuthentication.promise;
+      if (!claims || attempt.failure === 'rejected' || attempt.holdAuthentication) return;
       await this.context.actors.bind(actor(this.context.routingId));
       if (attempt.failure === 'handler') throw new Error('handler failed');
     }
@@ -73,7 +85,7 @@ function createFixture(t) {
       .addStreamNode('spot')
       .bind(endpoints.udp)
       .setFallbackEndpoint(endpoints.tls)
-      .setAuthenticationAdmission('Login')
+      .setAuthenticationAdmission('Login', 1)
       .setConnectTokenVerification(settings)
       .registerSession(LoginSession);
   });
@@ -91,6 +103,7 @@ function createFixture(t) {
       change() {},
       count(name, _value, attributes) {
         if (name === 'zlink.stream.connect_token.validations') validations.push(attributes.result);
+        if (name === 'zlink.stream.unreliable.dropped') unreliableDrops.push(attributes.reason);
       }
     },
     backendAdapterFactory: {
@@ -103,7 +116,17 @@ function createFixture(t) {
           recvPacket(packet) {
             const received = packets.shift();
             if (received === undefined) return false;
-            Object.assign(packet, received);
+            const { routingId, frame, udpInfo, done } = received;
+            const { header, payload } = framework.decodeStreamFrame(frame);
+            Object.assign(packet, {
+              routingId, header: Message.from(header), body: Message.from(payload),
+              unreliable: udpInfo?.unreliable === 1 ? {
+                channel: udpInfo.channel,
+                sequence: udpInfo.sequence,
+                bindingGeneration: udpInfo.bindingGeneration
+              } : undefined,
+              done
+            });
             return true;
           },
           async bindActor(routingId) {
@@ -156,13 +179,19 @@ function createFixture(t) {
       })
     }
   });
-  t.after(() => manager.dispose());
+  t.after(async () => {
+    for (const attempt of attempts.values()) attempt.resumeAuthentication.resolve();
+    await manager.dispose();
+  });
   manager.start();
 
   async function connect(transport, failure) {
     assert.ok(boundEndpoints.has(endpoints[transport]));
     const routingId = `peer-${++nextRoutingId}`;
-    const attempt = { connected: deferred(), disconnected: deferred(), failure };
+    const attempt = {
+      connected: deferred(), disconnected: deferred(), verifiedToken: deferred(),
+      resumeAuthentication: deferred(), failure
+    };
     attempts.set(routingId, attempt);
     const event = { routingId, localAddr: endpoints[transport], value: 0 };
     monitorHandler({
@@ -171,45 +200,61 @@ function createFixture(t) {
       readyEdge: true
     });
     await attempt.connected.promise;
+    let sequence = 0;
+    function receive(header, body, bindingGeneration) {
+      const done = deferred();
+      const udpInfo = transport === 'udp'
+        ? bindingGeneration !== undefined
+          ? { unreliable: 1, channel: 3, sequence: ++sequence, bindingGeneration }
+          : { unreliable: 0, channel: 0, sequence: 0, bindingGeneration: 0 }
+        : undefined;
+      packets.push({
+        routingId,
+        frame: framework.encodeStreamFrame({
+          codec: framework.ZLinkStreamCodec.Json,
+          metadata: new Map(),
+          flags: 0,
+          ...header
+        }, Buffer.from(JSON.stringify(body))),
+        udpInfo,
+        done
+      });
+      wakeReader?.();
+      return done.promise;
+    }
     return {
-      async authenticate(bytes = token) {
-        const done = deferred();
-        packets.push({
-          routingId,
-          header: Message.from(
-            framework.encodeStreamHeader({
-              kind: framework.ZLinkStreamMessageKind.Request,
-              codec: framework.ZLinkStreamCodec.Json,
-              flags: framework.ZLinkStreamHeaderFlags.HasRequestSeq,
-              name: 'Login',
-              requestSeq: 1n,
-              metadata: new Map()
-            })
-          ),
-          body: Message.from(
-            Buffer.from(
-              JSON.stringify({
-                token: bytes.toString('base64'),
-                clientId: clientId.toString()
-              })
-            )
-          ),
-          done
+      snapshot() {
+        return receive({ kind: framework.ZLinkStreamMessageKind.Send, name: 'Snapshot' }, {}, transport === 'udp' ? 0 : undefined);
+      },
+      sendUnreliable(name, bindingGeneration) {
+        assert.equal(transport, 'udp');
+        return receive({ kind: framework.ZLinkStreamMessageKind.Send, name }, {}, bindingGeneration);
+      },
+      reserved: attempt.verifiedToken.promise,
+      resumeAuthentication: attempt.resumeAuthentication.resolve,
+      async authenticate(bytes = token, { hold = false } = {}) {
+        attempt.holdAuthentication = hold;
+        // UDP authentication uses channel 0. Channel 1 carries Send only.
+        await receive({
+          kind: framework.ZLinkStreamMessageKind.Request,
+          flags: framework.ZLinkStreamHeaderFlags.HasRequestSeq,
+          name: 'Login',
+          requestSeq: 1n
+        }, {
+          token: bytes.toString('base64'), clientId: clientId.toString()
         });
-        wakeReader?.();
-        await done.promise;
         const expectedError =
           failure === 'handler' ? /handler failed/ : failure === 'bind' ? /bind failed/ : undefined;
         if (expectedError === undefined) assert.deepEqual(dispatchErrors, []);
         else assert.match(dispatchErrors.shift()?.message ?? '', expectedError);
         return attempt.verified;
       },
-      async disconnect() {
+      disconnect() {
         monitorHandler({
           ...event,
           nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected
         });
-        await attempt.disconnected.promise;
+        return attempt.disconnected.promise;
       }
     };
   }
@@ -218,6 +263,8 @@ function createFixture(t) {
     connect,
     token,
     validations,
+    snapshots,
+    unreliableDrops,
     get openCount() {
       return openCount;
     }
@@ -232,9 +279,16 @@ for (const [first, second] of [
     `a token committed through ${first} is spent through ${second}`,
     { timeout: 5000 },
     async (t) => {
-      const { connect, token, validations } = createFixture(t);
-      assert.equal(await (await connect(first)).authenticate(), true);
-      assert.equal(await (await connect(second)).authenticate(), false);
+      const { connect, token, validations, snapshots } = createFixture(t);
+      const original = await connect(first);
+      const fallback = await connect(second);
+      await original.snapshot();
+      await fallback.snapshot();
+      assert.deepEqual(snapshots, first === 'udp'
+        ? [{ channel: 3, sequence: 1 }, undefined]
+        : [undefined, { channel: 3, sequence: 1 }]);
+      assert.equal(await original.authenticate(), true);
+      assert.equal(await fallback.authenticate(), false);
       const altered = Buffer.from(token);
       altered[1085] ^= 1;
       assert.equal(await (await connect(second)).authenticate(altered), false);
@@ -252,12 +306,19 @@ for (const [first, second] of [
       const { connect, validations } = fixture;
       const winner = await connect(first);
       const loser = await connect(second);
-      await loser.disconnect();
-      assert.equal(fixture.openCount, 0);
-      assert.deepEqual(validations, []);
-      assert.equal(await winner.authenticate(), true);
+      const pendingLogin = loser.authenticate(undefined, { hold: true });
+      await loser.reserved;
       assert.equal(fixture.openCount, 1);
       assert.deepEqual(validations, ['accepted']);
+      const disconnected = loser.disconnect();
+      try {
+        assert.equal(await winner.authenticate(), true);
+        assert.equal(fixture.openCount, 2);
+        assert.deepEqual(validations, ['accepted', 'accepted']);
+      } finally {
+        loser.resumeAuthentication();
+        await Promise.all([pendingLogin, disconnected]);
+      }
     }
   );
 }
@@ -274,3 +335,15 @@ for (const failure of ['rejected', 'handler', 'bind']) {
     }
   );
 }
+
+test('unreliable authentication and admission names cannot consume authentication capacity', { timeout: 5000 }, async (t) => {
+  const { connect, validations, unreliableDrops } = createFixture(t);
+  const udp = await connect('udp');
+  for (let i = 0; i < 3; ++i) {
+    await udp.sendUnreliable('Login', i);
+    await udp.sendUnreliable('$zlink.admission.enqueue', i);
+  }
+  assert.equal(await (await connect('tls')).authenticate(), true);
+  assert.deepEqual(unreliableDrops, Array(6).fill('invalid_kind'));
+  assert.deepEqual(validations, ['accepted']);
+});

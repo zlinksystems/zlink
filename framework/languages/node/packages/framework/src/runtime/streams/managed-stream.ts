@@ -64,6 +64,12 @@ const IDEMPOTENT_UNBIND_TERMINAL_RESULTS: ReadonlySet<number> = new Set([
   RequestResult.NotFound
 ]);
 
+export class ZLinkActorGenerationCleanupError extends AggregateError {
+  constructor(announcementError: unknown, cleanupError: unknown) {
+    super([announcementError, cleanupError], 'STREAM Actor generation announcement failed.');
+  }
+}
+
 export interface ZLinkNativeSessionRoute {
   readonly service: StreamSessionService;
   readonly completions: ZLinkMeshCompletionTable;
@@ -475,17 +481,20 @@ export class ZLinkManagedStream implements ZLinkStream {
         'Actor session is not bound.'
       );
     }
+    const generationFrame = encodeActorGenerationFrame(actorSlot, generation);
     const submit = async () => {
-      await this.submitActorBindingControl(bound);
-      try {
-        await this.submitActorBindingControl(encodeActorGenerationFrame(actorSlot, generation));
-      } catch (error) {
+      const [boundResult, generationResult] = await Promise.allSettled([
+        this.submitActorBindingControl(bound),
+        this.submitActorBindingControl(generationFrame)
+      ]);
+      if (boundResult.status === 'rejected') throw boundResult.reason;
+      if (generationResult.status === 'rejected') {
         try {
           await this.enqueueActorUnbound(actorSlot);
         } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'STREAM Actor generation announcement failed.');
+          throw new ZLinkActorGenerationCleanupError(generationResult.reason, cleanupError);
         }
-        throw error;
+        throw generationResult.reason;
       }
     };
     // The existing delivery lane keeps slotted pushes behind both controls.

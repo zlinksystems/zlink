@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 const framework = require('../../packages/framework/dist/internal');
 const { ZLinkManagedStream } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 const {
@@ -51,25 +52,36 @@ test('session and bound Send accept a byte channel while Request and Reply have 
 
 test('UDP binding submits the generation immediately after bound', async () => {
   const frames = [];
-  let admitBound;
+  const boundPending = deferred();
   let failGeneration = false;
-  const boundPending = new Promise((resolve) => { admitBound = resolve; });
   const stream = new ZLinkManagedStream({
     async submit(_rid, message) {
       const frame = decodeStreamFrame(message.data());
       const name = decodeStreamHeader(frame.header).name;
       frames.push([name, Buffer.from(frame.payload)]);
-      if (name === '$zlink.actor.bound') await boundPending;
+      if (name === '$zlink.actor.bound') await boundPending.promise;
       if (failGeneration && name === '$zlink.actor.generation') throw new Error('generation failed');
+    },
+    sendUnreliable(_rid, _channel, _generation, length, body) {
+      frames.push(['unreliable', decodeStreamHeader(body.subarray(0, length)).actorSlot]);
+      return true;
     }
   }, 'session');
   const announcement = stream.enqueueActorBound(0x1234, 'actor', 0x5678);
-  const beforeAdmission = frames.map(([name]) => name);
-  admitBound();
-  await announcement;
-  assert.deepEqual(beforeAdmission, ['$zlink.actor.bound']);
-  assert.deepEqual(frames.map(([name]) => name), ['$zlink.actor.bound', '$zlink.actor.generation']);
+  const snapshot = ZLinkBufferMessage.from(encodeStreamFrame(header(0x1234), Buffer.from('{}')));
+  try {
+    await stream.captureBoundSessionSubmission('actor')(snapshot);
+    await stream.captureBoundSessionSubmission('actor', 0, 0x5678)(snapshot);
+  } finally {
+    snapshot.close();
+    boundPending.resolve();
+    await announcement;
+  }
+  assert.deepEqual(frames.map(([name]) => name), [
+    '$zlink.actor.bound', '$zlink.actor.generation', 'Snapshot', 'unreliable'
+  ]);
   assert.deepEqual(frames[1][1], Buffer.from([1, 0x12, 0x34, 0x56, 0x78]));
+  assert.equal(frames[3][1], 0x1234);
 
   frames.length = 0;
   failGeneration = true;
@@ -314,4 +326,103 @@ test('local bound Send uses the generation announced by its binding', async () =
   assert.deepEqual(controls[1][1], Buffer.from([1, 0, 1, 0, 1]));
   assert.deepEqual(controls[4][1], Buffer.from([1, 0, 2, 0, 1]));
   assert.deepEqual(datagrams, [[0, 1, 1], [255, 1, 2]]);
+});
+
+test('bound session without local egress lowers unreliable Send to its regular relay', async () => {
+  const { ZLinkBoundSessionService } = require('../../packages/framework/dist/runtime/streams/bound-session-service');
+  const { ZLinkStreamFrameMessageFactory } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
+  const relayed = [];
+  const routes = new framework.ZLinkActorSessionBindingRegistry();
+  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+  await routes.bind({
+    bindLocal() {},
+    udpBindingGenerationForSlot: () => 0,
+    stream: {
+      async submitRaw(_frame, channel) {
+        assert.equal(channel, 0);
+        return { status: ZLinkSubmitStatus.TargetNotFound };
+      }
+    }
+  }, actor, 'current');
+  const service = new ZLinkBoundSessionService(
+    routes, new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false }),
+    { transport: { async send(actorId, frame, options) {
+      relayed.push([actorId, Buffer.from(frame.data()), options]);
+      return { status: ZLinkSubmitStatus.Submitted };
+    } } }
+  );
+  const metadata = new Map([['match', 'one']]);
+  await service.sendBoundSession('actor', { position: 1 }, 'Snapshot', metadata);
+  assert.equal((await service.sendBoundSession(
+    'actor', { position: 1 }, 'Snapshot', metadata, undefined, 0
+  )).status, ZLinkSubmitStatus.Submitted);
+  assert.equal(relayed.length, 2);
+  assert.deepEqual(relayed[1], relayed[0]);
+  assert.equal(relayed[1][2].bindingToken, 'current');
+});
+
+test('same-node bound session without local egress lowers unreliable Send to native Send', async () => {
+  const native = [];
+  let localStatus = ZLinkSubmitStatus.TargetNotFound;
+  const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
+  const node = {};
+  const session = new ZLinkNativeFallbackBoundSession({
+    runtime: {
+      async submitLocalBoundSession(_actorId, _message, _name, _metadata, _signal, channel) {
+        assert.equal(channel, 0);
+        return { status: localStatus };
+      },
+      async sendNativeBoundSession(...args) {
+        native.push(args);
+        return { status: ZLinkSubmitStatus.Submitted };
+      }
+    },
+    targetProvider: () => ({ actorRef }),
+    nativeActorNodeProvider: () => node,
+    localActorProvider: () => true,
+    actorId: 'actor',
+    flowCreationEnabled: () => false
+  });
+  const send = () => session.send({ position: 1 }).packetName('Snapshot');
+  await send().submit();
+  await send().unreliable(0).submit();
+  assert.equal(native.length, 2);
+  assert.deepEqual(native[1], native[0]);
+  localStatus = ZLinkSubmitStatus.Submitted;
+  await send().unreliable(0).submit();
+  assert.equal(native.length, 2);
+});
+
+test('BindingEnd retires a slot even if generation announcement and its cleanup fail', async () => {
+  const generation = deferred();
+  const ended = deferred();
+  const sent = [];
+  let unboundAttempts = 0;
+  const stream = new ZLinkManagedStream({
+    async submit(_rid, frame) {
+      const name = decodeStreamHeader(decodeStreamFrame(frame.data()).header).name;
+      if (name === '$zlink.actor.generation') throw await generation.promise;
+      if (name === '$zlink.actor.unbound' && ++unboundAttempts === 1) throw new Error('cleanup failed');
+      sent.push(name);
+    }
+  }, 'session');
+  const routes = new framework.ZLinkActorSessionBindingRegistry();
+  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+  const context = {
+    routingId: 'session',
+    actorSlotControls: {
+      udpEnabled: true,
+      enqueueBound: stream.enqueueActorBound.bind(stream),
+      enqueueUnbound: stream.enqueueActorUnbound.bind(stream)
+    },
+    bindLocal() {},
+    unbindLocal() { ended.resolve(); }
+  };
+  await routes.bind(context, actor, 'binding');
+  const unbind = routes.unbind('actor', context, 'binding');
+  await ended.promise;
+  generation.resolve(new Error('generation failed'));
+  await unbind;
+  assert.deepEqual(sent, ['$zlink.actor.bound', '$zlink.actor.unbound']);
+  assert.equal(unboundAttempts, 2);
 });

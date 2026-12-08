@@ -145,7 +145,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         undefined,
         remoteTarget === undefined || sameNodeBinding ? this.unreliableChannel : undefined
       );
-      if (sameNodeBinding || localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
+      if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
         this.traceSubmitted(localResult, packetName);
         return localResult;
       }
