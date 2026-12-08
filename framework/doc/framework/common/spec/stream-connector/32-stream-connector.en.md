@@ -236,6 +236,7 @@ payload only. **The payload differs per control packet.**
 | `session-closing` | **Not empty** — see below |
 | `$zlink.actor.bound` | **Not empty** — see below |
 | `$zlink.actor.unbound` | **Not empty** — see below |
+| `$zlink.actor.generation` | **Not empty** — see below |
 
 The table lists the payload formats defined today. A receiver first applies
 the header checks in §4.5 and the payload-size check in §4.7. An unlisted
@@ -303,6 +304,26 @@ $zlink.actor.unbound
 
 An unknown version, `actor_slot = 0`, `id_len = 0`, or a mismatch with the
 actual payload length is a decode error.
+
+`$zlink.actor.generation` is the control packet the server sends right after
+`$zlink.actor.bound`, on the same reliable path, to announce that slot's
+binding generation (§5.6; the `bind_gen` of UDP unreliable packets).
+
+```text
+$zlink.actor.generation
++------------+---------------+------------------------+
+| version u8 | actor_slot u16| binding_generation u16 |
+| = 1        | 1..65535      | 1..65535               |
++------------+---------------+------------------------+
+```
+
+An unknown version, `actor_slot = 0`, `binding_generation = 0`, a slot
+missing from the table, or a mismatch with the actual payload length is a
+decode error. The generation is a separate control rather than a new field in
+the bound payload because bound payload v1 treats a length mismatch as a
+decode error, so a new field would make older connectors drop the
+connection. As a `$zlink.` extension control, connectors that do not know it
+ignore it (the rule below the table above).
 
 ### 4.7 Payload Size Bound
 
@@ -467,6 +488,25 @@ identifier into the payload for that.
   `actor_id` another open slot already uses, an unbound announcement for a
   slot missing from the table, and a packet carrying an `actor_slot` missing
   from the table are all `FrameDecodeFailed` and end the connection per §9.
+- **Binding generation** (for the UDP unreliable path): every slot has a
+  `binding_generation:u16`. It is set in one place, the server Framework's
+  bind path. Within a session a slot's first bind gets 1, each later bind of
+  the same slot after an unbind adds 1, and 65535 is followed by 1 (0 is never
+  used). Generation 0 means "a packet without an Actor slot". The connector
+  uses only the value received in `$zlink.actor.generation`, never makes
+  one up, and clears the slot's generation when it receives
+  `$zlink.actor.unbound`. An unreliable packet for that slot that arrives
+  between `$zlink.actor.bound` and `$zlink.actor.generation` has no
+  generation yet, so it is dropped and counted. Generations are compared **only for equality with the current
+  value**, never by magnitude. An unreliable packet whose generation differs
+  from the current one, an unreliable packet for a slot whose generation has
+  not arrived yet, and an unreliable packet for a slot missing from the table
+  are **dropped and counted in a metric without ending the connection**
+  (unlike `FrameDecodeFailed` on the reliable path). This decision is made in
+  one place on the receiving side (the receive dispatcher in the connector, the
+  Framework receive path on the server). An older connector that does not
+  know generations cannot use Actor-slot unreliable sends
+  (`ValidationFailed`).
 - **A received message exposes `actor_id`.** A frame with `has actor slot`
   set carries the `actor_id` found in the table; a frame without it carries
   none.
