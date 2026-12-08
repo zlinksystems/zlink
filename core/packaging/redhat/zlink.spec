@@ -10,7 +10,7 @@
 %endif
 %define lib_name libzlink0
 Name:          zlink
-Version:       1.28.0
+Version:       1.29.0
 Release:       1%{?dist}
 Summary:       The Zlink messaging library
 Group:         Development/Libraries/C and C++
