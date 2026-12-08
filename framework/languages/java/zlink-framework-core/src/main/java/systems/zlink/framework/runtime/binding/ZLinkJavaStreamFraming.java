@@ -75,31 +75,14 @@ final class ZLinkJavaStreamFraming {
             if (header == ZLinkStreamHeader.HEARTBEAT_PONG)
                 return Message.from(HEARTBEAT_PONG_FRAME);
         }
-        return Message.from(
-                ZLinkStreamFrameCodec.encode(
-                        ZLinkStreamHeaderCodec.encode(header), body.toByteArray()));
+        return ZLinkStreamFrameCodec.encode(ZLinkStreamHeaderCodec.encode(header), body.dataBuffer());
     }
 
     static Message withActorSlot(List<Message> parts, int actorSlot) {
-        ZLinkStreamFrameCodec.DecodedFrame decoded = decodeBoundFrame(parts);
-        ZLinkStreamHeader header =
-                ZLinkStreamHeaderCodec.decodeOrPlain(decoded.header()).withActorSlot(actorSlot);
-        return Message.from(ZLinkStreamFrameCodec.encode(header, decoded.body()));
-    }
-
-    static Message boundFrame(List<Message> parts) {
         if (parts == null || parts.size() != 1) {
             throw new IllegalArgumentException("bound Actor push requires one STREAM frame");
         }
-        return parts.getFirst();
-    }
-
-    private static ZLinkStreamFrameCodec.DecodedFrame decodeBoundFrame(List<Message> parts) {
-        return ZLinkStreamFrameCodec.tryDecode(boundFrame(parts).toByteArray())
-                        .orElseThrow(
-                                () ->
-                                        new IllegalArgumentException(
-                                                "bound Actor push is not a STREAM frame"));
+        return ZLinkStreamFrameCodec.withActorSlot(parts.getFirst().dataBuffer(), actorSlot);
     }
 
     private static StreamPayload streamPayload(String packetName, List<Message> parts) {

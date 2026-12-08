@@ -5,6 +5,7 @@ import io.netty.util.NetUtil;
 import systems.zlink.framework.configuration.ZLinkConnectTokenVerificationOptions;
 import systems.zlink.framework.configuration.ZLinkStreamSocketConfig;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -218,7 +219,7 @@ public final class StreamNodeRegistration {
     }
 
     void setFallbackEndpoint(String endpoint) {
-        fallbackEndpoint = Objects.requireNonNull(endpoint, "endpoint");
+        fallbackEndpoint = ZLinkEndpointNotation.normalize(Objects.requireNonNull(endpoint, "endpoint"));
     }
 
     boolean bindsUdp() {
@@ -226,7 +227,7 @@ public final class StreamNodeRegistration {
     }
 
     static boolean isUdpEndpoint(String endpoint) {
-        return endpoint.startsWith("udp://");
+        return endpoint.regionMatches(true, 0, "udp://", 0, "udp://".length());
     }
 
     public Class<? extends ZLinkSession> sessionType() {
@@ -279,7 +280,7 @@ public final class StreamNodeRegistration {
         if (endpoint == null || endpoint.isBlank()) {
             throw new ZLinkConfigurationException("stream bind endpoint is required: " + name);
         }
-        bindEndpoints.add(endpoint);
+        bindEndpoints.add(ZLinkEndpointNotation.normalize(endpoint));
     }
 
     void replaceBind(String endpoint) {

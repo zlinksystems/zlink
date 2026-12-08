@@ -10,7 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -36,6 +37,8 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import systems.zlink.internal.NativeErrorCodes;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +55,7 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 final class ZLinkStreamSessionContextStateTest {
     @Test
@@ -315,8 +319,15 @@ final class ZLinkStreamSessionContextStateTest {
         assertEquals(bound, dispatchedActor.get());
     }
 
+    static Stream<Arguments> unreliableSubmitFailures() {
+        return Stream.of(
+                Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                Arguments.of(SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE,
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION));
+    }
+
     @ParameterizedTest
-    @CsvSource({"NOT_CONNECTED, 0, UNAVAILABLE", "INVALID_ARGUMENT, 90, INVALID_OPERATION"})
+    @MethodSource("unreliableSubmitFailures")
     void unreliableSessionSendProjectsCoreFailure(
             SubmitResult result, int nativeErrno, ZLinkFrameworkErrorKind expectedKind) {
         var coreFailure = new ZlinkSubmitException(result, nativeErrno);

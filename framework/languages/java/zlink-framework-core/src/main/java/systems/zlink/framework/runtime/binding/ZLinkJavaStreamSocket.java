@@ -499,23 +499,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         if (channel < 0 || !udpEnabled) {
             return sendBoundSessionPushAsync(rid, actorSlot, parts);
         }
-        Message frame = ZLinkStreamFrameCodec.withActorSlot(
-                ZLinkJavaStreamFraming.boundFrame(parts).dataBuffer(), actorSlot);
-        try {
-            requireUnreliableSocketOpen();
-            ByteBuffer bytes = frame.dataBuffer();
-            if (streamAdmission.sendUnreliable(socket, rid, channel, udpGeneration,
-                    ZLinkStreamFrameCodec.requireHeaderLength(bytes),
-                    ZLinkStreamFrameCodec.packetBody(bytes))) {
-                frame.close();
-                return CompletableFuture.completedFuture(null);
-            }
-        } catch (RuntimeException | Error failure) {
-            frame.close();
-            if (failure instanceof Error error) throw error;
-            return CompletableFuture.failedFuture(failure);
-        }
-        return submitOwnedStreamFrameAsync(rid, actorSlot, frame);
+        return submitUnreliable(rid, actorSlot, channel, udpGeneration,
+                ZLinkJavaStreamFraming.withActorSlot(parts, actorSlot));
     }
 
     @Override
@@ -547,31 +532,35 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         if (!udpEnabled) {
             return sendAsync(routingId, header, parts);
         }
-        byte[] encodedHeader = ZLinkStreamHeaderCodec.encode(header);
-        byte[] payload = parts.getFirst().toByteArray();
-        return submitUnreliable(new BindingEgressKey(routingId, header.actorSlot().orElse(0)),
-                channel, bindingGeneration, encodedHeader, payload);
-    }
-
-    private void requireUnreliableSocketOpen() {
-        if (closed.get()) {
-            throw new ZlinkSubmitException(SubmitResult.TERMINATED);
-        }
-    }
-
-    private CompletionStage<Void> submitUnreliable(
-            BindingEgressKey key, int channel, int generation, byte[] header, byte[] payload) {
+        Message frame;
         try {
-            requireUnreliableSocketOpen();
-            // The binding owns the native call and Core keeps the latest packet for each channel.
-            if (socket.sendUnreliable(key.sessionRid(), channel, generation, header, payload)) {
-                return CompletableFuture.completedFuture(null);
-            }
-            return submitOwnedStreamFrameAsync(
-                    key, Message.from(ZLinkStreamFrameCodec.encode(header, payload)), false);
+            frame = ZLinkJavaStreamFraming.frame(header, parts);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
+        return submitUnreliable(routingId, header.actorSlot().orElse(0), channel,
+                bindingGeneration, frame);
+    }
+
+    private CompletionStage<Void> submitUnreliable(
+            RoutingId rid, int actorSlot, int channel, int generation, Message frame) {
+        try {
+            if (closed.get()) {
+                throw new ZlinkSubmitException(SubmitResult.TERMINATED);
+            }
+            ByteBuffer bytes = frame.dataBuffer();
+            if (streamAdmission.sendUnreliable(socket, rid, channel, generation,
+                    ZLinkStreamFrameCodec.requireHeaderLength(bytes),
+                    ZLinkStreamFrameCodec.packetBody(bytes))) {
+                frame.close();
+                return CompletableFuture.completedFuture(null);
+            }
+        } catch (RuntimeException | Error failure) {
+            frame.close();
+            if (failure instanceof Error error) throw error;
+            return CompletableFuture.failedFuture(failure);
+        }
+        return submitOwnedStreamFrameAsync(rid, actorSlot, frame);
     }
 
     @Override

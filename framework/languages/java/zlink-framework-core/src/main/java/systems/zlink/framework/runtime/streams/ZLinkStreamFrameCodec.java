@@ -25,15 +25,35 @@ public final class ZLinkStreamFrameCodec {
         if (body == null) {
             throw new IllegalArgumentException("body is required");
         }
-        if (header.length > 0xFFFF) {
+        ByteBuffer frame = ByteBuffer.allocate(frameSize(header.length, body.length));
+        writePrefix(frame, header.length, body.length);
+        frame.put(header).put(body);
+        return frame.array();
+    }
+
+    public static Message encode(byte[] header, ByteBuffer body) {
+        int bodyLength = body.remaining();
+        Message frame = Message.allocate(frameSize(header.length, bodyLength));
+        try {
+            ByteBuffer output = frame.mutableDataBuffer();
+            writePrefix(output, header.length, bodyLength);
+            output.put(header).put(body);
+            return frame;
+        } catch (RuntimeException | Error failure) {
+            frame.close();
+            throw failure;
+        }
+    }
+
+    private static int frameSize(int headerLength, int bodyLength) {
+        if (headerLength > 0xffff) {
             throw new IllegalArgumentException("stream header exceeds u16 header size");
         }
-        ByteBuffer frame = ByteBuffer.allocate(PREFIX_BYTES + header.length + body.length);
-        frame.putShort((short) header.length);
-        frame.putInt(body.length);
-        frame.put(header);
-        frame.put(body);
-        return frame.array();
+        return Math.addExact(PREFIX_BYTES + headerLength, bodyLength);
+    }
+
+    private static void writePrefix(ByteBuffer output, int headerLength, int bodyLength) {
+        output.putShort((short) headerLength).putInt(bodyLength);
     }
 
     public static Optional<DecodedFrame> tryDecode(byte[] frame) {
@@ -82,13 +102,10 @@ public final class ZLinkStreamFrameCodec {
                 frame.remaining() - PREFIX_BYTES - headerLength);
         int slotOffset = ZLinkStreamHeaderCodec.actorSlotOffset(header, slot);
         int slottedLength = slotOffset + Short.BYTES;
-        if (slottedLength > 0xffff) {
-            throw new IllegalArgumentException("stream header exceeds u16 header size");
-        }
-        Message slotted = Message.allocate(PREFIX_BYTES + slottedLength + payload.remaining());
+        Message slotted = Message.allocate(frameSize(slottedLength, payload.remaining()));
         try {
             ByteBuffer output = slotted.mutableDataBuffer();
-            output.putShort((short) slottedLength).putInt(payload.remaining());
+            writePrefix(output, slottedLength, payload.remaining());
             ZLinkStreamHeaderCodec.writeActorSlot(header, slotOffset, slot, output);
             output.put(payload);
             return slotted;

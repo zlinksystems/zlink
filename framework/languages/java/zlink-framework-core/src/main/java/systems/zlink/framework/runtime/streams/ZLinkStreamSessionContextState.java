@@ -328,7 +328,9 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                 actors instanceof ZLinkSessionActorsRuntime runtime
                         ? header.actorSlot().flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
                         : Optional.empty();
-        if (udpGeneration >= 0 && rejectUnreliable(header, udpGeneration, boundActor)) {
+        if (udpGeneration >= 0
+                && (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0)) {
+            ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
             return CompletableFuture.completedFuture(null);
         }
         if (header.actorSlot().isPresent() && boundActor.isEmpty()) {
@@ -372,21 +374,6 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                     completeDispatch(header, error, result);
                 });
         return result;
-    }
-
-    static boolean rejectUnreliable(
-            ZLinkStreamHeader header, int udpGeneration, Optional<ZLinkSessionActor> boundActor) {
-        String reason;
-        if (header.kind() != ZLinkStreamMessageKind.SEND) {
-            reason = "invalid_kind";
-        } else if (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0) {
-            reason = "stale_binding";
-        } else {
-            return false;
-        }
-        ZLinkRuntimeMetrics.increment("zlink.stream.unreliable.dropped",
-                Map.of(ZLinkRuntimeMetrics.Tag.REASON.wire(), reason));
-        return true;
     }
 
     private CompletionStage<Void> rejectStaleActorSlot(ZLinkStreamHeader header) {

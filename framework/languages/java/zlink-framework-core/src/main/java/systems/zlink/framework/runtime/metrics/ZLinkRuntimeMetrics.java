@@ -716,6 +716,10 @@ public final class ZLinkRuntimeMetrics {
         return sink != NOOP;
     }
 
+    public static void recordUnreliableStreamDrop(String reason) {
+        increment("zlink.stream.unreliable.dropped", Map.of(Tag.REASON.wire(), reason));
+    }
+
     public static void increment(String name, Map<String, String> tags) {
         try {
             sink.increment(name, tags);

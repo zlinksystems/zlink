@@ -239,9 +239,9 @@ final class ZLinkStreamRuntimeIngressTest {
         };
         var options = new DefaultZLinkFrameworkOptions();
         var builder = options.addStreamNode("stream")
-                .bind(udp)
+                .bind("UDP://127.0.0.1:0")
                 .setTlsServer("certificate.pem", "key.pem")
-                .setFallbackEndpoint(fallback)
+                .setFallbackEndpoint("TLS://127.0.0.1:40002")
                 .registerSession(TestSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokens);
@@ -390,10 +390,41 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> completed.get() == 4, "UDP records were not released");
             assertEquals(List.of("initial", "unreliable"), session.packetNames);
             assertFalse(session.transportClosed.isDone());
-            assertEquals(3.0, metrics.samples.stream()
+            var drops = metrics.samples.stream()
                     .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
-                    .mapToDouble(sample -> sample.value())
-                    .sum());
+                    .toList();
+            assertEquals(3.0, drops.stream().mapToDouble(sample -> sample.value()).sum());
+            assertEquals(
+                    List.of("invalid_kind", "stale_binding", "stale_binding"),
+                    drops.stream().map(sample -> sample.tags().get("reason")).sorted().toList());
+        }
+    }
+
+    @Test
+    void unreliableSendDropsReservedNamesBeforeApplicationDispatch() throws Exception {
+        var stream = new FakeStream();
+        try (var metrics =
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe.install()) {
+            var runtime = start(stream, 0, 65536, registration ->
+                    registration.streamNodes().getFirst().authenticationPacketName("Login"));
+            runtimes.add(runtime);
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            var completed = new AtomicInteger();
+            var info = new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 2, true);
+            stream.enqueuePacket(PEER_A, frame("Login", "{}"), completed, info);
+            stream.enqueuePacket(PEER_A,
+                    frame(ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET, "{}"), completed, info);
+            stream.enqueuePacket(PEER_A, frame("application", "{}"), completed, info);
+            awaitCondition(() -> completed.get() == 3, "UDP records were not released");
+            assertEquals(List.of("initial", "application"), session.packetNames);
+            assertFalse(session.transportClosed.isDone());
+            assertEquals(
+                    List.of("invalid_kind", "invalid_kind"),
+                    metrics.samples.stream()
+                            .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .map(sample -> sample.tags().get("reason"))
+                            .toList());
         }
     }
 

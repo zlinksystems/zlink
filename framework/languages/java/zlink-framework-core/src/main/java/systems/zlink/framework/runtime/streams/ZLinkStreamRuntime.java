@@ -1610,11 +1610,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
                 int udpGeneration = info != null && info.unreliable() ? info.bindingGeneration() : -1;
-                // Only SEND enters the session application queue on this path. Other kinds
-                // reach the same discard decision before control and request dispatch.
-                if (udpGeneration >= 0 && header.kind() != ZLinkStreamMessageKind.SEND) {
-                    ZLinkStreamSessionContextState.rejectUnreliable(
-                            header, udpGeneration, Optional.empty());
+                if (udpGeneration >= 0
+                        && (header.kind() != ZLinkStreamMessageKind.SEND
+                                || ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET.equals(header.packetName())
+                                || authenticationAdmission.matchesPacketName(header.packetName()))) {
+                    ZLinkRuntimeMetrics.recordUnreliableStreamDrop("invalid_kind");
                     return false;
                 }
                 long maxMessageSize = streamNode.socketConfig().maxMessageSize();
