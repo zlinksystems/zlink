@@ -196,6 +196,7 @@ Use `--no-build` or `-NoBuild` with local mode to reuse a debugger build. Scenar
 - **Duplicate login** — Without a callback, binding a different Session is accepted; reject it in the Actor duplicate-bind callback to prevent it. [Guide](https://docs.zlink.systems/cpp/guide/server/39-session-binding/#duplicate-session-bind). This template keeps the default (accepts the new Session).
 - **ObjectGeneration** — `ObjectGeneration` identifies a logical incarnation of the same ID; it is neither a data version nor write authority. [Guide](https://docs.zlink.systems/cpp/guide/server/34-activation-lifetime/#object-generation). [server/session/session.hpp:70](server/session/session.hpp).
 - **READY and Serving** — Framework nodes print `READY` after observing runtime `Serving`. [Guide](https://docs.zlink.systems/cpp/guide/server/12-operations/#wait-for-serving). [server/shared/hosting.hpp:44](server/shared/hosting.hpp); [server/shared/hosting.hpp:81](server/shared/hosting.hpp).
+- **Owner process killed** — If the process hosting a Table dies (for example with SIGKILL), the Framework does not restore that Table on another node, and requests to it end with `Unavailable`. The Session returns this failure to the client as `ActionRejected("actor-unavailable", 0)`. A planned drain moves state through relocation; to continue a game after a hard kill, the application must save the committed game state (such as the move order) in a Store and restore it in the new Table. [Guide](https://docs.zlink.systems/cpp/guide/server/34-activation-lifetime/).
 
 ## Known issues
 

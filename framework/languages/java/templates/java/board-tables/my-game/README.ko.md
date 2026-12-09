@@ -200,6 +200,7 @@ runner는 `zlink.structure.json`을 검증하고 격리된 배포가 필요하�
 - **중복 로그인** — callback이 없으면 다른 Session의 bind를 수락합니다. 이를 방지하려면 Actor 중복 bind callback에서 거부합니다. [가이드](https://docs.zlink.systems/java/guide/server/39-session-binding/#duplicate-session-bind). 이 템플릿은 기본 동작을 유지합니다(새 Session 수락).
 - **ObjectGeneration** — `ObjectGeneration`은 같은 ID의 논리적 인스턴스를 구분하며 데이터 버전이나 쓰기 권한이 아닙니다. [가이드](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/#object-generation). [server/session/src/main/java/MyGame/session/GameSession.java:81](server/session/src/main/java/MyGame/session/GameSession.java#L81).
 - **READY와 Serving** — Framework host는 runtime의 `Serving`을 관찰한 뒤 `READY`를 출력합니다. [가이드](https://docs.zlink.systems/java/guide/server/12-operations/#wait-for-serving). [server/shared/src/main/java/MyGame/Hosting.java:95](server/shared/src/main/java/MyGame/Hosting.java#L95); [server/shared/src/main/java/MyGame/Hosting.java:102](server/shared/src/main/java/MyGame/Hosting.java#L102).
+- **owner process 강제 종료** — Table을 호스팅하던 process가 SIGKILL 등으로 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 상태를 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 확정된 판 상태(착수 순서 등)를 application이 Store에 저장하고 새 Table에서 복원해야 합니다. [가이드](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/).
 
 ## 알려진 문제
 

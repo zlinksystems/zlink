@@ -195,6 +195,7 @@ Node 계약의 `handNumber`, bet `amount`, `chips`, `pot`은 `bigint`다. Framew
 - **중복 로그인**. 템플릿은 기본 동작을 사용해 새 Session의 bind를 허용한다. 중복 로그인을 막으려면 Actor의 duplicate-bind callback에서 거부한다. [Session binding](https://docs.zlink.systems/node/guide/server/39-session-binding/#duplicate-session-bind)
 - **ObjectGeneration**. 같은 ID의 서로 다른 논리적 객체를 구분한다. [활성화 수명](https://docs.zlink.systems/node/guide/server/34-activation-lifetime/#object-generation), [Session 구현](server/session/session.ts)
 - **READY와 Serving**. host는 runtime의 `Serving` 상태를 확인하고 `READY`를 출력한다. [운영 가이드](https://docs.zlink.systems/node/guide/server/12-operations/#wait-for-serving), [Hosting 구현](server/shared/hosting.ts)
+- **owner process 강제 종료** — Table을 호스팅하던 process가 SIGKILL 등으로 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 상태를 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 확정된 판 상태(착수 순서 등)를 application이 Store에 저장하고 새 Table에서 복원해야 합니다. [가이드](https://docs.zlink.systems/node/guide/server/34-activation-lifetime/).
 
 ## Relocation 대기 시간
 

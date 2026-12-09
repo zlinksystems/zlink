@@ -32,6 +32,8 @@ Player Actor는 `LoadPlayer` 한 번으로 잔액을 읽고 입장 요청에 담
 
 이전에 배정된 좌석으로 재접속할 때는 `JoinTableRequest`에 `reconnect: true`를 보냅니다. Actor가 속한 Table에서 요청을 처리합니다. 소속 Table이 없으면 Entry가 `ActionRejected`(`not-seated`)로 응답합니다. 이전 테이블 ID를 버리고 테이블 선택으로 돌아갑니다. 첫 입장에서는 `reconnect`를 생략하거나 `false`를 보냅니다.
 
+- **owner process 강제 종료** — Table을 호스팅하던 process가 SIGKILL 등으로 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 상태를 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 확정된 판 상태(착수 순서 등)를 application이 Store에 저장하고 새 Table에서 복원해야 합니다. [가이드](https://docs.zlink.systems/cpp/guide/server/34-activation-lifetime/).
+
 ## 알려진 문제
 
 고정한 Framework 릴리스는 play node가 자동 발견으로 플레이어 기록 채널을 등록한 경우 `update`에서 `ManualTopologyUnsupported`를 반환합니다. 시나리오는 이 relocation 실패를 보고합니다. Framework 수정([#5663](https://github.com/zlink-systems/zlink/issues/5663))은 다음 릴리스에 들어갑니다.
