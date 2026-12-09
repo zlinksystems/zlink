@@ -649,14 +649,8 @@ export class ZLinkStreamBindingRuntime {
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
       actorSlot: async (actorId, sessionRid) =>
         (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
-      unreliableTarget: async (actorId, sessionRid) => {
-        const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
-        if (route?.actorSlot === undefined) return undefined;
-        return {
-          actorSlot: route.actorSlot,
-          submit: (payload, channel) => route.context.stream.submitRaw(payload, channel)
-        };
-      },
+      unreliableTarget: (actorId, sessionRid) =>
+        this.routes.routeForSessionBinding(actorId, sessionRid),
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),
@@ -832,15 +826,6 @@ export class ZLinkStreamBindingRuntime {
       signal,
       unreliableChannel
     );
-  }
-
-  async sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean> {
-    return await this.boundSessions.sendLocalBoundSession(actorId, message, packetName, metadata);
   }
 
   async sendLocalBoundSessionResponse(

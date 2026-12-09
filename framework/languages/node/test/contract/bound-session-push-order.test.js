@@ -27,7 +27,6 @@ const {
 
 const operations = {
   submit: (service) => service.submitLocalBoundSession('actor', {}, 'push', new Map()),
-  send: (service) => service.sendLocalBoundSession('actor', {}, 'push', new Map()),
   response: (service) =>
     service.sendLocalBoundSessionResponse('actor', 'push', 1n, {}, new Map(), false),
   error: (service) =>

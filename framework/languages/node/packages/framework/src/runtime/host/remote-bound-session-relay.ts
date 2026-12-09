@@ -65,7 +65,6 @@ interface ActiveServiceWireSessionRelocation {
 }
 
 export class ZLinkRemoteBoundSessionRelay {
-  private readonly actorOwnershipGenerations = new Map<string, bigint>();
   private readonly activeServiceWireRelocations = new Map<
     string,
     ActiveServiceWireSessionRelocation
@@ -315,16 +314,6 @@ export class ZLinkRemoteBoundSessionRelay {
       await runtime.commitActorRoute(targetActorRef, undefined, {
         releaseSeal: { sealId: key }
       });
-      const currentGeneration = this.actorOwnershipGenerations.get(value.actor.actorId);
-      if (
-        currentGeneration === undefined ||
-        currentGeneration < committedRoute.targetAuthorityOwnerGeneration
-      ) {
-        this.actorOwnershipGenerations.set(
-          value.actor.actorId,
-          committedRoute.targetAuthorityOwnerGeneration
-        );
-      }
     }
   }
 
@@ -352,7 +341,6 @@ export class ZLinkRemoteBoundSessionRelay {
   }
 
   clearOwnership(actorId: string): void {
-    this.actorOwnershipGenerations.delete(actorId);
     actorSessionBindingRuntimeOwnerIfRegistered(
       this.options.streamBindingRuntime()
     )?.clearRelocation(actorId, new Error(`Actor '${actorId}' ownership state was cleared.`));

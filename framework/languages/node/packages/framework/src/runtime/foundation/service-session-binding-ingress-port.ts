@@ -5,8 +5,12 @@ import type { ZLinkSubmitResult } from '../messaging/submission-result';
 export interface ServiceSessionBindingIngressPort {
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
   unreliableTarget?(actorId: string, sessionRid: RoutingId): Promise<{
-    readonly actorSlot: number;
-    submit(payload: Message, channel: number): Promise<ZLinkSubmitResult>;
+    readonly actorSlot?: number;
+    readonly context: {
+      readonly stream: {
+        submitRaw(payload: Message, channel: number): Promise<ZLinkSubmitResult>;
+      };
+    };
   } | undefined>;
 }
 

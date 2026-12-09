@@ -229,8 +229,8 @@ test('managed STREAM binding orders lifecycle controls around slotted Actor pack
   assert.deepEqual([...bound.payload], [1, 0, 1, 12, ...Buffer.from('actor-slot-a')]);
 
   assert.equal(
-    await runtime.sendLocalBoundSession(actor.actorId, { ready: true }, 'ActorReady', new Map()),
-    true
+    (await runtime.submitLocalBoundSession(actor.actorId, { ready: true }, 'ActorReady', new Map())).status,
+    ZLinkSubmitStatus.Submitted
   );
   const generation = decodeServerFrame(bytesOf(socket.sends[1][1]));
   assert.equal(generation.header.name, '$zlink.actor.generation');
@@ -293,13 +293,13 @@ test('managed STREAM submits both binding controls before first slotted delivery
     generation: 1n
   });
   await boundDidStart;
-  const delivery = runtime.sendLocalBoundSession(
+  const delivery = runtime.submitLocalBoundSession(
     'actor-racing-push',
     { ready: true },
     'ActorReady',
     new Map()
   );
-  assert.equal(await delivery, true);
+  assert.equal((await delivery).status, ZLinkSubmitStatus.Submitted);
   releaseBound();
   await binding;
   assert.deepEqual(
@@ -335,8 +335,8 @@ test('managed STREAM relocation preserves the Actor slot and emits no lifecycle 
   );
 
   assert.equal(
-    await runtime.sendLocalBoundSession(actor.actorId, { moved: true }, 'Relocated', new Map()),
-    true
+    (await runtime.submitLocalBoundSession(actor.actorId, { moved: true }, 'Relocated', new Map())).status,
+    ZLinkSubmitStatus.Submitted
   );
   assert.equal(decodeServerFrame(bytesOf(socket.sends[2][1])).header.actorSlot, 1);
 });
@@ -1425,7 +1425,6 @@ test('built stream runtime rejects an unbound fallback disconnect without native
   });
   const session = new ZLinkNativeFallbackBoundSession({
     runtime,
-    routedTransport: {},
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor-unbound-runtime',
@@ -1442,7 +1441,6 @@ test('built stream runtime rejects an unbound fallback disconnect without native
       }
     }),
     localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound-runtime',
     reportError: () => undefined
   });
@@ -4671,7 +4669,7 @@ test('relocation target binding republish delivers the post-Join bound-session p
   const { host: sessionHost, relay: sessionHostRelay } = createRelayHost({
     registration: framework.createFrameworkRegistration()
   });
-  const { host: targetHost, meshRuntime: targetHostMesh } = createRelayMeshHost({
+  const { host: targetHost, relay: targetHostRelay, meshRuntime: targetHostMesh } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration()
   });
   const context = sessionHost.streamBindingRuntime.createSessionContext(
@@ -4712,6 +4710,20 @@ test('relocation target binding republish delivers the post-Join bound-session p
       return requestedActorId === actorId ? targetState : undefined;
     }
   });
+  targetHostRelay.boundSessions.resolveRemoteBoundSessionTarget = (
+    sessionNodeRid,
+    sessionRid
+  ) => {
+    assert.equal(String(sessionNodeRid), 'session-owner');
+    assert.equal(String(sessionRid), 'session');
+    return {
+      routerChannelId: 'session.route',
+      targetNodeRid: 'session-owner',
+      spotId: 'session-entry',
+      sessionNodeRid,
+      sessionRid
+    };
+  };
   const receiver = await boundPushReceiver(t, actorId, async (_rid, payload) => {
     const frame = zlink.Message.from(serviceWire.decodeApplicationPayload(payload).payload);
     try {
@@ -6730,7 +6742,7 @@ test('local bound-session delivery and captured replies wait for the async strea
 
   let sendSettled = false;
   const sending = runtime
-    .sendLocalBoundSession(actor.actorId, { x: 45, y: 25 }, 'ZoneStateNotify', new Map())
+    .submitLocalBoundSession(actor.actorId, { x: 45, y: 25 }, 'ZoneStateNotify', new Map())
     .then((result) => {
       sendSettled = true;
       return result;
@@ -6738,7 +6750,7 @@ test('local bound-session delivery and captured replies wait for the async strea
   await waitForCondition(() => submitReleases.length === 1, 'bound-session async send terminal');
   assert.equal(sendSettled, false);
   submitReleases.shift()();
-  assert.equal(await sending, true);
+  assert.equal((await sending).status, ZLinkSubmitStatus.Submitted);
 
   const responseTarget = await runtime.captureBoundSessionResponseTarget(actor);
   assert.ok(responseTarget);

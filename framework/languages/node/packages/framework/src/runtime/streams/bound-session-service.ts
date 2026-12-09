@@ -150,29 +150,6 @@ export class ZLinkBoundSessionService {
     }
   }
 
-  async sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean> {
-    const route = await this.routes.route(actorId);
-    if (route === undefined) {
-      return false;
-    }
-    return await this.writeLocalBoundSessionFrame(
-      actorId,
-      route,
-      ZLinkStreamMessageKind.Send,
-      resolvePacketName(message, packetName),
-      metadata,
-      false,
-      undefined,
-      message,
-      'send'
-    );
-  }
-
   async sendLocalBoundSessionResponse(
     actorId: string,
     packetName: string,

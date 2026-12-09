@@ -20,14 +20,12 @@ for (const shutdown of [false, true]) {
           return { status: ZLinkSubmitStatus.Submitted };
         }
       },
-      routedTransport: {},
       targetProvider: () => ({
         actorRef: undefined,
         remoteTarget: undefined
       }),
       nativeActorNodeProvider: () => undefined,
       localActorProvider: () => true,
-      remoteActorPacketTargetProvider: () => undefined,
       actorId: 'accepted-handler',
       reportError: (error) => {
         throw error;

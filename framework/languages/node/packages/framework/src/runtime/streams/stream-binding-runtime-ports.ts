@@ -134,12 +134,6 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     signal?: AbortSignal
   ): Promise<void>;
   disconnectBoundSession(actorId: string, signal?: AbortSignal): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
   submitLocalBoundSession(
     actorId: string,
     message: unknown,

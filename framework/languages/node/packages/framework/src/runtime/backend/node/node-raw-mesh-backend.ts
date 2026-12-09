@@ -2565,12 +2565,12 @@ class RawStreamSessionService implements StreamSessionService {
     const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     if (unreliableChannel !== undefined) {
       const unreliable = await ingress?.unreliableTarget?.(actorId, target);
-      if (unreliable === undefined) return false;
+      if (unreliable?.actorSlot === undefined) return false;
       const frame = ZLinkBufferMessage.fromOwned(
         Buffer.from(streamFrameWithActorSlot(parts[0]!, unreliable.actorSlot))
       );
       try {
-        const result = await unreliable.submit(frame, unreliableChannel);
+        const result = await unreliable.context.stream.submitRaw(frame, unreliableChannel);
         switch (result.status) {
           case ZLinkSubmitStatus.Submitted:
             return true;
