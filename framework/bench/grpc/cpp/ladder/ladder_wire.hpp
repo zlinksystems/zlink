@@ -8,6 +8,7 @@
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -223,7 +224,7 @@ inline void verify_wire ()
             messaging::envelope_codec_t{}.decode_header (bytes, false).value ();
         }
     };
-    for (int level : {-1, 0, 1, 2, 3, 4, 5}) {
+    for (int level : {-1, 0, 1, 2, 3, 4, 5, 6}) {
         for (size_t size : {1024, 4096}) {
             for (bool command : {true, false}) {
                 encoder_t encoder (level);
@@ -346,17 +347,40 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload,
     received.reply ().message (service_header).message (service_body).submit ();
 }
 
+template <typename Metrics> struct typed_handler_t
+{
+    explicit typed_handler_t (Metrics &metrics) : metrics (metrics) {}
+
+    void handle (const typed_payload_t &payload)
+    {
+        metrics.record (payload.body.data (), payload.body.size ());
+    }
+
+    Metrics &metrics;
+};
+
 template <typename Metrics, typename Reply, typename Enter>
 void dispatch_typed (std::span<const zlink::message_t> parts, bool is_request,
-                     Metrics &metrics, Reply reply, Enter enter)
+                     Metrics &metrics, Reply reply, Enter enter,
+                     fw::service_provider_t *services = nullptr)
 {
     const auto views = application_views (parts);
     if (views.size () != 2)
         throw std::runtime_error ("ladder application must have two parts");
     const auto request = messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
+    std::optional<fw::detail::service_scope_t> scope;
+    typed_handler_t<Metrics> *handler = nullptr;
+    if (services) {
+        scope.emplace (fw::detail::service_scope_t::create (*services));
+        handler = &fw::detail::create_dispatch_instance<typed_handler_t<Metrics>> (
+          scope->provider ());
+    }
     const auto payload = decode_typed (request, views[1]);
     enter ();
-    metrics.record (payload.body.data (), payload.body.size ());
+    if (handler)
+        handler->handle (payload);
+    else
+        metrics.record (payload.body.data (), payload.body.size ());
     if (!is_request)
         return;
 
@@ -409,7 +433,8 @@ void receive_with_permit (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
 
 template <typename Metrics>
 void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
-                            Metrics &metrics, const std::atomic<bool> &stop)
+                            Metrics &metrics, const std::atomic<bool> &stop,
+                            fw::service_provider_t *services)
 {
     namespace mesh = fw::runtime::mesh;
     namespace limits = fw::runtime::dispatch_limits;
@@ -450,7 +475,7 @@ void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
                           socket.reply (*record->routing_id (), *record->reply_token ())
                             .message (header).message (body).submit ();
                       },
-                      [&] { record->application_permit->release_for_handler_entry (); });
+                      [&] { record->application_permit->release_for_handler_entry (); }, services);
                 } catch (const std::exception &error) {
                     std::fprintf (stderr, "ladder application worker: %s\n", error.what ());
                     metrics.record_error ();
@@ -588,8 +613,19 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
       owner_options (zlink::routing_id_t::from ("bench-server"), endpoint));
     const bool restore_permit = level >= 1;
     owner.ablation_start (restore_permit);
-    if (level == 5) {
-        receive_with_dispatch (owner, metrics, stop);
+    if (level >= 5) {
+        if (level >= 6) {
+            fw::service_collection_t registrations;
+            registrations.add_factory<Metrics> (
+              [&metrics] (fw::service_provider_t &) {
+                  return std::shared_ptr<Metrics> (&metrics, [] (auto *) {});
+              },
+              fw::service_lifetime_t::singleton);
+            auto services = registrations.build_provider ();
+            receive_with_dispatch (owner, metrics, stop, &services);
+        } else {
+            receive_with_dispatch (owner, metrics, stop, nullptr);
+        }
         return 0;
     }
     std::fprintf (stderr, "#4350 target L%d: real raw_mesh_node_owner_t; fixed handler\n", level);

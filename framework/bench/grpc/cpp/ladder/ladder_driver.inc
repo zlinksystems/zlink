@@ -111,7 +111,7 @@ class ladder_driver_t final : public driver_t
     }
     template <typename Work> auto submit_on_owner (Work &&work)
     {
-        if (_level == 5)
+        if (_level >= 5)
             return _owner->ablation_submit_on_owner (std::forward<Work> (work));
         return std::forward<Work> (work) ();
     }
