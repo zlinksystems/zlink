@@ -2,7 +2,7 @@
 
 import { constants } from 'node:os';
 import { RecvError, RecvResult } from '../errors/errors';
-import { Message } from './message';
+import { Message, closeMessageWrapper, ownMessageWrapper } from './message';
 
 function freezeMessageParts(parts: readonly Message[]): Message[] {
   return Object.freeze(parts.slice()) as Message[];
@@ -53,12 +53,21 @@ export abstract class MessagePartsEnvelope {
 
   /** Close every part, releasing their storage. */
   close(): void {
-    try {
-      for (const part of this.parts) {
-        part.close();
-      }
-    } finally {
-      this.parts = EMPTY_MESSAGE_PARTS;
-    }
+    replaceMessageParts(this, EMPTY_MESSAGE_PARTS);
+  }
+}
+
+/** @internal Replace the visible parts and release the detached wrappers. */
+export function replaceMessageParts(target: MessagePartsEnvelope, parts: Message[]): void {
+  const previous = target.parts;
+  if (previous === parts) {
+    return;
+  }
+  for (const part of parts) {
+    ownMessageWrapper(part, target);
+  }
+  target.parts = Object.freeze(parts) as Message[];
+  for (const part of previous) {
+    closeMessageWrapper(part, target);
   }
 }

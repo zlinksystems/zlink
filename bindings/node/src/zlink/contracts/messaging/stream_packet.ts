@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { RoutingId } from '../core';
-import type { Message } from './message';
+import { closeMessageWrapper, type Message } from './message';
 
 export interface StreamUnreliableInfo {
   readonly channel: number;
@@ -30,12 +30,18 @@ export class StreamPacket {
   get body(): Message | null { return this._body; }
 
   close(): void {
-    this._header?.close();
-    this._body?.close();
+    const header = this._header;
+    const body = this._body;
     this._unreliable = undefined;
     this._routingId = null;
     this._header = null;
     this._body = null;
+    if (header !== null) {
+      closeMessageWrapper(header, this);
+    }
+    if (body !== null) {
+      closeMessageWrapper(body, this);
+    }
   }
 }
 

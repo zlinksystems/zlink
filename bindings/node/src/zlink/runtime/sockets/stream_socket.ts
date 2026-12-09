@@ -6,6 +6,7 @@ import {
   StreamPacket,
   type SendOperation,
 } from '../../contracts';
+import { ownMessageWrapper } from '../../contracts/messaging/message';
 import { streamPacketState } from '../../contracts/messaging/stream_packet';
 import { RecvFlags, SocketType as NativeSocketType } from '../../contracts/sockets/socket_constants';
 import { allocateReceiveBuffers, messageFromNativeBuffer } from '../buffers/message_conversion';
@@ -76,8 +77,8 @@ export class StreamSocket extends SocketBase {
       const raw = native.socketStreamRecvPacket(this.receiveHandle(), flags | 0, Buffer.allocUnsafe);
       if (raw == null) return false;
       state._routingId = RoutingId.from(raw.routingId);
-      state._header = messageFromNativeBuffer(raw.header);
-      state._body = messageFromNativeBuffer(raw.body);
+      state._header = ownMessageWrapper(messageFromNativeBuffer(raw.header), result);
+      state._body = ownMessageWrapper(messageFromNativeBuffer(raw.body), result);
       state._unreliable = raw.unreliable;
       return true;
     } catch (error) {
