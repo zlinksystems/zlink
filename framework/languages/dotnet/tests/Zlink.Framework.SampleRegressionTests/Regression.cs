@@ -682,7 +682,12 @@ public sealed partial class RegressionTests
             StringComparison.Ordinal
         );
         Assert.Contains("ZLinkProtobufCodec.Default", allText, StringComparison.Ordinal);
-        Assert.Contains("Zlink.Framework.Codecs", allText, StringComparison.Ordinal);
+        Assert.Contains("Zlink.Framework.Codecs.Protobuf", allText, StringComparison.Ordinal);
+        var serverText = string.Join(
+            '\n',
+            EnumerateSourceFiles(Path.Combine(sampleRoot, "Server")).Select(ReadSource)
+        );
+        Assert.DoesNotContain("Zlink.Framework.Codecs.Protobuf", serverText, StringComparison.Ordinal);
         Assert.DoesNotContain("AddProtobuf", allText, StringComparison.Ordinal);
         Assert.DoesNotContain("Stream.Connector.Protobuf", allText, StringComparison.Ordinal);
         Assert.DoesNotContain("Zlink.Codecs.Protobuf", allText, StringComparison.Ordinal);

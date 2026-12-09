@@ -448,7 +448,10 @@ public sealed class ContractSurfaceCoverage
         );
         var sourceRoot = Path.Combine(repositoryRoot, "framework", "languages", "dotnet", "src");
         var sourceAssemblies = GetContractAssemblies();
-        var exactInterfaceAssemblies = GetServerContractAssemblies();
+        var exactInterfaceAssemblies = GetServerContractAssemblies()
+            .Append(typeof(ZlinkConnectorProtobufCodec).Assembly)
+            .Distinct()
+            .ToArray();
         var packageApiRoot = Path.Combine(
             repositoryRoot,
             "framework",
@@ -1149,6 +1152,7 @@ public sealed class ContractSurfaceCoverage
     private static readonly IReadOnlyDictionary<string, string> ExpectedNamespaceOverrides =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
             ["01-common-runtime.ko.md|ZLinkMessage"] = "Zlink.Framework.Contracts.Messaging",
             ["01-common-runtime.ko.md|ZLinkMessageMetadata"] = "Zlink.Framework.Contracts.Streams",
             ["01-common-runtime.ko.md|IZLinkWorkerCall`1"] = "Zlink.Framework.Contracts.Workers",
@@ -1223,6 +1227,7 @@ public sealed class ContractSurfaceCoverage
                 "Zlink.Framework.Contracts.Dispatch",
             ["02-configuration-host.ko.md|ServiceCollectionExtensions"] =
                 "Zlink.Framework.AspNetCore",
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
             ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
         };
 
@@ -1231,6 +1236,8 @@ public sealed class ContractSurfaceCoverage
         {
             ["02-configuration-host.ko.md|ServiceCollectionExtensions"] =
                 "Zlink.Framework.AspNetCore",
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] =
+                "Zlink.Framework.Codecs.Protobuf",
             ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
         };
 
@@ -1267,12 +1274,6 @@ public sealed class ContractSurfaceCoverage
                     ),
                 includeOnlyPublic: true,
                 exactInterfaceDocuments: true
-            )
-            .Where(static declaration =>
-                !(
-                    declaration.Document == "11-serialization.ko.md"
-                    && declaration.Owner == "ZLinkProtobufCodec"
-                )
             )
             .ToArray();
 
