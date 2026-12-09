@@ -433,6 +433,39 @@ Store is provided. The meaning and conditions of each option are defined by the
 connecting to etcd if those conditions are violated. Kotlin uses the same class. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
+## PostgreSQL Extension
+
+```java
+public final class ZLinkPostgresqlLocationStore
+ implements ZLinkLocationStore, AutoCloseable {
+ public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlRelocationStore
+ implements ZLinkRelocationStore, AutoCloseable {
+ public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlLocationOptions {
+ public String connectionString();
+ public ZLinkPostgresqlLocationOptions setConnectionString(String value);
+ public String schema();                          // default "zlink"
+ public ZLinkPostgresqlLocationOptions setSchema(String value);
+ public String namespace();
+ public ZLinkPostgresqlLocationOptions setNamespace(String value);
+ public Duration operationTimeout();              // default 5 seconds
+ public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
+}
+```
+
+These classes are in the `systems.zlink.framework.locations.postgresql` package. The public provider surface is the
+minimal constructors of the two Store classes and the one options class both take. The two Stores are registered
+separately. The meaning and conditions of each option are owned by the [common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options), and a constructor throws
+`IllegalArgumentException` before connecting to the database when they're violated. SQL, advisory lock numbers, the
+storage format, snapshot cursors, and the connection pool are implementation details. The Store admin tool isn't
+in this package ([common spec §4.2](../../../05-location-relocation/08-location-store-postgresql.en.md#42-store-admin-tool)). Kotlin uses the same classes. The rest of the behavior is owned by the
+[official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md).
+
 ## Contract Not Made Public
 
 The following items aren't an interface a provider or application
