@@ -72,11 +72,48 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
     /// </remarks>
     private static readonly AsyncLocal<ZLinkStateLane?> CurrentLane = new();
 
-    /// <summary>The lane whose turn the calling code is running on, if any.</summary>
-    internal static ZLinkStateLane? Current => CurrentLane.Value;
+    [ThreadStatic]
+    private static (ZLinkStateLane? Lane, ZLinkStateLane? FlowedLane) _synchronousTurn;
 
-    /// <summary>Whether the calling code is already executing on this lane.</summary>
-    internal bool IsOnLane => ReferenceEquals(CurrentLane.Value, this);
+    [ThreadStatic]
+    private static Stack<(
+        ZLinkStateLane? Lane,
+        ZLinkStateLane? FlowedLane
+    )>? _outerSynchronousTurns;
+
+    /// <summary>The lane whose turn the calling code is running on, if any.</summary>
+    internal static ZLinkStateLane? Current
+    {
+        get
+        {
+            var flowedLane = CurrentLane.Value;
+            var turn = _synchronousTurn;
+            // A new flowed lane means an inline async turn entered after the synchronous turn.
+            return turn.Lane is not null && ReferenceEquals(turn.FlowedLane, flowedLane)
+                ? turn.Lane
+                : flowedLane;
+        }
+    }
+
+    /// <summary>Whether this lane owns a turn in the current execution.</summary>
+    internal bool IsOnLane
+    {
+        get
+        {
+            if (
+                ReferenceEquals(CurrentLane.Value, this)
+                || ReferenceEquals(_synchronousTurn.Lane, this)
+            )
+                return true;
+
+            if (_outerSynchronousTurns is { Count: > 0 } outerTurns)
+                foreach (var turn in outerTurns)
+                    if (ReferenceEquals(turn.Lane, this))
+                        return true;
+
+            return false;
+        }
+    }
 
     /// <summary>Runs <paramref name="work"/> on the lane and returns its result.</summary>
     /// <exception cref="InvalidOperationException">
@@ -109,11 +146,7 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
     /// Runs a turn on the caller when the lane has no predecessor, without entering the async
     /// inline wrapper. Returns false when another turn owns the lane or queued work is ahead.
     /// </summary>
-    internal bool TryRunSynchronously<TState, T>(
-        Func<TState, T> work,
-        TState state,
-        out T result
-    )
+    internal bool TryRunSynchronously<TState, T>(Func<TState, T> work, TState state, out T result)
     {
         ArgumentNullException.ThrowIfNull(work);
         ObserveEntry();
@@ -127,17 +160,26 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
             return false;
         }
 
-        var previous = CurrentLane.Value;
-        CurrentLane.Value = this;
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
-            result = work(state);
-            return true;
+            if (_synchronousTurn.Lane is not null)
+                (_outerSynchronousTurns ??= new()).Push(_synchronousTurn);
+            _synchronousTurn = (this, CurrentLane.Value);
+            try
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+                result = work(state);
+                return true;
+            }
+            finally
+            {
+                _synchronousTurn = _outerSynchronousTurns is { Count: > 0 } outerTurns
+                    ? outerTurns.Pop()
+                    : default;
+            }
         }
         finally
         {
-            CurrentLane.Value = previous;
             if (ReleaseDrain())
                 _ = DrainAsync();
         }
