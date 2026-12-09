@@ -105,6 +105,49 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         return RunSynchronous(work, null, state);
     }
 
+    /// <summary>
+    /// Runs a turn on the caller when the lane has no predecessor, without entering the async
+    /// inline wrapper. Returns false when another turn owns the lane or queued work is ahead.
+    /// </summary>
+    internal bool TryRunSynchronously<TState, T>(
+        Func<TState, T> work,
+        TState state,
+        out T result
+    )
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        ObserveEntry();
+        ThrowIfReentrant();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+        if (!TryClaimDrain())
+        {
+            result = default!;
+            return false;
+        }
+        if (HasQueuedWork)
+        {
+            if (ReleaseDrain())
+                _ = DrainAsync();
+            result = default!;
+            return false;
+        }
+
+        var previous = CurrentLane.Value;
+        CurrentLane.Value = this;
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+            result = work(state);
+            return true;
+        }
+        finally
+        {
+            CurrentLane.Value = previous;
+            if (ReleaseDrain())
+                _ = DrainAsync();
+        }
+    }
+
     // Orders input captured by producers with insertion into the same FIFO.
     // The monitor covers submission only. Lane turns still run under the lane's drain claim.
     internal ValueTask<TResult> EnqueueOrderedAsync<TState, TResult>(

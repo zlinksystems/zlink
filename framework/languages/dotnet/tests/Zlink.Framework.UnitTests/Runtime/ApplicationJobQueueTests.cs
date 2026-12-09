@@ -9,6 +9,50 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public void UncontendedAcquireAndHandlerRelease_ReportsCurrentThreadAllocation()
+    {
+        const int warmup = 2_000;
+        const int iterations = 10_000;
+        const int windows = 5;
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 4_000, 1, 4_000)
+        );
+
+        var immediatelyAcquired = queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        Assert.True(immediatelyAcquired.IsCompletedSuccessfully);
+        var immediateRelease = immediatelyAcquired.Result.ReleaseForHandlerStartAsync();
+        Assert.True(immediateRelease.IsCompletedSuccessfully);
+
+        for (var index = 0; index < warmup; index++)
+            AcquireAndRelease();
+
+        var minimum = long.MaxValue;
+        for (var window = 0; window < windows; window++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var index = 0; index < iterations; index++)
+                AcquireAndRelease();
+            minimum = Math.Min(minimum, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        output.WriteLine(
+            $"uncontended acquire + handler release: {minimum / (double)iterations:F2} B/op (minimum of {windows} x {iterations})"
+        );
+
+        void AcquireAndRelease()
+        {
+            var lease = queue
+                .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
+                .GetAwaiter()
+                .GetResult();
+            lease.ReleaseForHandlerStartAsync().GetAwaiter().GetResult();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

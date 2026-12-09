@@ -9,6 +9,41 @@ namespace Zlink.Framework.UnitTests;
 public sealed class StateLaneTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
+    public async Task TryRunSynchronously_UsesIdleLaneAndRefusesAnEarlierSuspendedTurn()
+    {
+        await using var lane = new ZLinkStateLane();
+        var callerThread = Environment.CurrentManagedThreadId;
+        Assert.True(
+            lane.TryRunSynchronously(
+                static state => Environment.CurrentManagedThreadId == state,
+                callerThread,
+                out var ranOnCaller
+            )
+        );
+        Assert.True(ranOnCaller);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var predecessor = lane.RunAsync(
+            (Func<ValueTask>)(async () =>
+            {
+                entered.TrySetResult();
+                await finish.Task;
+            })
+        );
+        await entered.Task;
+        Assert.False(lane.TryRunSynchronously(static _ => 1, 0, out _));
+
+        var follower = lane.RunAsync(static () => 2);
+        Assert.False(follower.IsCompleted);
+        finish.TrySetResult();
+        await predecessor;
+        Assert.Equal(2, await follower);
+        Assert.True(lane.TryRunSynchronously(static _ => 3, 0, out var afterDrain));
+        Assert.Equal(3, afterDrain);
+    }
+
+    [Fact]
     public async Task InlineAndQueuedCancellationExceptions_KeepTheSameFaultedResult()
     {
         await using var lane = new ZLinkStateLane();

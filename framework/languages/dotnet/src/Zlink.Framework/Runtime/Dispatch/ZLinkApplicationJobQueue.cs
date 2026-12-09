@@ -287,44 +287,10 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.FromCanceled<ZLinkApplicationJobQueueReservation>(cancellationToken);
 
-        var acquired = AwaitStateLane(
-            _lane.RunAsync(
-                static state =>
-                {
-                    var queue = state.Queue;
-                    var reserved = queue.ReserveAvailableOnLane(state.Maximum);
-                    if (reserved.Count != 0)
-                        return new AcquireResult(
-                            null,
-                            queue.CreateReservation(reserved.Count, state.Origin, state.OnGranted),
-                            reserved.PressureChanged
-                        );
-                    var waiter = new Waiter(
-                        state.CancellationToken,
-                        queue._timeProvider.GetTimestamp(),
-                        queue._measurementEpoch,
-                        state.OnGranted,
-                        state.Origin,
-                        state.Maximum
-                    );
-                    waiter.Node = queue._waiters.AddLast(waiter);
-                    queue._capacityWaiters = checked(queue._capacityWaiters + 1);
-                    return new AcquireResult(
-                        waiter,
-                        default,
-                        false,
-                        queue.UpdateLocalWaitersOnLane(state.Origin, 1)
-                    );
-                },
-                (
-                    Queue: this,
-                    Maximum: maximum,
-                    CancellationToken: cancellationToken,
-                    OnGranted: onGranted,
-                    Origin: origin
-                )
-            )
-        );
+        var state = new AcquireState(this, maximum, cancellationToken, onGranted, origin);
+        AcquireResult acquired;
+        if (!_lane.TryRunSynchronously(AcquireOnLane, state, out acquired))
+            acquired = AwaitStateLane(_lane.RunAsync(AcquireOnLane, state));
 
         if (acquired.LocalBacklogWarning is { } localWaiters)
             LogLocalBacklog(localWaiters);
@@ -360,6 +326,34 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         }
 
         return new ValueTask<ZLinkApplicationJobQueueReservation>(waiter.Completion.Task);
+    }
+
+    private static AcquireResult AcquireOnLane(AcquireState state)
+    {
+        var queue = state.Queue;
+        var reserved = queue.ReserveAvailableOnLane(state.Maximum);
+        if (reserved.Count != 0)
+            return new AcquireResult(
+                null,
+                queue.CreateReservation(reserved.Count, state.Origin, state.OnGranted),
+                reserved.PressureChanged
+            );
+        var waiter = new Waiter(
+            state.CancellationToken,
+            queue._timeProvider.GetTimestamp(),
+            queue._measurementEpoch,
+            state.OnGranted,
+            state.Origin,
+            state.Maximum
+        );
+        waiter.Node = queue._waiters.AddLast(waiter);
+        queue._capacityWaiters = checked(queue._capacityWaiters + 1);
+        return new AcquireResult(
+            waiter,
+            default,
+            false,
+            queue.UpdateLocalWaitersOnLane(state.Origin, 1)
+        );
     }
 
     internal bool TryAcquire(
@@ -522,8 +516,30 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
     internal void Release(ZLinkApplicationJobQueueLease lease) => _ = ReleaseAsync(lease);
 
-    internal ValueTask ReleaseForHandlerStartAsync(ZLinkApplicationJobQueueLease lease) =>
-        new(ReleaseAsync(lease));
+    internal ValueTask ReleaseForHandlerStartAsync(ZLinkApplicationJobQueueLease lease)
+    {
+        try
+        {
+            if (
+                _lane.TryRunSynchronously(
+                    static state => state.Queue.ReleaseOnLane(state.Lease),
+                    (Queue: this, Lease: lease),
+                    out var released
+                )
+            )
+            {
+                CompleteRelease(released);
+                return ValueTask.CompletedTask;
+            }
+            return new ValueTask(ReleaseAsync(lease));
+        }
+        catch (Exception error)
+        {
+            // Match ReleaseAsync's faulted completion instead of throwing at the
+            // call site when the synchronous lane turn fails.
+            return ValueTask.FromException(error);
+        }
+    }
 
     // The waiter wake and the receive-flow update run after the lane turn,
     // outside it (spec 06 §5).
@@ -909,6 +925,14 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         Admitted = 1,
         Cancelled = 2,
     }
+
+    private readonly record struct AcquireState(
+        ZLinkApplicationJobQueue Queue,
+        int Maximum,
+        CancellationToken CancellationToken,
+        Action<ZLinkApplicationJobQueueLease>? OnGranted,
+        ZLinkApplicationJobOrigin Origin
+    );
 
     private readonly record struct AcquireResult(
         Waiter? Waiter,
