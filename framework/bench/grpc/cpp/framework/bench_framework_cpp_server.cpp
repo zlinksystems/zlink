@@ -73,7 +73,7 @@ int main (int argc, char **argv)
         }
         const auto level = fw::detail::ablation::level ();
         const bool raw_mesh = arg_value (argc, argv, "--ladder-raw-mesh", "0") == "1";
-        if (level <= 6 || raw_mesh) {
+        if (level <= 7 || raw_mesh) {
             server_metrics_t metrics;
             stats_http_server_t stats (metrics, port);
             if (!stats.start ())

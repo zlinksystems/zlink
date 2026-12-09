@@ -143,7 +143,7 @@ class encoder_t
   public:
     explicit encoder_t (int level) : _level (level) {}
     std::array<zlink::message_t, 2> encode (size_t size, uint32_t run, phase_t phase,
-                                       uint64_t seq, bool command = true)
+                                       uint64_t seq, bool command = true, uint64_t reply_route = 0)
     {
         if (_level >= 4) {
             typed_payload_t value{std::vector<std::byte> (size, std::byte{0xab})};
@@ -155,7 +155,8 @@ class encoder_t
             auto envelope = messaging::client_call_codec_t{}.encode_payload_parts (
               header, codec.serialize (value), codec.content_type ());
             return {command ? protocol::encode_node_send_header_message ()
-                            : protocol::encode_node_request_header_message (seq + 1),
+                            : protocol::encode_node_request_header_message (
+                                reply_route == 0 ? seq + 1 : reply_route),
                     protocol::encode_application_payload_message (
                       std::move (envelope).take_application_payload ())};
         }
@@ -224,7 +225,7 @@ inline void verify_wire ()
             messaging::envelope_codec_t{}.decode_header (bytes, false).value ();
         }
     };
-    for (int level : {-1, 0, 1, 2, 3, 4, 5, 6}) {
+    for (int level : {-1, 0, 1, 2, 3, 4, 5, 6, 7}) {
         for (size_t size : {1024, 4096}) {
             for (bool command : {true, false}) {
                 encoder_t encoder (level);
