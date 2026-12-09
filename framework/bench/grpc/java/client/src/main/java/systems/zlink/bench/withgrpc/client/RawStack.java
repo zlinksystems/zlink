@@ -214,9 +214,9 @@ public final class RawStack implements AutoCloseable {
                                     if (decoded.size() != 2) {
                                         throw new IllegalArgumentException("invalid service reply payload");
                                     }
+                                    var header = ZLinkChannelEnvelope.decodeHeader(
+                                            decoded.getFirst().dataBuffer(), false);
                                     if (typed) {
-                                        var header = ZLinkChannelEnvelope.decodeHeader(
-                                                decoded.getFirst().dataBuffer(), false);
                                         if (header.kind() != ZLinkChannelEnvelope.KIND_RESPONSE
                                                 || !BenchContract.CHANNEL_NAME.equals(header.channelName())
                                                 || !"BenchPayload".equals(header.messageName())
