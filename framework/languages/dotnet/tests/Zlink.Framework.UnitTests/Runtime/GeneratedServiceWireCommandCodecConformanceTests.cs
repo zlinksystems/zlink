@@ -507,7 +507,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var index = ReadJson("generated/fixtures/index.json");
         Assert.Equal(4, index.RootElement.GetProperty("version").GetInt32());
-        Assert.Equal(9, index.RootElement.GetProperty("fixtures").GetArrayLength());
+        Assert.Equal(10, index.RootElement.GetProperty("fixtures").GetArrayLength());
 
         var cases = new List<ConformanceCase>();
         foreach (var indexed in index.RootElement.GetProperty("fixtures").EnumerateArray())
@@ -561,7 +561,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             );
         }
 
-        Assert.Equal(123, cases.Count);
+        Assert.Equal(133, cases.Count);
         var operationCases = index
             .RootElement.GetProperty("operationCases")
             .EnumerateArray()
@@ -623,10 +623,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 frames,
                 GeneratedCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
             );
-            Assert.Equal(
-                frames,
-                PilotCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
-            );
+            // The pilot oracle covers only the commands it implements; the wire module has
+            // none for boundSessionSend(36), whose golden vector is checked above and by
+            // the byte-exact Actor-owner head test.
+            if (PilotCommands.Contains(surface.GetProperty("commandId").GetInt32()))
+                Assert.Equal(
+                    frames,
+                    PilotCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
+                );
             return;
         }
 
@@ -1279,6 +1283,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 ServiceWireCodec.DecodeActorJoin28(frames, Context),
                 Context
             ),
+            // The golden vector is the head frame only; the payload frame follows unchanged.
+            36 =>
+            [
+                ServiceWireCodec.EncodeBoundSessionSend36Header(
+                    ServiceWireCodec.DecodeBoundSessionSend36Header(frames.Single(), Context),
+                    Context
+                ),
+            ],
             47 => ServiceWireCodec.EncodeUserSpotCreate47(
                 ServiceWireCodec.DecodeUserSpotCreate47(frames, Context),
                 Context
@@ -1293,6 +1305,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ),
             _ => throw new InvalidDataException($"unhandled command {commandId}"),
         };
+
+    private static readonly HashSet<int> PilotCommands = [28, 47, 48, 49];
 
     private static byte[][] PilotCommandRoundTrip(int commandId, byte[][] frames) =>
         commandId switch
