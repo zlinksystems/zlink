@@ -19,6 +19,7 @@ per-feature documents in the
 | `Zlink.Framework` | Server application contract including handler, context, call, and [RouteMesh](../../../00-foundation/02-glossary.en.md#routemesh), Spot, Actor, STREAM session, location runtime |
 | `Zlink.Framework.Contracts` | Codec/error contract Server and HTTP client share |
 | `Zlink.Framework.AspNetCore` | `IServiceCollection` registration and host lifecycle wiring |
+| `Zlink.Framework.Codecs.Protobuf` | Protobuf codec extension for the Stream Connector (servers use the built-in codec) |
 | `Zlink.Framework.Codecs.MessagePack` | Optional MessagePack codec extension |
 | `Zlink.Framework.Locations.Redis` | Redis location store extension |
 
@@ -130,9 +131,9 @@ lifecycle generation, ChannelName set, and security identity admission.
 
 A typed handler and client exchange business objects. Since the
 framework provides a JSON serializer by default, there's no
-message-specific registration API for using JSON. Protobuf, MessagePack,
-and a custom codec are each registered once on the root's codec registry
-as an extension.
+message-specific registration API for using JSON. The Protobuf codec is
+built in too and isn't registered. MessagePack and a custom codec are each
+registered once on the root's codec registry as an extension.
 
 The codec is only responsible for converting between payload and
 business object. Packet name, metadata, routing, and reply correlation

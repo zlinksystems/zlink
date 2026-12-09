@@ -102,7 +102,8 @@ public readonly struct ZLinkEncodedPayload : IEquatable<ZLinkEncodedPayload>
 ```
 
 공식 codec package의 `Default`는 별도 상태를 갖지 않는 공유 instance다. 두 class는 Framework server의 codec
-extension과 Stream Connector의 typed payload codec을 함께 구현한다.
+extension과 Stream Connector의 typed payload codec을 함께 구현한다. Framework server는 Protobuf codec을 내장하므로
+서버에서는 `ZLinkProtobufCodec`을 등록하지 않는다. 이 class는 Stream Connector의 `PayloadCodec`으로 쓴다.
 
 ```csharp
 public sealed class ZLinkMessagePackCodec :
