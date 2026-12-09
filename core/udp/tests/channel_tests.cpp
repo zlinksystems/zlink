@@ -1,4 +1,4 @@
-#include "../channel/channel.hpp"
+#include "../../src/runtime/sockets/stream/unreliable_channel_queue.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -8,7 +8,7 @@ int failures = 0;
 #define CHECK(expr) do { if (!(expr)) { std::cerr << "FAIL " << __LINE__ << ": " #expr "\n"; ++failures; } } while (0)
 
 void LatestOnlyWhileBlocked() {
-    zlink_udp::ChannelLayer layer;
+    zlink::unreliable::ChannelLayer layer;
     const uint8_t frame_body[] = {0x10, 0x11, 0};
     for (uint32_t n = 0; n < 1000; ++n) {
         uint8_t body[] = {0x10, 0x11, uint8_t(n)};
@@ -18,8 +18,8 @@ void LatestOnlyWhileBlocked() {
     std::vector<std::vector<uint8_t>> sent;
     CHECK(layer.SendPending([&](const auto &wire) { sent.push_back(wire); }) == 1);
     CHECK(sent.size() == 1 && sent[0][1] == 4 && sent[0][5] == 0xe7);
-    zlink_udp::UnreliableFrame frame;
-    zlink_udp::ChannelLayer receiver;
+    zlink::unreliable::UnreliableFrame frame;
+    zlink::unreliable::ChannelLayer receiver;
     CHECK(receiver.ReceiveUnreliable(sent[0].data(), sent[0].size(), 7, frame));
     CHECK(frame.sequence == 999 && frame.body.size() == 3 && frame.body[2] == 231);
 
@@ -31,7 +31,7 @@ void LatestOnlyWhileBlocked() {
 
 void PacketCommitRetainsSuffixAndRotates() {
     uint64_t now = 0;
-    zlink_udp::ChannelLayer layer([&] { return now; }, 0);
+    zlink::unreliable::ChannelLayer layer([&] { return now; }, 0);
     uint8_t body = 1;
     for (const uint8_t channel : {0, 5, 255})
         CHECK(layer.QueueUnreliable(channel, 0, 1, &body, 1));
@@ -66,22 +66,22 @@ void PacketCommitRetainsSuffixAndRotates() {
 }
 
 void StaleInputsAndWrap() {
-    zlink_udp::ChannelLayer sender;
-    zlink_udp::ChannelLayer receiver;
+    zlink::unreliable::ChannelLayer sender;
+    zlink::unreliable::ChannelLayer receiver;
     const uint8_t body[] = {0xaa, 0xbb};
     std::vector<uint8_t> wire;
     sender.QueueUnreliable(3, 10, 1, body, sizeof body);
     sender.SendPending([&](const auto &packet) { wire = packet; });
-    zlink_udp::UnreliableFrame frame;
+    zlink::unreliable::UnreliableFrame frame;
     CHECK(receiver.ReceiveUnreliable(wire.data(), wire.size(), 10, frame));
     CHECK(!receiver.ReceiveUnreliable(wire.data(), wire.size(), 10, frame));
     CHECK(receiver.Metrics().stale_sequence == 1);
     CHECK(!receiver.ReceiveUnreliable(wire.data(), wire.size(), 11, frame));
     CHECK(receiver.Metrics().stale_binding == 1);
 
-    CHECK(zlink_udp::ChannelLayer::SequenceNewer(0, 0xffffffffu));
-    CHECK(!zlink_udp::ChannelLayer::SequenceNewer(0xffffffffu, 0));
-    CHECK(!zlink_udp::ChannelLayer::SequenceNewer(0x80000000u, 0));
+    CHECK(zlink::unreliable::ChannelLayer::SequenceNewer(0, 0xffffffffu));
+    CHECK(!zlink::unreliable::ChannelLayer::SequenceNewer(0xffffffffu, 0));
+    CHECK(!zlink::unreliable::ChannelLayer::SequenceNewer(0x80000000u, 0));
 }
 }
 

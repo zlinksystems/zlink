@@ -9,7 +9,8 @@
 // commits only the prefix the packet builder accepted, so the rest stays
 // replaceable. The receive side drops stale sequences (RFC 1982).
 //
-// UDP uses it through core/udp/channel/channel.hpp (zlink_udp aliases). This
+// UDP includes it directly; its packet budget InlinePayloadBytes stays in
+// core/udp/server/message.hpp. This
 // header must not depend on any UDP-only include so non-UDP STREAM transports
 // can use the same queue.
 
