@@ -3,6 +3,7 @@ import sys
 import threading
 import errno
 import time
+from struct import pack
 
 import zlink
 
@@ -16,7 +17,7 @@ from perf_multi_common import (
     resolve_multi_monitor_hwm_bytes,
     resolve_multi_connect_ready_timeout_ms,
     safe_poll,
-    send_routed,
+    wait_for_backpressured_admission,
     wait_monitor_event,
 )
 from perf_stop_token import STOP_TOKEN
@@ -49,7 +50,6 @@ def wait_connection_ready_count(monitor, expected, timeout_ms):
 async def main(argv=None):
     args = parse_server_args(argv or sys.argv[1:])
     endpoint = benchmark_endpoint(args.transport, "multi-stream")
-    pending = set()
     send_errors = []
     loop = asyncio.get_running_loop()
     async_stop = asyncio.Event()
@@ -84,42 +84,6 @@ async def main(argv=None):
             completion_poller.add_socket(
                 server, zlink.PollEventFlag.POLLCOMPLETION, 0
             )
-
-            def packet_handler(routing_id, header, body):
-                body_view = body.data
-                if len(body_view) == len(STOP_TOKEN) and body_view == STOP_TOKEN:
-                    loop.call_soon_threadsafe(async_stop.set)
-                    return
-                frame = build_packet_frame(header.data, body_view)
-                loop.call_soon_threadsafe(schedule_echo, bytes(routing_id), frame)
-
-            async def send_echo(routing_id, frame):
-                try:
-                    await send_routed(
-                        server,
-                        frame,
-                        completion_poller=completion_poller,
-                        completion_events=completion_events,
-                        routing_id=routing_id,
-                        measurement=False,
-                        method="send",
-                    )
-                except zlink.SubmitError as exc:
-                    if exc.result not in {
-                        zlink.SubmitResult.NOT_CONNECTED,
-                        zlink.SubmitResult.NOT_FOUND,
-                    } and exc.internal_errno not in {errno.EHOSTUNREACH, errno.ENOTCONN}:
-                        raise
-
-            def on_send_done(task):
-                pending.discard(task)
-                if not task.cancelled() and task.exception() is not None:
-                    send_errors.append(task.exception())
-
-            def schedule_echo(routing_id, frame):
-                task = asyncio.create_task(send_echo(routing_id, frame))
-                pending.add(task)
-                task.add_done_callback(on_send_done)
 
             print(f"READY,{endpoint}", flush=True)
 
@@ -157,39 +121,46 @@ async def main(argv=None):
             packet = zlink.StreamPacket()
             try:
                 while not async_stop.is_set():
-                    if server.recv_packet_into(
+                    if not server.recv_packet_into(
                         packet, flags=zlink.RecvFlags.DONT_WAIT
                     ):
-                        packet_handler(packet.routing_id, packet.header, packet.body)
-                        packet.close()
-                    else:
                         safe_poll(completion_poller, completion_events, 0)
                         await asyncio.sleep(0)
+                        continue
+
+                    body_view = packet.body.data
+                    if len(body_view) == len(STOP_TOKEN) and body_view == STOP_TOKEN:
+                        async_stop.set()
+                        break
+                    frame = build_packet_frame(packet.header.data, body_view)
+                    routing_id = packet.routing_id
+                    packet.close()
+
+                    try:
+                        submission = server.send(routing_id).message(frame).submit()
+                        if submission.result == zlink.SubmitResult.BACKPRESSURED:
+                            # Keep the single socket in submission order. Its completion
+                            # owner holds the payload until admission settles.
+                            await wait_for_backpressured_admission(
+                                submission, completion_poller, completion_events
+                            )
+                    except zlink.SubmitError as exc:
+                        if exc.result not in {
+                            zlink.SubmitResult.NOT_CONNECTED,
+                            zlink.SubmitResult.NOT_FOUND,
+                        } and exc.internal_errno not in {
+                            errno.EHOSTUNREACH, errno.ENOTCONN
+                        }:
+                            send_errors.append(exc)
             finally:
                 packet.close()
             if send_errors:
                 raise send_errors[0]
-            if pending:
-                await asyncio.gather(*pending)
 
 
 def build_packet_frame(header_view, body_view):
-    header_size = len(header_view)
-    body_size = len(body_view)
-    frame = bytearray(6 + header_size + body_size)
-    frame[0] = (header_size >> 8) & 0xFF
-    frame[1] = header_size & 0xFF
-    _store_u32_be(frame, 2, body_size)
-    frame[6 : 6 + header_size] = header_view
-    frame[6 + header_size :] = body_view
-    return frame
-
-
-def _store_u32_be(frame, offset, value):
-    frame[offset] = (value >> 24) & 0xFF
-    frame[offset + 1] = (value >> 16) & 0xFF
-    frame[offset + 2] = (value >> 8) & 0xFF
-    frame[offset + 3] = value & 0xFF
+    lengths = pack("!HI", len(header_view), len(body_view))
+    return b"".join((lengths, header_view, body_view))
 
 
 if __name__ == "__main__":
