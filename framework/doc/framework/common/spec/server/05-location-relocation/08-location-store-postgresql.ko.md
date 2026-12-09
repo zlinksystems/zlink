@@ -164,8 +164,8 @@ Commit은 Store 시각 행에 공유 lock을 잡고 끝나므로(§6) 갱신은 
 
 ### 4.2 Store 관리 도구
 
-Store 관리 도구는 `zlink-location-postgresql-admin` 명령 하나다. 공식 구현은 .NET PostgreSQL extension
-package가 .NET tool로 제공하며, 다른 언어의 extension에는 넣지 않는다. 세 하위 명령은 모두 `--config <파일>`로
+Store 관리 도구는 `zlink-location-postgresql-admin` 명령 하나다. 공식 구현은 .NET PostgreSQL extension과
+따로 배포하는 .NET tool package `zlink-location-postgresql-admin`이며, 다른 언어의 extension에는 넣지 않는다. 세 하위 명령은 모두 `--config <파일>`로
 같은 설정 파일을 받는다.
 
 ```text

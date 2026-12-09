@@ -172,7 +172,7 @@ behind and never exceeds the bound.
 ### 4.2 Store admin tool
 
 The Store admin tool is one command, `zlink-location-postgresql-admin`. The official implementation ships as a
-.NET tool in the .NET PostgreSQL extension package; other languages' extensions don't include it. All three
+separate .NET tool package, `zlink-location-postgresql-admin`, next to the .NET PostgreSQL extension; other languages' extensions don't include it. All three
 subcommands take the same configuration file with `--config <file>`.
 
 ```text

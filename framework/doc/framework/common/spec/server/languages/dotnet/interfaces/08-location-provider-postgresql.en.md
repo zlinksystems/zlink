@@ -10,8 +10,8 @@ Relocation Store class. Both take the same options type and are registered separ
 limited to the options needed to create the Store instances. The meaning and conditions of each option, the common
 behavior, and the storage format are owned by the
 [official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md). There is no
-PostgreSQL-specific Framework registration helper and no class that implements both Stores. The same package ships
-the Store admin tool `zlink-location-postgresql-admin` as a .NET tool
+PostgreSQL-specific Framework registration helper and no class that implements both Stores. The Store admin tool
+ships as a separate .NET tool package, `zlink-location-postgresql-admin` — a .NET tool package cannot be combined with a library package
 ([official PostgreSQL provider §4.2](../../../05-location-relocation/08-location-store-postgresql.en.md#42-store-admin-tool)).
 
 ## 2. Public Contract

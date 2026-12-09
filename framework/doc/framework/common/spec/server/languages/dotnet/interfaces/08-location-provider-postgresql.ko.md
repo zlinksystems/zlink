@@ -10,7 +10,7 @@
 만들기 위한 option으로 제한한다. 각 option의 뜻과 조건, 공통 동작과 저장 형식은
 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
 PostgreSQL 전용 Framework registration helper나 두 Store를 함께 구현하는 class는 제공하지 않는다.
-같은 package가 Store 관리 도구 `zlink-location-postgresql-admin`을 .NET tool로 제공한다
+Store 관리 도구는 이 package와 따로 배포하는 .NET tool package `zlink-location-postgresql-admin`이다 — .NET tool package는 library package와 한 package로 묶을 수 없다
 ([공식 PostgreSQL provider §4.2](../../../05-location-relocation/08-location-store-postgresql.ko.md#42-store-관리-도구)).
 
 ## 2. Public Contract
