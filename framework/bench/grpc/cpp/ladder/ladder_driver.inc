@@ -145,7 +145,12 @@ class ladder_driver_t final : public driver_t
                       if (wire.correlation != seq + 1 || wire.terminal_result != 0)
                           throw std::runtime_error ("invalid service reply correlation/terminal");
                       auto views = ladder::application_views (reply);
-                      if (level < 0 || level >= 4) {
+                      if (level >= 4) {
+                          const auto header = ladder::messaging::envelope_codec_t{}.decode_header (
+                            views.at (0), false).value ();
+                          const auto payload = ladder::decode_typed (header, views.at (1));
+                          stream->finish_bytes (0, payload.body.data (), payload.body.size (), seq);
+                      } else if (level < 0) {
                           payload_t payload;
                           if (!payload.ParseFromArray (views[1].data (), static_cast<int> (views[1].size ())))
                               throw std::runtime_error ("invalid raw reply protobuf");

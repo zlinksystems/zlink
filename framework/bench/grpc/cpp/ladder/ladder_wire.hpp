@@ -15,6 +15,20 @@
 
 namespace zlink_cpp_bench::ladder
 {
+struct typed_payload_t
+{
+    std::vector<std::byte> body;
+};
+}
+
+template <> struct zlink::json::dto_traits<zlink_cpp_bench::ladder::typed_payload_t>
+{
+    using payload_t = zlink_cpp_bench::ladder::typed_payload_t;
+    static constexpr auto fields = std::tuple{zlink::json::field ("body", &payload_t::body)};
+};
+
+namespace zlink_cpp_bench::ladder
+{
 namespace fw = zlink::framework;
 namespace protocol = fw::runtime::protocol;
 namespace messaging = fw::runtime::messaging;
@@ -36,10 +50,23 @@ inline zlink::message_t message (std::string_view bytes)
 {
     return zlink::message_t::from (std::as_bytes (std::span (bytes)));
 }
-inline auto serializer ()
+inline auto protobuf_serializer ()
 {
     // This is the exact serializer selected by the Framework protobuf extension.
     return fw::detail::extension_serializer_traits_t<payload_t>::make_serializer ();
+}
+inline const fw::serializer_t<typed_payload_t> &typed_serializer ()
+{
+    static const auto codec = fw::serializer_registry_t{}.get<typed_payload_t> ();
+    return codec;
+}
+inline typed_payload_t decode_typed (const messaging::envelope_header_t &header,
+                                     std::span<const std::byte> body)
+{
+    const auto &codec = typed_serializer ();
+    if (header.message_name != "BenchTypedPayload" || header.content_type != codec.content_type ())
+        throw std::runtime_error ("invalid typed JSON envelope");
+    return codec.deserialize (fw::detail::encoded_payload_from_raw (body));
 }
 inline fw::runtime::mesh::service_node_descriptor_t descriptor (
   const zlink::routing_id_t &rid, std::string endpoint)
@@ -110,19 +137,28 @@ inline fw::runtime::mesh::raw_mesh_node_options_t owner_options (
 class encoder_t
 {
   public:
-    explicit encoder_t (int level) : _level (level), _serializer (serializer ()) {}
+    explicit encoder_t (int level) : _level (level) {}
     std::array<zlink::message_t, 2> encode (size_t size, uint32_t run, phase_t phase,
                                        uint64_t seq, bool command = true)
     {
-        zlink::message_t body;
-        // L4 restores the Framework typed codec. L0 still performs all of
-        // the raw binding benchmark's payload allocation and protobuf encode.
+        if (_level >= 4) {
+            typed_payload_t value{std::vector<std::byte> (size, std::byte{0xab})};
+            stamp_payload (value.body.data (), size, run, phase, seq);
+            const auto &codec = typed_serializer ();
+            auto header = messaging::client_call_codec_t{}.create_envelope (
+              command ? messaging::message_kind_t::command : messaging::message_kind_t::request,
+              "bench", "BenchTypedPayload");
+            auto envelope = messaging::client_call_codec_t{}.encode_payload_parts (
+              header, codec.serialize (value), codec.content_type ());
+            return {command ? protocol::encode_node_send_header_message ()
+                            : protocol::encode_node_request_header_message (seq + 1),
+                    protocol::encode_application_payload_message (
+                      std::move (envelope).take_application_payload ())};
+        }
         payload_t value;
         value.mutable_body ()->assign (size, '\xab');
         stamp_payload (value.mutable_body ()->data (), size, run, phase, seq);
-        body = _level >= 4
-          ? fw::detail::encoded_payload_to_raw (_serializer.serialize (value))
-          : message (encode_bench_payload (value));
+        auto body = message (encode_bench_payload (value));
         if (_level >= 0 && _level < 2)
             return {message (request_envelope ()), std::move (body)};
         auto header = messaging::client_call_codec_t{}.create_envelope (
@@ -141,7 +177,6 @@ class encoder_t
     }
   private:
     int _level;
-    decltype (serializer ()) _serializer;
 };
 
 inline std::vector<std::span<const std::byte>> application_views (
@@ -192,12 +227,20 @@ inline void verify_wire ()
                 auto parts = encoder.encode (size, 123, phase_active, 456, command);
                 auto views = application_views (parts);
                 validate_envelope (level, views[0]);
-                auto payload = serializer ().deserialize (fw::detail::encoded_payload_from_raw (views[1]));
-                decoded_header_t header;
-                if (payload.body ().size () != size
-                    || !decode_payload (payload.body ().data (), size, &header)
-                    || header.run_id != 123 || header.phase != phase_active || header.seq != 456)
-                    throw std::runtime_error ("ladder wire roundtrip failed");
+                const auto verify_payload = [&] (const auto &body) {
+                    decoded_header_t header;
+                    if (body.size () != size
+                        || !decode_payload (body.data (), size, &header)
+                        || header.run_id != 123 || header.phase != phase_active || header.seq != 456)
+                        throw std::runtime_error ("ladder wire roundtrip failed");
+                };
+                if (level >= 4) {
+                    const auto envelope = messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
+                    verify_payload (decode_typed (envelope, views[1]).body);
+                } else {
+                    verify_payload (protobuf_serializer ().deserialize (
+                      fw::detail::encoded_payload_from_raw (views[1])).body ());
+                }
                 if (level >= 3 || level < 0) {
                     auto broken = parts[1].copy ();
                     broken.data ()[0] = std::byte{0xff};
@@ -231,7 +274,6 @@ template <typename Metrics> struct fixed_handler_t
 {
     Metrics &metrics;
     int level;
-    decltype (serializer ()) codec = serializer ();
     payload_t decode (zlink::received_t &received)
     {
         const auto &parts = received.parts ();
@@ -249,9 +291,7 @@ template <typename Metrics> struct fixed_handler_t
         if (level >= 2)
             messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
         payload_t payload;
-        if (level >= 4) {
-            payload = codec.deserialize (fw::detail::encoded_payload_from_raw (views[1]));
-        } else if (!payload.ParseFromArray (views[1].data (), static_cast<int> (views[1].size ()))) {
+        if (!payload.ParseFromArray (views[1].data (), static_cast<int> (views[1].size ()))) {
             throw std::runtime_error ("invalid raw protobuf payload");
         }
         return payload;
@@ -296,6 +336,31 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
     auto service_header = protocol::encode_reply_header_message (correlation, 0, 0);
     auto service_body = protocol::encode_application_payload_message (
       std::move (response).take_application_payload ());
+    received.reply ().message (service_header).message (service_body).submit ();
+}
+
+template <typename Metrics>
+void dispatch_typed (zlink::received_t &received, Metrics &metrics)
+{
+    const auto views = application_views (received.parts ());
+    if (views.size () != 2)
+        throw std::runtime_error ("ladder application must have two parts");
+    const auto request = messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
+    const auto payload = decode_typed (request, views[1]);
+    metrics.record (payload.body.data (), payload.body.size ());
+    if (!received.reply_token ())
+        return;
+
+    const auto correlation = protocol::decode_node_request_header (
+      protocol::message_bytes (received.parts ()[0]));
+    fw::detail::channel_reply_writer_t writer;
+    auto header = writer.create_reply_header (messaging::message_kind_t::response, "bench", request);
+    const auto &codec = typed_serializer ();
+    auto envelope = messaging::client_call_codec_t{}.encode_payload_parts (
+      header, codec.serialize (payload), codec.content_type ());
+    auto service_header = protocol::encode_reply_header_message (correlation, 0, 0);
+    auto service_body = protocol::encode_application_payload_message (
+      std::move (envelope).take_application_payload ());
     received.reply ().message (service_header).message (service_body).submit ();
 }
 
@@ -372,6 +437,10 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
     auto dispatch = [&] (zlink::received_t &received, auto before_handler) {
         if (handle_control (owner.ablation_socket (), received, owner.startup_descriptor ()))
             return;
+        if (level >= 4) {
+            dispatch_typed (received, metrics);
+            return;
+        }
         auto payload = handler.decode (received);
         before_handler ();
         handler.handle (payload);
