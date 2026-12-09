@@ -400,6 +400,8 @@ the Redis, etcd and PostgreSQL providers run the same test.
 **Commit**
 
 - Two batches whose different keys share a lock number, run concurrently with keys in opposite orders, both finish.
+  A SHA-256 collision can't be found, so this item alone is checked through an internal provider test path that can
+  replace the lock-number calculation, instead of the public surface.
 - If the Store time passes the expiry of a `Version` condition record after the check and before apply, the batch
   isn't `Applied` and returns the result of the repeated check (`Conflict`).
 - A batch of 2,048 unique keys and 4 MiB encoded applies as one commit, and meanwhile another provider's owner lease

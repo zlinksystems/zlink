@@ -378,7 +378,8 @@ PostgreSQL provider가 같은 test를 실행한다.
 
 **Commit**
 
-- 서로 다른 key의 lock 번호가 같은 두 batch를 반대 순서의 key로 동시에 실행해도 둘 다 끝난다.
+- 서로 다른 key의 lock 번호가 같은 두 batch를 반대 순서의 key로 동시에 실행해도 둘 다 끝난다. SHA-256 충돌은 찾을 수
+  없으므로 이 항목만 공개 표면 대신 lock 번호 계산을 바꿀 수 있는 provider 내부 시험 경로로 확인한다.
 - 판정 뒤 적용 전에 Store 시각이 `Version` 조건 record의 만료 시각을 지나면 그 batch는 `Applied`가 아니며, 다시
   수행한 판정의 결과(`Conflict`)를 반환한다.
 - 2,048 unique key와 encoded 4 MiB인 batch가 하나의 commit으로 적용되고, 그동안 다른 provider의 owner lease
