@@ -131,7 +131,7 @@ The only values the provider needs to interpret are reference, payload, and rete
 | Redis-encoded blob | The provider input combining the data chunk and the immutable envelope the Framework attaches. The official Redis provider's maximum size is `64 MiB + 23 bytes`. |
 | Payload split across multiple blobs | The whole payload the Framework can compose from multiple blobs. Maximum size is 256 GiB. |
 | Chunk count | The whole payload's leading index points to at most 4,096 data chunks. |
-| `StoreNow` | The current time the provider includes in `Put`/`Read`/`Renew` results. Expiry is judged using this time and the provider clock. |
+| `StoreNow` | The current time the provider includes in `Put`/`Read`/`Renew` results. Expiry is judged using this time and the provider clock. A payload is expired when `expiresAt ≤ StoreNow`: at the expiry millisecond itself it is already expired (the same boundary as the Location Store). |
 
 This chunk-and-leading-index format is a common blob format independent of the kind of payload
 stored. Since the Actor/Spot relocation handoff payload doesn't pass through this provider, the

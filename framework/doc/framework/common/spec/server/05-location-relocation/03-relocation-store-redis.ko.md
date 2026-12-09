@@ -125,7 +125,7 @@ Provider가 해석해야 하는 값은 reference, payload, retention뿐이다.
 | Redis encoded blob | Data chunk와 Framework가 붙이는 immutable envelope를 합친 provider 입력이다. 공식 Redis provider의 최대 크기는 `64 MiB + 23 bytes`다. |
 | 여러 blob으로 나눈 payload | Framework가 여러 blob으로 구성할 수 있는 전체 payload다. 최대 크기는 256 GiB다. |
 | Chunk 수 | 전체 payload의 맨 앞 목록이 가리키는 data chunk의 합계는 최대 4,096개다. |
-| `StoreNow` | Provider가 `Put`·`Read`·`Renew` 결과에 넣는 현재 시각이다. 만료 여부는 이 시각과 provider clock으로 판단한다. |
+| `StoreNow` | Provider가 `Put`·`Read`·`Renew` 결과에 넣는 현재 시각이다. 만료 여부는 이 시각과 provider clock으로 판단한다. `expiresAt ≤ StoreNow`이면 만료다 — 만료 시각과 같은 ms에는 이미 만료다(Location Store와 같은 경계). |
 
 이 chunk와 맨 앞 목록 형식은 저장하는 payload 종류와 무관한 공통 blob 형식이다. Actor·Spot
 relocation의 handoff payload는 이 provider를 거치지 않으므로, 위 수치는 activation
