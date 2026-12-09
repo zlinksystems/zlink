@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Service;
 
@@ -10,48 +12,38 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
-    public void UncontendedAcquireAndHandlerRelease_ReportsCurrentThreadAllocation()
+    public async Task HandlerStartReleaseFromQueueLaneReturnsPermitAfterTheTurn()
     {
-        const int warmup = 2_000;
-        const int iterations = 10_000;
-        const int windows = 5;
         using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 4_000, 1, 4_000)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
         );
-
-        var immediatelyAcquired = queue.AcquireAsync(
+        using var lease = await queue.AcquireAsync(
             CancellationToken.None,
             ZLinkApplicationJobOrigin.Remote
         );
-        Assert.True(immediatelyAcquired.IsCompletedSuccessfully);
-        var immediateRelease = immediatelyAcquired.Result.ReleaseForHandlerStartAsync();
-        Assert.True(immediateRelease.IsCompletedSuccessfully);
 
-        for (var index = 0; index < warmup; index++)
-            AcquireAndRelease();
-
-        var minimum = long.MaxValue;
-        for (var window = 0; window < windows; window++)
+        var lane = GetQueueLane(queue);
+        var turn = await lane.RunAsync(() =>
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var index = 0; index < iterations; index++)
-                AcquireAndRelease();
-            minimum = Math.Min(minimum, GC.GetAllocatedBytesForCurrentThread() - before);
-        }
+            Assert.True(lane.IsOnLane);
+            var release = lease.ReleaseForHandlerStartAsync();
+            return (Release: release, Completed: release.IsCompleted, Released: lease.IsReleased);
+        });
 
+        var failure = await Record.ExceptionAsync(async () => await turn.Release);
+        var permitsInUse = queue.GetStatus().PermitsInUse;
         output.WriteLine(
-            $"uncontended acquire + handler release: {minimum / (double)iterations:F2} B/op (minimum of {windows} x {iterations})"
+            $"Inside turn: completed={turn.Completed}, released={turn.Released}. "
+                + $"After turn: permits in use={permitsInUse}, completion error={failure}"
         );
-
-        void AcquireAndRelease()
-        {
-            var lease = queue
-                .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
-                .GetAwaiter()
-                .GetResult();
-            lease.ReleaseForHandlerStartAsync().GetAwaiter().GetResult();
-        }
+        Assert.Null(failure);
+        Assert.False(turn.Completed);
+        Assert.False(turn.Released);
+        Assert.Equal(0UL, permitsInUse);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
+    private static extern ref ZLinkStateLane GetQueueLane(ZLinkApplicationJobQueue queue);
 
     [Theory]
     [InlineData(false)]

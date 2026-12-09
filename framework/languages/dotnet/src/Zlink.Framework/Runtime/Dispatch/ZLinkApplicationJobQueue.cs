@@ -521,7 +521,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         try
         {
             if (
-                _lane.TryRunSynchronously(
+                !_lane.IsOnLane
+                && _lane.TryRunSynchronously(
                     static state => state.Queue.ReleaseOnLane(state.Lease),
                     (Queue: this, Lease: lease),
                     out var released

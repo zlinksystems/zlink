@@ -119,14 +119,9 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         ObserveEntry();
         ThrowIfReentrant();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
-        if (!TryClaimDrain())
+        if (!TryClaimInlineTurn(out var ownsDrain))
         {
-            result = default!;
-            return false;
-        }
-        if (HasQueuedWork)
-        {
-            if (ReleaseDrain())
+            if (ownsDrain && ReleaseDrain())
                 _ = DrainAsync();
             result = default!;
             return false;
@@ -175,28 +170,26 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         TState state
     )
     {
-        if (!TryClaimDrain())
-        {
-            var completion = Enqueue(work, post, state);
-            if (TryClaimDrain())
-                _ = DrainAsync();
-            return completion;
-        }
+        if (TryClaimInlineTurn(out var ownsDrain))
+            return InvokeInlineAsync(work, post, state).GetAwaiter().GetResult();
 
-        if (HasQueuedWork)
-        {
-            var queued = Enqueue(work, post, state);
+        var completion = Enqueue(work, post, state);
+        if (ownsDrain || TryClaimDrain())
             _ = DrainAsync();
-            return queued;
-        }
+        return completion;
+    }
 
-        return InvokeInlineAsync(work, post, state).GetAwaiter().GetResult().Result;
+    // A caller that found queued work still owns the claim and must arrange its drain.
+    private bool TryClaimInlineTurn(out bool ownsDrain)
+    {
+        ownsDrain = TryClaimDrain();
+        return ownsDrain && !HasQueuedWork;
     }
 
     // The async builder restores the caller context even with suppressed flow.
     // The inner result keeps work failures faulted, as queued ResultWork does.
 #pragma warning disable CS1998
-    private async ValueTask<(bool Ran, ValueTask<T> Result)> InvokeInlineAsync<TState, T>(
+    private async ValueTask<ValueTask<T>> InvokeInlineAsync<TState, T>(
         Func<TState, T>? work,
         Action<TState>? post,
         TState state
@@ -211,16 +204,16 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
             if (post is not null)
             {
                 post(state);
-                return (true, default);
+                return default;
             }
-            return (true, ValueTask.FromResult(work!(state)));
+            return ValueTask.FromResult(work!(state));
         }
         catch (Exception error)
         {
             if (post is null)
-                return (true, ValueTask.FromException<T>(error));
+                return ValueTask.FromException<T>(error);
             _ = Task.FromException(error);
-            return (true, default);
+            return default;
         }
         finally
         {
