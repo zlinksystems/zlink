@@ -357,7 +357,7 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
     }
     fw::runtime::mesh::raw_mesh_node_owner_t owner (
       owner_options (zlink::routing_id_t::from ("bench-server"), endpoint));
-    const bool restore_permit = level == 1;
+    const bool restore_permit = level >= 1;
     owner.ablation_start (restore_permit);
     std::fprintf (stderr, "#4350 target L%d: real raw_mesh_node_owner_t; fixed handler\n", level);
     fixed_handler_t<Metrics> handler{metrics, level};
