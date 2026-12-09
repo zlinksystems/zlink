@@ -15,17 +15,14 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         // HOT PATH: TopicMessage owns a received native frame until disposal.
         // A returned wrapper has no live native handle, so the thread-local
         // pool can reuse its managed identity without weakening that ownership.
-        var result = RentFromPool();
-        result._poolState = PoolState.Held;
-        return result;
+        return RentFromPool(PoolState.Held);
     }
 
     // Pool-aware adoption used by the routed single-part receive fast path,
     // where Message lifetime is bounded by the immediate caller scope.
     internal static Message AdoptNativeFromPool(ref ZlinkMsg source)
     {
-        var result = RentFromPool();
-        result._poolState = PoolState.Held;
+        var result = RentFromPool(PoolState.Held);
         result.NativeMsg = source;
         result.IsValid = true;
         result._knownSize = -1;
@@ -43,7 +40,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Message RentFromPool()
+    private static Message RentFromPool(PoolState state)
     {
         var pool = t_pool;
         var count = t_poolCount;
@@ -54,11 +51,11 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
             pool[count] = null!;
             t_poolCount = count;
             result.Invalidate();
-            result._poolState = PoolState.Rented;
+            result._poolState = state;
             return result;
         }
 
-        return new Message(false) { _poolState = PoolState.Rented };
+        return new Message(false) { _poolState = state };
     }
 
     // Deterministic cleanup ends here. A released pooled wrapper keeps its
@@ -74,7 +71,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         // an unreachable pool still lets the finalizer reclaim its wrappers.
         if (IsValid || _poolState == PoolState.Returned)
             return;
-        if (_poolState == PoolState.Rented)
+        // Rented and Held wrappers are pool-eligible here; public Dispose
+        // never reaches this point for a Held wrapper (DisposeCore returns).
+        if (_poolState != PoolState.Owned)
         {
             var pool = t_pool;
             if (pool == null)

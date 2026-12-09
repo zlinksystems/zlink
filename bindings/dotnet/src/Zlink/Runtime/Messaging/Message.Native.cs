@@ -267,8 +267,6 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     {
         // The owner has dropped its reference: the wrapper may be pooled now.
         Close();
-        if (_poolState == PoolState.Held)
-            _poolState = PoolState.Rented;
         ReturnToPoolOrRelease();
     }
 
