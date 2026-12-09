@@ -172,7 +172,7 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 최대값을 돌려준다. 값은 연결 계층 비신뢰 메시지의 인라인 상한 900 byte에서
-비신뢰 prefix 10 byte를 뺀 890이다(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/udp/channel/channel.hpp` `PrefixBytes`; 상수 소유자는 이 두 곳).
+비신뢰 prefix 10 byte를 뺀 890이다(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp` `zlink::unreliable::ChannelLayer::PrefixBytes`; 상수 소유자는 이 두 곳).
 Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는 연결 계층 packet 1200 byte(`maxPacketSize`) 안에 netcode·yojimbo 헤더와 묶음 여유를 남기기 때문이다.
 
 | 경우 | 결과 | errno |
