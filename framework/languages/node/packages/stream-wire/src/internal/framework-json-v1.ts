@@ -106,7 +106,7 @@ export function parseFrameworkJsonV1(
 //  mutable lastIndex never crosses calls.
 const NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
 
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 const UINT32_MAX = 4_294_967_295;
@@ -148,7 +148,11 @@ function validateFrameworkJsonV1Value(
     case 'uint64':
       return validateDecimalInteger(value, path, false, decode);
     case 'bytes': {
-      if (typeof value !== 'string' || !BASE64_PATTERN.test(value)) {
+      if (
+        typeof value !== 'string' ||
+        value.length % 4 !== 0 ||
+        !BASE64_PATTERN.test(value)
+      ) {
         schemaFailure(path, 'padded RFC 4648 base64');
       }
       if (!hasCanonicalBase64Padding(value as string))
@@ -165,24 +169,29 @@ function validateFrameworkJsonV1Value(
       return value === null
         ? null
         : validateFrameworkJsonV1Value(value, schema.value, path, decode, decodeBytes);
-    case 'array':
+    case 'array': {
       if (!Array.isArray(value)) schemaFailure(path, 'an array');
-      return (value as unknown[]).map((item, index) =>
-        validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes)
-      );
+      const validateItem = (item: unknown, index: number) =>
+        validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes);
+      const items = value as unknown[];
+      if (decode) return items.map(validateItem);
+      items.forEach(validateItem);
+      return value;
+    }
     case 'record': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
-      const result: Record<string, unknown> = {};
+      const result: Record<string, unknown> | undefined = decode ? {} : undefined;
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = validateFrameworkJsonV1Value(
+        const checkedItem = validateFrameworkJsonV1Value(
           item,
           schema.values,
           `${path}.${name}`,
           decode,
           decodeBytes
         );
+        if (result !== undefined) result[name] = checkedItem;
       }
-      return decode ? result : value;
+      return result ?? value;
     }
     case 'object': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
@@ -194,11 +203,14 @@ function validateFrameworkJsonV1Value(
           throw new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
         }
       }
-      const result: Record<string, unknown> = {};
-      const entries = Object.entries(input);
+      const result: Record<string, unknown> | undefined = decode ? {} : undefined;
+      // Decode can receive reviver objects; keep eager reads there and avoid
+      // allocating entry pairs while validating the plain encoded JSON value.
+      const entries = decode ? Object.entries(input) : Object.keys(input);
       for (let index = 0; index < entries.length; index++) {
         const entry = entries[index]!;
-        const name = entry[0];
+        const isKey = typeof entry === 'string';
+        const name = isKey ? entry : entry[0];
         const propertySchema: unknown = properties[name];
         if (propertySchema === undefined) {
           if (schema.additionalProperties === false) {
@@ -206,15 +218,16 @@ function validateFrameworkJsonV1Value(
           }
           continue;
         }
-        result[name] = validateFrameworkJsonV1Value(
-          entry[1],
+        const checkedItem = validateFrameworkJsonV1Value(
+          isKey ? input[name] : entry[1],
           propertySchema as ZLinkJsonSchema,
           `${path}.${name}`,
           decode,
           decodeBytes
         );
+        if (result !== undefined) result[name] = checkedItem;
       }
-      return decode ? result : value;
+      return result ?? value;
     }
   }
 }
