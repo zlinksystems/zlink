@@ -204,7 +204,9 @@ Snapshot scan은 복구와 maintenance가 Framework record를 제한된 크기�
 
 - Prefix는 UTF-8 `0..1024` bytes이며 key와 같은 방식으로 대소문자를 구분해 그대로 비교한다.
 - 첫 page 요청에는 cursor가 없다. Provider는 크기를 제한한 snapshot을 만들고 다음 page가
-  있으면 opaque cursor를 반환한다.
+  있으면 opaque cursor를 반환한다. Cursor가 없는 page가 마지막 page다. Cursor를 반환한 page의 다음 page는
+  item이 0개일 수 있다 — provider는 한 번의 일을 제한하고 만료 item을 건너뛰므로 남은 item이 있는지를
+  미리 끝까지 확인하지 않는다. 호출자는 cursor가 없는 page까지 읽는다.
 - 같은 cursor의 다음 page는 처음 고정한 snapshot만 읽는다.
 - Snapshot을 고정할 때 그 관측의 `StoreNow`도 함께 고정한다. 모든 page는 이 시각을 `StoreNow`로
   반환하고 만료 판정에도 이 시각만 사용한다. Provider instance가 실행되는 host의 local clock으로

@@ -243,7 +243,10 @@ size bounds.
 - Prefix is UTF-8 `0..1024` bytes and is compared byte-for-byte, case-sensitive,
   the same way as a key.
 - The first page request has no cursor. The provider builds a bounded
-  snapshot and returns an opaque cursor if there's a next page.
+  snapshot and returns an opaque cursor if there's a next page. The page without a cursor is the
+  last page. The page after one that returned a cursor can hold zero items: the provider bounds the
+  work of one call and skips expired items, so it doesn't check ahead to the end whether items
+  remain. The caller reads until a page has no cursor.
 - The next page for the same cursor reads only the snapshot fixed by the
   first-page request.
 - When the snapshot is fixed, the `StoreNow` of that observation is fixed with
