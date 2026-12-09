@@ -387,7 +387,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
         public override long TimestampFrequency => clock.TimestampFrequency;
 
-        public double MonotonicSeconds => (double)clock.GetTimestamp() / TimestampFrequency;
+        public long MonotonicTimestamp => clock.GetTimestamp();
 
         public override long GetTimestamp() => Sample = clock.GetTimestamp();
     }
@@ -438,7 +438,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     {
         var actorId = actor.Context.ActorId;
         if (_recipients.TryGetValue(actorId, out var recipient) &&
-            recipient.ShouldReportInputRejection(_clock.MonotonicSeconds, out var rejected))
+            recipient.ShouldReportInputRejection(_clock.MonotonicTimestamp, _clock.TimestampFrequency, out var rejected))
             _logger.LogWarning(error, "Network Sync input payload decode failed for Actor {ActorId} ({RejectedPackets} rejected).",
                 actorId, rejected);
         return ValueTask.CompletedTask;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
 using System;
+using System.IO;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 
@@ -18,14 +19,26 @@ namespace Zlink.NetworkSync
 
             public abstract T Decode<T>(JsonElement element);
 
-            public Func<TState, TState>? ReadDelta(JsonElement delta, PrepareDelta? prepare)
+            public abstract NetworkSyncSnapshotV1<TState>? ReadSnapshot(
+                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client);
+
+            protected NetworkSyncSnapshotV1<TWireState>? ReadEnvelope<TWireState>(
+                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client)
             {
-                if (prepare is not null)
-                    return prepare(this, delta);
-                if (WireContentType is not null)
-                    NetworkSyncBinaryCodec.ReadBytes(delta);
-                return null;
+                var snapshot = payload.FromJson<NetworkSyncSnapshotV1<TWireState>>();
+                if (snapshot?.Anchor is null)
+                    throw new JsonException("A snapshot must be a JSON object with an anchor.");
+                if (!client.Matches(snapshot.Anchor))
+                    return null;
+                if (snapshot.PayloadCodec != WireContentType)
+                    throw new InvalidDataException("The snapshot payload codec does not match the connector payload codec.");
+                return snapshot;
             }
+
+            public Func<TState, TState> ReadDelta(JsonElement delta, PrepareDelta? prepare) =>
+                prepare is null
+                    ? throw new InvalidOperationException("A snapshot delta requires a registered delta decoder.")
+                    : prepare(this, delta);
 
             public virtual void ValidateGameType(Type type, string parameterName) { }
 
@@ -47,6 +60,10 @@ namespace Zlink.NetworkSync
         {
             public override string? WireContentType => null;
 
+            public override NetworkSyncSnapshotV1<TState>? ReadSnapshot(
+                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client) =>
+                ReadEnvelope<TState>(payload, client);
+
             public override T Decode<T>(JsonElement element) =>
                 element.Deserialize<T>(ZlinkStreamJsonCodec.SerializerOptions)!;
 
@@ -65,6 +82,10 @@ namespace Zlink.NetworkSync
             public BinaryPayloadCodec(NetworkSyncBinaryCodec codec) => _codec = codec;
 
             public override string WireContentType => _codec.ContentType;
+
+            public override NetworkSyncSnapshotV1<TState>? ReadSnapshot(
+                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client) =>
+                ReadEnvelope<JsonElement>(payload, client)?.DecodeState(_codec.Decode<TState>);
 
             public override T Decode<T>(JsonElement element) => _codec.Decode<T>(element);
 

@@ -172,11 +172,16 @@ public sealed class NetworkSyncSpotTests
         Assert.Single(logger.Exceptions.OfType<Exception>());
     }
 
-    [Fact]
-    public async Task InputWarningsAreThrottledIndependentlyForEachRecipient()
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(1_000_000L)]
+    [InlineData(9_000_000_000_000_000_000L)]
+    [InlineData(-9_000_000_000_000_000_000L)]
+    public async Task InputWarningsAreThrottledIndependentlyForEachRecipient(long start)
     {
         var logger = new CapturingLogger();
         var spot = new GameSpot(logger: logger);
+        spot.Rig.Clock.SetTimestamp(start);
         var run = Start(spot);
         await run.Join("a");
         await run.Join("b");
@@ -187,9 +192,9 @@ public sealed class NetworkSyncSpotTests
         await HandleInput<GameBase, int, int>(spot, a, packet);
         await HandleInput<GameBase, int, int>(spot, a, packet);
         await HandleInput<GameBase, int, int>(spot, b, packet);
-        spot.Rig.Clock.Advance(TimeSpan.FromMilliseconds(4999));
+        spot.Rig.Clock.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromTicks(1));
         await HandleInput<GameBase, int, int>(spot, a, packet);
-        spot.Rig.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        spot.Rig.Clock.Advance(TimeSpan.FromTicks(1));
         await HandleInput<GameBase, int, int>(spot, a, packet);
         await HandleInput<GameBase, int, int>(spot, a, packet);
 

@@ -27,8 +27,8 @@ internal sealed class SnapshotRecipient<TState>(
     public InputSample? Feedback { get; set; }
     public RewindValidator Rewind { get; } = rewind;
 
-    public bool ShouldReportInputRejection(double nowSeconds, out long rejected) =>
-        _inputWarnings.TryReport(nowSeconds, out rejected);
+    public bool ShouldReportInputRejection(long timestamp, long frequency, out long rejected) =>
+        _inputWarnings.TryReport(timestamp, frequency, out rejected);
 
     public void RecordAppliedInput(long? tick, bool usedFallback)
     {

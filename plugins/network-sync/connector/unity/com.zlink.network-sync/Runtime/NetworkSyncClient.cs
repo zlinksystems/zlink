@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
@@ -553,22 +552,17 @@ namespace Zlink.NetworkSync
         private ValueTask OnSnapshot(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            NetworkSyncSnapshotV1<TState> snapshot;
+            NetworkSyncSnapshotV1<TState>? snapshot;
             Func<TState, TState>? applyDelta;
             ulong? decodingBaseTick = null;
             try
             {
-                var encoded = message.Payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>();
-                if (encoded?.Anchor is null)
-                    throw new JsonException("A snapshot must be a JSON object with an anchor.");
-                if (!Matches(encoded.Anchor))
+                snapshot = _payloadCodec.ReadSnapshot(message.Payload, this);
+                if (snapshot is null)
                     return default;
-                if (encoded.PayloadCodec != _payloadCodec.WireContentType)
-                    throw new InvalidDataException("The snapshot payload codec does not match the connector payload codec.");
 
-                decodingBaseTick = encoded.BaseTick;
-                snapshot = encoded.DecodeState(_payloadCodec.Decode<TState>);
-                applyDelta = encoded.HasDelta ? _payloadCodec.ReadDelta(encoded.Delta, _deltaDecoder?.Prepare) : null;
+                decodingBaseTick = snapshot.BaseTick;
+                applyDelta = snapshot.HasDelta ? _payloadCodec.ReadDelta(snapshot.Delta, _deltaDecoder?.Prepare) : null;
             }
             catch (Exception error)
             {
@@ -581,7 +575,7 @@ namespace Zlink.NetworkSync
             EnterEpoch(snapshot.Anchor);
             AdoptAnchor(snapshot.Anchor);
             var fullState = snapshot.HasState;
-            var usable = fullState || TryApplyDelta(snapshot, applyDelta, now);
+            var usable = fullState || TryApplyDelta(snapshot, applyDelta!, now);
             if (fullState)
                 FullSnapshotRequired = false;
             if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
@@ -611,7 +605,7 @@ namespace Zlink.NetworkSync
 
         private void DropSnapshot(Exception error, ulong now)
         {
-            if (_snapshotWarnings.TryReport(now / 1_000_000d, out var rejected))
+            if (_snapshotWarnings.TryReport(unchecked((long)now), 1_000_000, out var rejected))
                 Trace.TraceWarning($"Network Sync snapshot payload decode failed ({rejected} rejected): {error.Message}");
             SnapshotRejected?.Invoke(error);
         }
@@ -632,7 +626,7 @@ namespace Zlink.NetworkSync
         }
 
         // Applies the delta to the retained baseline. Without one, the input acknowledgement is omitted so the server sends full state.
-        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot, Func<TState, TState>? applyDelta, ulong now)
+        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot, Func<TState, TState> applyDelta, ulong now)
         {
             var baseTick = snapshot.BaseTick!.Value;
             NetworkSyncSnapshotV1<TState>? baseline = null;
@@ -640,7 +634,7 @@ namespace Zlink.NetworkSync
                 if (_snapshots[i].Anchor.Tick == baseTick)
                     baseline = _snapshots[i];
 
-            if (baseline is null || applyDelta is null)
+            if (baseline is null)
             {
                 RequireFullSnapshot(baseTick);
                 return false;

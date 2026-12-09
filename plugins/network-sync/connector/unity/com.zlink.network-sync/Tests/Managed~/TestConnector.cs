@@ -32,13 +32,12 @@ public class TestConnector : DispatchProxy
         return (connector, transport);
     }
 
-    public ValueTask Receive(string name, string json)
-    {
-        if (!_handlers.TryGetValue(name, out var handler))
-            return default;
-        return handler(new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(
-            name, default!, new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json))), default);
-    }
+    public ValueTask Receive(string name, string json) =>
+        Receive(new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(
+            name, default!, new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json))));
+
+    public ValueTask Receive(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message) =>
+        _handlers.TryGetValue(message.Name, out var handler) ? handler(message, default) : default;
 
     public async ValueTask ChangeConnectionState(
         ZlinkStreamConnectionState previous,
