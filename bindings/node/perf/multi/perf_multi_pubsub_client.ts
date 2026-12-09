@@ -19,7 +19,7 @@ const {
   MULTI_DRAIN_LIMIT_SECONDS,
   scheduledCount,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 const { configureTlsClient } = require('../common/perf_tls');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {

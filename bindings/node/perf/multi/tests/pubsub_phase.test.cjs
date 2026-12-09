@@ -12,7 +12,7 @@ const {
   decodeMetricHeader,
   stampPayload
 } = require('../../../dist-tools/perf/common/perf_metrics');
-const measurement = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
+const measurement = require('../../../dist-tools/perf/multi/perf_multi_measurement');
 const { CatchUpTracker, MULTI_DRAIN_LIMIT_SECONDS } = measurement;
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
@@ -176,7 +176,7 @@ async function runPubsubClient(scenario) {
     },
     '@zlink-systems/zlink': zlink,
     './perf_multi_runtime': runtime,
-    './perf_multi_pubsub_measurement': { ...measurement, MULTI_DRAIN_LIMIT_SECONDS: 1 }
+    './perf_multi_measurement': { ...measurement, MULTI_DRAIN_LIMIT_SECONDS: 1 }
   };
   await runInNewContext(
     readFileSync(clientPath, 'utf8'),

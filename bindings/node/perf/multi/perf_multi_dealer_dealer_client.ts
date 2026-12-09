@@ -7,6 +7,7 @@ const zlink = require('@zlink-systems/zlink');
 const {
   currentEpochNs,
   createPayload,
+  createRunId,
   sleepImmediate,
   stampPayload,
 } = require('../common/perf_metrics');
@@ -25,13 +26,14 @@ const {
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
 const {
-  MAX_BURST_PER_SENDER,
-  PHASE_LATENCY,
-  PHASE_WARMUP,
+  MULTI_DRAIN_LIMIT_NS,
+  PacedSenders,
+  PHASE_ACTIVE,
   SETTLE_NS,
   SharedSchedule,
+  pacedLatencySeconds,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 
 // DEALER_DEALER client == SENDER (one DEALER socket per client).
 //
@@ -54,7 +56,7 @@ async function runDealerDealerSendRounds({
   payloads,
   msgSize,
   activeStopNs,
-  runId = 1,
+  runId = createRunId(),
   maxTurns = Number.POSITIVE_INFINITY,
   submit = sendRouted,
   drainCompletions = null,
@@ -99,7 +101,7 @@ async function runDealerDealerSendRounds({
       const currentSeq = seq;
       seq += 1n;
       stampPayload(payloads[index], {
-        phase: 1, runId, msgSize, seq: currentSeq
+        phase: PHASE_ACTIVE, runId, msgSize, seq: currentSeq
       });
       // Immediate admission keeps this socket runnable. Only a backpressured
       // socket leaves the round-robin set until its admission stage resolves.
@@ -182,6 +184,7 @@ async function main() {
       if (line === 'STOP' || line === 'QUIT') return;
     }
 
+    const runId = createRunId();
     const payloads = dealers.map(() => createPayload(options.msgSize));
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1_000_000_000));
     const activeSendResult = await runDealerDealerSendRounds({
@@ -189,98 +192,81 @@ async function main() {
       payloads,
       msgSize: options.msgSize,
       activeStopNs,
+      runId,
       drainCompletions: (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs)
     });
-    const sendStops = async () => {
-      const stopAdmissions = dealers.map((dealer) => sendRouted(dealer, [STOP_TOKEN_BYTES]))
-      .filter((submission) => submission.result === zlink.SubmitResult.Backpressured)
-      .map((submission) => submission.admitted);
-      let pendingStops = stopAdmissions.length;
+    const sendStops = async (deadlineNs = null) => {
+      let pendingStops = 0;
       let stopFailure = null;
-      const stopDrain = Promise.all(stopAdmissions.map((admission) => admission.then(
-        () => { pendingStops -= 1; },
-        (error) => { stopFailure ??= error; pendingStops -= 1; }
-      )));
-      while (pendingStops > 0 && !stopFailure) {
+      for (const dealer of dealers) {
+        const submission = sendRouted(dealer, [STOP_TOKEN_BYTES]);
+        if (submission.result === zlink.SubmitResult.Ok) continue;
+        if (submission.result !== zlink.SubmitResult.Backpressured) {
+          throw new Error(`DEALER_DEALER stop send rejected: ${submission.result}`);
+        }
+        pendingStops += 1;
+        submission.admitted.then(
+          () => { pendingStops -= 1; },
+          (error) => { stopFailure ??= error; pendingStops -= 1; }
+        );
+      }
+      while (pendingStops > 0 && !stopFailure
+             && (deadlineNs === null || currentEpochNs() < deadlineNs)) {
         waitPollerOne(poller, pollEventsBuffer, 50);
         await sleepImmediate();
       }
-      if (!stopFailure) await stopDrain;
       if (stopFailure) throw stopFailure;
     };
+    const readPhaseCount = async (token) => {
+      const line = await nextCommand();
+      const [command, size, count, extra] = line.split(',');
+      if (command !== token || size !== String(options.msgSize)
+          || !/^[0-9]+$/.test(count) || extra !== undefined) {
+        throw new Error(`unexpected ${token} control: ${line}`);
+      }
+      return Number(count);
+    };
+
     await sendStops();
-    const pacedLine = await nextCommand();
-    const pacedMatch = /^PHASE_PACED,([0-9]+),([0-9]+)$/.exec(pacedLine);
-    if (!pacedMatch || Number(pacedMatch[1]) !== options.msgSize) {
-      throw new Error(`unexpected paced phase control: ${pacedLine}`);
-    }
-    const activeReceived = Number(pacedMatch[2]);
+    const activeReceived = await readPhaseCount('PHASE_PACED');
     const rate = targetRate(activeReceived, options.duration);
     if (!(rate > 0)) throw new Error('DEALER_DEALER active receiver count is zero');
+    const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(currentEpochNs(), rate);
     const pacedStopNs = schedule.epochNs + SETTLE_NS
-      + BigInt(Math.floor(options.duration * 1_000_000_000));
-    let pacedSent = 0;
+      + BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    const drainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
+    const senders = new PacedSenders(schedule, pacedStopNs, dealers.length, currentEpochNs);
+    const records = payloads.map((payload) => measurementParts(payload));
     let pacedSeq = activeSendResult.sent + 1n;
-    let nextSocket = 0;
-    let progress = 0;
+    const submitPaced = (index, phase, sentTsNs) => {
+      stampPayload(payloads[index], {
+        phase, runId, msgSize: options.msgSize, seq: pacedSeq, sentTsNs
+      });
+      pacedSeq += 1n;
+      return sendRouted(dealers[index], records[index]);
+    };
     while (currentEpochNs() < pacedStopNs) {
-      const nowNs = currentEpochNs();
-      if (schedule.due(nowNs)) {
-        let admitted = false;
-        for (let offset = 0; offset < dealers.length; offset += 1) {
-          const index = (nextSocket + offset) % dealers.length;
-          const phase = nowNs < schedule.epochNs + SETTLE_NS ? PHASE_WARMUP : PHASE_LATENCY;
-          const payload = payloads[index];
-          stampPayload(payload, {
-            phase, runId: 1, msgSize: options.msgSize, seq: pacedSeq
-          });
-          const submission = sendRouted(dealers[index], measurementParts(payload));
-          if (submission.result === zlink.SubmitResult.Ok) {
-            schedule.accepted();
-            pacedSent += 1;
-            pacedSeq += 1n;
-            nextSocket = (index + 1) % dealers.length;
-            admitted = true;
-            break;
-          }
-          if (submission.result === zlink.SubmitResult.Backpressured) {
-            let settled = false;
-            let admissionError = null;
-            const admission = submission.admitted.then(
-              () => { settled = true; },
-              (error) => { settled = true; admissionError = error; }
-            );
-            while (!settled) {
-              waitPollerOne(poller, pollEventsBuffer, 50);
-              await sleepImmediate();
-            }
-            await admission;
-            if (admissionError) throw admissionError;
-            schedule.accepted();
-            pacedSent += 1;
-            pacedSeq += 1n;
-            nextSocket = (index + 1) % dealers.length;
-            admitted = true;
-            break;
-          }
-        }
-        if (admitted && ++progress === MAX_BURST_PER_SENDER) {
-          progress = 0;
-          waitPollerOne(poller, pollEventsBuffer, 0);
-          await sleepImmediate();
-        }
-        continue;
-      }
-      const waitMs = Math.floor(Number(schedule.nextNs() - nowNs) / 1_000_000);
-      waitPollerOne(poller, pollEventsBuffer, Math.max(0, Math.min(50, waitMs)));
+      const submitted = senders.submitDue(submitPaced);
+      const waitMs = submitted ? 0 : schedule.waitMs(currentEpochNs(), pacedStopNs);
+      waitPollerOne(poller, pollEventsBuffer, waitMs);
       await sleepImmediate();
     }
-    await sendStops();
+    while (senders.blockedCount > 0 && currentEpochNs() < drainStopNs) {
+      senders.checkFailure();
+      waitPollerOne(poller, pollEventsBuffer, 50);
+      await sleepImmediate();
+    }
+    senders.checkFailure();
+    if (senders.blockedCount === 0) await sendStops(drainStopNs);
+
+    const pacedReceived = await readPhaseCount('PHASE_COMPLETE');
     console.log(
       `BENCH_DIAG,DEALER_DEALER,${options.msgSize}`
+      + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
       + `,target_sender_rate,${rate.toPrecision(12)}`
-      + `,paced_sends,${pacedSent}`
+      + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
+      + `,latency_samples,${pacedReceived},paced_sends,${schedule.acceptedCount}`
     );
     console.log(`CLIENT_DONE,${options.msgSize}`);
   } finally {

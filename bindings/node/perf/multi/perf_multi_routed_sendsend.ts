@@ -12,8 +12,7 @@ const {
   HEADER_SIZE,
   currentEpochNs,
   sleepImmediate,
-  stampPayload,
-  summarizeMetrics
+  stampPayload
 } = require('../common/perf_metrics');
 const { configureTlsClient, configureTlsServer } = require('../common/perf_tls');
 const {
@@ -21,12 +20,15 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_NS,
+  PacedSenders,
   SETTLE_NS,
   SharedSchedule,
   targetRate,
-  latencySampleNs
-} = require('./perf_multi_pubsub_measurement');
+  latencySampleNs,
+  pacedLatencySeconds,
+  summarizePacedMetrics
+} = require('./perf_multi_measurement');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {
   POLLIN,
@@ -219,7 +221,7 @@ async function runRoutedSendSendRounds({
       const currentSeq = seq;
       seq += 1n;
       stampPayload(payloads[index], {
-        phase: 1, runId, msgSize, seq: currentSeq
+        phase: PHASE_ACTIVE, runId, msgSize, seq: currentSeq
       });
       // OK keeps the socket runnable without a Promise turn. BACKPRESSURED
       // removes only this socket until its admitted stage resolves.
@@ -280,51 +282,36 @@ async function runRoutedPacedRounds({
   drainReplies,
   nowNs = currentEpochNs
 }) {
-  const phaseStopNs = schedule.epochNs + SETTLE_NS + BigInt(latencyDurationNs);
-  const pacedDrainStopNs = phaseStopNs
-    + BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
-  let nextSocket = 0;
+  const phaseStopNs = schedule.epochNs + SETTLE_NS + latencyDurationNs;
+  const drainStopNs = phaseStopNs + MULTI_DRAIN_LIMIT_NS;
+  const senders = new PacedSenders(schedule, phaseStopNs, sockets.length, nowNs);
   let seq = 1n;
-  while (nowNs() < phaseStopNs) {
-    const now = nowNs();
-    if (schedule.due(now)) {
-      const index = nextSocket;
-      const phase = now < schedule.epochNs + SETTLE_NS ? PHASE_WARMUP : PHASE_LATENCY;
-      stampPayload(payloads[index], { phase, runId, msgSize, seq });
-      const submission = sendPayload(sockets[index], routerClient, measurementRecords[index]);
+  const submit = (index, phase, sentTsNs) => {
+    stampPayload(payloads[index], { phase, runId, msgSize, seq, sentTsNs });
+    seq += 1n;
+    const submission = sendPayload(sockets[index], routerClient, measurementRecords[index]);
+    if (submission.result === zlink.SubmitResult.Ok
+        || submission.result === zlink.SubmitResult.Backpressured) {
       replyDrain.submitted();
-      if (submission.result === zlink.SubmitResult.Backpressured) {
-        let settled = false;
-        let admissionError = null;
-        const admission = submission.admitted.then(
-          () => { settled = true; },
-          (error) => { settled = true; admissionError = error; }
-        );
-        while (!settled) {
-          await drainReplies(0);
-          await sleepImmediate();
-        }
-        await admission;
-        if (admissionError) throw admissionError;
-      }
-      else if (submission.result !== zlink.SubmitResult.Ok) {
-        replyDrain.admissionRejected();
-        throw new Error(`paced echo send rejected: ${submission.result}`);
-      }
-      schedule.accepted();
-      seq += 1n;
-      nextSocket = (index + 1) % sockets.length;
-      await drainReplies(0);
-      continue;
     }
-    const remainingMs = Math.floor(Number(schedule.nextNs() - now) / 1_000_000);
-    await drainReplies(Math.min(50, Math.max(0, remainingMs)));
+    return submission;
+  };
+  const submitDue = () => senders.submitDue(submit);
+
+  while (nowNs() < phaseStopNs) {
+    const submitted = submitDue();
+    const waitMs = submitted ? 0 : schedule.waitMs(nowNs(), phaseStopNs);
+    await drainReplies(waitMs, submitDue, drainStopNs);
+    if (senders.blockedCount > 0) await sleepImmediate();
   }
 
-  while (replyDrain.pending > 0 && nowNs() < pacedDrainStopNs) {
-    await drainReplies(50);
+  while ((replyDrain.pending > 0 || senders.blockedCount > 0) && nowNs() < drainStopNs) {
+    senders.checkFailure();
+    await drainReplies(50, null, drainStopNs);
+    await sleepImmediate();
   }
-  if (replyDrain.pending > 0) throw new Error('paced echo reply drain timed out');
+  senders.checkFailure();
+  return replyDrain.pending === 0 && senders.blockedCount === 0;
 }
 
 function trackPendingReplyTask(pendingTasks, task, reportFailure) {
@@ -393,49 +380,46 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     const replyDrain = new EchoReplyDrain();
     let activeReceived = 0;
     let latencyReceived = 0;
-    let pacedEpochNs = 0n;
-    let latencyDurationNs = 0n;
+    let sampleStartNs = 0n;
+    let sampleStopNs = 0n;
     let repliesSinceYield = 0;
-    const drainReadyReplies = async (timeoutMs = 0) => {
+    const drainReadyReplies = async (timeoutMs = 0, submitDue = null, deadlineNs = null) => {
       const readyCount = poller.wait(pollBuffer, timeoutMs);
       for (let offset = 0; offset < readyCount; offset += 1) {
         const index = pollBuffer.slot(offset);
         if (!Number.isInteger(index) || index < 0 || index >= sockets.length) {
           continue;
         }
-        const event = { revents: pollBuffer.revents(offset) };
-        if (pollEventHas(event, POLLIN)) {
-          while (recvNoWaitInto(sockets[index], replies[index])) {
-            const reply = replies[index];
-            const payload = measurementPayload(reply.parts);
-            if (!payload) throw new Error('invalid multipart echo reply');
-            const data = payload.data();
-            const header = decodeMetricHeader(data);
-            if (!header || data.length !== options.msgSize
-                || header.runId !== runId
-                || ![PHASE_ACTIVE, PHASE_WARMUP, PHASE_LATENCY].includes(header.phase)
-                || header.msgSize !== options.msgSize) {
-              continue;
-            }
-            const receivedAtNs = currentEpochNs();
+        if ((pollBuffer.revents(offset) & POLLIN) === 0) continue;
+        while (recvNoWaitInto(sockets[index], replies[index])) {
+          const payload = measurementPayload(replies[index].parts);
+          if (!payload) throw new Error('invalid multipart echo reply');
+          const data = payload.data();
+          const header = decodeMetricHeader(data);
+          if (header && data.length === options.msgSize && header.runId === runId
+              && header.msgSize === options.msgSize
+              && (header.phase === PHASE_ACTIVE || header.phase === PHASE_WARMUP
+                || header.phase === PHASE_LATENCY)) {
             replyDrain.received();
-            if (header.phase === PHASE_ACTIVE && receivedAtNs < activeStopNs) {
-              activeReceived += 1;
-            } else if (pacedEpochNs > 0n) {
+            if (header.phase === PHASE_ACTIVE) {
+              if (currentEpochNs() < activeStopNs) activeReceived += 1;
+            } else if (header.phase === PHASE_LATENCY) {
               const sampleNs = latencySampleNs(
-                header, receivedAtNs, pacedEpochNs, latencyDurationNs
+                header, currentEpochNs(), sampleStartNs, sampleStopNs
               );
-              if (sampleNs === null) continue;
-              collector.recordLatencyNs(Number(sampleNs));
-              latencyReceived += 1;
+              if (sampleNs !== null) {
+                collector.recordLatencyNs(Number(sampleNs));
+                latencyReceived += 1;
+              }
             }
-            repliesSinceYield += 1;
-            if (repliesSinceYield === ASYNC_PROGRESS_BATCH) {
-              repliesSinceYield = 0;
-              // Refill closes the previous owned parts. Keep the stable
-              // per-socket Received wrapper and yield once per bounded batch.
-              await sleepImmediate();
-            }
+          }
+
+          if (++repliesSinceYield === ASYNC_PROGRESS_BATCH) {
+            repliesSinceYield = 0;
+            if (deadlineNs !== null && currentEpochNs() >= deadlineNs) return;
+            submitDue?.();
+            // Refill closes the old parts. Yield once per bounded batch.
+            await sleepImmediate();
           }
         }
       }
@@ -462,13 +446,13 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     });
 
     if (activeReceived <= 0) throw new Error('routed echo received no active replies');
-    const latencySeconds = Math.max(1,
-      Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+    const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(currentEpochNs(), targetRate(activeReceived, options.duration));
     const pacedTargetRate = schedule.rate;
-    pacedEpochNs = schedule.epochNs;
-    latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
-    await runRoutedPacedRounds({
+    const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    sampleStartNs = schedule.epochNs + SETTLE_NS;
+    sampleStopNs = sampleStartNs + latencyDurationNs;
+    const drained = await runRoutedPacedRounds({
       sockets,
       payloads,
       measurementRecords,
@@ -482,25 +466,15 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     });
 
     const result = await collector.finish();
-    if (latencyReceived === 0) throw new Error('routed echo received no paced latency replies');
+    if (drained && latencyReceived === 0) throw new Error('routed echo received no paced latency replies');
     console.log(
       `BENCH_DIAG,${pattern},${options.msgSize}`
       + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
       + `,target_sender_rate,${pacedTargetRate.toPrecision(12)}`
       + `,paced_received_rate,${(latencyReceived / latencySeconds).toPrecision(12)}`
-      + `,latency_samples,${result.accepted}`
+      + `,latency_samples,${result.accepted},paced_sends,${schedule.acceptedCount}`
     );
-    for (const metricLine of summarizeMetrics(
-      pattern,
-      options.transport,
-      options.msgSize,
-      result.latenciesNs,
-      options.duration,
-      'current',
-      activeReceived,
-      result.latencyMeanNs,
-      'multi'
-    )) {
+    for (const metricLine of summarizePacedMetrics(pattern, options, result, activeReceived, drained)) {
       console.log(metricLine);
     }
     // No CLIENT_DONE here: the C send/send echo client emits none

@@ -28,7 +28,7 @@ const {
   MULTI_DRAIN_LIMIT_SECONDS,
   SharedSchedule,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 const TOPIC = 'bench';
 const monotonicNs = () => process.hrtime.bigint();
 
@@ -146,11 +146,10 @@ async function main() {
         const caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
         const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
         if (nowNs >= endNs) break;
-        const nextNs = schedule.nextNs();
-        if (nowNs < nextNs) {
-          const waitMs = Math.floor(Number(nextNs - nowNs) / 1_000_000);
+        if (!schedule.due(nowNs)) {
+          const waitMs = schedule.waitMs(nowNs, endNs);
           if (waitMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, Math.min(50, waitMs)));
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
           } else {
             await sleepImmediate();
           }

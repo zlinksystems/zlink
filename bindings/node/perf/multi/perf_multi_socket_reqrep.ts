@@ -11,8 +11,7 @@ const {
   currentEpochNs,
   decodeMetricHeader,
   sleepImmediate,
-  stampPayload,
-  summarizeMetrics
+  stampPayload
 } = require('../common/perf_metrics');
 const { configureTlsClient } = require('../common/perf_tls');
 const {
@@ -26,16 +25,16 @@ const {
   waitForConnectionReady
 } = require('./perf_multi_runtime');
 const {
-  MAX_BURST_PER_SENDER,
-  MULTI_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_NS,
+  PacedSenders,
   PHASE_ACTIVE,
-  PHASE_LATENCY,
-  PHASE_WARMUP,
   SETTLE_NS,
   SharedSchedule,
   latencySampleNs,
+  pacedLatencySeconds,
+  summarizePacedMetrics,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 
 // Read once per process: the runner fixes PERF_PART_COUNT before launching
 // this process, and this is on the per-message path. A per-message
@@ -113,8 +112,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     let requestFailure = null;
     let activeReceived = 0;
     let pacedReceived = 0;
-    let pacedEpochNs = 0n;
-    let latencyDurationNs = 0n;
+    let sampleStartNs = 0n;
+    let sampleStopNs = 0n;
 
     const collectReply = async (reply) => {
       let parts = null;
@@ -127,9 +126,9 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
         if (header?.runId === runId && header.msgSize === options.msgSize) {
           if (header.phase === PHASE_ACTIVE && observedNs < activeStopNs) {
             activeReceived += 1;
-          } else if (pacedEpochNs > 0n) {
+          } else if (sampleStartNs > 0n) {
             const sampleNs = latencySampleNs(
-              header, observedNs, pacedEpochNs, latencyDurationNs
+              header, observedNs, sampleStartNs, sampleStopNs
             );
             if (sampleNs !== null) {
               latencyCollector.recordLatencyNs(Number(sampleNs));
@@ -146,35 +145,33 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       }
     };
 
+    const submitRequest = (index, phase, sentTsNs = undefined) => {
+      // A logical request owns its payload across the binding's managed
+      // admission and reply stages.
+      const payload = Buffer.from(payloadTemplates[index]);
+      stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq, sentTsNs });
+      seq += 1n;
+      const operation = routerClient
+        ? sockets[index].request(serverRoutingId)
+        : sockets[index].request();
+      const submission = appendMeasurement(operation, payload).timeout(requestTimeoutMs).submit();
+      if (submission.result !== zlink.SubmitResult.Ok
+          && submission.result !== zlink.SubmitResult.Backpressured) {
+        throw new Error(`request send rejected: ${submission.result}`);
+      }
+      const task = collectReply(submission.reply);
+      pending.add(task);
+      task.catch((error) => { requestFailure ??= error; })
+        .finally(() => pending.delete(task));
+      return submission;
+    };
+
     while (currentEpochNs() < activeStopNs) {
       const sendStart = nextSocket;
       for (let offset = 0; offset < sockets.length; offset += 1) {
         const index = (sendStart + offset) % sockets.length;
         if (!available[index]) continue;
-        const payload = Buffer.from(payloadTemplates[index]);
-        const currentSeq = seq;
-        seq += 1n;
-        // Concurrent logical requests cannot share the stamped first part.
-        // The binding owns any pre-admission WRITABLE retry of this Buffer;
-        // appendMeasurement shares only the immutable empty tail.
-        stampPayload(payload, {
-          phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq: currentSeq
-        });
-        let submission;
-        try {
-          const operation = routerClient
-            ? sockets[index].request(serverRoutingId)
-            : sockets[index].request();
-          submission = appendMeasurement(operation, payload)
-            .timeout(requestTimeoutMs).submit();
-        } catch (error) {
-          requestFailure = error;
-          break;
-        }
-        const task = collectReply(submission.reply);
-        pending.add(task);
-        task.catch((error) => { requestFailure = error; })
-          .finally(() => pending.delete(task));
+        const submission = submitRequest(index, PHASE_ACTIVE);
         if (submission.result === zlink.SubmitResult.Backpressured) {
           available[index] = false;
           const admission = submission.admitted.then(
@@ -216,115 +213,42 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     }
 
     if (activeReceived <= 0) throw new Error('request/reply received no active replies');
-    const latencySeconds = Math.max(1,
-      Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+    const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(
       currentEpochNs(), targetRate(activeReceived, options.duration)
     );
-    pacedEpochNs = schedule.epochNs;
-    latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
-    const pacedStopNs = schedule.epochNs + SETTLE_NS + latencyDurationNs;
-    let pacedSends = 0;
-    let progress = 0;
-    while (currentEpochNs() < pacedStopNs) {
-      const nowNs = currentEpochNs();
-      if (schedule.due(nowNs)) {
-        let index = -1;
-        for (let offset = 0; offset < sockets.length; offset += 1) {
-          const candidate = (nextSocket + offset) % sockets.length;
-          if (available[candidate]) { index = candidate; break; }
-        }
-        if (index >= 0) {
-          const payload = Buffer.from(payloadTemplates[index]);
-          stampPayload(payload, {
-            phase: nowNs < schedule.epochNs + SETTLE_NS ? PHASE_WARMUP : PHASE_LATENCY,
-            runId,
-            msgSize: options.msgSize,
-            seq
-          });
-          seq += 1n;
-          let submission;
-          try {
-            const operation = routerClient
-              ? sockets[index].request(serverRoutingId)
-              : sockets[index].request();
-            submission = appendMeasurement(operation, payload)
-              .timeout(requestTimeoutMs).submit();
-          } catch (error) {
-            requestFailure = error;
-            break;
-          }
-          const task = collectReply(submission.reply);
-          pending.add(task);
-          task.catch((error) => { requestFailure = error; })
-            .finally(() => pending.delete(task));
-          if (submission.result === zlink.SubmitResult.Backpressured) {
-            available[index] = false;
-            let settled = false;
-            let admissionError = null;
-            const admission = submission.admitted.then(
-              () => { settled = true; available[index] = true; },
-              (error) => { settled = true; admissionError = error; }
-            ).finally(() => blocked.delete(index));
-            blocked.set(index, admission);
-            while (!settled) {
-              waitPollerOne(completionPoller, completionEvents, 50);
-              await sleepImmediate();
-            }
-            await admission;
-            if (admissionError) {
-              requestFailure = admissionError;
-              break;
-            }
-          }
-          schedule.accepted();
-          pacedSends += 1;
-          nextSocket = (index + 1) % sockets.length;
-          progress += 1;
-          if (progress === MAX_BURST_PER_SENDER) {
-            progress = 0;
-            waitPollerOne(completionPoller, completionEvents, 0);
-            await sleepImmediate();
-          }
-          if (requestFailure) break;
-          continue;
-        }
-      }
-      if (requestFailure) break;
-      const untilNs = schedule.due(nowNs) ? nowNs : schedule.nextNs();
-      const waitMs = untilNs <= nowNs ? 0
-        : Math.floor(Number(untilNs - nowNs) / 1_000_000);
-      waitPollerOne(completionPoller, completionEvents, Math.min(50, Math.max(0, waitMs)));
+    sampleStartNs = schedule.epochNs + SETTLE_NS;
+    const pacedStopNs = sampleStartNs + BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    sampleStopNs = pacedStopNs;
+    const senders = new PacedSenders(schedule, pacedStopNs, sockets.length);
+    const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
+    while (currentEpochNs() < pacedStopNs && !requestFailure) {
+      const submitted = senders.submitDue(submitRequest);
+      const pacedWaitMs = submitted ? 0 : schedule.waitMs(currentEpochNs(), pacedStopNs);
+      waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();
     }
 
-    const pacedDrainStopNs = currentEpochNs()
-      + BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
-    while ((pending.size > 0 || blocked.size > 0)
+    while ((pending.size > 0 || senders.blockedCount > 0)
            && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
-      waitPollerOne(completionPoller, completionEvents, 50);
+      senders.checkFailure();
+      waitPollerOne(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, 50));
       await sleepImmediate();
     }
+    senders.checkFailure();
     if (requestFailure) throw requestFailure;
-    if (pending.size > 0 || blocked.size > 0) {
-      throw new Error(
-        'paced request completion drain timed out '
-        + `(replies=${pending.size}, admissions=${blocked.size})`
-      );
-    }
+    const drained = pending.size === 0 && senders.blockedCount === 0;
 
     const latencyResult = await latencyCollector.finish();
-    if (pacedReceived === 0) throw new Error('request/reply received no paced latency replies');
+    if (drained && pacedReceived === 0) throw new Error('request/reply received no paced latency replies');
     console.log(
       `BENCH_DIAG,${pattern},${options.msgSize}`
       + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
       + `,target_sender_rate,${schedule.rate.toPrecision(12)}`
       + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
-      + `,latency_samples,${latencyResult.accepted},paced_sends,${pacedSends}`
+      + `,latency_samples,${latencyResult.accepted},paced_sends,${schedule.acceptedCount}`
     );
-    for (const line of summarizeMetrics(pattern, options.transport, options.msgSize,
-      latencyResult.latenciesNs, options.duration, 'current', activeReceived,
-      latencyResult.latencyMeanNs, 'multi')) {
+    for (const line of summarizePacedMetrics(pattern, options, latencyResult, activeReceived, drained)) {
       console.log(line);
     }
     console.log(`CLIENT_DONE,${options.msgSize}`);
