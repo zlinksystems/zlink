@@ -83,10 +83,7 @@ export class ReceiveSocket extends ConnectableSocket {
 
 export class SendSocket extends ReceiveSocket {
   send(): SendOperation {
-    return new RuntimeSendOperation(
-      (payload) => completionOwnerOf(this).submitSend(payload, null),
-      (payload) => completionOwnerOf(this).sendSync(payload, null)
-    );
+    return new RuntimeSendOperation(this, null);
   }
 }
 

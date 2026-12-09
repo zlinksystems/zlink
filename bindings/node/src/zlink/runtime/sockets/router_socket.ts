@@ -61,10 +61,7 @@ export class RouterSocket extends RoutedMessageSocket {
 
   send(peerRid: RoutingId): SendOperation {
     const target = Buffer.from(normalizeRoutingId(peerRid, 'peerRid'));
-    return new RuntimeSendOperation(
-      (parts) => completionOwnerOf(this).submitSend(parts, target),
-      (parts) => completionOwnerOf(this).sendSync(parts, target)
-    );
+    return new RuntimeSendOperation(this, target);
   }
 
   request(peerRid: RoutingId): RequestOperation {

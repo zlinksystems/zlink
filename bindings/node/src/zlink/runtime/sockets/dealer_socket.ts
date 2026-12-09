@@ -34,10 +34,7 @@ export class DealerSocket extends ReceiveSocket {
   }
 
   send(): SendOperation {
-    return new RuntimeSendOperation(
-      (parts) => completionOwnerOf(this).submitSend(parts, null),
-      (parts) => completionOwnerOf(this).sendSync(parts, null)
-    );
+    return new RuntimeSendOperation(this, null);
   }
 
   request(): RequestOperation {
