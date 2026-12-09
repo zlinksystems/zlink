@@ -21,6 +21,81 @@ public sealed class ClientApiTests : IDisposable
 
     public void Dispose() => _client.Dispose();
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AttachRejectsUnregisteredOrMismatchedCodec(bool registered)
+    {
+        IZlinkStreamPayloadCodec codec = registered
+            ? new RegisteredCodec("application/x-msgpack")
+            : new UnregisteredCodec();
+        var (connector, transport) = TestConnector.Create(codec);
+        using var client = new NetworkSyncClient<int, int, int>();
+        Assert.Throws<ArgumentException>(() => client.Attach(connector, "match-1"));
+        Assert.Equal(0, transport.Subscriptions);
+    }
+
+    [Theory]
+    [InlineData("application/x-msgpack", "Bw==", false)]
+    [InlineData("application/x-protobuf", null, false)]
+    [InlineData("application/x-protobuf", "/w==", false)]
+    [InlineData("application/x-protobuf", "@=", false)]
+    [InlineData("application/x-protobuf", null, true)]
+    public async Task InvalidBinarySnapshotIsDroppedAndTheNextSnapshotIsAccepted(
+        string contentType, string? gameValue, bool delta)
+    {
+        var (connector, transport) = TestConnector.Create(new RegisteredCodec("application/x-protobuf"));
+        using var client = new NetworkSyncClient<int, int, int>(() => _now);
+        client.Attach(connector, "match-1");
+        var errors = new List<Exception>();
+        client.SnapshotRejected += errors.Add;
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["anchor"]!["epoch"] = "2";
+        if (delta)
+        {
+            snapshot.AsObject().Remove("state");
+            snapshot["base_tick"] = "49";
+            snapshot["delta"] = gameValue;
+        }
+        else
+        {
+            snapshot["state"] = gameValue;
+        }
+        snapshot["payload_codec"] = contentType;
+
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        Assert.Single(errors);
+        Assert.Equal(ZlinkStreamConnectionState.Connected, transport.State);
+
+        snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["payload_codec"] = "application/x-protobuf";
+        snapshot["state"] = "Bw==";
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        Assert.Single(errors);
+        Assert.Equal(1, ((RegisteredCodec)connector.Options.PayloadCodec!).Decoded);
+    }
+
+    private class UnregisteredCodec : IZlinkStreamPayloadCodec
+    {
+        public ZlinkStreamEncodedPayload Encode<T>(T payload) => throw new NotSupportedException();
+        public int Decoded { get; private set; }
+        public T Decode<T>(ZlinkStreamEncodedPayload payload)
+        {
+            if (payload.Payload.Span is not [7])
+                throw new FormatException("Invalid test payload.");
+            Decoded++;
+            return (T)(object)7;
+        }
+    }
+
+    private sealed class RegisteredCodec(string contentType) : UnregisteredCodec, IZlinkStreamCodecRegistration
+    {
+        public string ContentType => contentType;
+        public ZlinkStreamCodec Codec => ZlinkStreamCodec.Protobuf;
+    }
+
     [Fact]
     public async Task PublicConstructorTakesNoSnapshotInterval()
     {

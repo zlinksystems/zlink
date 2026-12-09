@@ -3,6 +3,7 @@
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync
 {
@@ -22,7 +23,12 @@ namespace Zlink.NetworkSync
         Rejected,
     }
 
-    internal sealed class NetworkSyncInputV1<TInput, TAction>
+    internal interface INetworkSyncInputPacket
+    {
+        ZlinkStreamEncodedPayload EncodeAt(string matchId, ulong epoch, ulong targetTick, ulong sentAt, ulong? lastSnapshotTick);
+    }
+
+    internal sealed class NetworkSyncInputV1<TInput, TAction> : INetworkSyncInputPacket
     {
         [JsonRequired, JsonPropertyName("match_id")]
         public string MatchId { get; set; } = null!;
@@ -47,6 +53,17 @@ namespace Zlink.NetworkSync
 
         [JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? PayloadCodec { get; set; }
+
+        public ZlinkStreamEncodedPayload EncodeAt(string matchId, ulong epoch, ulong targetTick, ulong sentAt,
+            ulong? lastSnapshotTick)
+        {
+            MatchId = matchId;
+            Epoch = epoch;
+            TargetTick = targetTick;
+            T1Us = sentAt;
+            LastSnapshotTick = lastSnapshotTick;
+            return this.ToJson();
+        }
     }
 
     internal sealed class NetworkSyncPingV1

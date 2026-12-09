@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: LicenseRef-Zlink
 """Validate fixture payloads against the local wire definition."""
-import base64
 import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+PADDED_BASE64 = re.compile(r'(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?')
 
 
 def unique(pairs):
@@ -69,12 +69,7 @@ def check(value, kind, definition, path, payload_codec=None):
             raise ValueError(f'{path}: expected boolean')
     elif kind == 'game':
         if payload_codec is not None:
-            try:
-                canonical = isinstance(value, str) and base64.b64encode(
-                    base64.b64decode(value, validate=True)).decode('ascii') == value
-            except ValueError:
-                canonical = False
-            if not canonical:
+            if not isinstance(value, str) or not PADDED_BASE64.fullmatch(value):
                 raise ValueError(f'{path}: expected padded base64 for {payload_codec}')
     else:
         raise ValueError(f'unknown definition type: {kind}')

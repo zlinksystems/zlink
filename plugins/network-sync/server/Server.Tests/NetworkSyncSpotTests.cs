@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.NetworkSync.Simulation;
@@ -85,6 +86,68 @@ public sealed class NetworkSyncSpotTests
     [InlineData("APPLICATION/X-MSGPACK")]
     public void BuiltInCodecsAreAcceptedDuringConfiguration(string codec) =>
         Start(new GameSpot { Opts = new() { Codec = codec } });
+
+    [Theory]
+    [InlineData("application/x-protobuf", new byte[] { 7 })]
+    [InlineData("application/x-msgpack", null)]
+    [InlineData("application/x-msgpack", new byte[] { 0xc1 })]
+    public async Task InvalidBinaryInputIsDroppedAndTheNextInputIsApplied(string contentType, byte[]? badInput)
+    {
+        var logger = new CapturingLogger();
+        var spot = new GameSpot(logger: logger) { Opts = new() { Codec = "application/x-msgpack" } };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(1);
+        var actor = run.Actor("a");
+        var registry = (FakeProxy)(object)spot.Context.Handlers;
+        var type = registry.ActorPacketHandlers[NetworkSyncSession.InputPacket];
+        var handler = (IZLinkSpotActorSendHandler<GameBase, IZLinkActor, NetworkSyncInputV1<JsonElement, JsonElement>>)
+            Activator.CreateInstance(type, nonPublic: true)!;
+        var context = FakeProxy.Make<IZLinkMessageContext>();
+        var packet = new NetworkSyncInputV1<JsonElement, JsonElement>("match", 1, (ulong)(run.LatestTick + 1), 1,
+            null, JsonSerializer.SerializeToElement(badInput), [], contentType);
+
+        await handler.HandleAsync(spot, actor, context, packet, default);
+        Assert.Contains("payload decode failed", Assert.Single(logger.Warnings));
+        run.Tick(1);
+        Assert.NotEqual(7, Assert.Single(spot.Steps[^1].Players).Input);
+
+        await handler.HandleAsync(spot, actor, context,
+            packet with { Input = JsonSerializer.SerializeToElement(new byte[] { 7 }), PayloadCodec = "application/x-msgpack", TargetTick = (ulong)(run.LatestTick + 1) }, default);
+        run.Tick(1);
+        Assert.Equal(7, Assert.Single(spot.Steps[^1].Players).Input);
+        Assert.Single(logger.Warnings);
+    }
+
+    [Fact]
+    public async Task SharedBinarySnapshotUsesTheSameEncodedStateForBothRecipients()
+    {
+        var spot = new GameSpot { State = 7, Opts = new() { Codec = "application/x-msgpack", SnapshotRate = 30 } };
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        run.Tick(1);
+
+        var first = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("a")));
+        var second = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("b")));
+        Assert.Same(first.State, second.State);
+        Assert.Equal(new byte[] { 7 }, first.State);
+    }
+
+    [Fact]
+    public async Task BinaryInterestSnapshotsEncodeEachRecipientsState()
+    {
+        var spot = new InterestSpot { Opts = new() { Codec = "application/x-msgpack", SnapshotRate = 30 } };
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        run.Tick(1);
+
+        var first = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("a")));
+        var second = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("b")));
+        Assert.Equal(new byte[] { 1 }, first.State);
+        Assert.Equal(new byte[] { 2 }, second.State);
+    }
 
     [Fact]
     public async Task OptionsAreReadOnceDuringConfiguration()
@@ -613,13 +676,15 @@ public sealed class NetworkSyncSpotTests
     public void DeltaSizeComparisonUsesTheFrameworkJsonProfileAndMeasuresEachStateOnce()
     {
         var state = new CountedState();
-        var delta = new SnapshotDelta<CountedState, int>(new TinyDelta());
+        var codec = NetworkSyncPayloadCodec.Resolve(NetworkSyncOptions.JsonCodec);
+        var delta = new SnapshotDelta<CountedState, int>(new TinyDelta(), codec);
+        var captured = new SnapshotState<CountedState>(state, codec);
         var session = FakeProxy.Make<IZLinkBoundSession>();
         var anchor = new AnchorV1("m", 1, 2, 3, 4);
         for (var recipient = 0; recipient < 3; recipient++)
-            Assert.NotNull(delta.TrySend(session, new CountedState(), state, 1, anchor, null, null, false, null));
+            Assert.NotNull(delta.TrySend(session, new CountedState(), captured, 1, anchor, null, null, false, null));
         Assert.Equal(1, state.Reads);
-        delta.TrySend(session, new CountedState(), new CountedState(), 1, anchor, null, null, false, null);
+        delta.TrySend(session, new CountedState(), new SnapshotState<CountedState>(new(), codec), 1, anchor, null, null, false, null);
         Assert.Equal(1, state.Reads); // another instance does not touch the first
 
         // The profile in WireJson writes the same bytes as the Framework's own payload profile.
@@ -738,8 +803,8 @@ public sealed class NetworkSyncSpotTests
     public record RecordedAction(ulong Id, int Payload, NetworkSyncActionValidation? Validation, bool RewoundOk,
         NetworkSyncRewindFrame<int> Frame = default);
 
-    public abstract class GameBase(Rig rig)
-        : NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>(rig.Context, NullLogger.Instance, rig.SessionFor, rig.Clock),
+    public abstract class GameBase(Rig rig, ILogger? logger = null)
+        : NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>(rig.Context, logger ?? NullLogger.Instance, rig.SessionFor, rig.Clock),
             IRigged
     {
         public int OptionsReads;
@@ -794,7 +859,7 @@ public sealed class NetworkSyncSpotTests
         public override int Capture() => State;
     }
 
-    public sealed class GameSpot(Rig? rig = null) : GameBase(rig ?? new())
+    public sealed class GameSpot(Rig? rig = null, ILogger? logger = null) : GameBase(rig ?? new(), logger)
     {
         protected override void Configure() => Calls.Add("Configure");
         protected override ValueTask OnInitializeAsync(CancellationToken ct)

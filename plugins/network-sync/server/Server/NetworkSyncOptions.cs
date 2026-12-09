@@ -29,7 +29,7 @@ public sealed record NetworkSyncOptions
         return ticks > int.MaxValue ? int.MaxValue : (int)ticks;
     }
 
-    internal NetworkSyncPayloadCodec? Validate(long timestampFrequency)
+    internal NetworkSyncPayloadCodec Validate(long timestampFrequency)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(TickRate);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(TickRate, 1_000_000);

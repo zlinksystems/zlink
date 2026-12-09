@@ -8,7 +8,7 @@ internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long R
 
 internal sealed class SnapshotRecipient<TState>(
     string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs,
-    NetworkSyncPayloadCodec? codec, ISnapshotDelta<TState>? delta, long retainTicks)
+    ISnapshotDelta<TState>? delta, long retainTicks)
 {
     internal const int MaximumRetainedTicks = 128;
 
@@ -81,7 +81,7 @@ internal sealed class SnapshotRecipient<TState>(
         }
     }
 
-    public void Replace(TickContext tick, TState state, ulong? lastActionId) =>
+    public void Replace(TickContext tick, SnapshotState<TState> state, ulong? lastActionId) =>
         _pending = new(tick, state, lastActionId, LastAppliedInputTick, UsedFallbackInput);
 
     public void Flush(string matchId, ulong tickUs, TimeProvider clock)
@@ -106,17 +106,14 @@ internal sealed class SnapshotRecipient<TState>(
         if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
             call = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
                 snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-        call ??= codec is null
-            ? _session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
-                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback))
-            : _session.Send(new NetworkSyncSnapshotV1<byte[]>(anchor, codec.Encode(snapshot.State), snapshot.LastActionId,
-                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback, codec.ContentType));
+        call ??= snapshot.State.Payload.SendFull(_session, anchor, snapshot.LastActionId,
+            snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
 
         _pending = null;
         Rewind.RecordSent(tick.Epoch, tick.Tick, now);
         Feedback = null;
         if (delta is not null)
-            Retain(tick.Tick, snapshot.State);
+            Retain(tick.Tick, snapshot.State.Value);
         Begin(call);
     }
 
@@ -178,7 +175,7 @@ internal sealed class SnapshotRecipient<TState>(
     }
 
     private readonly record struct PendingSnapshot(
-        TickContext Tick, TState State, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
+        TickContext Tick, SnapshotState<TState> State, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
 
     private static AnchorV1 Anchor(string matchId, TickContext tick, ulong tickUs, ulong snapshotUs, long now,
         TimeProvider clock) =>

@@ -22,12 +22,14 @@ public class TestConnector : DispatchProxy
     public TaskCompletionSource<bool>? ReleaseBlockedSend { get; set; }
     /// <summary>Connection state reported to the client; a real connector throws on send unless Connected.</summary>
     public ZlinkStreamConnectionState State { get; set; } = ZlinkStreamConnectionState.Connected;
-    private ZlinkStreamConnectorOptions Options { get; } = new() { Endpoint = new Uri("tcp://localhost:1") };
+    private ZlinkStreamConnectorOptions Options { get; set; } = null!;
 
-    public static (IZlinkStreamConnector Connector, TestConnector Transport) Create()
+    public static (IZlinkStreamConnector Connector, TestConnector Transport) Create(IZlinkStreamPayloadCodec? codec = null)
     {
         var connector = Create<IZlinkStreamConnector, TestConnector>();
-        return (connector, (TestConnector)(object)connector);
+        var transport = (TestConnector)(object)connector;
+        transport.Options = new() { Endpoint = new Uri("tcp://localhost:1"), PayloadCodec = codec };
+        return (connector, transport);
     }
 
     public ValueTask Receive(string name, string json)

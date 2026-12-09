@@ -8,7 +8,10 @@
   <ItemGroup>
     <ProjectReference Include="../../server/Server/Zlink.NetworkSync.Server.csproj" />
     <!-- Compile the UPM runtime sources against the same released connector the server uses. -->
-    <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/*.cs" Link="Unity/%(Filename)%(Extension)" />
+    <!-- The server reference already compiles the shared binary codec source. -->
+    <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/*.cs"
+             Exclude="../../connector/unity/com.zlink.network-sync/Runtime/NetworkSyncBinaryCodec.cs"
+             Link="Unity/%(Filename)%(Extension)" />
     <Compile Include="../../connector/unity/network-sync-fps-demo/Assets/Scripts/DemoPredictor.cs" Link="Demo/DemoPredictor.cs" />
     <PackageReference Include="Zlink.Stream.Connector" Version="0.36.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />

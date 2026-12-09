@@ -8,7 +8,7 @@ namespace Zlink.NetworkSync.Server.Tests;
 
 public sealed class WireFixturesTests
 {
-    public static IEnumerable<object[]> Fixtures()
+    public static IEnumerable<object?[]> Fixtures()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "fixtures.json");
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
@@ -22,39 +22,59 @@ public sealed class WireFixturesTests
             if (name is "name-mismatch" or "zero-tick-interval" or "snapshot-delta-missing-base-tick"
                 or "snapshot-state-and-delta" or "snapshot-without-state-or-delta" or "snapshot-us-zero")
                 continue;
-            yield return [name, packet, fixture.GetProperty("payload").GetString()!, fixture.GetProperty("valid").GetBoolean()];
+            yield return [name, packet, fixture.GetProperty("payload").GetString()!, fixture.GetProperty("valid").GetBoolean(),
+                fixture.TryGetProperty("canonical_payload", out var canonical) ? canonical.GetString() : null];
         }
     }
 
     [Theory]
     [MemberData(nameof(Fixtures))]
-    public void UsesFrameworkJsonV1(string name, string packet, string json, bool valid)
+    public void UsesFrameworkJsonV1(string name, string packet, string json, bool valid, string? canonical)
     {
-        var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
-        Func<ZlinkStreamEncodedPayload, ZlinkStreamEncodedPayload> decodeThenEncode = packet switch
-        {
-            "NetworkSyncInputV1" when json.Contains("\"payload_codec\"", StringComparison.Ordinal) =>
-                RoundTrip<NetworkSyncInputV1<byte[], byte[]>>,
-            "NetworkSyncInputV1" => RoundTrip<NetworkSyncInputV1<JsonElement, JsonElement>>,
-            "NetworkSyncPingV1" => RoundTrip<NetworkSyncPingV1>,
-            "NetworkSyncSnapshotV1" when name.StartsWith("snapshot-delta", StringComparison.Ordinal) =>
-                RoundTrip<NetworkSyncDeltaSnapshotV1<JsonElement>>,
-            "NetworkSyncSnapshotV1" => RoundTrip<NetworkSyncSnapshotV1<JsonElement>>,
-            "NetworkSyncPongV1" => RoundTrip<NetworkSyncPongV1>,
-            _ => throw new InvalidDataException($"Unknown fixture packet {packet}."),
-        };
-
         if (!valid)
         {
-            Assert.Throws<JsonException>(() => { _ = decodeThenEncode(payload); });
+            Assert.Throws<JsonException>(() => RoundTrip(packet, json));
             return;
         }
 
-        var expected = JsonNode.Parse(json)!.AsObject();
+        var expected = JsonNode.Parse(canonical ?? json)!.AsObject();
         if (name == "ping")
             expected.Remove("future_field");
-        var actual = JsonNode.Parse(decodeThenEncode(payload).Payload.Span);
+        var actual = JsonNode.Parse(RoundTrip(packet, json).Payload.Span);
         Assert.True(JsonNode.DeepEquals(expected, actual), $"Expected {expected}, received {actual}.");
+    }
+
+    private static ZlinkStreamEncodedPayload RoundTrip(string packet, string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var fields = document.RootElement;
+        var binary = fields.TryGetProperty("payload_codec", out var codec) && codec.ValueKind != JsonValueKind.Null;
+        if (binary && (codec.ValueKind != JsonValueKind.String ||
+            NetworkSyncBinaryCodec.CodecForContentType(codec.GetString()) is null))
+            throw new JsonException("Unknown payload_codec.");
+        var delta = fields.TryGetProperty("delta", out _);
+        var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
+        return packet switch
+        {
+            "NetworkSyncInputV1" when binary => RoundTripBinaryInput(payload),
+            "NetworkSyncInputV1" => RoundTrip<NetworkSyncInputV1<JsonElement, JsonElement>>(payload),
+            "NetworkSyncPingV1" => RoundTrip<NetworkSyncPingV1>(payload),
+            "NetworkSyncSnapshotV1" when delta && binary => RoundTrip<NetworkSyncDeltaSnapshotV1<byte[]>>(payload),
+            "NetworkSyncSnapshotV1" when delta => RoundTrip<NetworkSyncDeltaSnapshotV1<JsonElement>>(payload),
+            "NetworkSyncSnapshotV1" when binary => RoundTrip<NetworkSyncSnapshotV1<byte[]>>(payload),
+            "NetworkSyncSnapshotV1" => RoundTrip<NetworkSyncSnapshotV1<JsonElement>>(payload),
+            "NetworkSyncPongV1" => RoundTrip<NetworkSyncPongV1>(payload),
+            _ => throw new InvalidDataException($"Unknown fixture packet {packet}."),
+        };
+    }
+
+    private static ZlinkStreamEncodedPayload RoundTripBinaryInput(ZlinkStreamEncodedPayload payload)
+    {
+        var input = payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>();
+        NetworkSyncBinaryCodec.ReadBytes(input.Input);
+        foreach (var action in input.Actions)
+            NetworkSyncBinaryCodec.ReadBytes(action.Payload);
+        return input.ToJson();
     }
 
     private static ZlinkStreamEncodedPayload RoundTrip<T>(ZlinkStreamEncodedPayload payload) =>

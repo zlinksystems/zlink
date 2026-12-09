@@ -23,6 +23,7 @@
     <PackageReference Include="Zlink.Framework.Codecs.MessagePack" Version="$(ZLinkFrameworkVersion)" />
     <None Include="../../../../framework/LICENSE" Pack="true" PackagePath="/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
+    <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/NetworkSyncBinaryCodec.cs" Link="NetworkSyncBinaryCodec.cs" />
     <Compile Include="../Simulation/*.cs" Link="Simulation/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="Zlink.NetworkSync.Server.Tests" />
     <InternalsVisibleTo Include="Zlink.NetworkSync.Interop.Tests" />
