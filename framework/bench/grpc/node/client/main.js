@@ -207,6 +207,15 @@ function createRawTransport(options) {
     '../../../../languages/node/packages/framework/dist/runtime/execution/state-lane'
   ).ZLinkStateLane)() : null;
   const ladderL3Enabled = ladderL3 || ladderL4;
+  const ladderL7 = ladderL5 && process.env.ZLINK_LADDER_L7_CLIENT === '1';
+  const runtime = '../../../../languages/node/packages/framework/dist/runtime';
+  const requests = ladderL7 ? new (require(runtime + '/foundation/request-runtime').RequestRuntime)() : null;
+  const { bindingRequestReply, closeBindingReply } = ladderL7
+    ? require(runtime + '/backend/node/node-backend-adapter-support') : {};
+  const { remainingRequestTimeout } = ladderL7
+    ? require(runtime + '/messaging/request-deadline') : {};
+  const { identityRequestReply } = ladderL7
+    ? require(runtime + '/messaging/request-result') : {};
   if (process.env.ZLINK_LADDER_L2R_CLIENT === '1'
       && options.implementation === 'zlink-framework-node') {
     rawWire.requireProductionChannelEnvelope();
@@ -300,6 +309,9 @@ function createRawTransport(options) {
       : null;
     if (ownerLane !== null) {
       if (typedParts !== null) body.close();
+      if (requests !== null) {
+        return ownerLane.run(() => submitRegisteredRequest(serviceRequest, serviceCorrelation));
+      }
       return ownerLane.run(() => requestSocket.socket.request(requestSocket.peer)
         .message(serviceRequest.header).message(serviceRequest.frame)
         .timeout(options.requestTimeoutMs).submit())
@@ -313,31 +325,56 @@ function createRawTransport(options) {
     return observeRequest(submission, serviceCorrelation);
   };
 
+  function submitRegisteredRequest(serviceRequest, correlation) {
+    const pending = requests.begin(options.requestTimeoutMs);
+    pending.mapCaller((parts) => decodeRequestReply(parts, correlation), identityRequestReply);
+    const receiver = {
+      operationCompleted: (_id, parts) => {
+        if (!pending.complete(parts)) closeBindingReply(parts);
+      },
+      operationFailed: (_id, error) => pending.fail(error)
+    };
+    try {
+      const submission = requestSocket.socket.request(requestSocket.peer)
+        .message(serviceRequest.header).message(serviceRequest.frame)
+        .timeout(remainingRequestTimeout('Benchmark request', pending.deadlineMs)).submit();
+      bindingRequestReply(submission, receiver, pending);
+      return { result: submission.result, admitted: submission.admitted, reply: pending.promise };
+    } catch (error) {
+      // The lane returns the same failure if the binding threw before returning a submission.
+      pending.promise.catch(() => {});
+      pending.fail(error);
+      throw error;
+    }
+  }
+
   function observeRequest(submission, serviceCorrelation) {
-    const reply = submission.reply.then((parts) => {
-      let responseParts;
-      try {
-        responseParts = ladderL3Enabled
-          ? rawWire.decodeProductionServiceReply(parts, serviceCorrelation)
-          : parts;
-        if (responseParts.length !== 2) throw new Error('raw request returned an invalid reply part count');
-        if (!ladderL4 && (ladderL2 || ladderL3)) {
-          const replyHeader = rawWire.decodeProductionChannelHeader(responseParts);
-          if (replyHeader.kind !== 2) throw new Error('raw reply channel header is not a response');
-        }
-        const body = ladderL4
-          ? rawWire.decodeProductionTypedReply(responseParts)
-          : deserialize(responseParts[responseParts.length - 1].data());
-        if (body === null) throw new Error('raw reply protobuf body is invalid');
-        return body;
-      } finally {
-        if (ladderL3Enabled && responseParts !== undefined) {
-          for (const part of responseParts) part.close();
-        }
-        for (const part of parts) part.close();
-      }
-    });
+    const reply = submission.reply.then((parts) => decodeRequestReply(parts, serviceCorrelation));
     return { result: submission.result, admitted: submission.admitted, reply };
+  }
+
+  function decodeRequestReply(parts, serviceCorrelation) {
+    let responseParts;
+    try {
+      responseParts = ladderL3Enabled
+        ? rawWire.decodeProductionServiceReply(parts, serviceCorrelation)
+        : parts;
+      if (responseParts.length !== 2) throw new Error('raw request returned an invalid reply part count');
+      if (!ladderL4 && (ladderL2 || ladderL3)) {
+        const replyHeader = rawWire.decodeProductionChannelHeader(responseParts);
+        if (replyHeader.kind !== 2) throw new Error('raw reply channel header is not a response');
+      }
+      const body = ladderL4
+        ? rawWire.decodeProductionTypedReply(responseParts)
+        : deserialize(responseParts[responseParts.length - 1].data());
+      if (body === null) throw new Error('raw reply protobuf body is invalid');
+      return body;
+    } finally {
+      if (ladderL3Enabled && responseParts !== undefined) {
+        for (const part of responseParts) part.close();
+      }
+      for (const part of parts) part.close();
+    }
   }
 
   const submitSend = (stream, payload) => {
@@ -355,8 +392,16 @@ function createRawTransport(options) {
       const serviceRequest = rawWire.encodeProductionServiceRequest(false, 0n, [channelHeader, body]);
       if (typedParts !== null) body.close();
       if (ownerLane !== null) {
-        return ownerLane.run(() => socket.socket.send(socket.peer)
-          .message(serviceRequest.header).message(serviceRequest.frame).submit());
+        return ownerLane.run(() => {
+          const submission = socket.socket.send(socket.peer)
+            .message(serviceRequest.header).message(serviceRequest.frame).submit();
+          if (requests === null || submission.result !== zlink.SubmitResult.Backpressured) {
+            return submission;
+          }
+          const pending = requests.begin(undefined);
+          void submission.admitted.then(() => pending.complete(), (error) => pending.fail(error));
+          return { result: submission.result, admitted: pending.promise };
+        });
       }
       return socket.socket.send(socket.peer)
         .message(serviceRequest.header)
@@ -398,6 +443,7 @@ function createRawTransport(options) {
       : undefined,
     close: async () => {
       if (ownerLane !== null) await ownerLane.dispose();
+      requests?.close();
       requestCompletionPump?.close();
       sendCompletionPump?.close();
       if (requestSocket !== null) requestSocket.close();
