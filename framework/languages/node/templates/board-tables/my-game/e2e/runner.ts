@@ -314,6 +314,11 @@ async function runCluster(
           for (const table of tables) replacements.push(await start(table.config, table.role));
           await Promise.all(replacements.map((table) => table.ready()));
         },
+        async stopTable(id: string): Promise<void> {
+          const node = nodes.get(id);
+          assert(node && node.role === 'table', `Unknown table host ${id}`);
+          await node.stop();
+        },
         async drain(id: string): Promise<void> {
           const node = nodes.get(id);
           assert(node, `Unknown host ${id}`);

@@ -77,6 +77,7 @@ function decodeWirePayload(name: string, payload: unknown): unknown {
 }
 export interface NodeControl {
   restartTables(): Promise<void>;
+  stopTable(id: string): Promise<void>;
   drain(id: string): Promise<void>;
   replace(id: string): Promise<void>;
 }
@@ -515,6 +516,7 @@ export async function scenario(
       assert.equal(rejection.reason, Reasons.seated);
       assert.equal(rejection.retryAfterMs, 0);
       await stale.close();
+      let recovered: { client: PlayerClient; view: TableView; session: SessionInfo } | undefined;
       for (const [index, session] of [session1, session2].entries()) {
         const client = create(`persist-reconnected-${index + 1}`);
         const view = await client.join(ids[index], tableId);
@@ -524,7 +526,20 @@ export async function scenario(
         assert.equal(reconnected.actorId, session.actorId);
         assert.notEqual(reconnected.objectGeneration, session.objectGeneration);
         assert.equal(view.seats[view.yourSeat].chips, results[0].seats[index].chips);
+        if (index === 0) recovered = { client, view, session: reconnected };
       }
+      assert(recovered);
+      const { client, view, session } = recovered;
+      await control.stopTable(view.nodeId);
+      const unavailable = await client.connector
+        .request(new TableViewRequest())
+        .submit<ActionRejected>();
+      assert.deepEqual(unavailable, {
+        reason: 'actor-unavailable',
+        retryAfterMs: 0
+      });
+      assert.deepEqual(await client.sessionInfo(), session);
+      assert.equal(client.disconnects, 0);
     }
     if (name === 'update') {
       assert(control, 'The update scenario requires an isolated run.');

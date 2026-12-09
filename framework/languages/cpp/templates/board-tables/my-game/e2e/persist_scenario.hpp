@@ -25,12 +25,20 @@ inline void persist (const std::string &endpoint, World &fresh_world)
 
     Client fresh (fresh_endpoint, balance.playerId, "table-" + unique_id ());
     const auto view = fresh.join ();
+    const auto session = fresh.info ();
     require (view.seats.size () == 1 && view.yourSeat == 0
                && view.seats.front ().playerId == balance.playerId
                && fresh.info ().actorId == balance.playerId,
              "The recreated Actor or seat has the wrong player ID");
     require (view.seats.front ().chips == balance.chips,
              "The recreated Actor did not load the settled balance");
+    fresh_world.stop_table (view.nodeId);
+    fresh.send (TableViewRequest{});
+    const auto unavailable = fresh.next<ActionRejected> ();
+    require (unavailable.reason == Rules::actor_unavailable && unavailable.retryAfterMs == 0,
+             "An unavailable Table did not produce the expected rejection");
+    require (fresh.info () == session, "The Session changed after the unavailable Actor response");
+    fresh.healthy ();
     fresh.close ();
 }
 }

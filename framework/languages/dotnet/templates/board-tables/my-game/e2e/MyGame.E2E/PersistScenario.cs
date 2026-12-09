@@ -46,14 +46,25 @@ internal static partial class Scenarios
         );
         var view = await player.JoinAsync(tableId, ct);
         var seat = view.Seats.Single(seat => seat.Seat == view.YourSeat);
+        var session = await player.SessionAsync(ct);
         Require(
-            (await player.SessionAsync(ct)).ActorId == balance.PlayerId
-                && seat.PlayerId == balance.PlayerId,
+            session.ActorId == balance.PlayerId && seat.PlayerId == balance.PlayerId,
             "The recreated Actor or seat has the wrong player ID."
         );
         Require(
             seat.Chips == balance.Chips,
             "The recreated Actor did not load the settled balance."
+        );
+        await fresh.StopTableAsync(view.NodeId);
+        await player.SendAsync(new TableViewRequest(), ct);
+        Require(
+            await player.WaitAsync<ActionRejected>(_ => true, ct)
+                == new ActionRejected(Rejection.ActorUnavailable, 0),
+            "An unavailable Table did not produce the expected rejection."
+        );
+        Require(
+            await player.SessionAsync(ct) == session && !player.Disconnected,
+            "The Session changed or disconnected after the unavailable Actor response."
         );
     }
 }
