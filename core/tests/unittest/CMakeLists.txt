@@ -78,7 +78,8 @@ set(unittests
     unittest_asio_write_turn_policy
     unittest_asio_transport_writev_lifetime
     unittest_control_runtime
-    unittest_unreliable_channel_queue)
+    unittest_unreliable_channel_queue
+    unittest_stream_unreliable_outbox)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Count the existing epoch observation without instrumenting production Core.
