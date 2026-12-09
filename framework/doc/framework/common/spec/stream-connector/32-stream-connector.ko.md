@@ -340,7 +340,10 @@ codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않�
 
 비신뢰 송신은 연결 경로가 UDP면 Core 비신뢰 경로로, TCP·TLS·WS·IPC면 `Unreliable` packet으로 Core 연결별 비신뢰 큐에
 넣는다. 어느 경로든 Core가 채널마다 가장 최근 1건만 남긴다. 상대 버전을 확인하는 협상은 없으며, client와 server는 같은
-버전으로 배포한다(대표님 2026-12-09 23:32). `Unreliable`을 모르는 옛 상대는 그 packet을 decode error로 처리한다.
+버전으로 배포한다(대표님 2026-12-09 23:32). `Unreliable`을 모르는 옛 상대는 그 packet을 decode error로 처리한다. UDP 연결에서 `Unreliable` kind를 받으면 decode error다(UDP는
+`Send`+Core prefix 하나만 쓴다). 경로는 연결의 transport로 정하며, 경로를 모르는 송신은 없다.
+Core를 쓰지 않는 connector 구현(관리 코드로 TCP·TLS·WS를 직접 구현한 것)은 채널별 최신 큐와 890 bytes 검사를 같은 규칙으로
+직접 지키고, 그 상수가 Core 값과 같은지 시험으로 고정한다.
 
 ### 5.2 request correlation
 
