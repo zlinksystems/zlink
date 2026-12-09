@@ -2,7 +2,7 @@
 
 # ZLink .NET Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 .NET binding 1.30.0과 Core 1.30.0을 사용합니다.
+Framework 0.36.0은 .NET binding 1.30.1과 Core 1.30.0을 사용합니다.
 
 ## 배포
 
@@ -34,4 +34,4 @@ Framework 0.36.0은 .NET binding 1.30.0과 Core 1.30.0을 사용합니다.
 ## 동작 변화 후보
 
 - 확인된 공개 API 파괴 변경은 없습니다. #6601은 UDP issuer 파일을 Framework 패키지에서 binding 패키지로 옮깁니다. Framework nupkg의 native 파일을 직접 참조하는 배포 절차는 확인해야 합니다. 일반적인 `Zlink` 의존성 사용에 미치는 영향은 확인되지 않았습니다.
-- #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 .NET binding 1.30.0에는 이 변경이 포함됩니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
+- #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 .NET binding 1.30.1에는 이 변경이 포함됩니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
