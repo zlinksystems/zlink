@@ -59,5 +59,13 @@ jobs:
         run: |
           dotnet format Server --verify-no-changes
           dotnet format Server.Tests --verify-no-changes
+      # SnapshotDeliveryTests issues connect tokens through the native zlink_udp_issuer.
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: linux-x64
       - name: Test server plugin
+        env:
+          LD_LIBRARY_PATH: ${{ steps.udp-issuer.outputs.issuer_prefix }}/lib
         run: dotnet test Server.Tests --nologo
