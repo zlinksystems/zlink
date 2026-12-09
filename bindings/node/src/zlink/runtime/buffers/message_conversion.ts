@@ -11,6 +11,22 @@ import {
   type MessageSnapshot,
 } from '../messaging/message_snapshot';
 
+export function allocateReceiveBuffers(size: number): Buffer;
+export function allocateReceiveBuffers(list: number[] | undefined, ...sizes: number[]): Buffer[];
+export function allocateReceiveBuffers(
+  first: number | number[] | undefined,
+  ...sizes: number[]
+): Buffer | Buffer[] {
+  const allocate = Buffer.allocUnsafe;
+  if (typeof first === 'number') return allocate(first);
+  const input: Array<number | Buffer> = first ?? sizes;
+  // The addon passes a fresh array of sizes and uses it to return the filled Buffers.
+  for (let index = 0; index < input.length; index++) {
+    input[index] = allocate(input[index] as number);
+  }
+  return input as Buffer[];
+}
+
 function normalizeBufferLike(value: MessageLike, label: string | number = 'value'): Buffer {
   if (Buffer.isBuffer(value)) return value;
   if (value instanceof Uint8Array) {

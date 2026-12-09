@@ -10,7 +10,7 @@ import {
 } from '../../contracts';
 import { streamPacketState } from '../../contracts/messaging/stream_packet';
 import { RecvFlags, SocketType as NativeSocketType } from '../../contracts/sockets/socket_constants';
-import { messageFromNativeBuffer } from '../buffers/message_conversion';
+import { allocateReceiveBuffers, messageFromNativeBuffer } from '../buffers/message_conversion';
 import type { RuntimeContext as Context } from '../core/context';
 import { normalizeRoutingId } from '../core/routing_id';
 import { configCall, recvNativeError, submitNativeError } from '../errors/native_errors';
@@ -47,8 +47,8 @@ export class StreamSocket extends SocketBase {
     let raw;
     try {
       raw = ((flags | 0) & (RecvFlags.DontWait | 0))
-        ? native.socketRecvMessageNoWait(this.receiveHandle(), Buffer.allocUnsafe)
-        : native.socketRecvMessage(this.receiveHandle(), flags | 0, Buffer.allocUnsafe);
+        ? native.socketRecvMessageNoWait(this.receiveHandle(), allocateReceiveBuffers)
+        : native.socketRecvMessage(this.receiveHandle(), flags | 0, allocateReceiveBuffers);
     } catch (error) {
       throw recvNativeError(error, 'recv failed');
     }

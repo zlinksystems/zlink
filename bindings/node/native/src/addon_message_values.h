@@ -10,6 +10,8 @@
 #include <new>
 #include <vector>
 
+static const size_t k_inline_message_part_count = 8;
+
 // A Message owns this frame. Its Buffer is only a JavaScript view of the
 // zlink_msg_t storage; it is never the owning payload allocation.
 struct native_message_frame_t
@@ -244,25 +246,72 @@ inline napi_value create_buffer_copy_or_empty (napi_env env, const void *data, s
     return out;
 }
 
-// Receive storage comes from Node's existing allocator, without an addon pool.
-inline napi_value create_received_message_buffer (napi_env env, zlink_msg_t *msg,
-                                                  napi_value allocator)
+// Fill the Node-owned Buffer before releasing the received frame.
+inline bool copy_received_message_buffer (napi_env env, zlink_msg_t *msg, napi_value buffer)
 {
     const size_t size = zlink_msg_size (msg);
     void *bytes = NULL;
     size_t capacity = 0;
-    napi_value out, length, receiver;
-    napi_create_double (env, static_cast<double> (size), &length);
-    napi_get_undefined (env, &receiver);
-    if (napi_call_function (env, receiver, allocator, 1, &length, &out) != napi_ok
-        || napi_get_buffer_info (env, out, &bytes, &capacity) != napi_ok
+    if (napi_get_buffer_info (env, buffer, &bytes, &capacity) != napi_ok
         || capacity < size) {
         napi_throw_error (env, NULL, "message buffer allocation failed");
-        return NULL;
+        return false;
     }
     std::copy_n (static_cast<const unsigned char *> (zlink_msg_data (msg)),
                  size, static_cast<unsigned char *> (bytes));
-    return out;
+    return true;
+}
+
+inline napi_value create_received_message_buffer (napi_env env, zlink_msg_t *msg,
+                                                  napi_value allocator)
+{
+    napi_value out, length, receiver;
+    napi_create_double (env, static_cast<double> (zlink_msg_size (msg)), &length);
+    napi_get_undefined (env, &receiver);
+    if (napi_call_function (env, receiver, allocator, 1, &length, &out) != napi_ok) {
+        napi_throw_error (env, NULL, "message buffer allocation failed");
+        return NULL;
+    }
+    return copy_received_message_buffer (env, msg, out) ? out : NULL;
+}
+
+inline napi_value create_received_message_buffers (napi_env env, zlink_msg_t *parts,
+                                                   size_t count, napi_value allocator)
+{
+    napi_value receiver, buffers;
+    napi_get_undefined (env, &receiver);
+    napi_status status;
+    if (count <= k_inline_message_part_count) {
+        // Inline records pass sizes directly and avoid N-API array writes.
+        napi_value args[1 + k_inline_message_part_count];
+        args[0] = receiver;
+        for (size_t i = 0; i < count; ++i)
+            napi_create_double (env, static_cast<double> (zlink_msg_size (&parts[i])), &args[i + 1]);
+        status = napi_call_function (env, receiver, allocator, count + 1, args, &buffers);
+    } else {
+        // Keep the argument count bounded for records with arbitrary part counts.
+        napi_value sizes;
+        if (napi_create_array_with_length (env, count, &sizes) != napi_ok)
+            return NULL;
+        for (size_t i = 0; i < count; ++i) {
+            napi_value size;
+            napi_create_double (env, static_cast<double> (zlink_msg_size (&parts[i])), &size);
+            if (napi_set_element (env, sizes, static_cast<uint32_t> (i), size) != napi_ok)
+                return NULL;
+        }
+        status = napi_call_function (env, receiver, allocator, 1, &sizes, &buffers);
+    }
+    if (status != napi_ok) {
+        napi_throw_error (env, NULL, "message buffer allocation failed");
+        return NULL;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        napi_value buffer;
+        if (napi_get_element (env, buffers, static_cast<uint32_t> (i), &buffer) != napi_ok
+            || !copy_received_message_buffer (env, &parts[i], buffer))
+            return NULL;
+    }
+    return buffers;
 }
 
 inline napi_value create_routing_id_value (napi_env env, const zlink_routing_id_t &rid)

@@ -25,7 +25,6 @@ namespace
 {
 
 static std::atomic<uint64_t> g_completion_close_count (0);
-static const size_t k_inline_message_part_count = 8;
 
 // The addon has one instance per Node environment. Only environments that
 // request the shared context hold a reference to the process-wide Core handle.
@@ -433,15 +432,7 @@ napi_value create_recv_message_value (napi_env env,
         // Plain multipart receives need only their owned payload Buffers.
         // Returning the array directly avoids an envelope and one snapshot
         // object per part while preserving the public Message[] shape.
-        napi_value parts_array;
-        napi_create_array_with_length (env, part_count, &parts_array);
-        for (size_t i = 0; i < part_count; ++i) {
-            napi_value data = create_received_message_buffer (env, &parts[i], allocator);
-            if (!data)
-                return NULL;
-            napi_set_element (env, parts_array, static_cast<uint32_t> (i), data);
-        }
-        return parts_array;
+        return create_received_message_buffers (env, parts, part_count, allocator);
     }
 
     napi_value obj;
@@ -530,13 +521,9 @@ napi_value create_router_recv_message_value (napi_env env,
         // Terminal readers own JS Buffers for the whole record. Materialize
         // every part before returning so payload access and close stay on the
         // JS side regardless of multipart width.
-        napi_create_array_with_length (env, part_count, &obj);
-        for (size_t i = 0; i < part_count; ++i) {
-            napi_value data = create_received_message_buffer (env, &parts[i], allocator);
-            if (!data)
-                return NULL;
-            napi_set_element (env, obj, static_cast<uint32_t> (i), data);
-        }
+        obj = create_received_message_buffers (env, parts, part_count, allocator);
+        if (!obj)
+            return NULL;
     } else if (part_count == 1) {
         napi_create_object (env, &obj);
         napi_value native_message = move_message_to_native_frame_value (env, &parts[0]);
@@ -668,20 +655,11 @@ napi_value create_subscribed_value (napi_env env,
     napi_value obj;
 
     if (routing_id.size == 0) {
-        napi_value payload;
-        if (part_count == 1) {
-            payload = create_received_message_buffer (env, &parts[0], allocator);
-            if (!payload)
-                return NULL;
-        } else {
-            napi_create_array_with_length (env, part_count, &payload);
-            for (size_t i = 0; i < part_count; ++i) {
-                napi_value data = create_received_message_buffer (env, &parts[i], allocator);
-                if (!data)
-                    return NULL;
-                napi_set_element (env, payload, static_cast<uint32_t> (i), data);
-            }
-        }
+        napi_value payload = part_count == 1
+          ? create_received_message_buffer (env, &parts[0], allocator)
+          : create_received_message_buffers (env, parts, part_count, allocator);
+        if (!payload)
+            return NULL;
         napi_value topic_value;
         napi_create_string_utf8 (env, topic ? topic : "", topic ? topic_len : 0, &topic_value);
         napi_create_array_with_length (env, 2, &obj);

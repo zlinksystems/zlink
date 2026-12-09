@@ -17,6 +17,7 @@ import {
   routedReceivedPrefersManagedBuffer,
 } from '../messaging/message_materializer';
 import {
+  allocateReceiveBuffers,
   normalizeOperationPayload,
 } from '../buffers/message_conversion';
 import { normalizeRoutingId } from '../core/routing_id';
@@ -68,8 +69,8 @@ export class ReceiveSocket extends ConnectableSocket {
     let raw;
     try {
       raw = ((flags | 0) & (RecvFlags.DontWait | 0))
-        ? native.socketRecvMessageNoWait(this.receiveHandle(), Buffer.allocUnsafe)
-        : native.socketRecvMessage(this.receiveHandle(), flags | 0, Buffer.allocUnsafe);
+        ? native.socketRecvMessageNoWait(this.receiveHandle(), allocateReceiveBuffers)
+        : native.socketRecvMessage(this.receiveHandle(), flags | 0, allocateReceiveBuffers);
     } catch (error) {
       throw recvNativeError(error, 'recv failed');
     }
@@ -163,8 +164,8 @@ export class SubscriberSocket extends ConnectableSocket {
     let raw;
     try {
       raw = ((flags | 0) & (RecvFlags.DontWait | 0))
-        ? native.socketTrySubscribeMessage(this.receiveHandle(), Buffer.allocUnsafe)
-        : native.socketSubscribeMessage(this.receiveHandle(), flags | 0, Buffer.allocUnsafe);
+        ? native.socketTrySubscribeMessage(this.receiveHandle(), allocateReceiveBuffers)
+        : native.socketSubscribeMessage(this.receiveHandle(), flags | 0, allocateReceiveBuffers);
     } catch (error) {
       throw recvNativeError(error, 'subscribe failed');
     }
@@ -234,14 +235,14 @@ export class RoutedMessageSocket extends ConnectableSocket {
             this.receiveHandle(),
             managedPartLimit,
             routingIdStorage,
-            Buffer.allocUnsafe
+            allocateReceiveBuffers
           )
         : native.routerRecvMessage(
             this.receiveHandle(),
             flags | 0,
             managedPartLimit,
             routingIdStorage,
-            Buffer.allocUnsafe
+            allocateReceiveBuffers
           );
     } catch (error) {
       throw recvNativeError(error, 'recv failed');
