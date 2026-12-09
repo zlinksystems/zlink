@@ -722,6 +722,12 @@ the instance's runtime subtype, the second argument to
 interface has no runtime constructor, so representing an interface contract requires an
 explicit constructor token for an application-defined class compatible with that interface.
 
+Node.js treats a constructor as a protobufjs-generated message class if it is either a constructor linked with a
+protobufjs Reflection Type (`ctor` and `$type`), or a constructor with its own static `encode` and `decode` whose
+`encode`, run once on an empty instance made without calling the constructor, returns a Writer with `finish`, `uint32`,
+`fork` and `ldelim`. The check runs once per constructor and its result is stored. If the check fails or throws, JSON is
+selected, and a constructor that has static `encode` and `decode` but fails the check logs one warning per type.
+
 C++ uses the compile-time `TPayload` in
 `codec_registration_context_t::add_serializer<TPayload>(...)` as the declared payload
 descriptor. It doesn't select again from the instance's concrete runtime type.
