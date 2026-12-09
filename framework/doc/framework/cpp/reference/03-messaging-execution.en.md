@@ -156,14 +156,14 @@ subscribers. For messaging aimed at a specific target, use `send_to_channel` or
 
 Protobuf generated messages use the built-in Protobuf serializer without registration. This API
 registers MessagePack and user serializer extensions.
+Registering a serializer with a built-in codec's content type replaces the codec for all
+payload types. To override the serializer for a single payload type, register it with a different
+content type.
 
 ```cpp
 app.add_zlink_framework([&](auto &options) {
     options.codecs().use(messagepack_codec_extension); // the value the chosen extension package provides
 });
-```
-
-```cmake
 ```
 
 **Options.** This call carries the following modifiers.
@@ -175,12 +175,9 @@ app.add_zlink_framework([&](auto &options) {
 **Completion result.** Registers synchronously with no return value. Call this only before the
 host starts.
 
-**When to use.** `options.codecs().use(...)` connects serializer extensions beyond built-in JSON
-and Protobuf. Protobuf generated messages use Protobuf without additional registration. Handler
-and client typed APIs read
-`request_type`/`reply_type`/`message_type`/`event_type` from handler registration and pick the
-JSON serializer automatically, so you do not need to list every request/reply type in the codec
-configuration.
+**When to use.** Register serializer extensions with `options.codecs().use(...)`.
+Handler and client typed APIs select a serializer from the declared payload type. With the
+default configuration, generated Protobuf types use Protobuf and other typed messages use JSON.
 
 A STREAM connection's wire codec is a separate contract
 (`stream_compression_options_builder_t`, the "Other host-wide options" entry in the

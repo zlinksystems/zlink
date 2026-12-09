@@ -188,9 +188,12 @@ grow.
 
 ### 3.1 Registration
 
-A Framework provides JSON and Protobuf as built-in codecs. C++ generated types derived from
+The Framework provides JSON and Protobuf as built-in codecs. C++ generated types derived from
 `google::protobuf::MessageLite` use Protobuf without registration. Register MessagePack and user
 codecs as extensions during host configuration.
+Registering a serializer with a built-in codec's content type replaces the codec for all
+payload types. To override the serializer for a single payload type, register it with a different
+content type.
 
 A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
 or an interface, it is a configuration error unless a codec is named explicitly.
@@ -202,15 +205,13 @@ serializer and register it under a content type. A serializer is responsible onl
 between business objects and bytes; deciding the packet name and selecting the codec stay with
 the Framework.
 
-**More than one match for a single payload type is a configuration error.** Keep exactly one
-fallback serializer that accepts every type with no type condition, and add as many
-type-conditioned serializers as you need as long as they do not overlap.
+The Framework selects the last registered serializer that matches the declared payload type.
+User registrations come after the built-in codecs.
 
-### 3.3 When to Name One Explicitly
+### 3.3 When to Use Protobuf
 
-Registering a codec explicitly is a choice you make only when you need it. Register the Protobuf
-codec and define DTOs in `.proto` when packet size and encoding cost have to come down, as in a
-real-time game. Everything else uses the default.
+To send Protobuf payloads, define the DTOs in `.proto` and use the generated C++ types in the typed
+APIs. The Framework selects the built-in Protobuf codec without registration.
 
 ## 4. The Handler Kinds of Spots and Actors
 

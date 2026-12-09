@@ -271,9 +271,8 @@ codec은 framework 등록에서 활성화한다. 등록하지 않으면 기본 c
 
 === "C++"
 
-    ```cpp
-    --8<-- "framework/languages/cpp/samples/Bingo/Server/Api/api_server_framework.hpp:doc-codec-register"
-    ```
+    Framework는 Protobuf 생성 타입에 별도 등록 없이 내장 Protobuf codec을 사용한다.
+    MessagePack과 사용자 serializer는 host 구성에서 등록한다.
 
 === "Java"
 

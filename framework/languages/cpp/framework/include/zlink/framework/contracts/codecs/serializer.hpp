@@ -5,6 +5,7 @@
 #include <zlink/framework/detail/test_creation_probe.hpp>
 #endif
 
+#include <zlink/detail/protobuf_payload.hpp>
 #include <zlink/json_profile.hpp>
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -20,7 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -64,10 +64,6 @@ template <typename T> struct service_packet_codec_t;
 struct protobuf_registration_key_t
 {
 };
-
-encoded_payload_t serialize_protobuf (const google::protobuf::MessageLite &value);
-void parse_protobuf (google::protobuf::MessageLite &value, const encoded_payload_t &payload);
-void parse_protobuf (google::protobuf::MessageLite &value, std::span<const std::byte> bytes);
 
 template <typename T, typename = void> struct extension_serializer_traits_t
 {
@@ -234,38 +230,6 @@ inline zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload)
 }
 } // namespace detail
 
-namespace detail
-{
-inline encoded_payload_t serialize_protobuf (const google::protobuf::MessageLite &value)
-{
-    const auto size = value.ByteSizeLong ();
-    if (size > static_cast<std::size_t> (std::numeric_limits<int>::max ()))
-        throw std::length_error ("protobuf payload exceeds serializer size limit");
-    auto message = zlink::message_t::allocate (size);
-    if (!message.valid ())
-        throw std::bad_alloc ();
-    if (!value.SerializeToArray (message.data (), static_cast<int> (size)))
-        throw std::runtime_error ("protobuf codec failed to serialize "
-                                  + std::string (value.GetTypeName ()));
-    return encoded_payload_from_raw (std::move (message));
-}
-
-inline void parse_protobuf (google::protobuf::MessageLite &value,
-                            const encoded_payload_t &payload)
-{
-    parse_protobuf (value, payload.bytes ());
-}
-
-inline void parse_protobuf (google::protobuf::MessageLite &value,
-                            std::span<const std::byte> bytes)
-{
-    if (bytes.size () > static_cast<std::size_t> (std::numeric_limits<int>::max ())
-        || !value.ParseFromArray (bytes.data (), static_cast<int> (bytes.size ())))
-        throw std::runtime_error ("protobuf codec failed to parse "
-                                  + std::string (value.GetTypeName ()));
-}
-} // namespace detail
-
 template <typename T> class serializer_t
 {
   public:
@@ -341,10 +305,13 @@ struct detail::extension_serializer_traits_t<
     static serializer_t<T> make_serializer ()
     {
         return serializer_t<T> (
-          [] (const T &value) { return detail::serialize_protobuf (value); },
+          [] (const T &value) {
+              return detail::encoded_payload_from_raw (
+                zlink::detail::protobuf::serialize_protobuf (value));
+          },
           [] (const encoded_payload_t &payload) {
               T value;
-              detail::parse_protobuf (value, payload);
+              zlink::detail::protobuf::parse_protobuf (value, payload.bytes ());
               return value;
           },
           "application/x-protobuf");
@@ -456,8 +423,8 @@ class serializer_registry_t
                     } else {
                         return serializer_t<T> (
                           [] (const T &) -> encoded_payload_t {
-                              throw framework_exception_t (
-                                framework_error_kind_t::protocol_error,
+                              throw_json_failure<T> (
+                                detail::failure_origin_t::payload_encode,
                                 "No serializer is registered for this payload type");
                           },
                           [] (const encoded_payload_t &) -> T {
@@ -516,7 +483,7 @@ class serializer_registry_t
     std::shared_ptr<const void> cached_serializer (std::type_index type) const noexcept;
     std::shared_ptr<const void> cache_serializer (std::type_index type,
                                                   std::shared_ptr<const void> serializer) const;
-    void invalidate_cached_serializer (std::type_index type) noexcept;
+    void clear_cached_serializers () noexcept;
     void set_resolved_serializer_cache_capacity_for_tests (std::size_t capacity) noexcept;
     void freeze () noexcept;
     std::size_t begin_registration ();
