@@ -16,6 +16,7 @@ title: "가이드 홈 · C#/.NET"
 설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
 기본 제공 in-memory Location Store는 내부 시험 전용이며 앱에서는 등록할 수 없다.
 개발 환경과 설치형 단일 노드에는 공식 Redis provider를 사용한다.
+PostgreSQL provider는 0.36.1에서 제공할 예정이다([#6841](https://github.com/zlink-systems/zlink/issues/6841)).
 Location Store의 자동 장애 전환이 필요하면 공식 etcd provider의 운영 구성을 사용한다.
 [Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
 
