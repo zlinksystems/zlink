@@ -68,7 +68,7 @@ public sealed partial class StreamConnectorTests
         );
         var sendBytes = codec.Encode(send);
 
-        var unreliable = codec.EncodeUnreliable(sendBytes.Span, 12, 5);
+        var unreliable = codec.Encode(ZlinkStreamHeaderCodec.AsUnreliable(send, 12, 5));
 
         Assert.Equal(sendBytes.Length + 3, unreliable.Length);
         Assert.Equal(
@@ -118,24 +118,57 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
-    public void EncodeUnreliableAcceptsOnlySendHeaders()
+    public void AsUnreliableAcceptsOnlySendHeaders()
+    {
+        var request = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(1),
+            "ask",
+            ZlinkStreamMetadata.Empty
+        );
+
+        var error = Assert.Throws<ZlinkStreamException>(() =>
+            ZlinkStreamHeaderCodec.AsUnreliable(request, 1, 0)
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, error.Error.Code);
+    }
+
+    [Fact]
+    public void UnreliableKindIsAFrameDecodeErrorOnADatagramConnection()
     {
         var codec = new ZlinkStreamHeaderCodec();
-        var request = codec.Encode(
+        var unreliable = codec.Encode(
             new ZlinkStreamHeader(
-                ZlinkStreamMessageKind.Request,
+                ZlinkStreamMessageKind.Unreliable,
                 ZlinkStreamCodec.Raw,
-                ZlinkStreamHeaderFlags.HasRequestSeq,
-                new ZlinkStreamRequestSeq(1),
-                "ask",
+                ZlinkStreamHeaderFlags.None,
+                null,
+                "move",
+                ZlinkStreamMetadata.Empty,
+                Channel: 3
+            )
+        );
+        var send = codec.Encode(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None,
+                null,
+                "move",
                 ZlinkStreamMetadata.Empty
             )
         );
 
+        Assert.True(ZlinkStreamHeaderCodec.IsUnreliableKind(unreliable.Span));
+        Assert.False(ZlinkStreamHeaderCodec.IsUnreliableKind(send.Span));
+        Assert.False(ZlinkStreamHeaderCodec.IsUnreliableKind(ReadOnlySpan<byte>.Empty));
+        ZlinkStreamHeaderCodec.RejectUnreliableOnDatagram(ZlinkStreamMessageKind.Send);
         var error = Assert.Throws<ZlinkStreamException>(() =>
-            codec.EncodeUnreliable(request.Span, 1, 0)
+            ZlinkStreamHeaderCodec.RejectUnreliableOnDatagram(ZlinkStreamMessageKind.Unreliable)
         );
-        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, error.Error.Code);
+        Assert.Equal(ZlinkStreamErrorCode.FrameDecodeFailed, error.Error.Code);
     }
 
     [Theory]
