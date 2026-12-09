@@ -4709,7 +4709,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         Exception? failure
     )
     {
-        if (!Flow.CaptureEnabled)
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(

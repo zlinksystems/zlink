@@ -16,12 +16,17 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
-    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target")]
-    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown")]
-    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure")]
+    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target", ZLinkDiagnosticsLevel.Normal)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown", ZLinkDiagnosticsLevel.Normal)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure", ZLinkDiagnosticsLevel.Normal)]
+    // Errors is the default level: message-flow tracing is off but drops are still recorded.
+    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target", ZLinkDiagnosticsLevel.Errors)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown", ZLinkDiagnosticsLevel.Errors)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure", ZLinkDiagnosticsLevel.Errors)]
     public async Task Session_push_preserves_typed_transport_failure(
         ZlinkSubmitException.ErrorCode result,
-        string reason
+        string reason,
+        ZLinkDiagnosticsLevel level
     )
     {
         using var flow = new CapturingMessageFlowObserver();
@@ -29,7 +34,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var (runtime, actor) = await CreateStartedRuntimeAsync(
             node,
             messageFlowObserver: flow,
-            messageFlowMode: ZLinkDiagnosticsLevel.Normal
+            messageFlowMode: level
         );
         try
         {
