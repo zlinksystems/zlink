@@ -175,11 +175,8 @@ Fanout은 이벤트 하나가 아니라 **일치한 구독 handler마다** dispa
 
 ### 3.1 등록
 
-codec은 framework 등록에서 활성화한다. 등록하지 않으면 기본 codec을 사용한다.
-
-```cpp
---8<-- "framework/languages/cpp/samples/Bingo/Server/Api/api_server_framework.hpp:doc-codec-register"
-```
+Framework는 JSON과 Protobuf를 기본 codec으로 제공한다. C++ `google::protobuf::MessageLite` 생성 타입은
+별도 등록 없이 Protobuf를 사용한다. MessagePack과 사용자 codec은 host 구성에서 extension으로 등록한다.
 
 payload는 codec이 직렬화할 수 있는 DTO여야 한다. root나 요소 타입이 abstract·interface면
 명시 codec 없이는 설정 오류가 난다.

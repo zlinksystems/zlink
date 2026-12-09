@@ -12,10 +12,15 @@
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/codecs/json.hpp>
 
+#include <google/protobuf/message_lite.h>
+
 #include <exception>
+#include <new>
+#include <stdexcept>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -55,6 +60,14 @@ zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload);
 zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
+
+struct protobuf_registration_key_t
+{
+};
+
+encoded_payload_t serialize_protobuf (const google::protobuf::MessageLite &value);
+void parse_protobuf (google::protobuf::MessageLite &value, const encoded_payload_t &payload);
+void parse_protobuf (google::protobuf::MessageLite &value, std::span<const std::byte> bytes);
 
 template <typename T, typename = void> struct extension_serializer_traits_t
 {
@@ -221,6 +234,38 @@ inline zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload)
 }
 } // namespace detail
 
+namespace detail
+{
+inline encoded_payload_t serialize_protobuf (const google::protobuf::MessageLite &value)
+{
+    const auto size = value.ByteSizeLong ();
+    if (size > static_cast<std::size_t> (std::numeric_limits<int>::max ()))
+        throw std::length_error ("protobuf payload exceeds serializer size limit");
+    auto message = zlink::message_t::allocate (size);
+    if (!message.valid ())
+        throw std::bad_alloc ();
+    if (!value.SerializeToArray (message.data (), static_cast<int> (size)))
+        throw std::runtime_error ("protobuf codec failed to serialize "
+                                  + std::string (value.GetTypeName ()));
+    return encoded_payload_from_raw (std::move (message));
+}
+
+inline void parse_protobuf (google::protobuf::MessageLite &value,
+                            const encoded_payload_t &payload)
+{
+    parse_protobuf (value, payload.bytes ());
+}
+
+inline void parse_protobuf (google::protobuf::MessageLite &value,
+                            std::span<const std::byte> bytes)
+{
+    if (bytes.size () > static_cast<std::size_t> (std::numeric_limits<int>::max ())
+        || !value.ParseFromArray (bytes.data (), static_cast<int> (bytes.size ())))
+        throw std::runtime_error ("protobuf codec failed to parse "
+                                  + std::string (value.GetTypeName ()));
+}
+} // namespace detail
+
 template <typename T> class serializer_t
 {
   public:
@@ -283,6 +328,27 @@ template <typename T> class serializer_t
     };
 
     std::shared_ptr<const state_t> _state;
+};
+
+template <typename T>
+struct detail::extension_serializer_traits_t<
+  T,
+  std::enable_if_t<std::is_base_of_v<google::protobuf::MessageLite, T>>>
+{
+    static constexpr bool available = true;
+    using registration_key_type = detail::protobuf_registration_key_t;
+
+    static serializer_t<T> make_serializer ()
+    {
+        return serializer_t<T> (
+          [] (const T &value) { return detail::serialize_protobuf (value); },
+          [] (const encoded_payload_t &payload) {
+              T value;
+              detail::parse_protobuf (value, payload);
+              return value;
+          },
+          "application/x-protobuf");
+    }
 };
 
 class serializer_registry_t

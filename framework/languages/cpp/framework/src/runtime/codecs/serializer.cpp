@@ -97,6 +97,10 @@ std::string normalize_content_type (std::string_view input)
 serializer_registry_t::serializer_registry_t () :
     _state (std::make_shared<detail::serializer_registry_state_t> ())
 {
+    add_erased (std::type_index (typeid (detail::protobuf_registration_key_t)),
+                [] (const void *) { return encoded_payload_t{}; },
+                [] (const encoded_payload_t &, void *) {}, "application/x-protobuf",
+                begin_registration ());
 }
 
 serializer_registry_t::~serializer_registry_t () = default;

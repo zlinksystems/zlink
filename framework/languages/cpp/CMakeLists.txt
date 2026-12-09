@@ -2678,7 +2678,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_bound_session_close_order PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_actor_gateway PRIVATE
-    zlink::framework_codec_protobuf opentelemetry-cpp::metrics)
+    opentelemetry-cpp::metrics)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_left_settlement_timing
     COMMAND test_cpp_framework_actor_gateway --actor-left-settlement-timing
@@ -3661,7 +3661,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_channel_messaging)
   target_link_libraries(test_cpp_framework_channel_messaging PRIVATE
-    zlink::framework_codec_protobuf)
+    zlink::framework protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_fanout_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_fanout_admission.cpp

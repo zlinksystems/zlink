@@ -36,7 +36,8 @@ need them.
     | Optional target | When to add |
     |---|---|
     | `zlink::framework_locations_redis` | Using a Redis location store |
-    | `zlink::framework_codec_protobuf` · `zlink::framework_codec_messagepack` | In place of the default JSON codec |
+    | `zlink::framework_codec_messagepack` | Using the MessagePack serializer |
+    | `zlink::framework_codec_protobuf` | Using Protobuf payloads with the Stream Connector. Server Framework includes Protobuf |
     | `zlink::stream_connector_throwing` | Receiving errors as exceptions |
     | `zlink::stream_e2e_client` | Writing e2e and performance scenario clients |
 
@@ -50,7 +51,7 @@ need them.
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | Default JSON serializer | Cannot be turned off |
     | `opentelemetry-cpp` | Observation | Cannot be turned off |
-    | `protobuf` | Protobuf codec | Only when that target is linked |
+    | `protobuf` | Built-in C++ Framework Protobuf codec | Required by `zlink::framework` |
     | `redis-plus-plus` · `libuv` | Redis location store | Only when that target is linked |
 
     Both compression options default to `ON`, and while they are on the build runs

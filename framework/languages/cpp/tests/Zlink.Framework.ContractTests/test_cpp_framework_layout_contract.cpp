@@ -359,6 +359,13 @@ bool public_headers_do_not_expose_runtime_dependencies (const std::filesystem::p
                     continue;
                 }
                 if ((relative_text
+                       == "framework/include/zlink/framework/contracts/codecs/serializer.hpp"
+                     || relative_text
+                          == "zlink/framework/contracts/codecs/serializer.hpp")
+                    && (needle == "#include <google/protobuf" || needle == "google::protobuf")) {
+                    continue;
+                }
+                if ((relative_text
                        == "connector/core/include/zlink/stream_connector/contracts/"
                           "stream_payload.hpp"
                      || relative_text == "zlink/stream_connector/contracts/stream_payload.hpp")
@@ -1823,7 +1830,7 @@ int main (int argc, char **argv)
       "MessagePack is provided by framework codec extension packages, not connector options");
     ok &= file_does_not_contain (
       root / "CMakeLists.txt", "ZLINK_STREAM_CONNECTOR_WITH_PROTOBUF",
-      "Protobuf is provided by framework codec extension packages, not connector options");
+      "Protobuf is a Framework built-in and must not be a connector core option");
     ok &=
       file_does_not_contain (root / "CMakeLists.txt", "zlink::cpp_codec_",
                              "bindings codec targets must not be restored by C++ framework build");
@@ -1978,7 +1985,7 @@ int main (int argc, char **argv)
       "MessagePack dependency belongs to the framework codec extension package");
     ok &= file_does_not_contain (
       root / "connector/core/packaging/vcpkg/vcpkg.json", "\"protobuf\"",
-      "Protobuf dependency belongs to the framework codec extension package");
+      "Connector core must not add the Framework Protobuf dependency");
     ok &= file_contains (root / "connector/core/packaging/vcpkg/vcpkg.json", "\"openssl\"");
     ok &= file_contains (root / "connector/core/packaging/vcpkg/vcpkg.json", "\"lz4\"");
     ok &= file_contains (root / "connector/e2e-client/packaging/vcpkg/vcpkg.json",

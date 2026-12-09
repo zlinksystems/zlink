@@ -154,32 +154,30 @@ subscribers. For messaging aimed at a specific target, use `send_to_channel` or
 
 ## Codec registration (configuration time)
 
-Unlike other entries, this is a registration call made at host configuration time, not a
-terminal. Applications that only use JSON do not need this entry.
+Protobuf generated messages use the built-in Protobuf serializer without registration. This API
+registers MessagePack and user serializer extensions.
 
 ```cpp
 app.add_zlink_framework([&](auto &options) {
-    options.codecs().use(protobuf_codec_extension); // the value the chosen codec extension package provides
+    options.codecs().use(messagepack_codec_extension); // the value the chosen extension package provides
 });
 ```
 
 ```cmake
-# add this only when Protobuf is needed.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
 ```
 
 **Options.** This call carries the following modifiers.
 
 | Modifier | Default | Meaning |
 | --- | --- | --- |
-| `.use(extension)` | JSON if omitted | Registers a business payload serializer. Can be called multiple times to register several content types |
+| `.use(extension)` | Built-in JSON and Protobuf | Registers a MessagePack or user serializer. Can be called multiple times to register several content types |
 
 **Completion result.** Registers synchronously with no return value. Call this only before the
 host starts.
 
-**When to use.** `options.codecs().use(...)` is not a step for enumerating ordinary message
-types — it is an advanced extension point for connecting a payload that cannot be expressed with
-the default JSON, or a separate binary serializer extension. Handler and client typed APIs read
+**When to use.** `options.codecs().use(...)` connects serializer extensions beyond built-in JSON
+and Protobuf. Protobuf generated messages use Protobuf without additional registration. Handler
+and client typed APIs read
 `request_type`/`reply_type`/`message_type`/`event_type` from handler registration and pick the
 JSON serializer automatically, so you do not need to list every request/reply type in the codec
 configuration.

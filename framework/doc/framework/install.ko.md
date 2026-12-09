@@ -34,7 +34,8 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 타깃 | 추가하는 경우 |
     |---|---|
     | `zlink::framework_locations_redis` | Redis location store를 사용할 때 |
-    | `zlink::framework_codec_protobuf` · `zlink::framework_codec_messagepack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink::framework_codec_messagepack` | MessagePack serializer를 사용할 때 |
+    | `zlink::framework_codec_protobuf` | Stream Connector에서 Protobuf payload를 사용할 때. 서버 Framework에는 Protobuf가 내장되어 있다 |
     | `zlink::stream_connector_throwing` | 오류를 예외로 받을 때 |
     | `zlink::stream_e2e_client` | e2e·성능 시나리오 client를 작성할 때 |
 
@@ -48,7 +49,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | 기본 JSON serializer | 끌 수 없다 |
     | `opentelemetry-cpp` | 관측 | 끌 수 없다 |
-    | `protobuf` | protobuf codec | 해당 타깃을 링크할 때만 |
+    | `protobuf` | C++ Framework 내장 Protobuf codec | `zlink::framework` 필수 의존성 |
     | `redis-plus-plus` · `libuv` | Redis location store | 해당 타깃을 링크할 때만 |
 
     압축 옵션은 둘 다 기본값이 `ON`이고, 켜져 있으면 `find_package(lz4 REQUIRED)`라 **없으면
