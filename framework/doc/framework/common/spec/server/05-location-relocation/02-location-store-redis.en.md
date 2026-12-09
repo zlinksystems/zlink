@@ -253,7 +253,9 @@ size bounds.
   it. Every page returns this time as `StoreNow` and uses only this time for
   expiry decisions. The local clock of the host running the provider instance
   is not used in its place.
-- Page limit is `1..1000`, and encoded page size is at most 4 MiB.
+- Page limit is `1..1000`, and encoded page size is at most 4 MiB. Encoded page size is the sum, over
+  the page's items, of the key's UTF-8 bytes, the value bytes, and 128 bytes (the item's fixed fields
+  such as version, expiry time, and lengths). Every provider cuts pages by this one count.
 - Cursor is opaque UTF-8 `1..4096` bytes.
 - If the snapshot no longer exists or the cursor is invalid, `Expired` is
   returned.
