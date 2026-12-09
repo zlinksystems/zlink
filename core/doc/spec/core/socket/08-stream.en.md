@@ -184,7 +184,7 @@ That message leaves on the next server send tick (the connection layer configura
 There is no ordering between the reliable and unreliable channels.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the largest `body_size_`. The value is 890: the 900-byte inline limit for an unreliable connection-layer message minus the 10-byte unreliable prefix
-(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp` `zlink::unreliable::ChannelLayer::PrefixBytes`; these two constants are the owners).
+(owned by `zlink::unreliable::InlinePayloadBytes`, `ChannelLayer::PrefixBytes` and `MaxUnreliableBodyBytes` in `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`).
 The same 890 bound applies on every path and is checked in one place.
 It is smaller than the 1000-byte starting point the Framework UDP transport spec recommends because the 1200-byte connection-layer packet (`maxPacketSize`) also holds the netcode and yojimbo headers and room for bundling.
 
