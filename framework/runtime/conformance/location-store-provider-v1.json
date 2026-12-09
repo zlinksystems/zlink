@@ -554,6 +554,246 @@
         "hold-proxy"
       ],
       "requiresStoreManager": false
+    },
+    {
+      "id": "postgresql.store-clock",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "Store 관리 도구가 시각을 단조 증가시키고 wall clock 급변에도 한 번에 1.01초보다 앞서지 않는다.",
+      "level": "fault-injection",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.clock-batch-concurrency",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "2,048 key batch mutation 중 Store 시각 갱신과 다른 key writer가 불필요하게 기다리지 않는다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.lock-order",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "서로 다른 key의 lock 번호가 같은 두 batch를 반대 순서로 실행해도 완료된다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.expiry-at-commit",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "판정 후 만료된 Version 조건은 다시 판정해 Conflict를 반환한다.",
+      "level": "fault-injection",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.maximum-batch",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "2,048 unique key와 encoded 4 MiB batch를 원자적으로 적용하며 owner lease 갱신이 3초 안에 끝난다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.synchronous-promotion",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "동기 standby 승격 후 성공한 version이 남고 sequence가 재사용되지 않는다.",
+      "level": "fault-injection",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.unknown-commit",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "COMMIT 결과 유실은 실패이며 직접 읽기와 version으로 적용 여부를 재구성한다.",
+      "level": "fault-injection",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.readonly-rejection",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "Standby와 transaction_read_only server의 모든 operation이 Store failure다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.standby-disconnect",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "동기 standby가 끊긴 primary의 write가 operation timeout 후 Store failure다.",
+      "level": "fault-injection",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.snapshot-stability",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "첫 page 이후 변경·삭제·만료에도 같은 snapshot item과 StoreNow가 유지된다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.snapshot-limits",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "5분 cursor는 Expired이고 다섯 번째 snapshot은 Store failure다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.cursor-bound",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "최대 prefix와 key의 cursor가 4,096 bytes 이하다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.cleanup",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "만료 record와 blob은 정리되고 직전 재기록 행은 남는다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.location-spi",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "Location Store SPI §10의 공통 계약을 PostgreSQL provider로 통과한다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.relocation-spi",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "Relocation Store SPI §9의 공통 계약을 PostgreSQL provider로 통과한다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
+    },
+    {
+      "id": "postgresql.admin-commands",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
+        "section": "13"
+      },
+      "expectedObservation": "init, run, cleanup 명령과 종료 코드가 §4.2 계약을 따른다.",
+      "level": "contract",
+      "infrastructure": [
+        "postgresql-18",
+        "dotnet-provider",
+        "store-manager-process"
+      ],
+      "requiresStoreManager": true
     }
   ],
   "excludedRequirements": [
