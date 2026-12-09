@@ -7,13 +7,17 @@ Framework 0.36.1은 .NET binding 1.30.1과 Core 1.30.0을 사용합니다.
 ## 새 기능
 
 - `Zlink.Framework.Locations.Postgresql`은 PostgreSQL 기반 공식 Location Store와 Relocation Store를 제공합니다. `ZLinkPostgresqlLocationStore`와 `ZLinkPostgresqlRelocationStore`를 각각 등록합니다. (#6841)
-- 같은 패키지가 Store 관리 도구 `zlink-location-postgresql-admin`을 .NET tool로 제공합니다. `init`은 table과 namespace의 Store 시각 행을 만들고, `run`은 멈출 때까지 Store 시각 갱신과 정리를 수행하며, `cleanup`은 정리를 한 번 수행합니다. (#6841)
+- Store 관리 도구는 별도 .NET tool 패키지 `zlink-location-postgresql-admin`으로 제공합니다. `init`은 table과 namespace의 Store 시각 행을 만들고, `run`은 멈출 때까지 Store 시각 갱신과 정리를 수행하며, `cleanup`은 정리를 한 번 수행합니다. (#6841)
 
 ## 설치
 
 ```xml
 <PackageReference Include="Zlink.Framework" Version="0.36.1" />
 <PackageReference Include="Zlink.Framework.Locations.Postgresql" Version="0.36.1" />
+```
+
+```sh
+dotnet tool install zlink-location-postgresql-admin --version 0.36.1
 ```
 
 릴리스 태그는 [`framework-dotnet/v0.36.1`](https://github.com/zlink-systems/zlink/releases/tag/framework-dotnet%2Fv0.36.1)입니다.
