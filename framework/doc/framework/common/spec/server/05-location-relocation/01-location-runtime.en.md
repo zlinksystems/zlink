@@ -2182,7 +2182,8 @@ route depends on the reread owner.
   ([Session and Actor Binding §8](../04-session/02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation)),
   and don't depend on the source's Message Follow route.
 If `ObjectGeneration` differs, or `AuthorityOwnerGeneration` did not increase and the owner is neither the
-source nor the first target, the source still fails with `DataLost`. An indeterminate `Preserve` result repeats under this section's Store-failure policy without a new timer while the source lease is valid. Source lease expiry ends source work under the expired-owner terminal in [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). If the source rereads the authority as absent (`Missing`), the source fence no longer holds, so the source does not attempt `Preserve`.
+source nor the first target, the source still fails with `DataLost`. An indeterminate `Preserve` result repeats under this section's Store-failure policy without a new timer while the source lease is valid. Source lease expiry ends source work under the expired-owner terminal in [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover). If the source rereads the authority as absent (`Missing`), the source fence no longer holds, so the source does not attempt `Preserve`. The source may resume dispatch only
+while its owner lease remains valid under §5.
 
 **Authority deleted after commit.** If the target destroys the Actor after its commit, the authority can become `Missing` before the source reads the commit. So the source does not decide the terminal from `Missing` alone; it confirms the commit with the `actorLeft` (29) sent by this relocation's target. The target sends 29 only after its CAS commit (step 7 of [Spot and Actor Membership §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node)), so a 29 that meets all of the following is commit evidence for this relocation.
 
@@ -2192,9 +2193,6 @@ source nor the first target, the source still fails with `DataLost`. An indeterm
 - `currentAuthorityOwnerGeneration` is greater than the `AuthorityOwnerGeneration` when the source started the relocation.
 
 If this 29 arrived before the source read `Missing`, or arrives before the earlier of the restore deadline and source lease expiry, the source judges the target commit confirmed. The source releases the kept copy, runs source cleanup and the source Spot's `OnLeaveActor` once, and installs no Message Follow route — as in the chained-move exception above, a message that later reaches the source ends with §7.3's no-route result (`Unavailable`). If no matching 29 arrives by then, source work ends under the expired-owner terminal. This judgment adds no timer, constant or separate commit record; it uses only the 29 already exchanged and the restore deadline and lease the source already holds. A lost 29 ends under the expired-owner terminal, the same rule as a failed `OnLeaveActor` notification not blocking completion ([Spot and Actor Membership §4](../03-spot-actor/05-spot-actor-membership.en.md#actor-join-completion)).
-
-The source may resume dispatch only
-while its owner lease remains valid under §5.
 
 During `StoreFailureGrace`, the last fully-read descriptor list is kept. The connection
 intents for the targets in that list (including targets not yet connected) are kept and
