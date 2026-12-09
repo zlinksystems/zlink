@@ -193,8 +193,9 @@ internal static class BenchTransport
             ),
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
-                    && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7" =>
+                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") == "L4"
+                    || (Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
+                        && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7") =>
                 new RawBenchTransport(options, frameworkTarget: true),
 #endif
             "zlink-dotnet-json" => new RawBenchTransport(options),
@@ -909,6 +910,7 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
         if (encodeTypedPayload)
         {
             var envelope = ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
                 isRequest ? ZLinkMessageKind.Request : ZLinkMessageKind.Command,
                 "bench",
                 "BenchTypedPayload",
