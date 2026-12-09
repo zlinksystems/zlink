@@ -98,6 +98,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         Task<ZLinkFrameworkTerminationResult>? shutdown = null;
         try
@@ -214,6 +215,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         try
         {
@@ -321,6 +323,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         Assert.True(source.Runtime.TryGetActorState(actorId, out var sourceActor));
         var handoff = sourceActor.Handoff;
@@ -508,6 +511,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
             .InMesh(RelocationBehaviorHost.MeshName)
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
+        await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(source, target);
 
         var sourceState = await source.Runtime.EnsureStartedStateAsync(CancellationToken.None);
         try
