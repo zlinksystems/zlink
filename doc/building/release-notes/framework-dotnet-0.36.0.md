@@ -23,6 +23,10 @@ Framework 0.36.0 uses the .NET binding 1.30.1 and Core 1.30.0.
 
 - Building the .NET Framework from the repository requires generated wire sources and schema under `framework/runtime/wire`; the project references them through `ZLinkWireDir`; the .NET build instructions run `scripts/wire/fetch-wire.sh` before building. (#6606)
 
+## Known Limitations
+
+- When a remote Actor Join is sent before the connection to the target node is ready, it can end with `NotFound` at once instead of waiting for it (other languages wait within the remaining budget). Fixed in 0.37.0.
+
 ## Install
 
 ```xml
