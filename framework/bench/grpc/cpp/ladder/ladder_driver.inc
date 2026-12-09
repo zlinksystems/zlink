@@ -167,6 +167,7 @@ class ladder_driver_t final : public driver_t
                               throw std::runtime_error ("invalid raw reply protobuf");
                           stream->finish (0, &payload, seq);
                       } else {
+                          ladder::messaging::envelope_codec_t{}.decode_header (views.at (0), false).value ();
                           const auto body = ladder::fixed_body (views[1], stream->size);
                           stream->finish_bytes (0, body.data (), body.size (), seq);
                       }
