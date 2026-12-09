@@ -529,7 +529,41 @@ Store는 제공하지 않는다. 각 option의 뜻과 조건은 [공통 option](
 `std::invalid_argument`를 던진다. 공개 header는 gRPC와 etcd client type을 노출하지 않는다. 나머지
 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
-## 8. 공개하지 않는 타입
+## 8. PostgreSQL extension
+
+```cpp
+namespace zlink::framework::postgresql {
+
+struct postgresql_location_options_t {
+    std::string connection_string;
+    std::string schema{"zlink"};
+    std::string key_namespace;
+    std::chrono::milliseconds operation_timeout{5000};
+};
+
+class postgresql_location_store_t final : public location_store_t {
+public:
+    explicit postgresql_location_store_t(postgresql_location_options_t options);
+    ~postgresql_location_store_t() override;
+};
+
+class postgresql_relocation_store_t final : public relocation_store_t {
+public:
+    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
+    ~postgresql_relocation_store_t() override;
+};
+
+} // namespace zlink::framework::postgresql
+```
+
+공식 PostgreSQL package가 공개하는 provider 표면은 options 하나와 Store 구현 class 두 개이며, 두 Store는 따로
+등록한다. 각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하며, `key_namespace`는 etcd extension과 같이 공통
+option의 `namespace`다. 생성자는 그 조건에 어긋나면 database에 접속하기 전에 `std::invalid_argument`를
+던진다. 공개 header는 PostgreSQL client type을 노출하지 않는다. SQL, advisory lock 번호, 저장 형식, snapshot
+cursor와 connection pool은 implementation detail이다. Store 관리 도구는 이 package에 없다([공통 스펙 §4.2](../../../05-location-relocation/08-location-store-postgresql.ko.md#42-store-관리-도구)). 나머지
+동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
+
+## 9. 공개하지 않는 타입
 
 다음 타입과 operation은 Framework private record 또는 Redis implementation detail이다.
 
