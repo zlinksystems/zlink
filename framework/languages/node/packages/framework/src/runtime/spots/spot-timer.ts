@@ -86,7 +86,11 @@ export interface ZLinkManagedTimerStart {
   readonly paused?: boolean;
   /** Relocated logical schedule the timer continues from. */
   readonly cursor?: ZLinkTimerRelocationState;
+  /** Removes this generation from its owner's registry during finalization. */
+  readonly unregister?: () => Promise<void>;
 }
+
+type ZLinkTimerTurn = (handler: () => Promise<void> | void) => Promise<void>;
 
 export interface ZLinkTimerRelocationPendingTick {
   readonly deliveryIndex: bigint;
@@ -208,10 +212,10 @@ export class ZLinkSpotTimerRegistry {
       this.prepareAddCore(name, handlerType.name, initializing, binding)
     );
     if (prepared.kind === 'reattached') return prepared.handle;
-    if (prepared.previous !== undefined) await prepared.previous.timer.cancel(signal);
+    if (prepared.previous !== undefined) await prepared.previous.timer.cancel();
     const slot: ZLinkTimerBindingSlot = { binding };
     const timer = this.createTimer(name, prepared.generation, periodMs, options, slot);
-    const handle = new ZLinkRegisteredTimer(this, name, prepared.generation, timer);
+    const handle = new ZLinkRegisteredTimer(timer);
     const registered = await this.lane.run(() =>
       this.completeAddCore(name, {
         generation: prepared.generation,
@@ -222,7 +226,7 @@ export class ZLinkSpotTimerRegistry {
         slot
       })
     );
-    if (!registered) await timer.cancel(signal);
+    if (!registered) await timer.cancel();
     return handle;
   }
 
@@ -252,7 +256,7 @@ export class ZLinkSpotTimerRegistry {
           generation: 1n,
           handlerType: state.handlerType,
           timer,
-          handle: new ZLinkRegisteredTimer(this, state.name, 1n, timer),
+          handle: new ZLinkRegisteredTimer(timer),
           restored: true,
           slot
         }
@@ -369,17 +373,6 @@ export class ZLinkSpotTimerRegistry {
     await this.dispose();
   }
 
-  async cancel(
-    name: string,
-    generation: bigint,
-    timer: ZLinkManagedTimer,
-    signal?: AbortSignal
-  ): Promise<void> {
-    throwIfAborted(signal);
-    await this.lane.run(() => this.cancelCore(name, generation, timer));
-    await timer.cancel(signal);
-  }
-
   private createTimer(
     name: string,
     generation: bigint,
@@ -395,7 +388,7 @@ export class ZLinkSpotTimerRegistry {
           name,
           periodMs,
           normalizeTimerOptions(options),
-          async (tick) => {
+          async (tick, runInTurn) => {
             callbackStarted = false;
             const binding = slot.binding;
             if (binding === undefined) return;
@@ -411,14 +404,17 @@ export class ZLinkSpotTimerRegistry {
                 if (
                   current === undefined ||
                   current.generation !== generation ||
-                  current.timer !== timer
+                  current.timer !== timer ||
+                  timer.isDisposed
                 ) {
                   return undefined;
                 }
                 if ((this.executionBarrier?.allowsExecution() ?? this.executionAllowed()) === false)
                   return undefined;
                 callbackStarted = true;
-                return runWithFlow(timerFlow, () => binding.handler.handle(binding.spot, tick));
+                return runInTurn(() =>
+                  runWithFlow(timerFlow, () => binding.handler.handle(binding.spot, tick))
+                );
               });
             await runOutsideZLinkActorExecution(async () => {
               const ready = this.executionBarrier?.waitForExecution();
@@ -432,7 +428,11 @@ export class ZLinkSpotTimerRegistry {
           (tick, cause, event) => slot.binding?.reportFailure?.(tick, cause, event),
           () => callbackStarted,
           this.clock,
-          { paused: true, cursor }
+          {
+            paused: true,
+            cursor,
+            unregister: async () => this.lane.run(() => this.unregister(name, generation, timer))
+          }
         )
     );
     return timer;
@@ -474,7 +474,7 @@ export class ZLinkSpotTimerRegistry {
     return true;
   }
 
-  private cancelCore(name: string, generation: bigint, timer: ZLinkManagedTimer): void {
+  private unregister(name: string, generation: bigint, timer: ZLinkManagedTimer): void {
     const current = this.timers.get(name);
     if (current?.generation === generation && current.timer === timer) {
       this.timers.delete(name);
@@ -483,28 +483,14 @@ export class ZLinkSpotTimerRegistry {
 }
 
 class ZLinkRegisteredTimer implements ZLinkTimer {
-  private finalization: Promise<void> | undefined;
-
-  constructor(
-    private readonly registry: ZLinkSpotTimerRegistry,
-    private readonly name: string,
-    private readonly generation: bigint,
-    private readonly timer: ZLinkManagedTimer
-  ) {}
+  constructor(private readonly timer: ZLinkManagedTimer) {}
 
   get isDisposed(): boolean {
     return this.timer.isDisposed;
   }
 
   cancel(signal?: AbortSignal): Promise<void> {
-    if (this.finalization !== undefined) return this.finalization;
-    try {
-      throwIfAborted(signal);
-    } catch (failure) {
-      return Promise.reject(failure);
-    }
-    this.finalization = this.registry.cancel(this.name, this.generation, this.timer);
-    return this.finalization;
+    return this.timer.cancel(signal);
   }
 
   dispose(): Promise<void> {
@@ -528,21 +514,23 @@ export class ZLinkManagedTimer implements ZLinkTimer {
    */
   private pendingScheduledIndex: bigint | undefined;
   private timeout: unknown;
-  /** The dispatch in flight, from its timer callback until `completeFireCore`. */
+  /** The timer's in-flight work that a caller can drain. */
   running: Promise<void> | undefined;
   private dispatchFailure: { readonly cause: unknown } | undefined;
   private finalization: ZLinkTimerFinalization | undefined;
+  private readonly unregister: ZLinkManagedTimerStart['unregister'];
 
   constructor(
     private readonly name: string,
     readonly periodMs: number,
     private readonly options: Required<ZLinkTimerOptions>,
-    private readonly onTick: (tick: ZLinkTimerTick) => Promise<void>,
+    private readonly onTick: (tick: ZLinkTimerTick, runInTurn: ZLinkTimerTurn) => Promise<void>,
     private readonly onFailure?: ZLinkTimerFailureReporter,
     private readonly shouldWaitForRunningOnCancel: () => boolean = () => true,
     private readonly clock: ZLinkTimerClock = systemTimerClock,
     start: ZLinkManagedTimerStart = {}
   ) {
+    this.unregister = start.unregister;
     const cursor = start.cursor;
     if (cursor === undefined) {
       this.startedAtMs = clock.now();
@@ -563,8 +551,13 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     return this.disposed;
   }
 
-  cancel(_signal?: AbortSignal): Promise<void> {
+  cancel(signal?: AbortSignal): Promise<void> {
     if (this.finalization !== undefined) return this.finalization.promise;
+    try {
+      throwIfAborted(signal);
+    } catch (failure) {
+      return Promise.reject(failure);
+    }
 
     let resolve!: () => void;
     let reject!: (cause: unknown) => void;
@@ -577,9 +570,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
 
     try {
       const preparation = this.lane.run(() => this.cancelCore());
-      void preparation.then((start) => {
-        void this.completeFinalization(start, finalization).then(undefined, reject);
-      }, reject);
+      void this.completeFinalization(preparation, finalization).then(undefined, reject);
     } catch (failure) {
       reject(failure);
     }
@@ -633,41 +624,126 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     this.timeout = startOutsideStateLane(() =>
       this.clock.setTimeout(() => {
         this.timeout = undefined;
-        this.running = this.fire().then(
-          () => undefined,
-          (cause) =>
-            this.lane.run(() => {
+        let completeRunning!: () => void;
+        this.running = new Promise<void>((resolve) => {
+          completeRunning = resolve;
+        });
+        void this.fire(completeRunning).catch(async (cause) => {
+          try {
+            await this.lane.run(() => {
               this.dispatchFailure ??= { cause };
-            })
-        );
+            });
+          } finally {
+            completeRunning();
+          }
+        });
       }, delayMs)
     );
   }
 
-  private async fire(): Promise<void> {
+  private async fire(completeRunning: () => void): Promise<void> {
     const prepared = await this.lane.run(() => this.prepareFireCore());
-    if (prepared === undefined) return;
+    if (prepared === undefined) {
+      completeRunning();
+      return;
+    }
 
-    let shouldContinue = true;
+    const turn: { result?: { readonly cause: unknown } | null } = {};
+    let dispatchFailed = false;
     try {
-      await this.onTick(prepared.tick);
+      await this.onTick(prepared.tick, async (handler) => {
+        try {
+          await handler();
+          turn.result = null;
+        } catch (cause) {
+          turn.result = { cause };
+        }
+        const failure = turn.result;
+        try {
+          await this.finishFire(failure !== null, completeRunning, failure === null);
+        } catch (cleanupFailure) {
+          if (failure !== null && !Object.is(failure.cause, cleanupFailure)) {
+            throw new AggregateError(
+              [failure.cause, cleanupFailure],
+              `Timer '${this.name}' handler and cleanup failed.`
+            );
+          }
+          throw cleanupFailure;
+        }
+        if (failure !== null) throw failure.cause;
+      });
     } catch (cause) {
+      if (turn.result !== undefined) {
+        // Monitoring observers may themselves need a Spot turn.
+        if (turn.result !== null) await this.reportTurnFailure(prepared.tick, turn.result.cause);
+        return;
+      }
       // A tick whose callback had not started when a relocation captured it
       // belongs to the capture: the target delivers it, so the source neither
       // reports nor completes it.
-      const started = this.shouldWaitForRunningOnCancel();
-      if (!started && (await this.lane.run(() => this.pausedForRelocation))) return;
-      shouldContinue = !this.options.stopOnUnhandledException;
-      await this.onFailure?.(
-        prepared.tick,
-        cause,
-        shouldContinue
-          ? ZLinkSpotEventKind.TimerHandlerFailed
-          : ZLinkSpotEventKind.TimerStoppedAfterUnhandledException
-      );
+      if (
+        !this.shouldWaitForRunningOnCancel() &&
+        (await this.lane.run(() => this.pausedForRelocation))
+      ) {
+        completeRunning();
+        return;
+      }
+      dispatchFailed = true;
+      await this.reportFailure(prepared.tick, cause);
     }
+    if (turn.result === undefined) await this.finishFire(dispatchFailed, completeRunning);
+  }
 
-    await this.lane.run(() => this.completeFireCore(shouldContinue));
+  private async finishFire(
+    failed: boolean,
+    completeRunning: () => void,
+    reschedule = true
+  ): Promise<void> {
+    try {
+      await this.lane.run(() =>
+        this.completeFireCore(!failed || !this.options.stopOnUnhandledException, reschedule)
+      );
+    } catch (cause) {
+      await this.lane.run(() => {
+        this.dispatchFailure ??= { cause };
+      });
+      if (!this.disposed) throw cause;
+    } finally {
+      // Cancellation waits for timer state, which settles before the turn awaits cancellation.
+      completeRunning();
+    }
+    if (this.disposed) await this.cancel();
+  }
+
+  private async reportTurnFailure(tick: ZLinkTimerTick, cause: unknown): Promise<void> {
+    const reported = Promise.resolve().then(() => this.reportFailure(tick, cause));
+    if (this.disposed) {
+      await reported;
+      return;
+    }
+    // A continuing timer still drains its failure report before rescheduling.
+    this.running = reported.then(
+      () =>
+        this.lane.run(() => {
+          this.running = undefined;
+          this.scheduleNext();
+        }),
+      (failure) =>
+        this.lane.run(() => {
+          this.dispatchFailure ??= { cause: failure };
+        })
+    );
+    await this.running;
+  }
+
+  private reportFailure(tick: ZLinkTimerTick, cause: unknown): Promise<void> | void {
+    return this.onFailure?.(
+      tick,
+      cause,
+      this.options.stopOnUnhandledException
+        ? ZLinkSpotEventKind.TimerStoppedAfterUnhandledException
+        : ZLinkSpotEventKind.TimerHandlerFailed
+    );
   }
 
   private cancelCore(): ZLinkTimerFinalizationStart {
@@ -681,21 +757,31 @@ export class ZLinkManagedTimer implements ZLinkTimer {
   }
 
   private async completeFinalization(
-    start: ZLinkTimerFinalizationStart,
+    preparation: Promise<ZLinkTimerFinalizationStart>,
     finalization: ZLinkTimerFinalization
   ): Promise<void> {
+    const [prepared, unregistered] = await Promise.allSettled([
+      preparation,
+      this.unregister?.()
+    ]);
     const failures: unknown[] = [];
-    if (start.timeout !== undefined) {
+    if (unregistered.status === 'rejected') failures.push(unregistered.reason);
+    if (prepared.status === 'rejected') {
+      failures.push(prepared.reason);
+    } else {
+      const { timeout, running } = prepared.value;
+      if (timeout !== undefined) {
+        try {
+          this.clock.clearTimeout(timeout);
+        } catch (failure) {
+          failures.push(failure);
+        }
+      }
       try {
-        this.clock.clearTimeout(start.timeout);
+        await running;
       } catch (failure) {
         failures.push(failure);
       }
-    }
-    try {
-      await start.running;
-    } catch (failure) {
-      failures.push(failure);
     }
     const dispatchFailure = await this.lane.run(() => this.dispatchFailure);
     if (dispatchFailure !== undefined) failures.push(dispatchFailure.cause);
@@ -752,16 +838,17 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     );
   }
 
-  private completeFireCore(shouldContinue: boolean): void {
+  private completeFireCore(shouldContinue: boolean, reschedule: boolean): void {
     this.deliveryIndex += 1n;
     this.lastScheduledIndex = this.pendingScheduledIndex!;
     this.pendingScheduledIndex = undefined;
-    this.running = undefined;
+    // A continuing failure retains the scheduling slot until its report drains.
+    if (!shouldContinue || reschedule || this.disposed) this.running = undefined;
     if (!shouldContinue) {
       this.disposed = true;
       return;
     }
-    this.scheduleNext();
+    if (reschedule) this.scheduleNext();
   }
 
   private selectScheduledIndex(): bigint {
