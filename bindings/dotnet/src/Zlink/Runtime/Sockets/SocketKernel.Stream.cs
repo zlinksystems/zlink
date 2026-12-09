@@ -71,11 +71,13 @@ internal sealed partial class SocketKernel
                 ? new StreamUdpMessageInfo(info.Sequence, info.BindingGeneration, info.Channel)
                 : null;
 
-            var headerMessage = Message.MoveFromNativeForOwner(ref header);
+            var headerMessage = Message.AdoptNativeFromPool(ref header);
+            headerInitialized = false;
             Message? bodyMessage = null;
             try
             {
-                bodyMessage = Message.MoveFromNativeForOwner(ref body);
+                bodyMessage = Message.AdoptNativeFromPool(ref body);
+                bodyInitialized = false;
                 result.CompleteReceive(routingId.Value, headerMessage,
                     bodyMessage, udpInfo);
             }
