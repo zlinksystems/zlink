@@ -298,6 +298,19 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
     }
 
+    private ZLinkRouteMeshTargetClassification ClassifyRouteMeshTarget(
+        ZLinkSpotNodeRuntime nodeRuntime,
+        string meshName,
+        RoutingId targetNodeRid
+    ) =>
+        nodeRuntime.Node.RoutingId == targetNodeRid
+            ? nodeRuntime.Registration.ObjectRole == ZLinkMeshNodeObjectRole.Client
+                ? ZLinkRouteMeshTargetClassification.ObjectClientTarget
+                : ZLinkRouteMeshTargetClassification.ReadyEligible
+            : nodeRuntime.UsesManualRouterAcquisition
+                ? nodeRuntime.ClassifyManualRouterTarget(targetNodeRid)
+                : ClassifyAutomaticRouteMeshTarget(nodeRuntime, meshName, targetNodeRid);
+
     internal ZLinkRouteMeshTargetClassification RequireKnownRouteMeshTarget(
         ZLinkSpotNodeRuntime nodeRuntime,
         string routerChannelId,
@@ -306,14 +319,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         string targetName
     )
     {
-        var classification =
-            nodeRuntime.Node.RoutingId == targetNodeRid
-                ? nodeRuntime.Registration.ObjectRole == ZLinkMeshNodeObjectRole.Client
-                    ? ZLinkRouteMeshTargetClassification.ObjectClientTarget
-                    : ZLinkRouteMeshTargetClassification.ReadyEligible
-                : nodeRuntime.UsesManualRouterAcquisition
-                    ? nodeRuntime.ClassifyManualRouterTarget(targetNodeRid)
-                    : ClassifyAutomaticRouteMeshTarget(nodeRuntime, routerChannelId, targetNodeRid);
+        var classification = ClassifyRouteMeshTarget(nodeRuntime, routerChannelId, targetNodeRid);
         return classification switch
         {
             ZLinkRouteMeshTargetClassification.ReadyEligible
@@ -328,6 +334,27 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ),
             _ => throw new InvalidOperationException("Unknown RouteMesh target classification."),
         };
+    }
+
+    // Object Clients cannot receive Node direct requests. The MeshNode owns
+    // request admission using its owner-lane route and descriptor observations.
+    internal void RequireRouteMeshRequestTargetRole(
+        ZLinkSpotNodeRuntime nodeRuntime,
+        string meshName,
+        RoutingId targetNodeRid,
+        string packetName
+    )
+    {
+        if (
+            ClassifyRouteMeshTarget(nodeRuntime, meshName, targetNodeRid)
+            == ZLinkRouteMeshTargetClassification.ObjectClientTarget
+        )
+            throw CreateUnknownRouteTargetException(
+                meshName,
+                targetNodeRid,
+                PacketRouteTarget,
+                packetName
+            );
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SendToSpotViaRouterChannelAsync(
