@@ -173,6 +173,11 @@ Binding 교체, relay 완료, disconnect와 relocation route 갱신은
 [Session–Actor binding](../../../04-session/02-session-actor-binding.ko.md)이 정한다.
 `IZLinkSessionActor.Ref`의 타입은 `ActorRef`다.
 
+**Framework는 STREAM session마다 DI scope를 하나 만들고 그 session이 끝날 때 dispose한다.** Session handler와
+session packet handler는 이 scope에서 처음 쓸 때 한 번 만들고 session이 끝날 때까지 다시 쓴다. 그래서 handler에 주입한
+scoped service(예: Entity Framework `DbContext`)도 connection이 유지되는 동안 같은 instance다. 요청 하나마다 새
+scoped service가 필요하면 `IServiceScopeFactory`를 주입받아 handler 안에서 scope를 만든다.
+
 ## 2. STREAM transport handle
 
 ```csharp

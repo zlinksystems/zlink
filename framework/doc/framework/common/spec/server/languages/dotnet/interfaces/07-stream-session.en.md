@@ -177,6 +177,12 @@ are the .NET callback and call surface. [Session–Actor binding](../../../04-se
 defines replacement, relay completion, disconnect, and relocation route updates.
 `IZLinkSessionActor.Ref` has type `ActorRef`.
 
+**Framework creates one DI scope per STREAM session and disposes it when that session ends.** The session handler
+and session packet handlers are created once from this scope on first use and reused until the session ends, so a
+scoped service injected into a handler (for example an Entity Framework `DbContext`) is the same instance for as long
+as the connection lasts. If each request needs a fresh scoped service, inject `IServiceScopeFactory` and create a
+scope inside the handler.
+
 ## 2. STREAM Transport Handle
 
 ```csharp
