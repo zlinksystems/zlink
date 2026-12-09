@@ -5,6 +5,7 @@ package systems.zlink.bench.withgrpc.frameworkserver;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 
 import systems.zlink.bench.withgrpc.shared.Args;
@@ -29,6 +30,8 @@ import systems.zlink.framework.runtime.channels.BenchApplicationDispatch;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -36,8 +39,10 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkUnhandledDispatchAction;
 import systems.zlink.framework.spring.EnableZLinkFramework;
+import systems.zlink.framework.spring.ZLinkFrameworkAutoConfiguration;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
 
+import java.nio.ByteBuffer;
 import java.util.OptionalLong;
 
 /**
@@ -119,7 +124,9 @@ public class ZLinkFrameworkBenchServer {
     /** Ladder L0–L3: blocking binding receive and direct benchmark handler. */
     private static void runLadderL0(
             String endpoint, String metricsUrl, BenchServerMetrics metrics) throws Exception {
-        try (Context context = Zlink.createContext();
+        try (var scopeContext = handlerActivationLadder()
+                        ? new AnnotationConfigApplicationContext() : null;
+                Context context = Zlink.createContext();
                 RouterSocket router = context.createRouterSocket()) {
             router.setRoutingId(RoutingId.from(BenchContract.SERVER_ROUTING_ID));
             router.options().mandatory(true);
@@ -130,9 +137,18 @@ public class ZLinkFrameworkBenchServer {
                     "{\"implementation\":\"zlink-framework-java-ladder\","
                             + "\"shape\":\"binding receive and protobuf reply\","
                             + "\"endpoint\":\"" + endpoint + "\"}");
+            ZLinkHandlerActivator activator = null;
+            if (scopeContext != null) {
+                scopeContext.registerBean(BenchServerMetrics.class, () -> metrics);
+                scopeContext.refresh();
+                activator = new ZLinkFrameworkAutoConfiguration()
+                        .zlinkHandlerFactory(scopeContext.getAutowireCapableBeanFactory());
+                activator.prepare(LadderPayloadHandler.class);
+            }
+            var handlerActivator = activator;
             Thread owner = new Thread(
                     () -> {
-                        if (ownerLadder()) pumpLadderL5(router, metrics);
+                        if (ownerLadder()) pumpLadderL5(router, metrics, handlerActivator);
                         else pumpLadderL0(router, metrics);
                     }, "bench-framework-ladder-owner");
             owner.setDaemon(true);
@@ -205,7 +221,8 @@ public class ZLinkFrameworkBenchServer {
         }
     }
 
-    private static void pumpLadderL5(RouterSocket router, BenchServerMetrics metrics) {
+    private static void pumpLadderL5(
+            RouterSocket router, BenchServerMetrics metrics, ZLinkHandlerActivator activator) {
         try (var dispatch = new BenchApplicationDispatch();
                 var permits = new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED, OptionalLong.empty(),
@@ -223,7 +240,8 @@ public class ZLinkFrameworkBenchServer {
                         budget.record(ZLinkReceiveBatchBudget.bytesOf(received.parts()));
                         dispatch.submit(permit, received,
                                 () -> handleLadderL3(received, metrics, true,
-                                        ZLinkApplicationJobContext::beforeFirstApplicationInstruction),
+                                        ZLinkApplicationJobContext::beforeFirstApplicationInstruction,
+                                        activator),
                                 error -> {
                                     metrics.recordError();
                                     System.err.println("L5 worker failed: " + error);
@@ -248,6 +266,10 @@ public class ZLinkFrameworkBenchServer {
             metrics.recordError();
             System.err.println("L5 receive failed: " + failure);
         }
+    }
+
+    private static boolean handlerActivationLadder() {
+        return ownerLadder() && System.getenv("ZLINK_BENCH_LADDER_L6") != null;
     }
 
     private static boolean ownerLadder() {
@@ -309,11 +331,12 @@ public class ZLinkFrameworkBenchServer {
 
     private static void handleLadderL3(
             Received received, BenchServerMetrics metrics, boolean typed) {
-        handleLadderL3(received, metrics, typed, null);
+        handleLadderL3(received, metrics, typed, null, null);
     }
 
     private static void handleLadderL3(
-            Received received, BenchServerMetrics metrics, boolean typed, Runnable beforeHandler) {
+            Received received, BenchServerMetrics metrics, boolean typed,
+            Runnable beforeHandler, ZLinkHandlerActivator activator) {
         var wireParts = received.parts();
         if (wireParts.size() != 2) {
             metrics.recordError();
@@ -359,8 +382,12 @@ public class ZLinkFrameworkBenchServer {
             }
             if (typed) {
                 var payload = BenchTypedPayload.decode(parts.getLast().dataBuffer());
-                if (beforeHandler != null) beforeHandler.run();
-                metrics.record(java.nio.ByteBuffer.wrap(payload.body()));
+                if (activator == null) {
+                    if (beforeHandler != null) beforeHandler.run();
+                    metrics.record(ByteBuffer.wrap(payload.body()));
+                } else {
+                    payload = invokeLadderHandler(activator, payload, beforeHandler);
+                }
                 if (received.replyToken().isPresent()) {
                     var response = ZLinkChannelEnvelope.encode(
                             ZLinkChannelEnvelope.reply(header), payload.encode());
@@ -393,6 +420,33 @@ public class ZLinkFrameworkBenchServer {
                     }
                 }
             }
+        }
+    }
+
+    private static BenchTypedPayload invokeLadderHandler(
+            ZLinkHandlerActivator activator, BenchTypedPayload payload, Runnable beforeHandler) {
+        var activation = ZLinkHandlerInstanceOwner.openActivation(
+                activator, LadderPayloadHandler.class);
+        var handler = (LadderPayloadHandler) ZLinkHandlerInstanceOwner.createSingle(
+                activation, LadderPayloadHandler.class);
+        try {
+            beforeHandler.run();
+            return handler.handle(payload);
+        } finally {
+            ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+        }
+    }
+
+    public static final class LadderPayloadHandler {
+        private final BenchServerMetrics metrics;
+
+        public LadderPayloadHandler(BenchServerMetrics metrics) {
+            this.metrics = metrics;
+        }
+
+        BenchTypedPayload handle(BenchTypedPayload payload) {
+            metrics.record(ByteBuffer.wrap(payload.body()));
+            return payload;
         }
     }
 
