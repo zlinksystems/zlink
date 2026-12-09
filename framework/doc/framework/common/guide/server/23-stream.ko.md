@@ -75,8 +75,25 @@ session은 연결 하나를 대표한다. 연결·해제·오류와 packet 도�
 
 === "C#/.NET"
 
+    **`OnDispatchAsync`에서 `Context.Handlers.TryHandleAsync`를 호출해야 등록한 packet handler가 실행된다.**
+    다음 예제는 session의 `Configure`와 `OnDispatchAsync`를 보여 준다.
+
     ```csharp
-    --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
+    public void Configure()
+    {
+        Context.Handlers.AddHandler<PingHandler>(nameof(Ping));
+    }
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage payload,
+        CancellationToken cancellationToken)
+    {
+        if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
+            return;
+
+        throw new InvalidOperationException("Unhandled stream packet.");
+    }
     ```
 
 === "C++"
@@ -156,6 +173,10 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
     ```csharp
     --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:stream-register"
     ```
+
+    수동 등록 `Context.Handlers.AddHandler<T>(name)`은 `T`의 첫 `IZLinkSessionPacketHandler<,>` 인터페이스 하나만 등록한다.
+    수동으로 packet 이름을 지정할 때는 handler 타입마다 이 인터페이스를 하나만 구현한다.
+    `AddHandlersFromAssemblyOf`로 스캔하면 해당 session context에 맞는 handler 인터페이스마다 payload 타입에서 정한 이름으로 등록한다.
 
 === "C++"
 
