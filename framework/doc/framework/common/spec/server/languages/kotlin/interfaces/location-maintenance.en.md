@@ -102,3 +102,11 @@ Kotlin-only registration helper or a wrapper bundling both Stores isn't
 provided. The Redis public surface is limited to the two public Store
 classes' minimal constructor, and connection/key namespace/operation
 timeout options.
+
+## PostgreSQL Extension
+
+The Kotlin application and provider use Java's `ZLinkPostgresqlLocationStore`,
+`ZLinkPostgresqlRelocationStore`, and `ZLinkPostgresqlLocationOptions`
+unchanged ([Java PostgreSQL extension](../../java/interfaces/location-maintenance.en.md#postgresql-extension)).
+A Kotlin-only registration helper or a wrapper bundling both Stores isn't
+provided.

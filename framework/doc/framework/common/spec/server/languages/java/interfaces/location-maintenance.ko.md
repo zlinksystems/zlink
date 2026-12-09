@@ -398,6 +398,38 @@ class 하나의 최소 constructor와 위 options로 제한하며 Relocation Sto
 전에 `IllegalArgumentException`을 던진다. Kotlin은 같은 class를 사용한다. 나머지 동작은
 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
+## PostgreSQL extension
+
+```java
+public final class ZLinkPostgresqlLocationStore
+ implements ZLinkLocationStore, AutoCloseable {
+ public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlRelocationStore
+ implements ZLinkRelocationStore, AutoCloseable {
+ public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
+}
+
+public final class ZLinkPostgresqlLocationOptions {
+ public String connectionString();
+ public ZLinkPostgresqlLocationOptions setConnectionString(String value);
+ public String schema();                          // 기본 "zlink"
+ public ZLinkPostgresqlLocationOptions setSchema(String value);
+ public String namespace();
+ public ZLinkPostgresqlLocationOptions setNamespace(String value);
+ public Duration operationTimeout();              // 기본 5초
+ public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
+}
+```
+
+이 class들은 `systems.zlink.framework.locations.postgresql` package에 있다. 공개하는 provider 표면은 Store
+구현 class 두 개의 최소 constructor와 두 class가 함께 받는 options 하나다. 두 Store는 따로 등록한다. 각
+option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하고, constructor는 그 조건에 어긋나면 database에 접속하기 전에
+`IllegalArgumentException`을 던진다. SQL, advisory lock 번호, 저장 형식, snapshot cursor와 connection
+pool은 implementation detail이다. Store 관리 도구는 이 package에 없다([공통 스펙 §4.2](../../../05-location-relocation/08-location-store-postgresql.ko.md#42-store-관리-도구)). Kotlin은 같은 class를
+사용한다. 나머지 동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
+
 ## 공개하지 않는 계약
 
 다음 항목은 provider나 application이 구현하거나 호출하는 interface가 아니다.

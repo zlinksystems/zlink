@@ -352,7 +352,36 @@ tool command, whose form is defined by
 isn't exported from the package root. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
-## 6. Types Not Made Public
+## 6. PostgreSQL Extension
+
+```ts
+export interface ZLinkPostgresqlLocationOptions {
+ readonly connectionString: string;
+ readonly schema?: string;                // default "zlink"
+ readonly namespace: string;
+ readonly operationTimeoutMs?: number;    // default 5000
+}
+
+export class ZLinkPostgresqlLocationStore implements ZLinkLocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+
+export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
+ constructor(options: ZLinkPostgresqlLocationOptions);
+ dispose(): Promise<void>;
+}
+```
+
+The `@zlink-systems/framework-locations-postgresql` package root exports these declarations. The public provider
+surface is the two Store classes and the one options type both take, and the two Stores are registered separately.
+The meaning and conditions of each option are owned by the [common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options) (`operationTimeoutMs` is the common
+`operationTimeout` in milliseconds), and a constructor throws `TypeError` or `RangeError` before connecting to the
+database when they're violated. SQL, advisory lock numbers, the storage format, snapshot cursors, and the connection
+pool are implementation details. The Store admin tool isn't in this package ([common spec §4.2](../../../05-location-relocation/08-location-store-postgresql.en.md#42-store-admin-tool)). The rest of the behavior is
+owned by the [official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md).
+
+## 7. Types Not Made Public
 
 The following types and operations are Framework-private records or
 Redis implementation details.
