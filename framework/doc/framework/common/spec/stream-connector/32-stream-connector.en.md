@@ -156,6 +156,11 @@ The leading 2 bytes of a STREAM frame are `header_size`.
   packet's server-side counterpart is an Actor bound to that session. The
   value `0` is never used.
 - **Every multi-byte integer is network byte order.**
+- **An `Unreliable` (kind 6) header puts 3 fixed bytes right after `flags`** —
+  `channel u8` (0-255, the channel the sender chose) and
+  `binding_generation u16` (§5.6). The layout after that is the same as
+  `Send`. `binding_generation` is the slot's current generation (1-65535)
+  when `has actor slot` is set, and 0 when it isn't.
 
 Application code doesn't build or modify this header directly — the
 connector runtime owns it.
@@ -170,6 +175,10 @@ connector runtime owns it.
 | has correlation id | `0x08` | The correlation id field is present |
 | has flow id | `0x10` | The `flow_id`/`flow_origin` fields are present |
 | has actor slot | `0x20` | The `actor_slot` field is present |
+
+`has request seq` and `payload compressed` aren't set on an `Unreliable`
+packet. One message fits in 890 bytes (§4.7), so compression gains nothing,
+and there is no reply.
 
 `has flow id` isn't set on a `Control` packet
 ([flow-correlation §3](../server/06-observability/04-flow-correlation.en.md#3-format-and-ownership)).
@@ -211,6 +220,9 @@ The following are all decode errors.
 - A mismatch between the `has request seq`/`has metadata`/`has actor slot`
   flag and actual field presence
 - `Response` or `Error` whose `name_len` isn't `0`
+- `Unreliable` with `has request seq` or `payload compressed` set, or with
+  `has actor slot` set and `binding_generation` 0, or without it and
+  `binding_generation` not 0
 
 ### 4.6 Control Frame
 
@@ -335,11 +347,14 @@ and the server closes that connection
 ([STREAM session](../server/04-session/01-stream-session.en.md)). The
 connector observes this as a connection close.
 
-The only exception is a physical bound set by the transport. On a UDP
-connection ([§3.1](#31-endpoint-scheme--transport)) one reliable message is
-at most 64 KiB (65536 bytes, the connection layer block size) and one
-unreliable message is at most 890 bytes of header plus payload (zlink
-`core/doc/spec/core/socket/08-stream.en.md` §4.1). Over it, the send fails
+The only exception is a physical bound set by the transport. On every
+connection one unreliable message is at most 890 bytes of header plus payload
+(zlink `core/doc/spec/core/socket/08-stream.en.md` §4.1), checked by Core in
+one place regardless of the path. The `Unreliable` header on TCP, TLS and WS
+connections is 3 bytes longer than `Send`, so the same payload fits 3 bytes
+less than on UDP. On a UDP connection ([§3.1](#31-endpoint-scheme--transport))
+one reliable message is at most 64 KiB (65536 bytes, the connection layer
+block size). Over a bound, the send fails
 before the transport write as `ValidationFailed` (§9) and the connection
 stays open. Data larger than 64 KiB goes over a TCP, TLS or WS connection or
 HTTP.
@@ -387,6 +402,14 @@ The user API doesn't handle raw header bytes.
 | Response | 3 | A request's success response |
 | Error | 4 | A request's failure response, or a stream error unrelated to a request |
 | Control | 5 | A connector-internal control frame (§4.6) |
+| Unreliable | 6 | A one-way packet of which only the latest per channel is kept. Used on TCP, TLS, WS and IPC connections. On a UDP connection the Core unreliable prefix carries the channel and generation, and the framework header is `Send` |
+
+An unreliable send goes through the Core unreliable path on a UDP connection,
+and as an `Unreliable` packet into Core's per-connection unreliable queue on a
+TCP, TLS, WS or IPC connection. Either way, Core keeps only the latest message
+per channel. There is no negotiation of the peer's version; clients and
+servers are deployed at the same version (대표님 2026-12-09 23:32). An older
+peer that doesn't know `Unreliable` treats the packet as a decode error.
 
 ### 5.2 Request Correlation
 
@@ -493,7 +516,9 @@ identifier into the payload for that.
   `actor_id` another open slot already uses, an unbound announcement for a
   slot missing from the table, and a packet carrying an `actor_slot` missing
   from the table are all `FrameDecodeFailed` and end the connection per §9.
-- **Binding generation** (for the UDP unreliable path): every slot has a
+- **Binding generation** (for the unreliable path — the Core prefix `bind_gen`
+  on UDP, the `Unreliable` header `binding_generation` on TCP, TLS, WS and
+  IPC): every slot has a
   `binding_generation:u16`. It is set in one place, the server Framework's
   bind path. Within a session a slot's first bind gets 1, each later bind of
   the same slot after an unbind adds 1, and 65535 is followed by 1 (0 is never
@@ -508,7 +533,10 @@ identifier into the payload for that.
   from the current one, an unreliable packet for a slot whose generation has
   not arrived yet, and an unreliable packet for a slot missing from the table
   are **dropped and counted in a metric without ending the connection**
-  (unlike `FrameDecodeFailed` on the reliable path). This decision is made in
+  (unlike `FrameDecodeFailed` on the reliable path). The unreliable queue can
+  overtake the reliable one, so an unreliable packet can arrive after
+  `$zlink.actor.unbound` or a rebind; the same check therefore applies on TCP
+  connections too. This decision is made in
   one place on the receiving side (the receive dispatcher in the connector, the
   Framework receive path on the server). An older connector that does not
   know generations cannot use Actor-slot unreliable sends
@@ -1091,7 +1119,7 @@ test name differs, the meaning must be the same.
 | Typed request/reply | Correlation and matching rule follows §5.2 |
 | Error response | The `Error` payload is §5.3's JSON object, and splits into pending failure / stream error depending on `request_seq` presence |
 | Pending request cleanup | On timeout/close/disconnect, every pending fails and is removed (§5.2). A transport write failure ends the connection with close reason `TransportError`; the failed write's operation ends with `SendFailed`, and other in-progress operations end with `Disconnected` (§9) |
-| Payload size | Neither send nor receive fails because of size. Only the UDP transport bound (reliable 64 KiB, unreliable 890 B) fails **before the transport write** as `ValidationFailed` (§4.7) |
+| Payload size | Neither send nor receive fails because of size. Only the transport bound (UDP reliable 64 KiB, unreliable 890 B on every path) fails **before the transport write** as `ValidationFailed` (§4.7) |
 | Metadata | Bound/duplicate/empty-key validation (§4.4) |
 | Packet name | UTF-8 length limit (§4.2), `$zlink.` prefix reservation (§4.6), the per-language exact interface's default name/override rule |
 | Codec | Connector option injection, codec number sharing, and browser/server dependency separation (§5.4) |
