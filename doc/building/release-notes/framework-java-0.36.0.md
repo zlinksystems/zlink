@@ -7,7 +7,7 @@ Framework 0.36.0 uses the Java binding 1.30.0 and Core 1.30.0.
 ## Distribution
 
 - The Java Framework core JAR includes the linux-x64 and win-x64 UDP issuer. The loader extracts it from the JAR resource. Kotlin uses this behavior through the shared Java core JAR. (#6607)
-- UDP (preview): one `udp://` listener accepts up to 64 concurrent connections. The 65th is rejected at once (#6819).
+- UDP (experimental, not supported): it moves to a QUIC-based transport in 0.37.0. For now one `udp://` listener accepts up to 64 concurrent connections, and the 65th is rejected at once (#6819).
 
 ## Performance
 
