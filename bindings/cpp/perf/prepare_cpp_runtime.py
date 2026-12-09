@@ -8,10 +8,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CPP_PERF_DIR = ROOT / "bindings" / "cpp" / "perf"
 RUNTIME_ROOT = CPP_PERF_DIR / ".runtime"
-C_STREAM_CLIENT = Path(os.environ.get(
-    "PERF_STREAM_CLIENT",
-    str(ROOT / "bindings" / "c" / "build" / "perf" / "perf_stream_client"),
-))
 
 SINGLE_MAP = {
     "cpp_perf_pair": CPP_PERF_DIR / "single" / "build" / "cpp_perf_pair",
@@ -74,7 +70,10 @@ def prepare_multi(runtime_bin: Path) -> None:
     for name, target in MULTI_CLIENT_MAP.items():
         make_symlink(runtime_bin / name, target)
         make_symlink(runtime_bin / target.name, target)
-    make_symlink(runtime_bin / "perf_stream_client", C_STREAM_CLIENT)
+    stream_client = os.environ.get("PERF_STREAM_CLIENT")
+    if stream_client:
+        suffix = ".exe" if os.name == "nt" else ""
+        make_symlink(runtime_bin / f"perf_stream_client{suffix}", Path(stream_client).resolve())
 
 
 def main() -> int:

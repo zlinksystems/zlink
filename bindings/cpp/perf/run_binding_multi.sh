@@ -381,9 +381,6 @@ required_multi_reuse_artifacts() {
         printf '%s|%s\n' \
           "cpp_comp_src_stream_server" \
           "${CPP_PERF_DIR}/multi/build/cpp_comp_src_stream_server"
-        printf '%s|%s\n' \
-          "perf_stream_client" \
-          "${PERF_STREAM_CLIENT:-${ROOT_DIR}/bindings/c/build/perf/perf_stream_client}"
         ;;
     esac
   done
@@ -1089,11 +1086,8 @@ prepare_cpp_runtime_dir() {
   local runtime_lib=""
   core_build_dir="$(resolve_configured_core_build_dir "${OFFICIAL_BUILD_DIR}")"
   runtime_lib="$(resolve_core_runtime_library "${core_build_dir}")"
-  "${SCRIPT_DIR}/prepare_cpp_runtime.py" --suite multi --runtime-lib "${runtime_lib}"
+  PERF_STREAM_CLIENT="$1" "${SCRIPT_DIR}/prepare_cpp_runtime.py" --suite multi --runtime-lib "${runtime_lib}"
 }
-
-RUNTIME_BUILD_DIR="$(prepare_cpp_runtime_dir)"
-RUNTIME_BIN_DIR="${RUNTIME_BUILD_DIR}/bin"
 
 PYTHON_BIN=()
 if command -v python3 >/dev/null 2>&1; then
@@ -1303,6 +1297,12 @@ if [[ -n "${CONNECT_CONCURRENCY}" ]]; then
 fi
 
 PATTERN_CSV="$(IFS=,; echo "${RUN_PATTERNS[*]}")"
+STREAM_CLIENT=""
+if [[ ",${PATTERN_CSV}," == *,STREAM,* ]]; then
+  STREAM_CLIENT="$(bash "${ROOT_DIR}/bindings/c/perf/common/streamclient/resolve.sh" "${PERF_STREAM_CLIENT:-}")"
+fi
+RUNTIME_BUILD_DIR="$(prepare_cpp_runtime_dir "${STREAM_CLIENT}")"
+RUNTIME_BIN_DIR="${RUNTIME_BUILD_DIR}/bin"
 PATTERN_CSV_DISPLAY="$(
   local_items=()
   for pattern in "${RUN_PATTERNS[@]}"; do

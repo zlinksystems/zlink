@@ -577,28 +577,13 @@ function buildPinnedSpawn(command, args, options) {
   };
 }
 
-function resolveSharedStreamClientBinary() {
-  if (process.env.PERF_STREAM_CLIENT_BINARY) {
-    return process.env.PERF_STREAM_CLIENT_BINARY;
-  }
-  let cursor = __dirname;
-  for (let i = 0; i < 8; i += 1) {
-    const candidate = path.join(cursor, 'bindings', 'c', 'build', 'perf', 'perf_stream_client');
-    if (require('node:fs').existsSync(candidate)) {
-      return candidate;
-    }
-    const next = path.dirname(cursor);
-    if (next === cursor) {
-      break;
-    }
-    cursor = next;
-  }
-  throw new Error('shared perf_stream_client not found; build bindings/c first');
-}
-
 function buildClientSpawn(clientPath, clientArgs, args) {
   if (args.pattern !== 'STREAM') {
     return buildPinnedSpawn(process.execPath, [clientPath, ...clientArgs], args);
+  }
+  const streamClient = process.env.PERF_STREAM_CLIENT_BINARY;
+  if (!streamClient) {
+    throw new Error('shared perf_stream_client not set');
   }
   const streamClients = resolveMultiStreamClientCount(args.clients, args.transport);
   const streamCompletionWaitMs = process.env.PERF_MULTI_STREAM_COMPLETION_WAIT_MS
@@ -626,7 +611,7 @@ function buildClientSpawn(clientPath, clientArgs, args) {
   if (Number.isFinite(ioThreads) && ioThreads > 0) {
     streamClientArgs.push('--io-threads', String(ioThreads));
   }
-  return buildPinnedSpawn(resolveSharedStreamClientBinary(), streamClientArgs, args);
+  return buildPinnedSpawn(streamClient, streamClientArgs, args);
 }
 
 function resolveMultiTimeoutSeconds(args) {

@@ -65,30 +65,10 @@ if [[ "${ZLINK_CORE_SOURCE}" == "release" ]]; then
 fi
 
 PERF_REPORT_PY="${SCRIPT_DIR}/perf_report.py"
-# STREAM uses the shared C reference client binary (the measured
-# surface is the Go STREAM server); the Go binding has no STREAM client.
-STREAM_CLIENT_DIR="${REPO_DIR}/bindings/c/perf/common/streamclient"
-STREAM_CLIENT="${REPO_DIR}/bindings/c/build/perf/perf_stream_client"
-STREAM_CLIENT_FALLBACK="${STREAM_CLIENT_DIR}/build/perf_stream_client"
 TOTAL_TIME_ENABLED=0
 
-ensure_stream_client() {
-  if [[ -x "${STREAM_CLIENT}" ]]; then
-    return 0
-  fi
-  if [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return 0
-  fi
-  if bash "${STREAM_CLIENT_DIR}/build.sh" >/dev/null 2>&1 \
-    && [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return 0
-  fi
-  echo "Error: shared perf_stream_client not found and build failed" >&2
-  return 1
-}
-
+# STREAM uses the shared C reference client binary (the measured
+# surface is the Go STREAM server); the Go binding has no STREAM client.
 run_external_stream_client() {
   local transport="$1"
   local size="$2"
@@ -1498,7 +1478,7 @@ exec 3>&1
 exec >/dev/null
 
 if [[ " ${PATTERNS[*]} " == *" STREAM "* ]]; then
-  ensure_stream_client || exit 1
+  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh")"
 fi
 
 result_lines=0

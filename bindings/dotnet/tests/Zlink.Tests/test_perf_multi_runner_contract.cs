@@ -34,23 +34,22 @@ public sealed class test_perf_multi_runner_contract
     }
 
     [Fact]
-    public void reuse_skips_all_builds_and_validates_required_outputs()
+    public void reuse_skips_dotnet_build_and_resolves_the_shared_stream_client()
     {
         string source = ReadSource(RunnerPath());
         string buildBody = FunctionBody(source, "ensure_build_output", "validate_reuse_outputs");
         string reuseBody = FunctionBody(source, "validate_reuse_outputs", "prepare_core_runtime");
-        string streamBody = FunctionBody(source, "ensure_stream_client", "normalize_platform");
 
         Assert.True(buildBody.IndexOf("if [[ \"${REUSE_BUILD}\" -eq 1 ]]",
                 StringComparison.Ordinal)
             < buildBody.IndexOf("dotnet build", StringComparison.Ordinal));
         Assert.Contains(".NET multi ${CONFIGURATION} perf output is missing",
             reuseBody, StringComparison.Ordinal);
-        Assert.Contains("shared STREAM client is missing or not executable",
-            reuseBody, StringComparison.Ordinal);
-        Assert.True(streamBody.IndexOf("if [[ \"${REUSE_BUILD}\" -eq 1 ]]",
-                StringComparison.Ordinal)
-            < streamBody.IndexOf("cmake -S", StringComparison.Ordinal));
+        Assert.DoesNotContain("STREAM_CLIENT", reuseBody, StringComparison.Ordinal);
+        Assert.Contains(
+            "prepare_core_runtime\nif [[ \",${PATTERN},\" == *,STREAM,* ]]; then\n" +
+            "  STREAM_CLIENT=\"$(bash \"${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh\"",
+            source, StringComparison.Ordinal);
 
         int validation = source.IndexOf("validate_reuse_outputs\n",
             StringComparison.Ordinal);

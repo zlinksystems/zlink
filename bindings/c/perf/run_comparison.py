@@ -47,6 +47,7 @@ PATTERN_ALIASES = {
     "STREAMS": STREAM_VARIANT_PATTERNS,
 }
 STREAM_SHARED_CLIENT_BINARY = "perf_stream_client"
+STREAM_CLIENT_PATH = None
 STREAM_SERVER_BINARY_BY_PATTERN = {
     "STREAM": "comp_src_stream_server",
 }
@@ -802,6 +803,12 @@ def apply_perf_runtime_override(env, role):
     env["ZLINK_PERF_RUNTIME_OVERRIDE"] = override
 
 
+def benchmark_binary_path(binary_name):
+    if binary_name == STREAM_SHARED_CLIENT_BINARY and STREAM_CLIENT_PATH:
+        return STREAM_CLIENT_PATH
+    return os.path.join(BUILD_DIR, binary_name + EXE_SUFFIX)
+
+
 def collect_missing_patterns(comparisons, requested):
     missing_current = []
     for current_bin, p_name in comparisons:
@@ -812,7 +819,7 @@ def collect_missing_patterns(comparisons, requested):
 
         missing = False
         for bin_name in required_bins:
-            current_path = os.path.join(BUILD_DIR, bin_name + EXE_SUFFIX)
+            current_path = benchmark_binary_path(bin_name)
             if not os.path.exists(current_path):
                 missing = True
                 break
@@ -831,7 +838,7 @@ def collect_missing_build_targets(comparisons, requested):
         required_bins = resolve_required_binaries(current_bin, p_name)
 
         for bin_name in required_bins:
-            current_path = os.path.join(BUILD_DIR, bin_name + EXE_SUFFIX)
+            current_path = benchmark_binary_path(bin_name)
             if not os.path.exists(current_path) and bin_name not in targets:
                 targets.append(bin_name)
 
@@ -1646,7 +1653,7 @@ def run_sizes_test_stream_shared(
     result_line_callback=None,
 ):
     server_binary_path = os.path.join(BUILD_DIR, server_binary_name + EXE_SUFFIX)
-    shared_client_path = os.path.join(BUILD_DIR, STREAM_SHARED_CLIENT_BINARY + EXE_SUFFIX)
+    shared_client_path = benchmark_binary_path(STREAM_SHARED_CLIENT_BINARY)
     if not os.path.exists(server_binary_path) or not os.path.exists(shared_client_path):
         return {
             "status": "fail",
@@ -4566,7 +4573,7 @@ def parse_args():
 
 
 def main():
-    global BUILD_DIR, CURRENT_LIB_DIR, base_env
+    global BUILD_DIR, CURRENT_LIB_DIR, STREAM_CLIENT_PATH, base_env
 
     args = parse_args()
     os.environ["PERF_RECV_MODE"] = args["recv_mode"]
@@ -4641,6 +4648,13 @@ def main():
         )
         sys.exit(1)
     only_run = bool(selected_patterns) and all(is_pattern(p) for p in selected_patterns)
+
+    if not IS_WINDOWS and any(pattern in STREAM_VARIANT_PATTERNS for pattern in selected_patterns):
+        resolver = os.path.join(SCRIPT_DIR, "common", "streamclient", "resolve.sh")
+        try:
+            STREAM_CLIENT_PATH = subprocess.check_output(["bash", resolver], text=True).strip()
+        except subprocess.CalledProcessError as error:
+            sys.exit(error.returncode)
 
     results_root = resolve_results_root(args["results_dir"])
     results_layout = resolve_results_dirs(results_root)

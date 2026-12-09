@@ -2,6 +2,7 @@
 
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -168,6 +169,13 @@ async function main() {
   process.env.PERF_MULTI_MONITOR_HWM_BYTES = String(options.monitorHwm);
 
   const patternNames = resolveMultiPatternNames(options.pattern);
+  if (patternNames.includes('STREAM')) {
+    const resolver = path.resolve(__dirname, '../../../../c/perf/common/streamclient/resolve.sh');
+    process.env.PERF_STREAM_CLIENT_BINARY = execFileSync(
+      'bash', [resolver, process.env.PERF_STREAM_CLIENT_BINARY || ''],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
+    ).trim();
+  }
   const defaultMsgSizes = defaultMultiMsgSizes(patternNames, options.msgSizesExplicit);
   if (defaultMsgSizes !== null) {
     options.msgSizes = defaultMsgSizes;

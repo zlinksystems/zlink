@@ -71,8 +71,7 @@ else
   export ZLINK_CORE_SOURCE="${ZLINK_CORE_SOURCE:-local}"
 fi
 source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
-STREAM_CLIENT="${PERF_STREAM_CLIENT:-${REPO_DIR}/bindings/c/build/perf/perf_stream_client}"
-STREAM_BUILD_DIR="${REPO_DIR}/bindings/c/build"
+
 CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 RESULTS_ROOT="${DOTNET_DIR}/perf/results"
 PATTERN="ALL"
@@ -270,12 +269,6 @@ validate_reuse_outputs() {
     echo "Run without --reuse-build to build the fixed project output." >&2
     exit 1
   fi
-
-  if [[ ",${PATTERN}," == *,STREAM,* && ! -x "${STREAM_CLIENT}" ]]; then
-    echo "Error: --reuse-build requested but the shared STREAM client is missing or not executable: ${STREAM_CLIENT}" >&2
-    echo "Run without --reuse-build to build the shared STREAM client." >&2
-    exit 1
-  fi
 }
 
 prepare_core_runtime() {
@@ -297,22 +290,6 @@ prepare_core_runtime() {
   echo "Perf runtime libzlink: ${CORE_LIB}"
   export ZLINK_LIBRARY_PATH="${CORE_LIB}"
   zlink_sync_linux_native_dirs_by_find "${PROJECT_DIR}/bin" '*linux-x64/native'
-}
-
-ensure_stream_client() {
-  if [[ -x "${STREAM_CLIENT}" ]]; then
-    return
-  fi
-
-  if [[ "${REUSE_BUILD}" -eq 1 ]]; then
-    echo "Error: --reuse-build requested but the shared STREAM client is missing or not executable: ${STREAM_CLIENT}" >&2
-    exit 1
-  fi
-
-  cmake -S "${REPO_DIR}/bindings/c" -B "${STREAM_BUILD_DIR}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_LTO=OFF >/dev/null
-  cmake --build "${STREAM_BUILD_DIR}" --target perf_stream_client >/dev/null
 }
 
 normalize_platform() {
@@ -1687,7 +1664,7 @@ run_external_stream_client() {
 ensure_build_output
 prepare_core_runtime
 if [[ ",${PATTERN}," == *,STREAM,* ]]; then
-  ensure_stream_client
+  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh" "${PERF_STREAM_CLIENT:-}")"
 fi
 
 if ! PERF_BINARY="$(resolve_perf_binary "${PROJECT_DIR}" "Zlink.BindingBench.Multi")"; then

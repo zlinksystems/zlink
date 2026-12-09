@@ -38,127 +38,30 @@ from perf_runtime import configure_runtime, require_binding_runtime
 ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent.parent.parent.parent
 DEFAULT_PYTHONPATH = ROOT.parent.parent / "src"
-# STREAM client must be the shared C perf_stream_client binary so the
-# measured surface stays the Python STREAM server (see PERF_MULTI_TEST_POLICY).
-STREAM_CLIENT_DIR = REPO_ROOT / "bindings" / "c" / "perf" / "common" / "streamclient"
-STREAM_MULTI_COMMON_DIR = REPO_ROOT / "bindings" / "c" / "perf" / "multi" / "common"
-CANONICAL_STREAM_BUILD_DIR = REPO_ROOT / "bindings" / "c" / "build"
-CANONICAL_STREAM_CLIENT_BIN = CANONICAL_STREAM_BUILD_DIR / "perf" / "perf_stream_client"
-STREAM_CLIENT_BIN = STREAM_CLIENT_DIR / "build" / "perf_stream_client"
-WINDOWS_STREAM_CLIENT_BIN = (
-    REPO_ROOT / "bindings" / "c" / "build-windows" / "perf" / "Release" / "perf_stream_client.exe"
+STREAM_CLIENT_RESOLVER = (
+    REPO_ROOT / "bindings" / "c" / "perf" / "common" / "streamclient" / "resolve.sh"
 )
 
 
-def _is_executable(path):
-    return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
-
-
-def _stream_client_sources():
-    for source_dir in (STREAM_CLIENT_DIR, STREAM_MULTI_COMMON_DIR):
-        if not source_dir.is_dir():
-            continue
-        for pattern in ("*.cpp", "*.hpp"):
-            yield from source_dir.glob(pattern)
-
-
-def _stream_client_is_fresh(path):
-    if not _is_executable(path):
-        return False
-    try:
-        binary_mtime = path.stat().st_mtime_ns
-        return not any(
-            source.stat().st_mtime_ns > binary_mtime
-            for source in _stream_client_sources()
-        )
-    except OSError:
-        return False
-
-
-def _rebuild_canonical_stream_client():
+def _ensure_stream_client():
+    configured = os.environ.get("PERF_STREAM_CLIENT_BIN", "")
     if os.name == "nt":
-        build_dir = WINDOWS_STREAM_CLIENT_BIN.parents[2]
-        command = [
-            "cmake",
-            "--build",
-            str(build_dir),
-            "--config",
-            "Release",
-            "--target",
-            "perf_stream_client",
-        ]
-        output = WINDOWS_STREAM_CLIENT_BIN
-    else:
-        build_dir = CANONICAL_STREAM_BUILD_DIR
-        command = [
-            "cmake",
-            "--build",
-            str(build_dir),
-            "--target",
-            "perf_stream_client",
-        ]
-        output = CANONICAL_STREAM_CLIENT_BIN
-    if not (build_dir / "CMakeCache.txt").is_file():
-        return None
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return output if _stream_client_is_fresh(output) else None
+        canonical = REPO_ROOT / "bindings" / "c" / "build-windows" / "perf" / "Release" / "perf_stream_client.exe"
+        for candidate in (Path(configured), canonical):
+            if candidate.is_file():
+                return candidate.resolve()
 
-
-def _rebuild_fallback_stream_client():
     try:
-        subprocess.run(
-            ["bash", str(STREAM_CLIENT_DIR / "build.sh")],
-            check=True,
-            capture_output=True,
+        return Path(subprocess.check_output(
+            ["bash", str(STREAM_CLIENT_RESOLVER), configured],
             text=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return STREAM_CLIENT_BIN if _stream_client_is_fresh(STREAM_CLIENT_BIN) else None
+        ).strip())
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode) from None
+    except OSError as error:
+        raise SystemExit(f"Error: could not run shared STREAM client resolver: {error}") from None
 
 
-def _ensure_stream_client(*, reuse_build=False):
-    configured = os.environ.get("PERF_STREAM_CLIENT_BIN")
-    candidates = []
-    if configured:
-        candidates.append(Path(configured))
-    if os.name == "nt":
-        candidates.append(WINDOWS_STREAM_CLIENT_BIN)
-    else:
-        candidates.append(CANONICAL_STREAM_CLIENT_BIN)
-    candidates.append(STREAM_CLIENT_BIN)
-
-    if configured and _is_executable(Path(configured)):
-        # An explicit override is user-owned; never rebuild or replace it.
-        return Path(configured)
-
-    if reuse_build:
-        for candidate in candidates:
-            if _is_executable(candidate):
-                return candidate
-        raise SystemExit(
-            "--reuse-build requires an existing executable STREAM client; "
-            f"checked: {', '.join(str(candidate) for candidate in candidates)}"
-        )
-
-    for candidate in candidates[1 if configured else 0 :]:
-        if _stream_client_is_fresh(candidate):
-            return candidate
-
-    rebuilt = _rebuild_canonical_stream_client()
-    if rebuilt is not None:
-        return rebuilt
-    if os.name != "nt":
-        rebuilt = _rebuild_fallback_stream_client()
-        if rebuilt is not None:
-            return rebuilt
-    raise SystemExit(
-        "STREAM client is missing or stale and could not be rebuilt; "
-        f"checked: {', '.join(str(candidate) for candidate in candidates)}"
-    )
 DEFAULT_PATTERNS = (
     "DEALER_DEALER",
     "DEALER_ROUTER",
@@ -1396,7 +1299,7 @@ def main(argv=None):
         print("warning: cpu pinning requested but could not pin to cpu 0", file=sys.stderr)
     patterns = _parse_patterns(args.pattern)
     stream_client_bin = (
-        _ensure_stream_client(reuse_build=args.reuse_build)
+        _ensure_stream_client()
         if "STREAM" in patterns
         else None
     )

@@ -51,10 +51,6 @@ fi
 source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
 source "${ROOT_DIR}/require_java25.sh"
 JAVA_BINDINGS_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
-STREAM_CLIENT="${REPO_DIR}/bindings/c/build/perf/perf_stream_client"
-STREAM_CLIENT_DIR="${REPO_DIR}/bindings/c/perf/common/streamclient"
-STREAM_CLIENT_FALLBACK="${STREAM_CLIENT_DIR}/build/perf_stream_client"
-CORE_BUILD_DIR="${REPO_DIR}/bindings/c/build"
 VERSION_FILE="${REPO_DIR}/VERSION"
 CORE_VERSION="$(awk -F= '/^LIBZLINK_VERSION=/{print $2}' "${VERSION_FILE}")"
 CORE_RUNTIME="${ZLINK_LOCAL_CORE_RUNTIME}"
@@ -567,45 +563,6 @@ ensure_multi_runner() {
   if [[ -f "${dist_zip}" ]]; then
     mkdir -p "${install_dir}"
     unzip -qo "${dist_zip}" -d "${install_dir}"
-  fi
-}
-
-ensure_core_stream_client() {
-  if [[ "${REUSE_BUILD}" -eq 1 ]]; then
-    if [[ -x "${STREAM_CLIENT}" ]]; then
-      return
-    fi
-    if [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-      STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-      return
-    fi
-    if [[ ! -x "${STREAM_CLIENT}" ]]; then
-      echo "shared stream client not found for --reuse-build: ${STREAM_CLIENT}" >&2
-      exit 1
-    fi
-    return
-  fi
-
-  if [[ -x "${STREAM_CLIENT}" ]]; then
-    return
-  fi
-  if [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return
-  fi
-  if bash "${STREAM_CLIENT_DIR}/build.sh" >/dev/null 2>&1 \
-    && [[ -x "${STREAM_CLIENT_FALLBACK}" ]]; then
-    STREAM_CLIENT="${STREAM_CLIENT_FALLBACK}"
-    return
-  fi
-
-  cmake -S "${REPO_DIR}/bindings/c/perf" -B "${CORE_BUILD_DIR}" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_LTO=OFF \
-    -DZLINK_CXX_STANDARD=17 >/dev/null
-  cmake --build "${CORE_BUILD_DIR}" --target perf_stream_client >/dev/null
-  if [[ ! -x "${STREAM_CLIENT}" && -x "${CORE_BUILD_DIR}/perf_stream_client" ]]; then
-    STREAM_CLIENT="${CORE_BUILD_DIR}/perf_stream_client"
   fi
 }
 
@@ -1357,7 +1314,7 @@ run_socket_case() {
 }
 
 if printf '%s\n' "${patterns[@]}" | grep -qx 'STREAM'; then
-  ensure_core_stream_client
+  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh")"
 fi
 IFS=',' read -r -a transports <<< "$(trim_csv "${TRANSPORTS}")"
 requested_patterns="$(IFS=,; echo "${patterns[*]}")"

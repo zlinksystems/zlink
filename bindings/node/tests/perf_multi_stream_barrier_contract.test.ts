@@ -59,18 +59,15 @@ test('STREAM client preparation failure reaps its already-ready server', async (
   const pidFile = path.join(directory, 'server.pid');
   const oldPidFile = process.env.PERF_TEST_SERVER_PID_FILE;
   const oldClient = process.env.PERF_STREAM_CLIENT_BINARY;
-  const originalExistsSync = fs.existsSync;
   process.env.PERF_TEST_SERVER_PID_FILE = pidFile;
   delete process.env.PERF_STREAM_CLIENT_BINARY;
-  fs.existsSync = (candidate) => String(candidate).endsWith('/bindings/c/build/perf/perf_stream_client')
-    ? false : originalExistsSync(candidate);
   let serverPid;
   try {
     await assert.rejects(spawnMultiPair(
       '../../../tests/fixtures/perf_multi_ready_server.js', null,
       { pattern: 'STREAM', transport: 'tcp', msgSize: 1024, duration: 1,
         clients: 1, pinCpu: false, serverReadyTimeoutMs: 1000 }
-    ), /shared perf_stream_client not found/);
+    ), /shared perf_stream_client not set/);
     serverPid = Number(fs.readFileSync(pidFile, 'utf8'));
     assert.throws(() => process.kill(serverPid, 0), { code: 'ESRCH' });
   } finally {
@@ -81,7 +78,6 @@ test('STREAM client preparation failure reaps its already-ready server', async (
     else process.env.PERF_TEST_SERVER_PID_FILE = oldPidFile;
     if (oldClient === undefined) delete process.env.PERF_STREAM_CLIENT_BINARY;
     else process.env.PERF_STREAM_CLIENT_BINARY = oldClient;
-    fs.existsSync = originalExistsSync;
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });

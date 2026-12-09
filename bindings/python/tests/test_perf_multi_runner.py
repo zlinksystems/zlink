@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,13 +49,11 @@ from perf_multi_reqrep_client import submit_managed_request
 from perf_multi_reqrep_server import submit_reqrep_reply
 from perf_multi_stream_server import classify_control_line, wait_connection_ready_count
 from run_benchmarks import (
-    CANONICAL_STREAM_CLIENT_BIN,
     DEFAULT_PATTERNS,
     POLICY_TRANSPORTS,
-    STREAM_CLIENT_BIN,
+    STREAM_CLIENT_RESOLVER,
     _build_options,
     _clients_for_pattern,
-    _ensure_stream_client,
     _normalize_pattern,
     _options_clients_display,
     _parse_patterns,
@@ -261,50 +260,48 @@ class PerfMultiRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "outside the source package"):
                 require_binding_runtime(ROOT / "src")
 
-    def test_python_runner_reuse_never_builds_missing_stream_client(self):
-        with mock.patch("run_benchmarks._is_executable", return_value=False):
-            with mock.patch("run_benchmarks.subprocess.run") as build:
-                with self.assertRaisesRegex(SystemExit, "--reuse-build"):
-                    _ensure_stream_client(reuse_build=True)
-        build.assert_not_called()
-
-    def test_python_runner_prefers_canonical_stream_client(self):
-        executable = {CANONICAL_STREAM_CLIENT_BIN, STREAM_CLIENT_BIN}
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch(
-                "run_benchmarks._is_executable",
-                side_effect=lambda path: path in executable,
-            ):
-                with mock.patch("run_benchmarks._stream_client_is_fresh", return_value=True):
-                    selected = _ensure_stream_client()
-        self.assertEqual(selected, CANONICAL_STREAM_CLIENT_BIN)
-
-    def test_python_runner_rebuilds_stale_canonical_stream_client(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch("run_benchmarks._stream_client_is_fresh", return_value=False):
-                with mock.patch(
-                    "run_benchmarks._rebuild_canonical_stream_client",
-                    return_value=CANONICAL_STREAM_CLIENT_BIN,
-                ) as rebuild_canonical:
-                    with mock.patch(
-                        "run_benchmarks._rebuild_fallback_stream_client"
-                    ) as rebuild_fallback:
-                        selected = _ensure_stream_client()
-        self.assertEqual(selected, CANONICAL_STREAM_CLIENT_BIN)
-        rebuild_canonical.assert_called_once_with()
-        rebuild_fallback.assert_not_called()
-
-    def test_python_runner_reuse_accepts_canonical_without_freshness_rebuild(self):
-        executable = {CANONICAL_STREAM_CLIENT_BIN, STREAM_CLIENT_BIN}
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch(
-                "run_benchmarks._is_executable",
-                side_effect=lambda path: path in executable,
-            ):
-                with mock.patch("run_benchmarks._stream_client_is_fresh") as freshness:
-                    selected = _ensure_stream_client(reuse_build=True)
-        self.assertEqual(selected, CANONICAL_STREAM_CLIENT_BIN)
-        freshness.assert_not_called()
+    def test_shared_stream_client_resolution_order_and_build_failure(self):
+        cases = (
+            ("canonical", True, True, False, 0, "canonical"),
+            ("fallback", False, True, False, 0, "fallback"),
+            ("build", False, False, True, 1, "fallback"),
+            ("failure", False, False, False, 1, None),
+        )
+        for name, has_canonical, has_fallback, build_succeeds, attempts, selected in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                binding = Path(directory) / "bindings" / "c"
+                client_dir = binding / "perf" / "common" / "streamclient"
+                client_dir.mkdir(parents=True)
+                resolver = client_dir / "resolve.sh"
+                shutil.copyfile(STREAM_CLIENT_RESOLVER, resolver)
+                canonical = binding / "build" / "perf" / "perf_stream_client"
+                fallback = client_dir / "build" / "perf_stream_client"
+                for binary, present in ((canonical, has_canonical), (fallback, has_fallback)):
+                    binary.parent.mkdir(parents=True)
+                    if present:
+                        binary.touch()
+                        binary.chmod(0o755)
+                build = client_dir / "build.sh"
+                build.write_text(
+                    'cd "$(dirname "$0")"\n'
+                    'echo build >> attempts\n'
+                    + ('touch build/perf_stream_client\nchmod +x build/perf_stream_client\n'
+                       if build_succeeds else 'exit 1\n')
+                )
+                result = subprocess.run(["bash", str(resolver)], capture_output=True, text=True)
+                attempted = client_dir / "attempts"
+                self.assertEqual(attempted.read_text().splitlines() if attempted.exists() else [],
+                                 ["build"] * attempts)
+                if selected is None:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(str(canonical), result.stderr)
+                    self.assertIn(str(fallback), result.stderr)
+                    self.assertIn("build.sh did not produce an executable", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(),
+                                     str({"canonical": canonical, "fallback": fallback}[selected]))
 
     def test_stream_start_barrier_waits_for_server_ack_before_client_start(self):
         events = []

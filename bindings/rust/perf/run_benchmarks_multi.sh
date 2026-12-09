@@ -68,8 +68,6 @@ print_total_time() {
     elapsed=$(($(date +%s) - START_SECONDS))
     echo "Total benchmark time: ${elapsed}s (${elapsed}s, exit=${status})"
 }
-STREAM_BUILD_DIR="${SCRIPT_DIR}/build/stream-client"
-STREAM_CLIENT="${PERF_STREAM_CLIENT:-}"
 REUSE_BUILD=0
 CLEAN_BUILD=0
 
@@ -557,47 +555,10 @@ default_io_threads_for_pattern() {
     printf '%s' "${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}"
 }
 
-ensure_shared_stream_client() {
-    if [[ "${REUSE_BUILD}" -eq 1 ]]; then
-        if [[ -z "${STREAM_CLIENT}" ]]; then
-            STREAM_CLIENT="${STREAM_BUILD_DIR}/perf_stream_client"
-        fi
-        if [[ -z "${STREAM_CLIENT}" || ! -x "${STREAM_CLIENT}" ]]; then
-            echo "shared stream client not found for --reuse-build: ${STREAM_CLIENT}" >&2
-            exit 1
-        fi
-        return
-    fi
-
-    if [[ "${CLEAN_BUILD}" -eq 1 ]]; then
-        rm -rf "${STREAM_BUILD_DIR}"
-    fi
-    mkdir -p "${STREAM_BUILD_DIR}"
-    local cxx_bin
-    cxx_bin="${CXX:-g++}"
-    "${cxx_bin}" \
-        -O2 \
-        -std=c++17 \
-        -Wall \
-        -Wextra \
-        "${REPO_DIR}/bindings/c/perf/common/streamclient/perf_stream_client.cpp" \
-        -o "${STREAM_BUILD_DIR}/perf_stream_client" \
-        -pthread \
-        -lssl \
-        -lcrypto >/dev/null
-    STREAM_CLIENT="${STREAM_BUILD_DIR}/perf_stream_client"
-    if [[ -z "${STREAM_CLIENT}" || ! -x "${STREAM_CLIENT}" ]]; then
-        echo "shared stream client binary not found after build: ${STREAM_BUILD_DIR}" >&2
-        exit 1
-    fi
-}
-
 if [[ -n "${BUILD_DIR}" ]]; then
     TARGET_DIR="${BUILD_DIR}/rust-multi"
-    STREAM_BUILD_DIR="${BUILD_DIR}/stream-client"
 else
     TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/zlink-rust-target/perf-multi}"
-    STREAM_BUILD_DIR="${TMPDIR:-/tmp}/zlink-rust-perf-stream-client"
 fi
 BIN_DIR="${TARGET_DIR}/release"
 
@@ -651,7 +612,7 @@ fi
 PATTERN="$(normalize_patterns "${PATTERN}")"
 IFS=',' read -ra PATTERNS <<< "${PATTERN}"
 if printf '%s\n' "${PATTERNS[@]}" | grep -qx 'STREAM'; then
-    ensure_shared_stream_client
+    STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh" "${PERF_STREAM_CLIENT:-}")"
 fi
 
 IFS=',' read -ra TRANSPORT_LIST <<< "${TRANSPORTS}"
