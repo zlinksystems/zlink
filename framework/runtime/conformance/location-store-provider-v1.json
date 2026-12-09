@@ -561,10 +561,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "Store 관리 도구가 시각을 단조 증가시키고 wall clock 급변에도 한 번에 1.01초보다 앞서지 않는다.",
+      "expectedObservation": "[etcd provider §12](07-location-store-etcd.ko.md#12-검증-요구)의 Store 시각 항목을 이 provider와 Store 관리 도구로 모두 통과한다.",
       "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -576,10 +577,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "2,048 key batch mutation 중 Store 시각 갱신과 다른 key writer가 불필요하게 기다리지 않는다.",
+      "expectedObservation": "2,048 key batch가 commit하는 동안 Store 시각 갱신이 그 commit 시간만큼만 늦어지고, 다른 key의 writer가 batch의 mutation 시간 동안 멈추지 않는다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -591,10 +593,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "서로 다른 key의 lock 번호가 같은 두 batch를 반대 순서로 실행해도 완료된다.",
+      "expectedObservation": "서로 다른 key의 lock 번호가 같은 두 batch를 반대 순서의 key로 동시에 실행해도 둘 다 끝난다. SHA-256 충돌은 찾을 수 없으므로 이 항목만 공개 표면 대신 lock 번호 계산을 바꿀 수 있는 provider 내부 시험 경로로 확인한다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -606,10 +609,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "판정 후 만료된 Version 조건은 다시 판정해 Conflict를 반환한다.",
+      "expectedObservation": "판정 뒤 적용 전에 Store 시각이 `Version` 조건 record의 만료 시각을 지나면 그 batch는 `Applied`가 아니며, 다시 수행한 판정의 결과(`Conflict`)를 반환한다.",
       "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -621,10 +625,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "2,048 unique key와 encoded 4 MiB batch를 원자적으로 적용하며 owner lease 갱신이 3초 안에 끝난다.",
+      "expectedObservation": "2,048 unique key와 encoded 4 MiB인 batch가 하나의 commit으로 적용되고, 그동안 다른 provider의 owner lease 갱신이 3초 안에 끝난다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -636,10 +641,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "동기 standby 승격 후 성공한 version이 남고 sequence가 재사용되지 않는다.",
+      "expectedObservation": "동기 standby를 승격하면 `Applied`를 받은 변경이 같은 version으로 읽히고, sequence가 이미 쓴 version을 다시 내주지 않는다.",
       "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -651,10 +657,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "COMMIT 결과 유실은 실패이며 직접 읽기와 version으로 적용 여부를 재구성한다.",
+      "expectedObservation": "`COMMIT`을 보낸 뒤 결과를 받기 전에 primary를 종료하면 commit 여부 불명으로 끝나고, 직접 읽기와 version으로 적용 여부를 판정할 수 있다.",
       "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -666,10 +673,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "Standby와 transaction_read_only server의 모든 operation이 Store failure다.",
+      "expectedObservation": "Standby나 `transaction_read_only = on`인 server에 접속하면 모든 operation이 Store failure다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -681,10 +689,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "동기 standby가 끊긴 primary의 write가 operation timeout 후 Store failure다.",
+      "expectedObservation": "동기 standby가 끊긴 primary에서 쓰기가 operation timeout 뒤 Store failure로 끝나고 `Applied`로 반환되지 않는다.",
       "level": "fault-injection",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -696,10 +705,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "첫 page 이후 변경·삭제·만료에도 같은 snapshot item과 StoreNow가 유지된다.",
+      "expectedObservation": "첫 page 뒤의 변경·삭제·만료에도 같은 snapshot의 page가 같은 item과 `StoreNow`를 반환한다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -711,10 +721,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "5분 cursor는 Expired이고 다섯 번째 snapshot은 Store failure다.",
+      "expectedObservation": "5분이 지난 cursor와 다섯 번째로 동시에 연 snapshot이 각각 `Expired`와 Store failure다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -726,10 +737,11 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "최대 prefix와 key의 cursor가 4,096 bytes 이하다.",
+      "expectedObservation": "가장 긴 prefix와 key에서 cursor가 4,096 bytes를 넘지 않는다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
@@ -741,59 +753,140 @@
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "만료 record와 blob은 정리되고 직전 재기록 행은 남는다.",
+      "expectedObservation": "만료된 record와 blob은 정리 뒤 사라지고, 정리 직전에 다시 기록된 행은 남는다.",
       "level": "contract",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
       "requiresStoreManager": true
     },
     {
-      "id": "postgresql.location-spi",
+      "id": "postgresql.cross-language-read",
       "spec": {
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "Location Store SPI §10의 공통 계약을 PostgreSQL provider로 통과한다.",
-      "level": "contract",
+      "expectedObservation": "한 언어 provider가 쓴 record와 blob을 다른 언어 provider가 같은 bytes, version, expiry로 읽는다.",
+      "level": "cross-language",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
       "requiresStoreManager": true
     },
     {
-      "id": "postgresql.relocation-spi",
+      "id": "postgresql.cross-language-version-condition",
       "spec": {
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "Relocation Store SPI §9의 공통 계약을 PostgreSQL provider로 통과한다.",
-      "level": "contract",
+      "expectedObservation": "한 언어가 읽은 version으로 다른 언어가 건 `Version` 조건이 참이고, 그 record를 바꾼 뒤에는 거짓이다.",
+      "level": "cross-language",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
       "requiresStoreManager": true
     },
     {
-      "id": "postgresql.admin-commands",
+      "id": "postgresql.cross-language-counter-lock",
       "spec": {
         "file": "framework/doc/framework/common/spec/server/05-location-relocation/08-location-store-postgresql.ko.md",
         "section": "13"
       },
-      "expectedObservation": "init, run, cleanup 명령과 종료 코드가 §4.2 계약을 따른다.",
-      "level": "contract",
+      "expectedObservation": "두 언어 provider가 같은 key에 동시에 건 `SumAtMost`+`Add` batch가 상한을 넘지 않는다(§3.4 lock 번호 일치).",
+      "level": "cross-language",
       "infrastructure": [
         "postgresql-18",
+        "provider-adapter",
         "dotnet-provider",
         "store-manager-process"
       ],
       "requiresStoreManager": true
+    },
+    {
+      "id": "relocation.put-identity",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "같은 reference와 같은 bytes를 다시 `Put`하면 `AlreadyStored`, 다른 bytes를 저장하면 `Conflict`다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.maximum-blob",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "64 MiB application data와 23-byte envelope로 구성한 encoded blob, 최대 4,096개 data chunk와 256 GiB 전체 payload 계약을 지원한다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.unknown-put-reconstruction",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "`Put` 결과를 받지 못한 뒤 `Read`나 같은 입력의 `Put`으로 저장 여부를 재구성할 수 있다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.timeout-reconstruction",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Redis operation timeout은 connection 획득과 실제 command를 제한하며, timeout 뒤 완료된 write는 같은 reference와 bytes를 사용한 retry로 `AlreadyStored`임을 확인할 수 있다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.stable-read-bytes",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "`Read`가 반환한 bytes는 consumer가 사용하는 동안 변경되지 않는다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.renew-delete-expiry",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "`Renew`와 `Delete`를 다시 실행해도 payload가 달라지지 않으며, expiry는 provider clock으로 계산한다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
+    },
+    {
+      "id": "relocation.orphan-expiry",
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Location Store 게시 전에 실패한 payload는 retention 만료 뒤 orphan cleanup 대상이 된다.",
+      "level": "contract",
+      "infrastructure": ["redis-cluster", "provider-adapter"],
+      "requiresStoreManager": false
     }
   ],
   "excludedRequirements": [
@@ -836,6 +929,62 @@
       },
       "expectedObservation": "v11 MeshNode 수용 공간 record가 그대로 남아 있고 그 record의 대상 counter key 하나가 이미 있는 Store로 v12 node를 시작하면, startup이 configuration error로 끝나고 옛 record와 counter key는 바뀌지 않는다.",
       "reason": "이 항목은 Redis provider 또는 Redis 배치만 지정하며 etcd provider에는 적용하지 않는다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "여러 chunk로 나눈 payload를 맨 앞 목록의 순서와 전체 checksum으로 복원하고, chunk 하나라도 없거나 checksum이 다르면 그 payload 전체를 `DataLost`로 처리한다.",
+      "reason": "Framework 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Published reference의 사용 종료를 Location Store에 commit하기 전에 payload를 삭제하지 않는다.",
+      "reason": "Framework 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Location Store와 Relocation Store를 같은 Redis와 서로 다른 Redis 구성에 각각 등록할 수 있다.",
+      "reason": "Framework 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "SPI에 Actor·Spot 이동 이력을 조회하는 operation이 없다.",
+      "reason": "Framework 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Redis provider의 public declaration에는 relocation 단계·manifest DTO, script와 key 배치 type이 없다.",
+      "reason": "Framework의 Redis provider 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고, raw-bytes `STRING`으로 `PSETEX` 또는 `SET`의 `PX` option을 사용해 저장된다 — 이 벡터는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가 제공한다.",
+      "reason": "Framework의 Redis provider 시험이 판정한다."
+    },
+    {
+      "spec": {
+        "file": "framework/doc/framework/common/spec/server/05-location-relocation/03-relocation-store-redis.ko.md",
+        "section": "9"
+      },
+      "expectedObservation": "인식하지 못하는 payload 형식을 만나면 명시적으로 실패하며, 옛 key 형식을 읽어 새 `zlink-relocation-v1` 형식으로 변환하는 하위 호환 경로가 없다.",
+      "reason": "Framework의 Redis provider 시험이 판정한다."
     }
   ]
 }
