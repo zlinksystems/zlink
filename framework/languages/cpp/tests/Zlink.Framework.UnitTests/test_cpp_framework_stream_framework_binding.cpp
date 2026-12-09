@@ -462,15 +462,16 @@ int binding_submission_order ()
     if (!bound)
         return 1;
     auto headers = read_headers ();
-    while (headers.size () < 2 && std::chrono::steady_clock::now () < deadline) {
+    while (headers.size () < 3 && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::yield ();
         headers = read_headers ();
     }
     for (const auto &header : headers)
         std::cout << "publication frame=" << header.packet_name () << '\n';
-    const bool published_in_order = registrar_sent && headers.size () == 2
+    const bool published_in_order = registrar_sent && headers.size () == 3
                                     && headers[0].packet_name () == "$zlink.actor.bound"
-                                    && headers[1].actor_slot () == 1;
+                                    && headers[1].packet_name () == "$zlink.actor.generation"
+                                    && headers[2].actor_slot () == 1;
     auto delayed = gateway.actor_context (actor).bound_session ().send (std::string ("delayed"));
     auto delivery = gateway.admit_bound_session_delivery (actor, 0);
     if (!delivery)
@@ -500,15 +501,15 @@ int binding_submission_order ()
               << " error=" << (late.error () ? late.error ()->what () : "none") << '\n';
     do {
         headers = read_headers ();
-        if (headers.size () == 4)
+        if (headers.size () == 5)
             break;
         std::this_thread::yield ();
     } while (std::chrono::steady_clock::now () < deadline);
     for (const auto &header : headers)
         std::cout << "terminal frame=" << header.packet_name () << '\n';
     const bool retired_in_order =
-      headers.size () == 4 && headers[2].packet_name () == "accepted.push"
-      && headers[2].actor_slot () == 1 && headers[3].packet_name () == "$zlink.actor.unbound";
+      headers.size () == 5 && headers[3].packet_name () == "accepted.push"
+      && headers[3].actor_slot () == 1 && headers[4].packet_name () == "$zlink.actor.unbound";
     std::cout << "publication_order=" << published_in_order
               << " retirement_order=" << retired_in_order << '\n';
     return published_in_order && retired_in_order && !late ? 0 : 5;
@@ -582,7 +583,8 @@ int reply_submission_after_unbound (bool retire)
             return 3;
     }
     const auto &terminal = headers.back ();
-    return headers.size () == (retire ? 3 : 2)
+    return headers.size () == (retire ? 4 : 3)
+               && headers[1].packet_name () == "$zlink.actor.generation"
                && terminal.kind () == stream_message_kind_t::response
                && terminal.request_seq () == 1
                && terminal.correlation_id () == "late-reply-correlation"

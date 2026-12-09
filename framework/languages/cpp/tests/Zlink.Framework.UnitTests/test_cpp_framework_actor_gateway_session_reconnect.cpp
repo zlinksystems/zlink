@@ -211,7 +211,7 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
     }
     const auto stale_capability_push =
       (*staged_old_sink) ("reconnected-push", stream_codec_t::message_pack,
-                          zlink::message_t::from ("payload"))
+                          zlink::message_t::from ("payload"), std::nullopt)
         .result ();
     if (!stale_capability_push)
         return 6;

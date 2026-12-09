@@ -557,6 +557,14 @@ int main (int argc, char **argv)
     if (const auto bound = bound_actors_are_current_ordered_snapshot (); bound != 0) {
         return 10 + bound;
     }
+    if (const auto notification = failed_binding_notification_ends_the_binding ();
+        notification != 0) {
+        return 200 + notification;
+    }
+    if (const auto encoder = actor_generation_control_requires_slot_and_generation ();
+        encoder != 0) {
+        return 210 + encoder;
+    }
     if (const auto idempotent = bind_or_get_reuses_same_physical_session_generation ();
         idempotent != 0) {
         return 155 + idempotent;

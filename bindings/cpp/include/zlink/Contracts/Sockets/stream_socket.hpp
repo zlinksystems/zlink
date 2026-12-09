@@ -4,6 +4,8 @@
 #include "message_socket_contracts.hpp"
 #include "../Messaging/stream_packet.hpp"
 
+#include <span>
+
 namespace zlink
 {
 
@@ -18,6 +20,13 @@ class stream_socket_t : public routed_message_socket_t
     // Receive one message into a caller-provided received_t.
     // Returns 0 on success, a recv_result_t value on receive failure or no data, and -1 only for binding-local failure with errno set.
     int recv (received_t &out_, recv_flags_t flags_ = recv_flags_t::none);
+
+    /// Returns false if the peer does not support unreliable sends.
+    bool send_unreliable (const routing_id_t &target_rid_,
+                          uint8_t channel_,
+                          uint16_t binding_generation_,
+                          uint16_t header_length_,
+                          std::span<const uint8_t> body_);
 
     bool recv_packet (stream_packet_t &out_,
                       recv_flags_t flags_ = recv_flags_t::none);

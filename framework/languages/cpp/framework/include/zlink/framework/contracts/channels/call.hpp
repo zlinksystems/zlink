@@ -340,7 +340,10 @@ class send_call_t
         async ().result ().value ();
     }
 
-    task_t<void> async ()
+    task_t<void> async () { return async (std::nullopt); }
+
+  private:
+    task_t<void> async (std::optional<std::uint8_t> unreliable_channel)
     {
         if (_submission->claimed ()) {
             return task_t<void> (
@@ -364,7 +367,7 @@ class send_call_t
             return detail::submit_one_way_task ([immediate = *_immediate] { return immediate; });
         }
         if (_async_submit) {
-            return _async_submit (_packet_name, _metadata);
+            return _async_submit (_packet_name, _metadata, unreliable_channel);
         }
         return detail::submit_one_way_task (
           [packet_name = _packet_name, metadata = _metadata, submit = _submit] () {
@@ -372,9 +375,17 @@ class send_call_t
           });
     }
 
-  private:
-    using async_submit_fn_t =
-      std::function<task_t<void> (const std::string &, const metadata_map_t &)>;
+    using async_submit_fn_t = std::function<task_t<void> (
+      const std::string &, const metadata_map_t &, std::optional<std::uint8_t>)>;
+
+    send_call_t (std::string packet_name,
+                 std::function<task_t<void> (const std::string &, const metadata_map_t &)> submit) :
+        send_call_t (std::move (packet_name),
+                     [submit = std::move (submit)] (const auto &name, const auto &metadata, auto) {
+                         return submit (name, metadata);
+                     })
+    {
+    }
 
     send_call_t (std::string packet_name, async_submit_fn_t submit) :
         _packet_name (std::move (packet_name)), _async_submit (std::move (submit))
@@ -403,6 +414,7 @@ class send_call_t
 
     friend class message_bus_t;
     friend class bound_session_t;
+    friend class bound_session_send_call_t;
     friend class spot_context_t;
 };
 
@@ -511,12 +523,23 @@ class bound_session_send_call_t
         return *this;
     }
 
-    task_t<void> async () { return _call.async (); }
+    bound_session_send_call_t &unreliable (std::uint8_t channel)
+    {
+        _unreliable_channel = channel;
+        return *this;
+    }
 
-    void submit () { _call.submit (); }
+    task_t<void> async () { return _call.async (_unreliable_channel); }
+
+    void submit ()
+    {
+        detail::ensure_blocking_submit_allowed ();
+        async ().result ().value ();
+    }
 
   private:
     send_call_t _call;
+    std::optional<std::uint8_t> _unreliable_channel;
 };
 
 class fanout_publish_call_t
@@ -579,6 +602,7 @@ class stream_send_call_t
     stream_send_call_t &metadata (std::string key, std::string value);
     stream_send_call_t &packet_name (std::string packet_name);
     stream_send_call_t &compress ();
+    stream_send_call_t &unreliable (std::uint8_t channel);
     task_t<void> async ();
     void submit ();
 
