@@ -150,7 +150,10 @@ class udp_stream_engine_t final : public i_engine
     bool restart_input () override { return true; }
     void restart_output () override {}
     const endpoint_uri_pair_t &get_endpoint () const override { return _endpoint; }
-    std::shared_ptr<udp_stream_peer_t> udp_stream_peer () const override { return _peer; }
+    std::shared_ptr<stream_unreliable_outbox_t> unreliable_outbox () const override
+    {
+        return _peer;
+    }
 
     void service ()
     {

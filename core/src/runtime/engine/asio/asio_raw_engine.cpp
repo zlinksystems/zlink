@@ -9,6 +9,7 @@
 #include "utils/err.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "core/session_base.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 
 zlink::asio_raw_engine_t::asio_raw_engine_t (fd_t fd_,
                                              const options_t &options_,
@@ -43,6 +44,10 @@ zlink::asio_raw_engine_t::asio_raw_engine_t (
 
 zlink::asio_raw_engine_t::~asio_raw_engine_t ()
 {
+    //  Every engine end (error, peer close, socket close) destroys the engine:
+    //  queued slots are dropped here and later submits fail with ENOTCONN.
+    if (_unreliable)
+        _unreliable->close ();
 }
 
 void zlink::asio_raw_engine_t::init_raw_engine ()
@@ -51,6 +56,44 @@ void zlink::asio_raw_engine_t::init_raw_engine ()
       static_cast<int (asio_engine_t::*) (msg_t *)> (&asio_raw_engine_t::pull_msg_from_session);
     _process_msg =
       static_cast<int (asio_engine_t::*) (msg_t *)> (&asio_raw_engine_t::decode_and_push);
+
+    //  Created here, not in plug_internal: a raw engine has no handshake, so
+    //  session_base::engine_ready() publishes the outbox on the socket-side
+    //  pipe before plug().
+    if (_options.type == ZLINK_CORE_SOCKET_STREAM) {
+        _unreliable = std::make_shared<stream_unreliable_outbox_t> ();
+        _next_msg =
+          static_cast<int (asio_engine_t::*) (msg_t *)> (&asio_raw_engine_t::pull_stream_msg);
+    }
+}
+
+std::shared_ptr<zlink::stream_unreliable_outbox_t>
+zlink::asio_raw_engine_t::unreliable_outbox () const
+{
+    return _unreliable;
+}
+
+int zlink::asio_raw_engine_t::pull_stream_msg (msg_t *msg_)
+{
+    //  One unreliable slot after each reliable message: while both are
+    //  pending, reliable keeps at least every other turn and unreliable never
+    //  waits behind the whole reliable backlog.
+    if (_unreliable_turn) {
+        _unreliable_turn = false;
+        if (_unreliable->take (msg_, false))
+            return 0;
+    }
+    if (pull_msg_from_session (msg_) == 0) {
+        _unreliable_turn = true;
+        return 0;
+    }
+    const int saved_errno = errno;
+    //  The reliable read that just failed left the session-side pipe inactive,
+    //  so a parked engine is woken by one activate_read (wake_peer_reader).
+    if (saved_errno == EAGAIN && _unreliable->take (msg_, true))
+        return 0;
+    errno = saved_errno;
+    return -1;
 }
 
 void zlink::asio_raw_engine_t::plug_internal ()
