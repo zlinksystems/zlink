@@ -3,6 +3,7 @@
 #include "../common/bench_common.hpp"
 #include <zlink/codecs/protobuf.hpp>
 #include "ablation_ladder.hpp"
+#include "runtime/backend/raw_route_port.hpp"
 #include "runtime/dispatch/application_job_queue_capacity.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -433,8 +434,11 @@ void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
             const auto deadline = std::chrono::steady_clock::now () + limits::owner_time_budget;
             do {
                 std::optional<mesh::service_mailbox_record_t> record;
+                // Match Channel's owner drain (channel_host_service.cpp:430–432).
+                // Independent node and channel owners each transfer one original per claim.
                 auto claim = mailbox.try_claim_owner (
-                  service_mailbox_domain_t::application, key, 1, limits::receive_batch_bytes,
+                  service_mailbox_domain_t::application, key,
+                  limits::receive_batch_messages, limits::receive_batch_bytes,
                   [&] (const auto &claimed) {
                       record.emplace (std::move (*claimed->records.front ()));
                   });
@@ -470,6 +474,7 @@ void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
         bool run () override
         {
             if (stop.load ()) {
+                supply.close ();
                 finished.set_value ();
                 return false;
             }
@@ -483,13 +488,18 @@ void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
                                           & static_cast<short> (zlink::poll_event_flag_t::pollin)) == 0)
                     return true;
 
+                // The full host role also runs management and handler activation.
+                // Reuse its transport receive turn and keep the ladder's fixed dispatch.
+                const auto turn = owner.begin_receive_turn (ready);
+                if (!turn.port)
+                    return true;
                 mailbox.begin_application_receive_turn ();
                 auto &socket = owner.ablation_socket ();
                 const auto deadline = std::chrono::steady_clock::now () + limits::receive_batch_time;
                 std::size_t bytes = 0;
                 while (*budget && !stop.load ()) {
                     zlink::received_t received;
-                    if (socket.recv (received, zlink::recv_flags_t::dontwait) != 0)
+                    if (!turn.port->receive_if_ready (received, *ready))
                         break;
                     auto permit = budget->take ();
                     if (handle_control (socket, received, owner.startup_descriptor ()))
@@ -518,11 +528,11 @@ void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
 
         bool publish () override
         {
-            if (!ready_batch)
-                return false;
-            mesh::service_mailbox_t::notify_application_ready (ready_batch);
+            auto ready = std::move (ready_batch);
             ready_batch.reset ();
-            return true;
+            const bool published = ready && !ready->first.empty ();
+            mesh::service_mailbox_t::notify_application_ready (ready);
+            return published;
         }
 
         mesh::raw_mesh_node_owner_t &owner;
