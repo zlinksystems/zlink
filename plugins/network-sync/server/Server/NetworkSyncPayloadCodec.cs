@@ -2,7 +2,7 @@ using System.Buffers.Text;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Codecs.MessagePack;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Streams;
 
 namespace Zlink.NetworkSync.Server;

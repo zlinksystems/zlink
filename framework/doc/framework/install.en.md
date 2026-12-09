@@ -99,7 +99,7 @@ need them.
     | Optional package | When to add |
     |---|---|
     | `Zlink.Framework.Locations.Redis` | Using a Redis location store |
-    | `Zlink.Framework.Codecs.Protobuf` · `Zlink.Framework.Codecs.MessagePack` | In place of the default JSON codec |
+    | `Zlink.Framework.Codecs.MessagePack` | In place of the default JSON codec |
 
     A host that is not ASP.NET Core installs `Zlink.Framework` and starts the host in code. The
     runtime requires .NET 8 or later, and the path to a first run is covered by the

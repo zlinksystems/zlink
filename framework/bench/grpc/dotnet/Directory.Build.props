@@ -8,7 +8,6 @@
     <ItemGroup>
         <ZLinkFrameworkReference Include="Zlink.Framework" Condition="$(_ZLinkGrpcBenchFrameworkProjects.Contains(';$(MSBuildProjectName);'))" />
         <ZLinkFrameworkReference Include="Zlink.Framework.AspNetCore" Condition="$(_ZLinkGrpcBenchFrameworkProjects.Contains(';$(MSBuildProjectName);'))" />
-        <ZLinkFrameworkReference Include="Zlink.Framework.Codecs.Protobuf" Condition="$(_ZLinkGrpcBenchFrameworkProjects.Contains(';$(MSBuildProjectName);'))" />
     </ItemGroup>
 
     <Import Project="../../../languages/dotnet/props/ZLink.FrameworkReference.props" />

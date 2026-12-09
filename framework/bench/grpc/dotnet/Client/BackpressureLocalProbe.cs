@@ -1,3 +1,4 @@
+using Zlink.Framework.Codecs;
 using System.Diagnostics;
 using System.Text.Json;
 using Google.Protobuf;
@@ -7,7 +8,7 @@ using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using WithGrpcBench.Shared;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework;
 using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;

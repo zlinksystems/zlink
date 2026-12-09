@@ -3,7 +3,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Locations.Redis;
 using Zlink.Samples.Logging;
@@ -37,7 +36,6 @@ public static class ApiServerHostFactory
             options.AddHandlersFromAssemblyOf(typeof(ApiServerHostFactory));
             // --8<-- [start:doc-codec-register]
             // Every payload this process sends is encoded with Protobuf instead of the default codec.
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             // --8<-- [end:doc-codec-register]
             options
                 .AddRouteMesh(SampleNames.PlayMeshName)
