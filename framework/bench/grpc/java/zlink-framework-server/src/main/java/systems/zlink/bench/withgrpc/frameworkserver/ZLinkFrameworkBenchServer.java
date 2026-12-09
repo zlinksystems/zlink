@@ -381,13 +381,16 @@ public class ZLinkFrameworkBenchServer {
             }
             metrics.record(body);
             if (received.replyToken().isPresent()) {
-                try (Message responseHeader = Message.from(RawWire.RESPONSE_ENVELOPE);
-                        Message responseBody = RawWire.encodeBenchPayloadMessage(body);
-                        Message framed = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(
-                                java.util.List.of(responseHeader, responseBody));
-                        Message serviceHeader = Message.from(
-                                SERVICE_WIRE.encodeReplyHeader(replyCorrelation, 0, 0))) {
-                    received.reply().message(serviceHeader).message(framed).submit();
+                try (Message responseBody = RawWire.encodeBenchPayloadMessage(body)) {
+                    var response = ZLinkChannelEnvelope.encode(
+                            ZLinkChannelEnvelope.reply(header), responseBody);
+                    try (Message framed = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(response);
+                            Message serviceHeader = Message.from(
+                                    SERVICE_WIRE.encodeReplyHeader(replyCorrelation, 0, 0))) {
+                        received.reply().message(serviceHeader).message(framed).submit();
+                    } finally {
+                        ZLinkFrameworkMultipartView.closeAll(response);
+                    }
                 }
             }
         }
