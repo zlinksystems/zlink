@@ -139,7 +139,7 @@ endpoint와 실시간 연결이 함께 동작한다.
 STREAM session이 연결을 받고, Object Server가 대화 Spot과 기기 Actor를 호스팅한다.
 ASP.NET Core는 같은 host에서 HTTP endpoint를 제공한다.
 역할별로 프로세스를 늘리는 배치는 [개념 가이드 §10.7](03-concepts.ko.md#107-역할-분리--작게-시작해도-스케일아웃할-수-있게)을 참고한다.
-다음 등록에서 session·Spot·Actor와 factory는 앱이 정의하는 타입이다.
+다음 등록에서 session·Spot·Actor와 factory는 앱이 정의하는 타입이다. `ConversationSpot`이 대화 Spot이고 `DeviceActor`가 기기 Actor다.
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
@@ -197,8 +197,10 @@ Spot·Actor의 mutable 상태는 그 소유 turn에서만 변경한다.
 채팅에서 저장 완료를 뜻하는 확인 응답(ack)은 메시지 트랜잭션이 커밋된 뒤에 보낸다.
 재시도에는 같은 메시지 ID를 사용한다. 업무 DB에서 그 ID의 중복을 막고, 이미 커밋한 ID에는 기존 결과를 돌려준다.
 
-- **Turn 안에서 커밋**. 대화 Spot이 메시지 한 건을 쓰는 트랜잭션을 비동기로 기다리고 커밋 뒤에 응답한다.
-  같은 Spot의 다음 turn은 그동안 대기하므로, 대화별 처리 순서를 유지하기 위해 그 지연을 감수할 수 있을 때 사용한다.
+- **Turn 안에서 커밋**. 대화 Spot이 메시지 한 건을 쓰는 트랜잭션의 커밋을 기다린 뒤 응답한다.
+  Spot turn에서 DB 응답을 그대로 기다리면 그동안 Spot이 멈춘다([개념 가이드](03-concepts.ko.md) §10.1).
+  SpotWide User Spot·Instance Spot이면 `Yield`로 gate를 반납해 기다리고, 재개한 뒤 상태를 다시 확인하고 응답한다.
+  Yield 중에는 같은 Spot의 다른 메시지가 처리될 수 있다.
 - **Turn 밖에서 저장(write-behind)**. Spot은 저장에 필요한 값의 불변 사본을 app의 저장 작업에 넘긴 뒤 turn을 끝낸다.
   접수에 응답한다면 저장 대기 중임을 응답에 표시한다.
   저장 작업은 대화별 기록 순서를 지켜 커밋한다. 커밋 뒤에는 별도의 저장 완료 통지를 보낸다.

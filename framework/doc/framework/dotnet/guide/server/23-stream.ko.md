@@ -89,6 +89,10 @@ session은 연결 하나를 대표한다. 연결·해제·오류와 packet 도�
 --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/PingHandler.cs:session-handler"
 ```
 
+handler가 던진 예외는 모두 `InternalFailure`와 예외 message로 client에 전달된다.
+업무상 거부(예: 대화 참여자가 아님)는 예외로 던지지 않고 typed reply payload의 결과 필드로 보낸다.
+client는 그 결과 필드를 읽어 처리한다([오류 처리](../stream-connector/07-error-handling.ko.md) §3).
+
 ### 3.3 등록
 
 stream node는 포트를 열고 session type 하나를 받는다. mesh node와는 별개의 등록이다.
