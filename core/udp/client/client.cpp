@@ -21,7 +21,6 @@ using boost::asio::ip::udp;
 namespace {
 constexpr int ReliableChannel = 0;
 constexpr size_t PacketPrefixBytes = sizeof(uint16_t) + sizeof(uint32_t);
-constexpr size_t MaxUnreliableBody = zlink_udp::InlinePayloadBytes - zlink::unreliable::ChannelLayer::PrefixBytes;
 #ifdef ZLINK_UDP_TEST_HOOKS
 thread_local uint16_t next_bind_port = 0;
 #endif
@@ -170,7 +169,7 @@ zlink_udp_submit_result zlink_udp_client_send_unreliable(
         errno = EFAULT;
         return ZLINK_UDP_SUBMIT_INVALID_HANDLE;
     }
-    if (body_size > MaxUnreliableBody) {
+    if (body_size > zlink::unreliable::MaxUnreliableBodyBytes) {
         errno = EMSGSIZE;
         return ZLINK_UDP_SUBMIT_MESSAGE_TOO_LARGE;
     }
@@ -236,7 +235,7 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             zlink_udp_packet_info info{};
             size_t prefix_length = 0;
             if (channel == 1) {
-                if (length > zlink_udp::InlinePayloadBytes) {
+                if (length > zlink::unreliable::InlinePayloadBytes) {
                     ++c->oversized_unreliable;
                     continue;
                 }

@@ -14,11 +14,6 @@ class udp_stream_peer_t : public stream_unreliable_outbox_t
 {
   public:
     static constexpr size_t max_unreliable_body = max_body;
-    static_assert (max_body
-                     == zlink_udp::InlinePayloadBytes
-                          - zlink::unreliable::ChannelLayer::PrefixBytes,
-                   "the shared unreliable body limit is the UDP inline payload "
-                   "minus the unreliable prefix");
 
     template <typename SendPacket>
     size_t send_from_pending (SendPacket send_)

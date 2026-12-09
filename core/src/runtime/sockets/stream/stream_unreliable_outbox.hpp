@@ -24,10 +24,10 @@ namespace zlink
 class stream_unreliable_outbox_t
 {
   public:
-    //  The 900-byte UDP inline payload minus the 10-byte unreliable prefix.
-    //  Byte-stream routes keep the same limit so a body that fits one
-    //  transport fits every transport. udp_stream_peer.hpp pins the UDP side.
-    static constexpr size_t max_body = 890;
+    //  Owned by unreliable_channel_queue.hpp: the UDP inline payload minus the
+    //  unreliable prefix. Byte-stream routes keep the same limit so a body
+    //  that fits one transport fits every transport.
+    static constexpr size_t max_body = unreliable::MaxUnreliableBodyBytes;
     static constexpr size_t packet_prefix_bytes = 6;
 
     virtual ~stream_unreliable_outbox_t () {}
