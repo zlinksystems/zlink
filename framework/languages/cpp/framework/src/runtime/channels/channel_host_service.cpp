@@ -126,7 +126,7 @@ class channel_host_service_t::server_loop_t
             _server_owners->publish_started (*_source);
         }
         catch (...) {
-            if (_source && !_runtime.runtime_failures ()->capture ([&] { stop (); }))
+            if (_source && !_runtime.runtime_failures ()->capture ([&] { this->stop (); }))
                 retain_failed_stop ();
             throw;
         }
