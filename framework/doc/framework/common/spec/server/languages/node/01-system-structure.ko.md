@@ -26,6 +26,7 @@
 |---|---|---|
 | `@zlink-systems/framework` | framework core — contract, runtime, dispatcher | `zlink`, `stream-wire`, OpenTelemetry API |
 | `@zlink-systems/nestjs` | NestJS host adapter — `ZLinkModule.forRoot(...)` 등록 표면 | `framework`, NestJS common/core, `reflect-metadata`, `rxjs` |
+| `@zlink-systems/framework-codec-protobuf` | stream connector용 Protobuf codec **extension**(서버 Framework는 내장 codec 사용) | `framework`, `stream-connector`, `protobufjs` |
 | `@zlink-systems/framework-codec-msgpack` | MessagePack codec **extension** | `framework`, `stream-connector`, `@msgpack/msgpack` |
 | `@zlink-systems/framework-locations-redis` | Redis location store **extension** | `framework`, `zlink`, `redis` |
 | `@zlink-systems/http-client` | fluent HTTP/JSON client | `framework`, `undici` |
