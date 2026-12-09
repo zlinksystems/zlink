@@ -99,14 +99,11 @@ namespace Zlink.NetworkSync
         internal object RecordBufferIdentity => _records;
 
         /// <summary>Runs the requested tick and retains its input, actions, and resulting state.</summary>
-        internal void Run(ulong tick, TInput input, TAction[]? actions = null)
+        internal void Run(ulong tick, TInput input, TAction[]? actions = null, long? encodedPayloadSize = null)
         {
             if (tick <= _tick || (_count != 0 && tick != _tick + 1))
                 throw new InvalidOperationException("Prediction ticks must increase continuously while records are retained.");
-            long payloadSize = MeasurePayload(input);
-            if (actions is not null)
-                foreach (var action in actions)
-                    payloadSize += MeasurePayload(action);
+            var payloadSize = encodedPayloadSize ?? MeasurePayloads(input, actions);
 
             var state = RunAndSave(tick, input, actions, isReplay: false);
             var totalSize = payloadSize + state.Length;
@@ -188,6 +185,15 @@ namespace Zlink.NetworkSync
             var context = new NetworkSyncPredictionTick<TInput, TAction>(tick, input, actions, deltaTime, isReplay);
             _predictor.RunTick(in context);
             return _predictor.Save() ?? throw new InvalidOperationException("Predictor.Save returned null.");
+        }
+
+        private long MeasurePayloads(TInput input, TAction[]? actions)
+        {
+            long size = MeasurePayload(input);
+            if (actions is not null)
+                foreach (var action in actions)
+                    size += MeasurePayload(action);
+            return size;
         }
 
         private int MeasurePayload<T>(T value)

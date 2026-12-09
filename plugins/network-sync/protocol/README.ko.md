@@ -3,7 +3,11 @@
 
 `wire-v1.json`은 packet 이름과 payload 필드의 단일 정의입니다. 기존 STREAM의 typed application one-way 메시지이며 기본 `framework-json-v1`을 사용합니다. fixture의 `packet`은 STREAM packet 이름이고 `payload`는 실제 JSON payload 텍스트입니다. fixture 바깥의 메타데이터는 wire에 포함되지 않습니다.
 
-모든 정의된 필드는 필수입니다. `?`는 명시적인 null을 허용하며 필드 생략은 허용하지 않습니다. `wire-v1.json`의 `optional`에 적힌 필드는 생략할 수 있으며, 있으면 그 필드의 타입을 따릅니다(타입이 `?`로 끝나지 않으면 null 불가). 생략하면 받는 쪽은 그 필드에 적힌 기본값을 씁니다. 모르는 선택 필드는 읽는 쪽이 무시하므로 선택 필드를 더해도 wire 버전은 바뀌지 않습니다. 알 수 없는 필드는 무시하고, 모든 객체의 중복 필드는 거부합니다. 문자열은 대소문자를 구분합니다. `json`은 게임이 정하는 JSON payload이며 그 구조와 null 허용 여부는 게임 DTO가 정합니다. byte sequence는 기본 profile의 padding된 base64 문자열입니다.
+모든 정의된 필드는 필수입니다. `?`는 명시적인 null을 허용하며 필드 생략은 허용하지 않습니다. `wire-v1.json`의 `optional`에 적힌 필드는 생략할 수 있으며, 있으면 그 필드의 타입을 따릅니다(타입이 `?`로 끝나지 않으면 null 불가). 생략하면 받는 쪽은 그 필드에 적힌 기본값을 씁니다. 모르는 선택 필드는 읽는 쪽이 무시하므로 선택 필드를 더해도 wire 버전은 바뀌지 않습니다. 알 수 없는 필드는 무시하고, 모든 객체의 중복 필드는 거부합니다. 문자열은 대소문자를 구분합니다. `game` 값의 구조와 null 허용 여부는 게임 DTO가 정합니다.
+
+Input과 Snapshot에는 `payload_codec`을 보낼 수 있습니다. 이 필드가 없거나 null이면 `input`, 행동의 `payload`, `state`, `delta`는 기존 JSON 표현을 따릅니다. 값이 `application/x-protobuf` 또는 `application/x-msgpack`이면 해당 필드에 Framework 코덱이 만든 바이트를 패딩을 포함한 base64 문자열로 담습니다. Input의 코덱은 패킷에 든 모든 행동에 적용합니다. 이진 코덱을 쓰는 송신자는 콘텐츠 타입을 표준 소문자로 보내며, 수신자는 설정된 코덱과 같은 값만 받습니다. 이진 코덱 모드는 양쪽 모두 지원해야 사용할 수 있습니다.
+
+네 패킷의 STREAM 코덱은 JSON입니다. 패킷 이름, Ping과 Pong의 payload, 시간축·입력 피드백 필드의 표현은 기존과 같습니다. 이진 코덱을 쓸 때도 입력 크기 제한은 JSON payload 전체에 적용하며, 델타를 고를 때는 전체 상태와 델타를 각각 코덱으로 인코딩한 뒤 base64 크기를 비교합니다.
 
 델타 스냅샷 확장은 `NetworkSyncSnapshotV1` packet 이름을 유지하고 호환성 없이 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07). 델타 스냅샷은 `base_tick`과 `delta`로 `wire-v1.json`에 정의되어 있고 서버(`server/Server/WireMessages.cs`)와 client(`WirePackets.cs`)가 구현한다.
 

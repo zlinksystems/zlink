@@ -77,6 +77,13 @@ public sealed class MatchTicksTests
     }
 
     [Fact]
+    public void OverloadPolicyIsInternal()
+    {
+        Assert.False(typeof(NetworkSyncOverloadPolicy).IsVisible);
+        Assert.Null(typeof(SimulationSettings).GetProperty(nameof(SimulationSettings.OverloadPolicy)));
+    }
+
+    [Fact]
     public void ResyncPreservesAuthorityAndRejectsOldEpochInput()
     {
         var clock = new FakeClock();

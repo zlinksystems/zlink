@@ -14,11 +14,14 @@ public class FakeProxy : DispatchProxy
     public List<object?> Sent { get; } = [];
     public List<Type> SentTypes { get; } = [];
     public List<string> Calls { get; } = [];
+    public Dictionary<string, Type> ActorPacketHandlers { get; } = [];
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         var name = method!.Name;
         Calls.Add(name);
+        if (name == "AddActorPacket" && args is [string packet])
+            ActorPacketHandlers.Add(packet, method.GetGenericArguments()[0]);
         if (name == "Send" && args is { Length: 1 })
         {
             Sent.Add(args[0]);
@@ -66,5 +69,6 @@ public sealed class ManualTime : TimeProvider
     private long _timestamp = 1_000_000;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+    public void SetTimestamp(long timestamp) => Interlocked.Exchange(ref _timestamp, timestamp);
     public void Advance(TimeSpan duration) => Interlocked.Add(ref _timestamp, duration.Ticks);
 }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -9,6 +10,8 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Xunit;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Codecs.MessagePack;
+using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
@@ -155,6 +158,185 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public Task ProtobufGamePayloadsRoundTripThroughUnityAndSpot() =>
+        RoundTripBinaryGamePayloads(ZLinkProtobufCodec.Default,
+            value => new StringValue { Value = value }, message => message.Value);
+
+    [Fact]
+    public Task MessagePackGamePayloadsRoundTripThroughUnityAndSpot() =>
+        RoundTripBinaryGamePayloads<string>(ZLinkMessagePackCodec.Default, value => value, value => value);
+
+    private async Task RoundTripBinaryGamePayloads<T>(
+        IZlinkStreamPayloadCodec codec, Func<string, T> create, Func<T, string> read)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var flow = CaptureFlow();
+        var fixture = new RelayFixture();
+        var settings = new MatchSettings(TickRate, new TestClock());
+        var contentType = ((IZlinkStreamCodecRegistration)codec).ContentType;
+        var game = new BinaryGame<T>(contentType, create, read);
+        var prefix = $"network-sync-interop:{Guid.NewGuid():N}:";
+        await using var matchNode = await StartAsync(prefix, settings, fixture, options =>
+            options.AddRouteMesh(Mesh).SetRoutingIdPrefix("match").Listen("tcp://127.0.0.1:0")
+                .Objects().Server().AddEntrySpot<Entry>()
+                .AddActorFactory<TestPlayer, PlayerFactory>(PlayerType, f => f.DisableRelocation())
+                .AddSpotFactory<BinaryMatch<T>>(MatchType, f =>
+                    f.ExecutionMode(ZLinkUserSpotExecutionMode.SpotWide).DisableRelocation()), ct,
+            services => services.AddSingleton(game));
+
+        var spot = await matchNode.Provider.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(MatchSettings.MatchId, MatchType).InMesh(Mesh).Async(ct);
+        Assert.NotEqual(ZLinkSpotCreateState.Rejected, spot.State);
+
+        await using var sessionNode = await StartAsync(prefix, settings, fixture, options =>
+        {
+            options.AddRouteMesh(Mesh).SetRoutingIdPrefix("session").Listen("tcp://127.0.0.1:0")
+                .Objects().Client();
+            options.AddStreamNode(Stream).Bind("tcp://127.0.0.1:0")
+                .EnableActorDispatch().AddSession<PlayerSession>();
+        }, ct);
+        await WaitForPeerAsync(sessionNode, ct);
+        await WaitForPeerAsync(matchNode, ct);
+
+        await using var connector = ZlinkStreamConnectorFactory.Create(new ZlinkStreamConnectorOptions
+        {
+            Endpoint = new Uri(sessionNode.Endpoint(ZLinkListenerKind.Stream, Stream)),
+            DispatchMode = ZlinkStreamDispatchMode.Manual,
+            PayloadCodec = codec,
+        });
+        ulong clientNow = 0;
+        var deltaDecoder = new BinaryDeltaDecoder<T>(game);
+        using var unity = new NetworkSyncClient<T, T, T>(() => clientNow).WithDeltaDecoder(deltaDecoder);
+        unity.Attach(connector, MatchSettings.MatchId);
+        var pongSeen = false;
+        using var pongHandler = connector.On(NetworkSyncPackets.Pong, (message, _) =>
+        {
+            Assert.Equal(MatchSettings.MatchId, message.Payload.FromJson<NetworkSyncPongV1>().Anchor.MatchId);
+            pongSeen = true;
+            return ValueTask.CompletedTask;
+        });
+        var snapshots = new List<NetworkSyncSnapshotV1<byte[]>>();
+        using var snapshotHandler = connector.On(NetworkSyncPackets.Snapshot, (message, _) =>
+        {
+            var snapshot = message.Payload.FromJson<NetworkSyncSnapshotV1<byte[]>>();
+            Assert.Equal(contentType, snapshot.PayloadCodec);
+            snapshots.Add(snapshot);
+            return ValueTask.CompletedTask;
+        });
+        using var errorHandler = connector.OnErrorReceived((error, _) =>
+        {
+            fixture.Errors.Add(error.ToString());
+            return ValueTask.CompletedTask;
+        });
+
+        await connector.Connect.Async(ct);
+        await connector.Send(new JoinMatch().ToJson()).PacketName(nameof(JoinMatch)).Async(ct);
+        await PumpUntilAsync(connector, fixture, () => settings.Joined.Task.IsCompletedSuccessfully, ct);
+        await unity.Update();
+        clientNow = 2_000;
+        await PumpUntilAsync(connector, fixture, () => pongSeen, ct);
+
+        for (ulong tick = 1; tick <= 3; tick++)
+            await TickAsync(tick);
+        Assert.True(unity.TryGetInterpolation(out var baseline));
+        Assert.Equal(game.Prefix, read(baseline.To));
+        Assert.All(snapshots, snapshot => Assert.True(snapshot.HasState));
+
+        Assert.True(await unity.SendInputAsync(create("move"), [create("fire")], ct));
+        await fixture.RelayedInputs.Reader.ReadAsync(ct);
+        await connector.Send(new SpotBarrier().ToJson()).PacketName(nameof(SpotBarrier)).Async(ct);
+        Assert.False(await settings.Barriers.Reader.ReadAsync(ct));
+
+        for (ulong tick = 4; tick <= 9; tick++)
+            await TickAsync(tick);
+        Assert.Contains("move/fire", deltaDecoder.Applied);
+        Assert.Contains(snapshots, s => s.HasDelta && s.BaseTick == 3 &&
+            s.InputFeedback?.Disposition == InputDisposition.Accepted);
+        Assert.True(unity.TryGetInterpolation(out var frame));
+        Assert.Equal(game.Prefix + "move/fire", read(frame.To));
+        output.WriteLine($"{contentType} full={snapshots.Count(s => s.HasState)} " +
+            $"delta={snapshots.Count(s => s.HasDelta)} state={read(frame.To)[game.Prefix.Length..]}");
+
+        async Task TickAsync(ulong tick)
+        {
+            settings.Clock.Set(tick * TickUs);
+            clientNow = settings.Clock.Now + 2_000;
+            await PumpUntilAsync(connector, fixture, () => snapshots.Count != 0 && snapshots[^1].Anchor.Tick >= tick, ct);
+        }
+    }
+
+    public sealed record BinaryGame<T>(string ContentType, Func<string, T> Create, Func<T, string> Read)
+    {
+        public string Prefix { get; } = new('x', 512);
+    }
+
+    private sealed class BinaryDeltaDecoder<T>(BinaryGame<T> game) : INetworkSyncDeltaDecoder<T, T>
+    {
+        public List<string> Applied { get; } = [];
+
+        public T Apply(T baseline, T delta)
+        {
+            Applied.Add(game.Read(delta));
+            return game.Create(game.Read(baseline) + game.Read(delta));
+        }
+    }
+
+    public sealed class BinaryMatch<T>(
+        IZLinkSpotContext context, MatchSettings settings, BinaryGame<T> game, ILogger<BinaryMatch<T>> logger)
+        : NetworkSyncSpot<BinaryMatch<T>, TestPlayer, T, T, T>(
+            context, logger, static actor => actor.Context.BoundSession, settings.Clock),
+            INetworkSyncDeltaEncoder<T, T>
+    {
+        private string _result = "";
+
+        protected override NetworkSyncOptions Options => new()
+        {
+            Codec = game.ContentType,
+            TickRate = settings.TickRate,
+            SnapshotRate = MatchSettings.SnapshotRate,
+        };
+
+        protected override void Configure() =>
+            Context.Handlers.AddActorPacket<BarrierHandler, TestPlayer>(nameof(SpotBarrier));
+
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId, ZLinkMessage request, CancellationToken ct) =>
+            ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        protected override ValueTask OnJoinedActorAsync(TestPlayer actor, CancellationToken ct)
+        {
+            settings.Joined.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
+        public override T MissingInput(string actorId) => game.Create("");
+
+        public override void Step(in NetworkSyncStep<T, T> step)
+        {
+            foreach (ref readonly var player in step.Players)
+                foreach (ref readonly var action in player.Actions)
+                    _result = game.Read(player.Input) + "/" + game.Read(action.Payload);
+        }
+
+        public override T Capture() => game.Create(game.Prefix + _result);
+
+        public T Diff(T baseline, T current) => game.Create(game.Read(current)[game.Read(baseline).Length..]);
+
+        public sealed class BarrierHandler : IZLinkSpotActorSendHandler<BinaryMatch<T>, TestPlayer, SpotBarrier>
+        {
+            public ValueTask HandleAsync(BinaryMatch<T> spot, TestPlayer actor, IZLinkMessageContext context,
+                SpotBarrier message, CancellationToken ct)
+            {
+                spot.SignalBarrier(message.Hold);
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private void SignalBarrier(bool hold) => settings.Barriers.Writer.TryWrite(hold);
+    }
+
     private static async Task WaitForPeerAsync(Node node, CancellationToken ct)
     {
         var topology = node.Provider.GetRequiredService<IZLinkRouteMeshRuntime>();
@@ -180,12 +362,14 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
     }
 
     private static async Task<Node> StartAsync(string prefix, MatchSettings settings, RelayFixture fixture,
-        Action<IZLinkFrameworkOptions> configure, CancellationToken ct)
+        Action<IZLinkFrameworkOptions> configure, CancellationToken ct,
+        Action<IServiceCollection>? configureServices = null)
     {
         var services = new ServiceCollection();
         services.AddLogging(builder => builder.AddSimpleConsole());
         services.AddSingleton(settings);
         services.AddSingleton(fixture);
+        configureServices?.Invoke(services);
         services.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();

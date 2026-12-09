@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+PADDED_BASE64 = re.compile(r'(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?')
 
 
 def unique(pairs):
@@ -17,26 +18,29 @@ def unique(pairs):
     return result
 
 
-def check(value, kind, definition, path):
+def check(value, kind, definition, path, payload_codec=None):
     if kind.endswith('?'):
         if value is None:
             return
-        return check(value, kind[:-1], definition, path)
+        return check(value, kind[:-1], definition, path, payload_codec)
     if kind.endswith('[]'):
         if not isinstance(value, list):
             raise ValueError(f'{path}: expected array')
         for index, item in enumerate(value):
-            check(item, kind[:-2], definition, f'{path}[{index}]')
+            check(item, kind[:-2], definition, f'{path}[{index}]', payload_codec)
     elif kind in definition['objects']:
         if not isinstance(value, dict):
             raise ValueError(f'{path}: expected object')
+        fields = definition['objects'][kind]
+        if 'payload_codec' in fields:
+            payload_codec = value.get('payload_codec')
         optional = definition.get('optional', {}).get(kind, [])
-        for name, field_type in definition['objects'][kind].items():
+        for name, field_type in fields.items():
             if name not in value:
                 if name in optional:
                     continue
                 raise ValueError(f'{path}.{name}: required')
-            check(value[name], field_type, definition, f'{path}.{name}')
+            check(value[name], field_type, definition, f'{path}.{name}', payload_codec)
         if kind == 'Snapshot':
             full = 'state' in value
             delta = 'delta' in value
@@ -63,7 +67,11 @@ def check(value, kind, definition, path):
     elif kind == 'bool':
         if not isinstance(value, bool):
             raise ValueError(f'{path}: expected boolean')
-    elif kind != 'json':
+    elif kind == 'game':
+        if payload_codec is not None:
+            if not isinstance(value, str) or not PADDED_BASE64.fullmatch(value):
+                raise ValueError(f'{path}: expected padded base64 for {payload_codec}')
+    else:
         raise ValueError(f'unknown definition type: {kind}')
 
 

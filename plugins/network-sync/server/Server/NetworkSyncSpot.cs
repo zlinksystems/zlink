@@ -1,5 +1,8 @@
+using Google.Protobuf;
+using MessagePack;
 using Microsoft.Extensions.Logging;
 using System.Reflection;
+using System.Text.Json;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
@@ -31,6 +34,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     private NetworkSyncMatch<TInput, TAction> _match = null!;
     private INetworkSyncRewindHistory? _rewindHistory;
     private ISnapshotDelta<TState>? _delta;
+    private NetworkSyncPayloadCodec _payloadCodec = null!;
     private bool _perRecipientState;
     private NetworkSyncPlayerInput<TInput, TAction>[] _playerBuffer = [];
     private NetworkSyncAction<TAction>[] _actionBuffer = [];
@@ -99,11 +103,16 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     void IZLinkSpot.Configure()
     {
-        Context.Handlers.AddActorPacket<InputHandler, TActor>(NetworkSyncSession.InputPacket);
-        Context.Handlers.AddActorPacket<PingHandler, TActor>(NetworkSyncSession.PingPacket);
-
         var options = Options ?? throw new ArgumentNullException(nameof(Options));
-        options.Validate(_clock.TimestampFrequency);
+        _payloadCodec = options.Validate(_clock.TimestampFrequency);
+        _payloadCodec.ValidateGameType(typeof(TInput));
+        _payloadCodec.ValidateGameType(typeof(TAction));
+        _payloadCodec.ValidateGameType(typeof(TState));
+        if (_payloadCodec is NetworkSyncPayloadCodec.Binary)
+            Context.Handlers.AddActorPacket<BinaryInputHandler, TActor>(NetworkSyncSession.InputPacket);
+        else
+            Context.Handlers.AddActorPacket<InputHandler, TActor>(NetworkSyncSession.InputPacket);
+        Context.Handlers.AddActorPacket<PingHandler, TActor>(NetworkSyncSession.PingPacket);
         ConfigureCapture();
         Configure();
         _settings = new SimulationSettings
@@ -173,13 +182,14 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         if (arguments[0] != typeof(TState))
             throw new InvalidOperationException(
                 $"{GetType().Name} implements INetworkSyncDeltaEncoder<{arguments[0].Name}, ...> but its state type is {typeof(TState).Name}.");
+        _payloadCodec.ValidateGameType(arguments[1]);
         return (ISnapshotDelta<TState>)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>)
             .GetMethod(nameof(NewDelta), BindingFlags.NonPublic | BindingFlags.Instance)!
             .MakeGenericMethod(arguments[1]).Invoke(this, null)!;
     }
 
     private ISnapshotDelta<TState> NewDelta<TDelta>() =>
-        new SnapshotDelta<TState, TDelta>((INetworkSyncDeltaEncoder<TState, TDelta>)this);
+        new SnapshotDelta<TState, TDelta>((INetworkSyncDeltaEncoder<TState, TDelta>)this, _payloadCodec);
 
     async ValueTask IZLinkSpot.OnInitializeAsync(CancellationToken cancellationToken)
     {
@@ -247,12 +257,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
                 _rewindHistory?.ResetEpoch();
             if (result.SnapshotDue && _recipients.Count != 0)
             {
-                var shared = _perRecipientState ? default! : Capture();
+                var shared = _perRecipientState ? null : new SnapshotState<TState>(Capture(), _payloadCodec);
                 foreach (var (actorId, recipient) in _recipients)
                 {
                     if (result.SkippedTicks != 0)
                         recipient.ResetEpoch(result.LatestTick.Epoch);
-                    var state = _perRecipientState ? ((INetworkSyncInterest<TState>)this).CaptureFor(actorId) : shared;
+                    var state = shared ?? new SnapshotState<TState>(
+                        ((INetworkSyncInterest<TState>)this).CaptureFor(actorId), _payloadCodec);
                     recipient.Replace(result.LatestTick, state, _match.GetLastActionId(actorId));
                 }
             }
@@ -297,12 +308,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             recipient.Rewind.ObserveInput(message, currentEpoch, arrivedAt);
         }
         var arrivalTick = _match.LatestTick.Tick;
-        var convertedActions = message.Actions.Length == 0
+        var wireActions = message.Actions!;
+        var convertedActions = wireActions.Length == 0
             ? Array.Empty<SimulationAction<TAction>>()
-            : new SimulationAction<TAction>[message.Actions.Length];
+            : new SimulationAction<TAction>[wireActions.Length];
         for (var i = 0; i < convertedActions.Length; i++)
         {
-            var action = message.Actions[i];
+            var action = wireActions[i];
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
             {
@@ -375,6 +387,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
         public override long TimestampFrequency => clock.TimestampFrequency;
 
+        public long MonotonicTimestamp => clock.GetTimestamp();
+
         public override long GetTimestamp() => Sample = clock.GetTimestamp();
     }
 
@@ -396,14 +410,60 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         }
     }
 
+    private ValueTask DecodeInput<TWireInput, TWireAction>(TActor actor,
+        NetworkSyncInputV1<TWireInput, TWireAction> message,
+        Func<NetworkSyncPayloadCodec, NetworkSyncInputV1<TWireInput, TWireAction>,
+            NetworkSyncInputV1<TInput, TAction>> decode)
+    {
+        if (message.PayloadCodec != _payloadCodec.WireContentType)
+            return DropInput(actor, new InvalidDataException("The input payload codec does not match the match codec."));
+        if (message.Actions is null)
+            return DropInput(actor, new JsonException("Input actions must be a JSON array."));
+
+        NetworkSyncInputV1<TInput, TAction> input;
+        try
+        {
+            input = decode(_payloadCodec, message);
+        }
+        catch (Exception error) when (error is InvalidProtocolBufferException or MessagePackSerializationException or JsonException)
+        {
+            return DropInput(actor, error);
+        }
+
+        ReceiveInput(actor, input);
+        return ValueTask.CompletedTask;
+    }
+
+    private ValueTask DropInput(TActor actor, Exception error)
+    {
+        var actorId = actor.Context.ActorId;
+        if (_recipients.TryGetValue(actorId, out var recipient) &&
+            recipient.ShouldReportInputRejection(_clock.MonotonicTimestamp, _clock.TimestampFrequency, out var rejected))
+            _logger.LogWarning(error, "Network Sync input payload decode failed for Actor {ActorId} ({RejectedPackets} rejected).",
+                actorId, rejected);
+        return ValueTask.CompletedTask;
+    }
+
     private sealed class InputHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncInputV1<TInput, TAction>>
     {
         public ValueTask HandleAsync(TSpot spot, TActor actor, IZLinkMessageContext context,
-            NetworkSyncInputV1<TInput, TAction> message, CancellationToken cancellationToken)
-        {
-            spot.ReceiveInput(actor, message);
-            return ValueTask.CompletedTask;
-        }
+            NetworkSyncInputV1<TInput, TAction> message, CancellationToken cancellationToken) =>
+            spot.DecodeInput(actor, message, static (_, input) => input);
+    }
+
+    private sealed class BinaryInputHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncInputV1<JsonElement, JsonElement>>
+    {
+        public ValueTask HandleAsync(TSpot spot, TActor actor, IZLinkMessageContext context,
+            NetworkSyncInputV1<JsonElement, JsonElement> message, CancellationToken cancellationToken) =>
+            spot.DecodeInput(actor, message, static (payloadCodec, encoded) =>
+            {
+                var codec = (NetworkSyncPayloadCodec.Binary)payloadCodec;
+                var input = codec.Decode<TInput>(encoded.Input);
+                var actions = Array.ConvertAll(encoded.Actions!,
+                    action => new ActionV1<TAction>(action.Id, codec.Decode<TAction>(action.Payload), action.View));
+                return new(encoded.MatchId, encoded.Epoch, encoded.TargetTick, encoded.T1Us,
+                    encoded.LastSnapshotTick, input, actions);
+            });
     }
 
     private sealed class PingHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncPingV1>
