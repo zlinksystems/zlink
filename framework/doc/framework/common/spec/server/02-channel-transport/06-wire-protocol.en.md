@@ -196,6 +196,7 @@ Flags determine which additional data follows.
 | `0x02` | `boundSession` | A bound-session tail follows the command body. | It does not follow. |
 | `0x04` | `sourceSpotId` | A source Spot RID follows in the same tail. | It does not follow. |
 | `0x08` | `extension` | An extension follows the command body. | It does not follow. |
+| `0x10` | `unreliable` | A `channel u8` follows the end of the command body, and the send is unreliable (latest per channel). | The send is reliable. |
 
 These flags can be used only on commands that the schema permits or requires.
 An undefined flag, an unexpected frame count, a conditional tail, or a
@@ -328,7 +329,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 33 | `replyRelay` | infrastructure | optional | — | Terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | none | — | One-way control reporting all pre-boundary relay sent |
 | 35 | reserved (`relocationComplete`) | — | — | — | Removed target-completion-reply command |
-| 36 | `boundSessionSend` | application | required | — | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes. When `flags` bit0 is set the send is unreliable and a `channel u8` follows `expected_binding_generation` (the receiving node sends it on that session connection's unreliable path, [stream-connector §5.1](../../stream-connector/32-stream-connector.en.md#51-message-kind)). The wire schema owns the layout |
+| 36 | `boundSessionSend` | application | required | `unreliable` | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes. When `unreliable` (`0x10`) is set the send is unreliable and a `channel u8` follows the end of the command body (after `expected_binding_generation`) (the receiving node sends it on that session connection's unreliable path, [stream-connector §5.1](../../stream-connector/32-stream-connector.en.md#51-message-kind)). The wire schema owns the layout |
 | 37 | `actorJoined` | infrastructure | none | — | Actor join commit |
 | 38 | `boundSessionBind` | infrastructure | none | — | Session binding request; Session–Actor binding §6 owns the duplicate-bind content decision, and a rejection message returns in command 20's `streamBind` rejection tail |
 | 39 | `instanceSpot` | application | required | `metadata` | Logical Instance Spot operation |

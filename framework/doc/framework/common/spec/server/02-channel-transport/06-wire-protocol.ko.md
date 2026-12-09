@@ -191,6 +191,7 @@ Flags는 뒤에 무엇이 더 붙는지를 정한다.
 | `0x02` | `boundSession` | command body 뒤에 bound session tail이 붙는다 | 붙지 않는다 |
 | `0x04` | `sourceSpotId` | 같은 tail에 source Spot RID가 붙는다 | 붙지 않는다 |
 | `0x08` | `extension` | command body에 extension이 붙는다 | 붙지 않는다 |
+| `0x10` | `unreliable` | command body 끝에 `channel u8`이 붙고 그 송신은 비신뢰다(채널마다 최신 1건) | 신뢰 송신이다 |
 
 이 flag들은 schema가 허용하거나 요구한 command에서만 사용할 수 있다. 정의하지 않은 flag, frame
 수, conditional tail 또는 trailing byte가 있으면 application dispatch 전에 protocol error로
@@ -310,7 +311,7 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..25
 | 33 | `replyRelay` | infrastructure | 선택 | — | terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | 없음 | — | boundary 전 relay 전송 완료를 알리는 one-way control |
 | 35 | reserved (`relocationComplete`) | — | — | — | 제거된 target completion reply command |
-| 36 | `boundSessionSend` | application | 필수 | — | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress. `flags` bit0이 서면 비신뢰 송신이며 `expected_binding_generation` 바로 뒤에 `channel u8`이 붙는다(수신 노드는 그 session 연결의 비신뢰 경로로 보낸다, [stream-connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)). 배치는 wire schema가 소유한다 |
+| 36 | `boundSessionSend` | application | 필수 | `unreliable` | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress. `unreliable`(`0x10`)이 서면 비신뢰 송신이며 command body 끝(`expected_binding_generation` 뒤)에 `channel u8`이 붙는다(수신 노드는 그 session 연결의 비신뢰 경로로 보낸다, [stream-connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)). 배치는 wire schema가 소유한다 |
 | 37 | `actorJoined` | infrastructure | 없음 | — | Actor join commit |
 | 38 | `boundSessionBind` | infrastructure | 없음 | — | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
 | 39 | `instanceSpot` | application | 필수 | `metadata` | logical Instance Spot operation |
