@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
@@ -114,7 +115,8 @@ public sealed partial class SessionActorCoordinatorTests
             Assert.Equal(ZlinkStreamMessageKind.Unreliable, header.Kind);
             Assert.Equal(expectedChannel, header.Channel);
             Assert.Equal(expectedChannel, submission.Channel);
-            Assert.Equal((ushort)1, submission.BindingGeneration);
+            // docs#92: the wire binding generation is fixed (ZLinkSessionActorBindingTable.cs:297).
+            Assert.Equal(ZLinkSessionActorBindingTable.FixedWireBindingGeneration, submission.BindingGeneration);
             Assert.True(submission.Unreliable);
             Assert.Equal(new byte[] { 2 }, submission.Body);
         }

@@ -18,21 +18,38 @@ public sealed partial class BoundSessionSendIngressTests
 
     [Theory]
     [MemberData(nameof(CanonicalNames))]
-    public async Task Golden_canonical_head_is_not_a_protocol_error(string name)
+    public async Task Golden_canonical_head_reaches_the_session_owner_handler_as_decoded(string name)
     {
         await using var fixture = await RawIngressFixture.StartAsync();
+        var received = new TaskCompletionSource<(
+            RoutingId Source,
+            ServiceWireCodec.BoundSessionSend36 Record,
+            byte[] Frame
+        )>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnBoundSessionSend(
+            (source, record, frame) =>
+            {
+                received.TrySetResult((source, record, frame));
+                return ValueTask.CompletedTask;
+            }
+        );
         var before = fixture.ProtocolErrors;
 
         await fixture.SendAsync(GoldenHead("canonical", name));
-        // Records of one connection are processed in order: once the sentinel
-        // is counted, the canonical record before it has been judged.
-        await fixture.SendAsync(GoldenHead("malformed", "unknownFlagBit"));
-        await fixture.WaitProtocolErrorsAsync(before + 1);
-        // A rejected canonical record would count before the sentinel does; let
-        // the sentinel land so the total is exact.
-        await Task.Delay(200);
+        var (source, record, frame) = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal(before + 1, fixture.ProtocolErrors);
+        Assert.Equal(fixture.RawRid, source);
+        Assert.Equal(new byte[] { 1, 2, 3 }, frame);
+        var decoded = GoldenDecoded(name);
+        Assert.Equal(decoded.GetProperty("actor").GetProperty("actor").GetProperty("actorId").GetString(), record.Actor.Actor.ActorId.Value);
+        Assert.Equal(ulong.Parse(decoded.GetProperty("actor").GetProperty("actor").GetProperty("objectGeneration").GetString()!), record.Actor.Actor.ObjectGeneration.Value);
+        Assert.Equal(ulong.Parse(decoded.GetProperty("expectedBindingGeneration").GetString()!), record.ExpectedBindingGeneration.Value);
+        Assert.Equal(byte.Parse(decoded.GetProperty("flags").GetString()!), record.Flags);
+        Assert.Equal(
+            decoded.TryGetProperty("channel", out var channel) ? byte.Parse(channel.GetString()!) : (byte?)null,
+            record.Channel?.Value
+        );
+        Assert.Equal(before, fixture.ProtocolErrors);
     }
 
     [Theory]
@@ -46,6 +63,19 @@ public sealed partial class BoundSessionSendIngressTests
         await fixture.WaitProtocolErrorsAsync(before + 1);
 
         Assert.Equal(before + 1, fixture.ProtocolErrors);
+    }
+
+    private static System.Text.Json.JsonElement GoldenDecoded(string name)
+    {
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/bound-session-send-v1.json")
+            )
+        );
+        foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
+            if (vector.GetProperty("name").GetString() == name)
+                return vector.GetProperty("decoded").Clone();
+        throw new InvalidOperationException($"Golden vector '{name}' is missing.");
     }
 
     internal static byte[] GoldenHead(string section, string name)
@@ -100,12 +130,20 @@ public sealed partial class BoundSessionSendIngressTests
             _completion = completion;
         }
 
+        internal RoutingId RawRid => _rawRid;
+
+        internal void OnBoundSessionSend(
+            Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
+        ) => _node.SetBoundSessionSendHandler(handler);
+
         internal ulong ProtocolErrors => _monitor.Status().ProtocolErrors;
 
-        internal static async Task<RawIngressFixture> StartAsync()
+        internal static async Task<RawIngressFixture> StartAsync(
+            Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobQueue? queue = null
+        )
         {
             var context = Systems.Zlink.Zlink.CreateContext();
-            var node = new ZLinkManagedMeshNode(context, "bound-send");
+            var node = new ZLinkManagedMeshNode(context, "bound-send", applicationJobQueue: queue);
             node.SetRoutingId(RoutingId.From("bound-send-session-owner"));
             node.SetObjectRole(ZLinkMeshNodeObjectRole.Client);
             var endpoint = $"inproc://bound-send-{Guid.NewGuid():N}";
@@ -156,6 +194,14 @@ public sealed partial class BoundSessionSendIngressTests
                 )
             );
             await _raw.Send().Messages([wireHead, payload]).Async(CancellationToken.None).Admitted;
+        }
+
+        internal static async Task<int> WaitStartedAsync(Func<int> started, int expected)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (started() < expected)
+                await Task.Delay(10, deadline.Token);
+            return started();
         }
 
         internal async Task WaitProtocolErrorsAsync(ulong expected)

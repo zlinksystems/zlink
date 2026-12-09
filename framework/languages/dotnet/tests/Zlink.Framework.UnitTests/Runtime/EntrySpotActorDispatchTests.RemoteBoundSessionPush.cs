@@ -1,5 +1,6 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Identifiers;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -12,6 +13,15 @@ public sealed partial class EntrySpotActorDispatchTests
     /// expected binding generation from the Actor's binding, flag 0x10 and the
     /// channel only for `.Unreliable(n)` (04-session/02-session-actor-binding §6).
     /// </summary>
+    private static (ZlinkStreamMessageKind Kind, string Body) DescribePushFrame(byte[] frame)
+    {
+        Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out var header, out var body));
+        return (
+            ZLinkStreamProtocolDefaults.DecodeHeader(header.ToArray()).Kind,
+            System.Text.Encoding.UTF8.GetString(body.ToArray())
+        );
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData((byte)0)]
@@ -67,7 +77,10 @@ public sealed partial class EntrySpotActorDispatchTests
                 )
             );
             Assert.Equal(channel is null, push.Record.Channel is null);
-            Assert.NotEmpty(push.Frame);
+            // The Actor owner sends the plain Send frame; the Session owner converts it.
+            var (kind, body) = DescribePushFrame(push.Frame);
+            Assert.Equal(ZlinkStreamMessageKind.Send, kind);
+            Assert.Contains("remote-push", body);
         }
         finally
         {

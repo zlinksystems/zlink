@@ -4651,49 +4651,82 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     // 04-session/02-session-actor-binding §6: boundSessionSend(36) reaches this
     // Session owner through its mesh node; the binding lane decides admission.
+    // 04-session/02-session-actor-binding §6 and 03-message-flow-tracing.en.md:198
+    // (stream_session_id on pushes): the one place that records a boundSessionSend(36) the
+    // Session owner does not deliver. A push that is not admitted (no binding,
+    // stale generation) and one whose submission fails are both dropped with the
+    // flow vocabulary; the record is identified by its command, not a packet.
     internal async ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
         ServiceWireCodec.BoundSessionSend36 record,
         byte[] frame
     )
     {
-        var delivery = await _actorBoundSessionCoordinator
-            .AdmitBoundSessionSendAsync(record, frame)
-            .ConfigureAwait(false);
         var actorId = record.Actor.Actor.ActorId.Value;
-        TraceRejectedSessionPush(actorId, delivery);
+        // Unknown only when the Actor has no binding on this node.
+        string? sessionRid = null;
+        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery;
+        try
+        {
+            delivery = await _actorBoundSessionCoordinator
+                .AdmitBoundSessionSendAsync(record, frame, rid => sessionRid = rid.ToHex())
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure)
+        {
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                sessionRid,
+                ZLinkDispatchErrorReporter.ReasonFrom(failure),
+                failure
+            );
+            throw;
+        }
+        if (
+            delivery
+            is ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
+                or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
+        )
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                sessionRid,
+                ZLinkDispatchErrorReason.StaleTarget,
+                null
+            );
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"session_push_admission actor={actorId} result={delivery} source_node={sourceNodeRid}"
         );
     }
 
-    // 04-session/02-session-actor-binding §3 item 4: a push the Session owner
-    // does not admit is recorded with the closed flow vocabulary.
-    private void TraceRejectedSessionPush(
+    private void TraceDroppedSessionPush(
         string actorId,
-        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery
+        RoutingId sourceNodeRid,
+        string? sessionRid,
+        ZLinkDispatchErrorReason reason,
+        Exception? failure
     )
     {
-        if (
-            delivery
-                is not (
-                    ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
-                    or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
-                )
-            || !Flow.CaptureEnabled
-        )
+        if (!Flow.CaptureEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(
                 ZLinkDispatchErrorSurface.StreamSession,
                 ZLinkDispatchMessageKind.Send,
-                ZLinkDispatchErrorReason.StaleTarget,
+                reason,
                 ZLinkDispatchErrorAction.Drop,
-                null,
-                ActorId: actorId
+                BoundSessionSendPacketName,
+                ActorId: actorId,
+                SourceRid: sourceNodeRid.ToHex(),
+                Exception: failure,
+                StreamSessionId: sessionRid
             )
         );
     }
+
+    private const string BoundSessionSendPacketName = "boundSessionSend(36)";
+
 
     /// <summary>Actor-node submission of a push whose bound session lives on
     /// another node: one boundSessionSend(36) to the Session owner, with the
