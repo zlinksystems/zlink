@@ -16,6 +16,7 @@ import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
@@ -204,6 +205,7 @@ public final class RawStack implements AutoCloseable {
                                     if (decoded.size() != 2) {
                                         throw new IllegalArgumentException("invalid service reply payload");
                                     }
+                                    ZLinkChannelEnvelope.decodeHeader(decoded.getFirst().dataBuffer(), false);
                                     validateBody(decoded.getLast().dataBuffer(),
                                             runId, phase, payloadSize, sequence, false);
                                 }
