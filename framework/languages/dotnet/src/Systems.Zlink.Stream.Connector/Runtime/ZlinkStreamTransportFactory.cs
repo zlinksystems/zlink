@@ -8,24 +8,76 @@ namespace Systems.Zlink.Stream.Connector.Runtime;
 
 internal static class ZlinkStreamTransportFactory
 {
-    public static void ValidateTransport(ZlinkStreamConnectorOptions options)
-    {
-        _ = ResolveTransport(options);
-    }
+    public static void ValidateTransport(ZlinkStreamConnectorOptions options) =>
+        _ = ResolveAndValidateTransport(options);
 
-    public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
-        ZlinkStreamConnectorOptions options,
-        CancellationToken cancellationToken
+    private static ZlinkStreamTransport ResolveAndValidateTransport(
+        ZlinkStreamConnectorOptions options
     )
     {
         var transport = ResolveTransport(options);
-        return transport is ZlinkStreamTransport.WebSocket or ZlinkStreamTransport.WebSocketSecure
-            ? await ConnectWebSocketAsync(options, cancellationToken).ConfigureAwait(false)
-            : await ConnectStreamAsync(options, transport, cancellationToken).ConfigureAwait(false);
+        if (transport != ZlinkStreamTransport.Udp)
+            return transport;
+
+        if (options.Endpoint.Host.Length == 0 || options.Endpoint.Port <= 0)
+            throw ConfigurationError("The UDP endpoint requires a host and port.");
+        if (options.Udp is not { ConnectTokenProvider: not null } udp)
+            throw ConfigurationError("UDP connect options require a connect token provider.");
+        if (
+            udp.FallbackEndpoint is not { IsAbsoluteUri: true } fallback
+            || fallback.Scheme is not (TlsScheme or WebSocketSecureScheme)
+            || fallback.Host.Length == 0
+            || fallback.Port <= 0
+        )
+            throw ConfigurationError("The UDP fallback endpoint must use tls:// or wss://.");
+        return transport;
     }
+
+    public static ValueTask<IZlinkStreamConnection> ConnectAsync(
+        ZlinkStreamConnectorOptions options,
+        CancellationToken cancellationToken,
+        Func<ulong, ulong, IZlinkUdpClient>? createUdpClient = null,
+        TimeSpan? udpFallbackDelay = null
+    )
+    {
+        var transport = ResolveAndValidateTransport(options);
+        if (transport != ZlinkStreamTransport.Udp)
+            return ConnectStreamOrWebSocketAsync(
+                options,
+                options.Endpoint,
+                transport,
+                cancellationToken
+            );
+
+        var udp = options.Udp!;
+        var fallback = udp.FallbackEndpoint;
+        var fallbackTransport =
+            fallback.Scheme == TlsScheme
+                ? ZlinkStreamTransport.Tls
+                : ZlinkStreamTransport.WebSocketSecure;
+
+        return ZlinkStreamUdpFallback.ConnectAsync(
+            udp,
+            createUdpClient ?? ZlinkUdpNativeClient.Create,
+            token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
+            udpFallbackDelay ?? UdpFallbackDelay,
+            cancellationToken
+        );
+    }
+
+    private static ValueTask<IZlinkStreamConnection> ConnectStreamOrWebSocketAsync(
+        ZlinkStreamConnectorOptions options,
+        Uri endpoint,
+        ZlinkStreamTransport transport,
+        CancellationToken cancellationToken
+    ) =>
+        transport is ZlinkStreamTransport.WebSocket or ZlinkStreamTransport.WebSocketSecure
+            ? ConnectWebSocketAsync(options, endpoint, cancellationToken)
+            : ConnectStreamAsync(options, endpoint, transport, cancellationToken);
 
     private static async ValueTask<IZlinkStreamConnection> ConnectWebSocketAsync(
         ZlinkStreamConnectorOptions options,
+        Uri endpoint,
         CancellationToken cancellationToken
     )
     {
@@ -37,8 +89,8 @@ internal static class ZlinkStreamTransportFactory
                 options.SkipServerCertificateValidation
             );
 
-            await webSocket.ConnectAsync(options.Endpoint, cancellationToken).ConfigureAwait(false);
-            return new WebSocketConnection(webSocket, options.MaxReceivePayloadSize);
+            await webSocket.ConnectAsync(endpoint, cancellationToken).ConfigureAwait(false);
+            return new WebSocketConnection(webSocket);
         }
         catch
         {
@@ -49,6 +101,7 @@ internal static class ZlinkStreamTransportFactory
 
     private static async ValueTask<IZlinkStreamConnection> ConnectStreamAsync(
         ZlinkStreamConnectorOptions options,
+        Uri endpoint,
         ZlinkStreamTransport transport,
         CancellationToken cancellationToken
     )
@@ -58,7 +111,7 @@ internal static class ZlinkStreamTransportFactory
         try
         {
             tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-            await tcp.ConnectAsync(options.Endpoint.Host, options.Endpoint.Port)
+            await tcp.ConnectAsync(endpoint.Host, endpoint.Port)
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
             System.IO.Stream stream = tcp.GetStream();
@@ -71,7 +124,7 @@ internal static class ZlinkStreamTransportFactory
                 );
                 try
                 {
-                    await ssl.AuthenticateAsClientAsync(options.Endpoint.Host)
+                    await ssl.AuthenticateAsClientAsync(endpoint.Host)
                         .WaitAsync(cancellationToken)
                         .ConfigureAwait(false);
                     stream = ssl;
@@ -92,6 +145,14 @@ internal static class ZlinkStreamTransportFactory
         }
     }
 
+    private static ZlinkStreamException ConfigurationError(string message) =>
+        ZlinkStreamConnector.Error(ZlinkStreamErrorCode.ConfigurationError, message);
+
+    // UDP gets this head start before the tls:// or wss:// attempt joins (zlink-docs
+    // 02-udp-transport.md §6, proposed 1.5 s). Both attempts share the one ConnectTimeout.
+    private static readonly TimeSpan UdpFallbackDelay = TimeSpan.FromMilliseconds(1500);
+
+    private const string UdpScheme = "udp";
     private const string TcpScheme = "tcp";
     private const string TlsScheme = "tls";
     private const string WebSocketScheme = "ws";
@@ -117,8 +178,12 @@ internal static class ZlinkStreamTransportFactory
 
     private static ZlinkStreamTransport ResolveTransport(ZlinkStreamConnectorOptions options)
     {
+        if (!options.Endpoint.IsAbsoluteUri)
+            throw ConfigurationError("Endpoint must be an absolute URI.");
+
         var inferred = options.Endpoint.Scheme.ToLowerInvariant() switch
         {
+            UdpScheme => ZlinkStreamTransport.Udp,
             TcpScheme => ZlinkStreamTransport.Tcp,
             TlsScheme => ZlinkStreamTransport.Tls,
             WebSocketScheme => ZlinkStreamTransport.WebSocket,

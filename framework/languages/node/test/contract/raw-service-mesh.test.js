@@ -165,7 +165,15 @@ for (const absent of [false, true]) {
       fixture.drop();
       assert.equal(await fixture.deliver(), 'application', 'remote command 36 must not throw out of ingress');
       assert.equal(await fixture.deliver(fixture.nextActor), 'application', 'the same ingress must process the next bound session');
-      assert.equal(fixture.delivered.length, 4);
+      const written = fixture.delivered.map((bytes) => {
+        const frame = streamProtocol.decodeStreamFrame(bytes);
+        return streamProtocol.decodeStreamHeader(frame.header).name;
+      });
+      assert.deepEqual(written, [
+        '$zlink.actor.bound', '$zlink.actor.generation',
+        '$zlink.actor.bound', '$zlink.actor.generation',
+        'notice', 'notice'
+      ]);
       // The Core monitor already owns the disconnect observation, including
       // when its RID disappeared before the final command 36 was delivered.
       fixture.session.enqueueDisconnected();

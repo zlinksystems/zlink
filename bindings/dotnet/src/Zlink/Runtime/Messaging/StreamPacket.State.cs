@@ -18,11 +18,12 @@ public sealed partial class StreamPacket
     }
 
     internal void CompleteReceive(RoutingId routingId, Message header,
-        Message body)
+        Message body, StreamUdpMessageInfo? udpInfo)
     {
         _routingId = routingId;
         _header = header;
         _body = body;
+        UdpInfo = udpInfo;
     }
 
     internal void EndReceive()
@@ -41,6 +42,7 @@ public sealed partial class StreamPacket
     private void ResetPayload()
     {
         _routingId = null;
+        UdpInfo = null;
         _header?.Dispose();
         _header = null;
         _body?.Dispose();

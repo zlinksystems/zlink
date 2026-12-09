@@ -116,6 +116,53 @@ public sealed class ContractSurfaceCoverage
     }
 
     [Fact]
+    public void Request_and_session_reply_cannot_select_an_unreliable_channel()
+    {
+        var tree = CSharpSyntaxTree.ParseText(
+            """
+            using Zlink.Framework.Contracts.Channels;
+            using Zlink.Framework.Contracts.Streams;
+
+            public static class Consumer
+            {
+                public static void Send(IZLinkSessionSendCall session, IZLinkBoundSessionSendCall bound)
+                {
+                    session.Unreliable(0);
+                    bound.Unreliable(255);
+                }
+
+                public static void RequestOrReply(IZLinkRequestCall request, IZLinkSessionReplyCall reply)
+                {
+                    request.Unreliable(0);
+                    reply.Unreliable(0);
+                }
+            }
+            """
+        );
+        var compilation = CSharpCompilation.Create(
+            "UnreliableStreamConsumer",
+            [tree],
+            SemanticBindingContext.MetadataReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+        );
+        var errors = compilation.GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .ToArray();
+        Assert.Collection(
+            errors,
+            diagnostic => AssertMissingUnreliable(diagnostic, "IZLinkRequestCall"),
+            diagnostic => AssertMissingUnreliable(diagnostic, "IZLinkSessionReplyCall")
+        );
+
+        static void AssertMissingUnreliable(Diagnostic diagnostic, string receiver)
+        {
+            Assert.Equal("CS1061", diagnostic.Id);
+            Assert.Contains(receiver, diagnostic.GetMessage());
+            Assert.Contains("Unreliable", diagnostic.GetMessage());
+        }
+    }
+
+    [Fact]
     public void Closed_result_and_event_roots_cannot_be_subclassed_outside_the_framework_assembly()
     {
         var tree = CSharpSyntaxTree.ParseText(

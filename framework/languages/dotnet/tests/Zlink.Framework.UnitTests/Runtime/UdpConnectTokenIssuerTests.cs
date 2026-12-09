@@ -25,7 +25,7 @@ public sealed partial class UdpConnectTokenIssuerTests
 
     [Theory]
     [InlineData(0, 1, Spot)]
-    [InlineData(246, 3600, "[::1]:4000")]
+    [InlineData(246, 60, "[::1]:4000")]
     [Trait("native", "true")]
     public void issues_netcode_token_at_supported_boundaries(
         int applicationLength,
@@ -115,7 +115,7 @@ public sealed partial class UdpConnectTokenIssuerTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(3601)]
+    [InlineData(61)]
     [Trait("native", "true")]
     public void rejects_invalid_lifetime(uint lifetime)
     {

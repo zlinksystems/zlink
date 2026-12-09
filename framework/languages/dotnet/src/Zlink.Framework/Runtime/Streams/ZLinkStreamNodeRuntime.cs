@@ -22,7 +22,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private readonly ZLinkAuthenticationAdmission _authenticationAdmission;
     private readonly ZLinkAdmissionQueueNode? _admissionQueue;
     private readonly ZLinkConnectTokenVerificationRuntime? _connectTokenVerification;
-    private readonly string _transport;
     private readonly long _maxMessageSize;
     private readonly ZLinkApplicationJobQueue _applicationJobQueue;
     private readonly bool _ownsApplicationJobQueue;
@@ -50,7 +49,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         long maxMessageSize = ZLinkSocketConfig.DefaultStreamMaxMessageSize,
         ZLinkApplicationJobQueue? applicationJobQueue = null,
         ZLinkAuthenticationAdmission? authenticationAdmission = null,
-        ZLinkAdmissionQueueNode? admissionQueue = null
+        ZLinkAdmissionQueueNode? admissionQueue = null,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
     )
     {
         NodeName = nodeName;
@@ -75,7 +75,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             _timeProvider,
             () => _receivePoller!.Wake()
         );
-        _transport = transport;
         _maxMessageSize = maxMessageSize;
         var runtime = services.GetRequiredService<ZLinkFrameworkRuntime>();
         _runtime = runtime;
@@ -83,12 +82,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         _livenessOptions =
             runtime.Registration.StreamNodes.GetValueOrDefault(nodeName)
             ?? new ZLinkStreamNodeRegistration { StreamNodeName = nodeName };
-        if (_livenessOptions.ConnectTokenVerification.Enabled)
-            _connectTokenVerification = new ZLinkConnectTokenVerificationRuntime(
-                _livenessOptions.ConnectTokenVerification,
-                _timeProvider.GetUtcNow(),
-                _timeProvider
-            );
+        _connectTokenVerification = connectTokenVerification;
         _authenticationAdmission =
             authenticationAdmission
             ?? new ZLinkAuthenticationAdmission(_livenessOptions.AuthenticationAdmission);
@@ -483,10 +477,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             throw new InvalidDataException(
                                 "EMSGSIZE: STREAM packet exceeds MaxMessageSize."
                             );
+                        var unreliable = received.Unreliable;
                         var packet = received.TakePacket();
                         received.Dispose();
                         received = null;
-                        using var frame = new ZLinkStreamInboundFrame(packet.Header, packet.Payload)
+                        using var frame = new ZLinkStreamInboundFrame(
+                            packet.Header, packet.Payload, unreliable
+                        )
                         {
                             ApplicationJobAdmission = admission,
                         };
@@ -598,6 +595,19 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
+            if (frame.Unreliable is not null && decoded.Kind != ZlinkStreamMessageKind.Send)
+            {
+                ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("invalid_kind");
+                return true;
+            }
+
+            if ((decoded.Flags & ZlinkStreamHeaderFlags.PayloadCompressed) != 0)
+                ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(
+                    _runtime.Registration.StreamCompressionCodec,
+                    payload.AsReadOnlyMemory(),
+                    _maxMessageSize
+                );
+
             if (decoded.Kind == ZlinkStreamMessageKind.Control)
             {
                 // Control is transport infrastructure and does not create an application session.
@@ -610,8 +620,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     var stream = new ZLinkManagedStream(
                         Socket,
                         routingId,
-                        _runtime.Registration.Codecs,
-                        _transport
+                        _runtime.Registration.Codecs
                     );
                     try
                     {
@@ -687,7 +696,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         payload,
                         decoded,
                         frame.ApplicationJobAdmission,
-                        authentication
+                        authentication,
+                        frame.Unreliable
                     )
                     .ConfigureAwait(false);
                 if (admitted)
@@ -780,7 +790,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         Message payload,
         ZlinkStreamHeader decoded,
         ZLinkApplicationJobQueueLease? applicationJobAdmission,
-        ZLinkAuthenticationAdmission.Lease? authentication
+        ZLinkAuthenticationAdmission.Lease? authentication,
+        ZLinkStreamUnreliableMetadata? unreliable
     )
     {
         applicationJobAdmission?.MarkQueued();
@@ -791,7 +802,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 payload,
                 decoded,
                 applicationJobAdmission,
-                authentication
+                authentication,
+                unreliable
             );
             return true;
         }
@@ -811,7 +823,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         payload,
                         decoded,
                         applicationJobAdmission,
-                        authentication
+                        authentication,
+                        unreliable
                     );
                     ownershipTransferred = true;
                 }

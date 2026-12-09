@@ -455,7 +455,7 @@ internal static class PerfMultiDealerRouterClient
             LatencySamples = latencySamples;
             LatencySampleCap = latencySampleCap;
             SampleSeen = 0;
-            Rng = 0xA341316Cu;
+            Rng = LatencyReservoirSeed;
         }
 
         internal long MeasureCount { get; set; }

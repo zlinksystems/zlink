@@ -19,6 +19,7 @@ assembly Systems.Zlink.Stream.Connector
     method abstract Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSendCall Metadata(System.String key [nullability=read:not-null,write:not-null], System.String value [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSendCall Metadata(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMetadata metadata [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSendCall PacketName(System.String name [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSendCall Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSequenceCall
     method abstract System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamEncodedPayload>>> Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSequenceCall Expect(System.Func<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamEncodedPayload>, System.Boolean> predicate [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
@@ -38,7 +39,7 @@ assembly Systems.Zlink.Stream.Connector
     property System.String ContentType { get; } [nullability=read:not-null,write:unknown]
   type interface Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamCompressionCodec
     method abstract System.ReadOnlyMemory<System.Byte> Compress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-    method abstract System.ReadOnlyMemory<System.Byte> Decompress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null], System.Int32 maxDecompressedPayloadSize [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract System.ReadOnlyMemory<System.Byte> Decompress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamConnector : System.IAsyncDisposable
     property System.Collections.Generic.IReadOnlyList<Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamActor> Actors { get; } [nullability=read:not-null,write:unknown]
     property Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamLifecycleCall Close { get; } [nullability=read:not-null,write:unknown]
@@ -149,14 +150,13 @@ assembly Systems.Zlink.Stream.Connector
     property required System.Uri Endpoint { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeartbeatOptions Heartbeat { get; init; } [nullability=read:not-null,write:not-null]
     property System.Nullable<System.TimeSpan> MaxAdmissionWait { get; init; } [nullability=read:nullable,write:nullable]
-    property System.Int32 MaxReceivePayloadSize { get; init; } [nullability=read:not-null,write:not-null]
-    property System.Int32 MaxSendPayloadSize { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamPacketNameResolver NameResolver { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamPayloadCodec? PayloadCodec { get; init; } [nullability=read:nullable,write:nullable]
     property Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamReconnectOptions Reconnect { get; init; } [nullability=read:not-null,write:not-null]
     property System.TimeSpan RequestTimeout { get; init; } [nullability=read:not-null,write:not-null]
     property System.Boolean SkipServerCertificateValidation { get; init; } [nullability=read:not-null,write:not-null]
     property System.Nullable<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport> Transport { get; init; } [nullability=read:nullable,write:nullable]
+    property Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamUdpOptions? Udp { get; init; } [nullability=read:nullable,write:nullable]
     property System.TimeSpan WaitTimeout { get; init; } [nullability=read:not-null,write:not-null]
   type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamDisconnected : System.IEquatable<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamDisconnected>
     ctor ZlinkStreamDisconnected(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamCloseReason CloseReason [nullability=read:not-null,write:not-null])
@@ -199,18 +199,17 @@ assembly Systems.Zlink.Stream.Connector
     method static System.Boolean op_Equality(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamError? left [nullability=read:nullable,write:nullable], Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamError? right [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
     method static System.Boolean op_Inequality(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamError? left [nullability=read:nullable,write:nullable], Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamError? right [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
   type enum Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode : System.Enum, System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode CompressionFailed = 8 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode CompressionFailed = 7 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode ConfigurationError = 1 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode ConnectTimeout = 4 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode DecompressionFailed = 10 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode DecompressionFailed = 9 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode Disconnected = 0 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode FrameDecodeFailed = 5 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode FrameTooLarge = 6 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode RemoteError = 12 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode RemoteError = 11 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode RequestTimeout = 3 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode SendFailed = 7 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode TlsValidationFailed = 9 [nullability=read:not-null,write:not-null]
-    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode UserCallbackFailed = 11 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode SendFailed = 6 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode TlsValidationFailed = 8 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode UserCallbackFailed = 10 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamErrorCode ValidationFailed = 2 [nullability=read:not-null,write:not-null]
   type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamException : System.Exception, System.Runtime.Serialization.ISerializable
     ctor ZlinkStreamException(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamError error [nullability=read:not-null,write:not-null])
@@ -307,6 +306,7 @@ assembly Systems.Zlink.Stream.Connector
   type enum Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport : System.Enum, System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport Tcp = 0 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport Tls = 1 [nullability=read:not-null,write:not-null]
+    field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport Udp = 4 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport WebSocket = 2 [nullability=read:not-null,write:not-null]
     field const Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTransport WebSocketSecure = 3 [nullability=read:not-null,write:not-null]
   type static-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedConnectorExtensions
@@ -359,6 +359,7 @@ assembly Systems.Zlink.Stream.Connector
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSendBuilder Metadata(System.String key [nullability=read:not-null,write:not-null], System.String value [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSendBuilder Metadata(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMetadata metadata [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSendBuilder PacketName(System.String name [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSendBuilder Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSequenceBuilder<TPayload>
     generic TPayload variance=invariant nullable=nullable
     method System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>>> Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
@@ -369,3 +370,9 @@ assembly Systems.Zlink.Stream.Connector
     method System.Threading.Tasks.ValueTask<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>> Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder<TPayload?> Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder<TPayload?> Where(System.Func<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>, System.Boolean> predicate [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+  type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamUdpOptions required-members
+    ctor ZlinkStreamUdpOptions()
+    property required System.UInt64 ClientId { get; init; } [nullability=read:not-null,write:not-null]
+    property required System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<System.Byte>>> ConnectTokenProvider { get; init; } [nullability=read:not-null,write:not-null]
+    property required System.Uri FallbackEndpoint { get; init; } [nullability=read:not-null,write:not-null]
+    property required System.UInt64 ProtocolId { get; init; } [nullability=read:not-null,write:not-null]

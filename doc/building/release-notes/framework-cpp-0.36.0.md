@@ -2,12 +2,17 @@
 
 # ZLink C++ Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the C++ binding 1.27.0 and Core 1.27.0.
+Framework 0.36.0 uses the C++ binding 1.30.0 and Core 1.30.0.
 
 ## Distribution
 
 - The linux-x64 and win-x64 Framework archives include the UDP issuer. (#6608)
 - The linux-arm64 and macos-arm64 prebuilt archives include the UDP issuer. (#6634, #6645)
+- UDP (preview): one `udp://` listener accepts up to 64 concurrent connections. The 65th is rejected at once (#6819).
+
+## Defect Fixes
+
+- A manually configured ClientServer Server without a Store appears in the public target snapshot. (#6666)
 
 ## Behavior Changes
 
@@ -15,11 +20,16 @@ Framework 0.36.0 uses the C++ binding 1.27.0 and Core 1.27.0.
 
 ## Performance
 
+- Plain TCP Core STREAM reception drains a readiness batch using grouped permits and wakes queued work at the end of the batch. (#6684)
+- STREAM trace configuration is read once per process instead of once per received packet. (#6710)
 - `active_actor_count` reads the shared inventory count without creating an Actor list. (#6642)
 - RouteMesh status reads reuse existing peer and channel projections when the public state has not changed. (#6630)
 
 ## Source Builds
 
+- C++ source builds use a separately compiled diagnostic credential masker, reducing header compilation work. (#6657)
+- Authority and relocation translation units include only the generated codec headers they use. (#6693, #6694)
+- Authority and relocation functions are split across translation units to reduce peak compiler memory use. (#6704)
 - Building the C++ Framework from the repository requires generated headers under `framework/runtime/wire`. CMake directs users to `scripts/wire/fetch-wire.sh` when they are missing. Source archives include the wire copy pinned by `framework/wire.lock`. (#6602)
 
 ## Connect Token Verification

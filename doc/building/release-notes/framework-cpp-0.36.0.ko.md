@@ -2,12 +2,17 @@
 
 # ZLink C++ Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
+Framework 0.36.0은 C++ binding 1.30.0과 Core 1.30.0을 사용합니다.
 
 ## 배포
 
 - linux-x64 및 win-x64 Framework archive에 UDP issuer를 포함합니다. (#6608)
 - linux-arm64 및 macos-arm64 prebuilt archive에 UDP issuer를 포함합니다. (#6634, #6645)
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
+
+## 결함 수정
+
+- Store 없이 수동 설정한 ClientServer Server가 공개 target snapshot에 포함됩니다. (#6666)
 
 ## 동작 변경
 
@@ -15,11 +20,16 @@ Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 ## 성능
 
+- plain TCP Core STREAM 수신은 readiness batch에서 permit을 묶어 사용하고 batch 끝에서 대기 작업을 깨웁니다. (#6684)
+- STREAM trace 설정을 수신 packet마다 읽는 대신 프로세스당 한 번 읽습니다. (#6710)
 - `active_actor_count`는 Actor 목록을 만들지 않고 inventory의 공유 개수를 읽습니다. (#6642)
 - 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6630)
 
 ## 소스 빌드
 
+- 진단 credential 마스킹 코드를 별도 번역 단위에서 컴파일하여 C++ 헤더 컴파일 작업을 줄입니다. (#6657)
+- authority·relocation 번역 단위는 사용하는 생성 codec 헤더만 포함합니다. (#6693, #6694)
+- authority·relocation 함수를 여러 번역 단위로 나누어 컴파일러 최대 메모리 사용량을 줄입니다. (#6704)
 - 저장소에서 C++ Framework를 빌드하려면 `framework/runtime/wire`의 생성 header가 필요합니다. header가 없으면 CMake가 `scripts/wire/fetch-wire.sh`를 안내합니다. Source archive에는 `framework/wire.lock`이 지정한 wire 사본을 포함합니다. (#6602)
 
 ## 접속 토큰 검증

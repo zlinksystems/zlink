@@ -132,6 +132,11 @@ final class ZLinkMissingLocalActorTest {
             var controlBody = ByteBuffer.wrap(control.body());
             assertEquals(1, controlBody.get());
             int slot = Short.toUnsignedInt(controlBody.getShort());
+            // The binding generation control follows bound on the same ordered path.
+            var generationControl = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+            assertEquals(ZLinkStreamActorControl.GENERATION, generationControl.header().name());
+            assertArrayEquals(
+                    ZLinkStreamActorControl.generation(slot, 1), generationControl.body());
             var stay = fixture.spots.actors.remove(ACTOR);
             assertNotNull(stay);
             try {

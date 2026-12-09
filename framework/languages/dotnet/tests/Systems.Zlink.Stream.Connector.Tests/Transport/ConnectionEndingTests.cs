@@ -13,14 +13,14 @@ public sealed partial class StreamConnectorTests
     private static readonly TimeSpan EndingWait = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    ///     Stream-connector spec §9, §12: a frame or header decode failure and a frame over the
-    ///     receive limit end the connection with close reason ProtocolError, and a transport
+    ///     Stream-connector spec §9, §12: a frame or header decode failure and a frame whose body cannot
+    ///     fit in memory end the connection with close reason ProtocolError, and a transport
     ///     read failure ends it with TransportError. The pending request fails with
     ///     Disconnected whatever ended the connection; the cause stays in the close reason.
     /// </summary>
     [Theory]
     [InlineData("decode", ZlinkStreamCloseReason.ProtocolError)]
-    [InlineData("too-large", ZlinkStreamCloseReason.ProtocolError)]
+    [InlineData("unrepresentable-length", ZlinkStreamCloseReason.ProtocolError)]
     [InlineData("read-failure", ZlinkStreamCloseReason.TransportError)]
     public async Task AReceiveFailureEndsTheConnectionWithTheReasonDecidedWhereItOccurs(
         string failure,
@@ -55,11 +55,11 @@ public sealed partial class StreamConnectorTests
                 case "decode":
                     connection.Deliver(ZlinkStreamFrameCodec.Encode([0xFF, 0xFF, 0xFF, 0xFF], []));
                     break;
-                case "too-large":
+                case "unrepresentable-length":
                     var prefix = new byte[ZlinkStreamFrameCodec.PrefixSize];
                     BinaryPrimitives.WriteUInt32BigEndian(
                         prefix.AsSpan(2, 4),
-                        (uint)connector.Options.MaxReceivePayloadSize + 1
+                        uint.MaxValue
                     );
                     connection.Deliver(prefix);
                     break;
@@ -505,62 +505,6 @@ public sealed partial class StreamConnectorTests
     }
 
     /// <summary>
-    ///     Stream-connector spec §4.7, §9: the decompressed payload is compared with the receive
-    ///     limit too. Over it is FrameTooLarge, which ends the connection with ProtocolError, and
-    ///     the pending request fails with Disconnected.
-    /// </summary>
-    [Fact]
-    public async Task ADecompressedPayloadOverTheReceiveLimitEndsTheConnection()
-    {
-        var connection = new ScriptedConnection();
-        var connector = new ZlinkStreamConnector(
-            new ZlinkStreamConnectorOptions
-            {
-                Endpoint = new Uri("tcp://127.0.0.1:1"),
-                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
-                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
-                DispatchMode = ZlinkStreamDispatchMode.Immediate,
-                MaxReceivePayloadSize = 1024,
-            },
-            _ => ValueTask.FromResult<IZlinkStreamConnection>(connection)
-        );
-        var errors = new ConcurrentQueue<ZlinkStreamErrorCode>();
-        connector.OnErrorReceived(
-            (error, _) =>
-            {
-                errors.Enqueue(error.Code);
-                return ValueTask.CompletedTask;
-            }
-        );
-        try
-        {
-            await connector.Connect.Async();
-            var request = connector
-                .Request(EndingPayload())
-                .PacketName("pending")
-                .Timeout(TimeSpan.FromSeconds(30))
-                .Async()
-                .AsTask();
-            await connection.WaitForWritesAsync(1);
-
-            var compressed = ZlinkStreamLz4PayloadCodec.Compress(new byte[4096]).ToArray();
-            Assert.True(compressed.Length <= 1024);
-            connection.Deliver(PushFrame("too.large", compressed, compressed: true));
-
-            var error = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
-                await request.WaitAsync(EndingWait)
-            );
-            Assert.Equal(ZlinkStreamErrorCode.Disconnected, error.Error.Code);
-            Assert.Equal(ZlinkStreamCloseReason.ProtocolError, connector.CloseReason);
-            Assert.Contains(ZlinkStreamErrorCode.FrameTooLarge, errors);
-        }
-        finally
-        {
-            await connector.DisposeAsync().AsTask().WaitAsync(EndingWait);
-        }
-    }
-
-    /// <summary>
     ///     Stream-connector spec §10: a packet stays in the receive queue until a handler or a
     ///     wait takes it, so a handler registered after the packet arrived receives it. The
     ///     handlers are decided when the packet is dispatched.
@@ -751,7 +695,7 @@ public sealed partial class StreamConnectorTests
     ///     every written frame is recorded, writes can be held until released, and one write
     ///     can fail as a broken transport does.
     /// </summary>
-    private sealed class ScriptedConnection : IZlinkStreamConnection
+    private sealed class ScriptedConnection : ZlinkByteStreamConnection
     {
         private readonly Channel<object> _inbound = Channel.CreateUnbounded<object>();
         private readonly ConcurrentQueue<ZlinkStreamFrame> _written = new();
@@ -791,7 +735,7 @@ public sealed partial class StreamConnectorTests
             return _written.Select(frame => codec.Decode(frame.Header).Name).ToList();
         }
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -811,7 +755,7 @@ public sealed partial class StreamConnectorTests
             return count;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -834,7 +778,7 @@ public sealed partial class StreamConnectorTests
             _writeSignal.Release();
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             Volatile
                 .Read(ref _heldWrites)

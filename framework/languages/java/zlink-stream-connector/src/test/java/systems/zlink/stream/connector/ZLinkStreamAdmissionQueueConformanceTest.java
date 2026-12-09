@@ -107,8 +107,6 @@ final class ZLinkStreamAdmissionQueueConformanceTest {
                                     second,
                                     1,
                                     second,
-                                    65536,
-                                    65536,
                                     false,
                                     second,
                                     second,

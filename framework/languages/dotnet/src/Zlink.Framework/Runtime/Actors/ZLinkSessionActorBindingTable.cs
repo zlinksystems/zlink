@@ -26,6 +26,7 @@ internal sealed record ZLinkSessionBindingEntry(
 )
 {
     internal ZLinkStateLane EgressLane { get; } = new();
+    internal required ushort WireBindingGeneration { get; init; }
 
     internal ulong ObjectGeneration => Route.Ref.ObjectGeneration;
     internal ulong AuthorityOwnerGeneration => Route.AuthorityOwnerGeneration;
@@ -266,9 +267,12 @@ internal static class ZLinkSessionOutboundSubmission
 {
     internal static async ValueTask<ZLinkSessionOutboundDelivery> SubmitAsync(
         ZLinkSessionContext context,
-        byte[] frame
+        byte[] frame,
+        byte? unreliableChannel,
+        ushort bindingGeneration
     ) =>
-        await context.SubmitOutboundAsync(Message.From(frame)).ConfigureAwait(false)
+        await context.SubmitOutboundAsync(Message.From(frame), unreliableChannel, bindingGeneration)
+            .ConfigureAwait(false)
             ? ZLinkSessionOutboundDelivery.Delivered
             : ZLinkSessionOutboundDelivery.Backpressured;
 }
@@ -283,6 +287,9 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 
 internal sealed class ZLinkSessionActorBindingTable
 {
+    // docs#92 fixes the wire binding generation at 1 because slots are never reused within a session.
+    private const ushort FixedWireBindingGeneration = 1;
+
     private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
         new EventId(28002, "late_session_route_update"),
         "late_session_route_update actor={ActorId} relocation={RelocationId}"
@@ -556,7 +563,10 @@ internal sealed class ZLinkSessionActorBindingTable
         if (!_entries.TryGetValue(key.ActorId, out var bindings))
             return;
         if (bindings.Current is { } current && SamePhysicalBinding(current, entry))
+        {
+            current.Context.RetireActorSlot(current);
             bindings.Current = null;
+        }
         else
             bindings.Retired.RemoveAll(candidate => SamePhysicalBinding(candidate, entry));
         if (bindings.Current is null && bindings.Retired.Count == 0)
@@ -605,7 +615,8 @@ internal sealed class ZLinkSessionActorBindingTable
 
     internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
-        byte[] frame
+        byte[] frame,
+        byte? unreliableChannel = null
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -639,7 +650,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     async () =>
                     {
                         var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .SubmitAsync(
+                                entry.Context,
+                                frameWithActorSlot,
+                                unreliableChannel,
+                                entry.WireBindingGeneration
+                            )
                             .ConfigureAwait(false);
                         result = new ZLinkSessionOutboundAdmission(
                             ZLinkSessionOutboundAdmissionKind.Immediate,
@@ -696,7 +712,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     async () =>
                     {
                         var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .SubmitAsync(
+                                entry.Context,
+                                frameWithActorSlot,
+                                unreliableChannel: null,
+                                entry.WireBindingGeneration
+                            )
                             .ConfigureAwait(false);
                         result = new ZLinkSessionOutboundAdmission(
                             ZLinkSessionOutboundAdmissionKind.Immediate,
@@ -736,7 +757,7 @@ internal sealed class ZLinkSessionActorBindingTable
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         if (string.IsNullOrWhiteSpace(sessionOwnerId) || sessionOwnerLeaseGeneration == 0)
@@ -779,6 +800,8 @@ internal sealed class ZLinkSessionActorBindingTable
                 CancelCanonicalSealTimeout(replacedKey);
                 if (ReferenceEquals(entry.Context, context))
                     RemoveEntry(replacedKey, entry);
+                else
+                    entry.Context.RetireActorSlot(entry);
                 DropHeldRelays(replacedKey, ZLinkMessageFlowReason.StaleTarget);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();
@@ -795,14 +818,18 @@ internal sealed class ZLinkSessionActorBindingTable
                 SessionOwnerNodeRid: sessionOwnerNodeRid,
                 SessionOwnerId: sessionOwnerId,
                 SessionOwnerLeaseGeneration: sessionOwnerLeaseGeneration
-            );
+            )
+            {
+                WireBindingGeneration = FixedWireBindingGeneration,
+            };
             if (!_entries.TryGetValue(actorId, out var bindings))
                 _entries.Add(actorId, bindings = new ActorBindings());
             if (bindings.Current is { } retired && !SamePhysicalBinding(retired, boundEntry))
                 bindings.Retired.Add(retired);
             bindings.Retired.RemoveAll(entry => SamePhysicalBinding(entry, boundEntry));
             bindings.Current = boundEntry;
-            afterPublish?.Invoke(replaced);
+            context.PublishActorSlot(boundEntry);
+            afterPublish?.Invoke(boundEntry, replaced);
             return replaced;
         });
     }
@@ -2050,6 +2077,7 @@ internal sealed class ZLinkSessionActorBindingTable
             _canonicalSealResults.Clear();
             foreach (var entry in Entries)
             {
+                entry.Context.RetireActorSlot(entry);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();
             }

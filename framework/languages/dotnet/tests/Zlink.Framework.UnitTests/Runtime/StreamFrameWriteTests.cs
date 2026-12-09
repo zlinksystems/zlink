@@ -66,7 +66,7 @@ public sealed class StreamFrameWriteTests
         }
     }
 
-    private sealed class HeldWriteConnection : IZlinkStreamConnection
+    private sealed class HeldWriteConnection : ZlinkByteStreamConnection
     {
         private TaskCompletionSource _writeCompletion = NewCompletion();
         private int _writeCount;
@@ -75,15 +75,11 @@ public sealed class StreamFrameWriteTests
 
         public int WriteCount => Volatile.Read(ref _writeCount);
 
-        // The pre-698d8cdf0c transport interface used this property to select the
-        // segmented TCP write path. Keep the same test usable with that source.
-        public bool CanWriteSegments => true;
-
         public void HoldWrites() => _writeCompletion = NewCompletion();
 
         public void ReleaseWrites() => _writeCompletion.TrySetResult();
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -94,10 +90,10 @@ public sealed class StreamFrameWriteTests
             return new ValueTask(completion.WaitAsync(cancellationToken));
         }
 
-        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
         private static TaskCompletionSource NewCompletion() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);

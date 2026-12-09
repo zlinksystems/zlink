@@ -408,6 +408,8 @@ public sealed class StreamContracts
 
     private sealed class SessionSendCall : IZLinkSessionSendCall
     {
+        public IZLinkSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkSessionSendCall Metadata(string key, string value)
         {
             return this;
@@ -438,6 +440,8 @@ public sealed class StreamContracts
 
     private sealed class BoundSessionSendCall : IZLinkBoundSessionSendCall
     {
+        public IZLinkBoundSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkBoundSessionSendCall Metadata(string key, string value)
         {
             return this;

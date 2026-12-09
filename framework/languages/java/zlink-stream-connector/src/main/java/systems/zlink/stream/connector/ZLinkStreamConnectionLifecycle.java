@@ -354,8 +354,7 @@ final class ZLinkStreamConnectionLifecycle {
         return ZLinkWebSocketTransportConnection.connectStage(
                 ZLinkStreamExecutionResources.webSocketClient(
                         configuration.transport().skipServerCertificateValidation()),
-                configuration.endpoint(),
-                configuration.limits().receivePayload());
+                configuration.endpoint());
     }
 
     void activateConnection(ZLinkStreamTransportConnection transport) {
@@ -444,11 +443,9 @@ final class ZLinkStreamConnectionLifecycle {
     }
 
     /**
-     * Spec 32 9: the receive path is where a protocol violation is detected - a frame that does not
-     * decode ({@code FrameDecodeFailed}) or a payload over the receive limit ({@code
-     * FrameTooLarge}). It is a stream-level error and it ends the connection with {@code
-     * ProtocolError}; {@link #handleReceiveFailure} publishes it on the error event once the ending
-     * is claimed. Returns null for any other failure, which on the read is the transport failing.
+     * A frame or header decode failure ends the connection with {@code ProtocolError} (spec 32,
+     * section 9). {@link #handleReceiveFailure} publishes the error once the ending is claimed.
+     * Returns null for a transport read failure.
      */
     private static ZLinkStreamException protocolViolation(Throwable failure) {
         Throwable cause =
@@ -464,7 +461,6 @@ final class ZLinkStreamConnectionLifecycle {
 
     private static ZLinkStreamCloseReason closeReasonFor(ZLinkStreamErrorCode code) {
         return code == ZLinkStreamErrorCode.FRAME_DECODE_FAILED
-                        || code == ZLinkStreamErrorCode.FRAME_TOO_LARGE
                 ? ZLinkStreamCloseReason.PROTOCOL_ERROR
                 : ZLinkStreamCloseReason.TRANSPORT_ERROR;
     }

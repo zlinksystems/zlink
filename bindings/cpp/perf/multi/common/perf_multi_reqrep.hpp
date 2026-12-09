@@ -505,10 +505,7 @@ template <typename SocketT> class client_bench_t
                                                 &header)
             && perf_metric::is_expected (header, completion_->run_id, phase,
                                          completion_->msg_size)) {
-            const uint64_t completion_ns = static_cast<uint64_t> (
-              std::chrono::duration_cast<std::chrono::nanoseconds> (
-                std::chrono::steady_clock::now ().time_since_epoch ())
-                .count ());
+            const uint64_t completion_ns = static_cast<uint64_t> (perf_metric::now_ns ());
             const bool in_window =
               phase == perf_metric::phase_active
                 ? completion_ns < completion_->deadline_ns.load (std::memory_order_acquire)
@@ -517,9 +514,8 @@ template <typename SocketT> class client_bench_t
                          < completion_->deadline_ns.load (std::memory_order_acquire);
             if (in_window) {
                 if (phase == perf_metric::phase_latency) {
-                    const uint64_t now = perf_metric::now_ns ();
                     completion_->latency.add (
-                      perf_metric::elapsed_latency_ns (now, header.sent_ts_ns) * 0.5);
+                      perf_metric::elapsed_latency_ns (completion_ns, header.sent_ts_ns) * 0.5);
                 }
                 completion_->completed.fetch_add (1, std::memory_order_relaxed);
             }

@@ -1428,7 +1428,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         auto &request_envelope = record.envelope_header;
         auto message = std::move (record.body_parts ()[0]);
         detail::inbound_message_context_t inbound{
-          .message = {.received_at = record.received_at.value ()}};
+          .message = {.received_at = record.application_received_at ()}};
         inbound.before_application_handler = record.before_application_handler;
         inbound.message.channel_name = record.owner;
         inbound.message.packet_name = request_envelope.message_name;

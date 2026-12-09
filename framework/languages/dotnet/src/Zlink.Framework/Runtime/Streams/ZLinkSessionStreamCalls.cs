@@ -37,14 +37,14 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
 
     protected void ClaimSubmission() => _submission.Claim();
 
-    protected async ValueTask<ZLinkOneWaySubmitResult> ExecuteAsync()
+    protected async ValueTask<ZLinkOneWaySubmitResult> ExecuteAsync(byte? unreliableChannel = null)
     {
         var frame = _builder.Build(
             (codec, flags, messageName, metadata) =>
                 CreateHeader(codec, flags, messageName, metadata, context.CurrentDispatchContext),
             out var header
         );
-        var result = await context.SubmitAsync(frame, header).ConfigureAwait(false);
+        var result = await context.SubmitAsync(frame, header, unreliableChannel, bindingGeneration: 0).ConfigureAwait(false);
         if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
             context.TraceWritten(header);
         return result;
@@ -63,6 +63,14 @@ internal sealed class ZLinkSessionSendCall<TMessage>(ZLinkSessionContext context
     : ZLinkSessionStreamCallBase<TMessage>(context, message),
         IZLinkSessionSendCall
 {
+    private byte? _unreliableChannel;
+
+    public IZLinkSessionSendCall Unreliable(byte channel)
+    {
+        _unreliableChannel = channel;
+        return this;
+    }
+
     IZLinkSessionSendCall IZLinkMetadataCall<IZLinkSessionSendCall>.Metadata(
         string key,
         string value
@@ -86,7 +94,7 @@ internal sealed class ZLinkSessionSendCall<TMessage>(ZLinkSessionContext context
     public ValueTask Async()
     {
         ClaimSubmission();
-        return ExecuteAsync().EnsureAcceptedAsync("Session send");
+        return ExecuteAsync(_unreliableChannel).EnsureAcceptedAsync("Session send");
     }
 
     protected override ZlinkStreamHeader CreateHeader(

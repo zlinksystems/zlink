@@ -1,10 +1,10 @@
 namespace Zlink.Framework.Runtime.Configuration;
 
 /// <summary>
-///     Deterministic, lossless string normalization for endpoint notation,
-///     applied identically across all four language bindings so configured,
-///     advertised, and connected endpoint strings compare equal. For
-///     schemes that carry a real network authority (tcp/tls/ws/wss),
+///     Normalizes configured, advertised, and connected endpoint strings for
+///     ordinal comparison. The TCP, TLS, WS, and WSS authority rules are shared
+///     by the Framework implementations. .NET also applies them to UDP. For
+///     these schemes with a network authority, this method
 ///     normalizes scheme and host casing, IPv6 bracket notation (preserving
 ///     zone id), decimal port without leading zeros, and trims one
 ///     trailing path slash.
@@ -34,9 +34,14 @@ internal static class ZLinkEndpointNotation
     // other scheme's remainder is opaque (most commonly a filesystem path,
     // e.g. ipc:///var/run/x.sock, or a process-local identity, e.g.
     // inproc://name) and must not have host/port/slash rules applied to it.
-    private static readonly string[] AuthoritySchemes = ["tcp", "tls", "ws", "wss"];
+    private static readonly string[] AuthoritySchemes = ["tcp", "tls", "ws", "wss", "udp"];
 
-    internal static string Normalize(string? endpoint)
+    internal static string Normalize(string? endpoint) => Normalize(endpoint, null);
+
+    internal static string NormalizeStreamBind(string endpoint, string streamNodeName) =>
+        Normalize(endpoint, streamNodeName);
+
+    private static string Normalize(string? endpoint, string? streamNodeName)
     {
         if (endpoint is null)
             return string.Empty;
@@ -54,7 +59,17 @@ internal static class ZLinkEndpointNotation
             // and any query-like suffix) is preserved byte-for-byte.
             return scheme + trimmed[schemeLength..];
 
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        Uri.TryCreate(trimmed, UriKind.Absolute, out var uri);
+        if (
+            streamNodeName is not null && scheme == "udp"
+            && (uri is null || uri.Host.Length == 0 || uri.Port < 0
+                || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0
+                || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+        )
+            throw new ZLinkConfigurationException(
+                $"STREAM node '{streamNodeName}' requires a UDP host and port."
+            );
+        if (uri is null)
             return trimmed;
 
         var userInfo = uri.GetComponents(UriComponents.UserInfo, UriFormat.UriEscaped);
@@ -83,10 +98,8 @@ internal static class ZLinkEndpointNotation
 
     /// <summary>
     ///     Whether <paramref name="scheme"/> carries a real network
-    ///     authority (host[:port]) that host-substitution and the
-    ///     tcp-connector's scheme dispatch may act on. Shared with
-    ///     <see cref="ZLinkNetworkEndpointResolver"/> so the two stay in
-    ///     lock-step with the schemes actually normalized here.
+    ///     authority (host[:port]) that
+    ///     <see cref="ZLinkNetworkEndpointResolver"/> can substitute.
     /// </summary>
     internal static bool IsAuthorityScheme(string scheme) =>
         Array.IndexOf(AuthoritySchemes, scheme) >= 0;

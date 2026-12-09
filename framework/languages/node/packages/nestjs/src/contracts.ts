@@ -280,6 +280,7 @@ export interface ZLinkNestClientServerChannelServerBuilder extends ZLinkNestFram
 }
 
 export interface ZLinkNestStreamNodeBuilder extends ZLinkNestFrameworkOptionsBuilder {
+  setFallbackEndpoint(endpoint: string): this;
   setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
   setAuthenticationAdmission(
     packetName: string,

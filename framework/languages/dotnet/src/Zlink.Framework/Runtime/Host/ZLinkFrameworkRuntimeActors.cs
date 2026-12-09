@@ -873,10 +873,21 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal ValueTask BeginCanonicalRoutedActorJoinRestoreAsync(
+    internal ValueTask<Func<ValueTask>?> ClaimCanonicalRoutedActorJoinRestoreAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) =>
+        _actorHandoffAdmissions.ReceiveRestoreAsync(
+            prepare,
+            ReleaseActorJoinPrewarm,
+            captureArrival
+        );
+
+    internal ValueTask ValidateCanonicalRoutedActorJoinRestoreAsync(
         string spotId,
-        ZLinkRemoteActorJoinRequest request
-    ) => _actorHandoffAdmissions.BeginRestoreAsync(request, spotId);
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    ) => _actorHandoffAdmissions.ValidateRestoreAsync(request, spotId, prepare);
 
     internal async ValueTask PrepareCanonicalRoutedActorJoinTargetAsync(
         string spotId,
@@ -1220,6 +1231,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         finally
         {
+            ReleaseActorJoinPrewarm(request.HandoffId);
             await _actorHandoffAdmissions
                 .AbortAsync(request.HandoffId, CancellationToken.None)
                 .ConfigureAwait(false);
@@ -3922,7 +3934,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         return _actorBoundSessionCoordinator.BindSessionActor(
@@ -4079,6 +4091,10 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal bool UnsealCommittedSessionActorRoute(ZLinkSessionRouteCommit request) =>
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
+
+    internal ValueTask UnbindSessionActorAsync(
+        string actorId, ZLinkSessionContext context, string bindingToken
+    ) => _actorBoundSessionCoordinator.UnbindSessionActorAsync(actorId, context, bindingToken);
 
     internal void UnbindSessionActor(
         string actorId,
@@ -5026,13 +5042,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null
     ) =>
         _actorBoundSessionCoordinator.SendIfBoundToAsync(
             actorId,
             expectedBindingToken,
             parts,
-            cancellationToken
+            cancellationToken,
+            unreliableChannel
         );
 
     internal async ValueTask ReplyActorNoBindAsync(

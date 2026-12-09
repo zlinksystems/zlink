@@ -49,7 +49,12 @@ export class ZLinkBackendResultError extends Error {
     readonly nativeErrno?: number,
     options?: ErrorOptions & { readonly phase?: 'submit' | 'completion' }
   ) {
-    super(`Backend ${operation} failed with result ${result}.`, options);
+    super(
+      nativeErrno === undefined
+        ? `Backend ${operation} failed with result ${result}.`
+        : `Backend ${operation} failed with result ${result} (errno ${nativeErrno}).`,
+      options
+    );
     this.name = 'ZLinkBackendResultError';
     this.phase = options?.phase ?? 'completion';
   }

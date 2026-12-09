@@ -6,6 +6,7 @@ public enum ZlinkStreamTransport
     Tls,
     WebSocket,
     WebSocketSecure,
+    Udp,
 }
 
 public enum ZlinkStreamCodec : byte
@@ -45,7 +46,6 @@ public enum ZlinkStreamErrorCode
     RequestTimeout,
     ConnectTimeout,
     FrameDecodeFailed,
-    FrameTooLarge,
     SendFailed,
     CompressionFailed,
     TlsValidationFailed,

@@ -36,8 +36,7 @@ public sealed partial class SessionActorCoordinatorTests
             var stream = new ZLinkManagedStream(
                 socket,
                 RoutingId.From("ordered-session"),
-                runtime.Registration.Codecs,
-                "tcp"
+                runtime.Registration.Codecs
             );
             var context = new ZLinkSessionContext(
                 runtime,
@@ -158,8 +157,7 @@ public sealed partial class SessionActorCoordinatorTests
             var stream = new ZLinkManagedStream(
                 socket,
                 RoutingId.From("blocked-session"),
-                runtime.Registration.Codecs,
-                "tcp"
+                runtime.Registration.Codecs
             );
             var contextA = new ZLinkSessionContext(
                 runtime,
@@ -277,8 +275,7 @@ public sealed partial class SessionActorCoordinatorTests
             var stream = new ZLinkManagedStream(
                 socket,
                 RoutingId.From("deadline-session"),
-                runtime.Registration.Codecs,
-                "tcp"
+                runtime.Registration.Codecs
             );
             var closeCount = 0;
             var contextA = new ZLinkSessionContext(

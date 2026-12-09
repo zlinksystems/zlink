@@ -3,11 +3,19 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -29,11 +37,14 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
+import systems.zlink.internal.NativeErrorCodes;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -44,6 +55,7 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 final class ZLinkStreamSessionContextStateTest {
     @Test
@@ -307,6 +319,40 @@ final class ZLinkStreamSessionContextStateTest {
         assertEquals(bound, dispatchedActor.get());
     }
 
+    static Stream<Arguments> unreliableSubmitFailures() {
+        return Stream.of(
+                Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                Arguments.of(SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE,
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unreliableSubmitFailures")
+    void unreliableSessionSendProjectsCoreFailure(
+            SubmitResult result, int nativeErrno, ZLinkFrameworkErrorKind expectedKind) {
+        var coreFailure = new ZlinkSubmitException(result, nativeErrno);
+        var submissions = new AtomicInteger();
+        var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
+                ZLinkBackendStreamSocket.class.getClassLoader(),
+                new Class<?>[] {ZLinkBackendStreamSocket.class},
+                (proxy, method, args) -> {
+                    submissions.incrementAndGet();
+                    assertEquals("sendUnreliableAsync", method.getName());
+                    assertEquals(200, args[3]);
+                    assertEquals(0, args[4]);
+                    return CompletableFuture.failedFuture(coreFailure);
+                });
+        var context = context(new AtomicInteger(), stream);
+        var client = new ZLinkStreamSessionClient(
+                context, new ZLinkJsonMessageSerializer(), ZLinkStreamCodec.JSON, null, flow());
+        var call = client.send("payload").unreliable(200);
+        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(expectedKind, framework.kind());
+        assertSame(coreFailure, framework.getCause());
+        assertEquals(1, submissions.get());
+    }
+
     private static ZLinkStreamSessionContextState context(AtomicInteger closes) {
         return context(closes, null);
     }
@@ -377,8 +423,10 @@ final class ZLinkStreamSessionContextStateTest {
                                             (ZLinkBackendActorBindOperation)
                                                     timeout ->
                                                             CompletableFuture.completedFuture(null);
-                                    case "admitSessionControl" ->
-                                            CompletableFuture.completedFuture(null);
+                                    case "admitActorBound" ->
+                                            java.lang.reflect.InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                    case "sendAsync" -> CompletableFuture.completedFuture(null);
                                     case "requestBoundActor" ->
                                             CompletableFuture.completedFuture(List.of());
                                     case "boundActorBindingGeneration" -> 1L;

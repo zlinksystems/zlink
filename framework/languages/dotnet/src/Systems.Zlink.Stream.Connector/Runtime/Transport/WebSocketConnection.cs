@@ -1,22 +1,22 @@
 using System.Buffers;
 using System.Net.WebSockets;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
-internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxReceivePayloadSize)
-    : IZlinkStreamConnection
+internal sealed class WebSocketConnection(ClientWebSocket webSocket)
+    : ZlinkByteStreamConnection
 {
     private const int ReceiveBufferSize = 8192;
-    private readonly long _maxReceiveFrameSize = ZlinkStreamFrameCodec.GetMaxReceiveFrameSize(
-        maxReceivePayloadSize
-    );
-
     private readonly byte[] _receiveBuffer = new byte[ReceiveBufferSize];
     private int _pendingLength;
     private byte[]? _pendingMessage;
     private int _pendingOffset;
 
-    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    public override async ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken
+    )
     {
         while (_pendingMessage is null)
         {
@@ -43,15 +43,14 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
                         );
 
                     var requiredCapacity = (long)messageLength + result.Count;
-                    if (requiredCapacity > _maxReceiveFrameSize)
+                    if (requiredCapacity > ZlinkStreamFrameCodec.MaxFrameLength)
                         throw ZlinkStreamConnector.Error(
-                            ZlinkStreamErrorCode.FrameTooLarge,
-                            "WebSocket message exceeds MaxReceivePayloadSize."
+                            ZlinkStreamErrorCode.FrameDecodeFailed,
+                            "WebSocket message length exceeds the platform array range."
                         );
-
                     EnsureCapacity(ref message, messageLength, (int)requiredCapacity);
                     _receiveBuffer.AsSpan(0, result.Count).CopyTo(message.AsSpan(messageLength));
-                    messageLength += result.Count;
+                    messageLength = (int)requiredCapacity;
                 } while (!result.EndOfMessage);
             }
             catch
@@ -86,7 +85,7 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
         return count;
     }
 
-    public async ValueTask WriteAsync(
+    public override async ValueTask WriteAsync(
         ReadOnlyMemory<byte> buffer,
         CancellationToken cancellationToken
     )
@@ -107,7 +106,7 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
     ///     left to the collector rather than returned to the pool, because the receive loop
     ///     may be copying from it on another thread.
     /// </remarks>
-    public ValueTask CloseAsync(CancellationToken cancellationToken)
+    public override ValueTask CloseAsync(CancellationToken cancellationToken)
     {
         webSocket.Dispose();
         return default;
@@ -118,11 +117,12 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
         if (buffer.Length >= requiredCapacity)
             return;
 
-        var newLength = buffer.Length;
+        var newLength = (long)buffer.Length;
         while (newLength < requiredCapacity)
-            newLength = checked(newLength * 2);
+            newLength *= 2;
+        newLength = Math.Min(newLength, ZlinkStreamFrameCodec.MaxFrameLength);
 
-        var next = ArrayPool<byte>.Shared.Rent(newLength);
+        var next = ArrayPool<byte>.Shared.Rent((int)newLength);
         buffer.AsSpan(0, existingLength).CopyTo(next);
         ArrayPool<byte>.Shared.Return(buffer);
         buffer = next;

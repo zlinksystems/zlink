@@ -56,6 +56,9 @@ func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 	withoutGoCall := map[string]string{
 		"zlink_msg_init_data":  "Go creates Core-owned buffers instead of attaching managed memory",
 		"zlink_set_sub_option": "the only SUB option, TopicsCount, is read-only",
+		// #6533 scope 5 adds STREAM UDP to the .NET, Java, Node and C++ servers only.
+		"zlink_stream_get_udp_message_info": "Go has no STREAM UDP server surface in 0.36.0 (#6533)",
+		"zlink_stream_send_unreliable":      "Go has no STREAM UDP server surface in 0.36.0 (#6533)",
 	}
 	for name, reason := range withoutGoCall {
 		if _, ok := exports[name]; !ok {

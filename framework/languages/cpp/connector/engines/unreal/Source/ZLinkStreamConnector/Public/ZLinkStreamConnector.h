@@ -124,7 +124,6 @@ enum class EZLinkStreamErrorCode : uint8
     RequestTimeout,
     ConnectTimeout,
     FrameDecodeFailed,
-    FrameTooLarge,
     SendFailed,
     CompressionFailed,
     TlsValidationFailed,

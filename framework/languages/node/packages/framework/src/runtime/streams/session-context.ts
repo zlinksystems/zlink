@@ -58,8 +58,8 @@ export interface ZLinkSessionContextStream extends ZLinkStream {
   isShutdownForced?(): boolean;
   captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
   writeRaw(payload: Message, flags?: number): boolean;
-  submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
-  enqueueActorBound?(actorSlot: number, actorId: string): Promise<void>;
+  submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
+  enqueueActorBound?(actorSlot: number, actorId: string, generation: number): Promise<void>;
   enqueueActorUnbound?(actorSlot: number): Promise<void>;
 }
 
@@ -84,7 +84,7 @@ interface ZLinkSessionContextRuntime {
     compressed: boolean,
     payload: unknown
   ): Promise<ZLinkSubmitResult>;
-  decompressPayload(payload: Message): Message;
+  decompressPayload(payload: Message, maxMessageSize: number): Message;
   bind(
     context: DefaultZLinkSessionContext,
     actor: ZLinkActor | ActorRef,
@@ -114,7 +114,8 @@ interface ZLinkBoundSessionRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult>;
   disconnectBoundSession(actorId: string, signal?: AbortSignal): Promise<void>;
 }
@@ -368,11 +369,19 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     this.currentReplyClaimed = true;
   }
 
-  payloadForHeader(header: ZLinkStreamFrameHeader, payload: Message): Message {
+  /**
+   * `maxMessageSize` is the STREAM node's MaxMessageSize (0 or below: unlimited). It is the only
+   * bound on a decompressed payload.
+   */
+  payloadForHeader(
+    header: ZLinkStreamFrameHeader,
+    payload: Message,
+    maxMessageSize = 0
+  ): Message {
     if ((header.flags & ZLinkStreamHeaderFlags.PayloadCompressed) === 0) {
       return payload;
     }
-    return this.runtime.decompressPayload(payload);
+    return this.runtime.decompressPayload(payload, maxMessageSize);
   }
 
   get boundActors(): readonly DefaultZLinkSessionActor[] {
@@ -390,7 +399,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
 
   get actorSlotControls():
     | {
-        enqueueBound(actorSlot: number, actorId: string): Promise<void>;
+        enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
         enqueueUnbound(actorSlot: number): Promise<void>;
       }
     | undefined {
@@ -401,13 +410,20 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       return undefined;
     }
     return {
-      enqueueBound: (actorSlot, actorId) => this.stream.enqueueActorBound!(actorSlot, actorId),
+      enqueueBound: (actorSlot, actorId, generation) =>
+        this.stream.enqueueActorBound!(actorSlot, actorId, generation),
       enqueueUnbound: (actorSlot) => this.stream.enqueueActorUnbound!(actorSlot)
     };
   }
 
-  bindLocal(actor: DefaultZLinkSessionActor, token: string, actorSlot?: number): void {
-    this.localActors.bind(actor, token, actorSlot);
+  udpBindingGenerationForSlot(actorSlot: number | undefined): number | undefined {
+    return actorSlot === undefined ? 0 : this.localActors.udpBindingGenerationForSlot(actorSlot);
+  }
+
+  bindLocal(
+    actor: DefaultZLinkSessionActor, token: string, actorSlot?: number, generation?: number
+  ): void {
+    this.localActors.bind(actor, token, actorSlot, generation);
   }
 
   unbindLocal(actorId: string, token: string): void {
@@ -685,16 +701,16 @@ if (isStructuralGuardEnabled()) {
       get(this: DefaultZLinkSessionContext) {
         const controls = controlsGetter.call(this) as
           | {
-              enqueueBound(actorSlot: number, actorId: string): Promise<void>;
+              enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
               enqueueUnbound(actorSlot: number): Promise<void>;
             }
           | undefined;
         if (controls === undefined) return undefined;
         return {
-          enqueueBound: (actorSlot: number, actorId: string) =>
+          enqueueBound: (actorSlot: number, actorId: string, generation: number) =>
             guardStateLaneCompletion(
               trackDiagnosticCompletion(
-                controls.enqueueBound(actorSlot, actorId),
+                controls.enqueueBound(actorSlot, actorId, generation),
                 `binding transport bound ${actorId}`
               ),
               'binding transport completion'

@@ -9,20 +9,16 @@ internal sealed class ZLinkManagedStream : IZLinkStream
     public ZLinkManagedStream(
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
-        ZLinkCodecRegistryBuilder codecs,
-        string transport
+        ZLinkCodecRegistryBuilder codecs
     )
     {
         _socket = socket;
         _routingId = routingId;
         _codecs = codecs;
-        Transport = transport;
         SessionId = _routingId.ToHex();
     }
 
     public string SessionId { get; }
-
-    internal string Transport { get; }
 
     public RoutingId? RoutingId => _routingId;
 
@@ -51,10 +47,45 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         return true;
     }
 
-    internal Task SubmitRawAsync(Message payload, CancellationToken cancellationToken)
+    internal Task SubmitRawAsync(
+        Message payload,
+        CancellationToken cancellationToken,
+        byte? unreliableChannel,
+        ushort bindingGeneration
+    )
     {
-        return _socket.SendAsync(_routingId, payload, cancellationToken);
+        if (unreliableChannel is { } channel)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var frame = payload.AsReadOnlySpan();
+                if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _))
+                    throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
+
+                if (_socket.TrySendUnreliable(
+                    _routingId,
+                    channel,
+                    bindingGeneration,
+                    checked((ushort)header.Length),
+                    frame[ZLinkStreamFrameCodec.PrefixSize..]
+                ))
+                {
+                    payload.Dispose();
+                    return Task.CompletedTask;
+                }
+            }
+            catch
+            {
+                payload.Dispose();
+                throw;
+            }
+        }
+        return SubmitRawAsync(payload, cancellationToken);
     }
+
+    internal Task SubmitRawAsync(Message payload, CancellationToken cancellationToken) =>
+        _socket.SendAsync(_routingId, payload, cancellationToken);
 
     public void UpdateAddresses(string? localAddr, string? remoteAddr)
     {

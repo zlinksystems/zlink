@@ -313,14 +313,16 @@ public sealed partial class StreamConnectorTests
         }
     }
 
-    private sealed class HeartbeatRecordingConnection : IZlinkStreamConnection
+    private sealed class HeartbeatRecordingConnection : ZlinkByteStreamConnection
     {
         internal List<(ReadOnlyMemory<byte> Buffer, byte[] Snapshot)> Writes { get; } = [];
 
-        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -329,7 +331,8 @@ public sealed partial class StreamConnectorTests
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask CloseAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     [Fact]
@@ -2795,11 +2798,11 @@ public sealed partial class StreamConnectorTests
         );
     }
 
-    private sealed class FaultingCloseConnection(Exception closeFailure) : IZlinkStreamConnection
+    private sealed class FaultingCloseConnection(Exception closeFailure) : ZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2808,23 +2811,23 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseCount++;
             return ValueTask.FromException(closeFailure);
         }
     }
 
-    private sealed class RecordingCloseConnection : IZlinkStreamConnection
+    private sealed class RecordingCloseConnection : ZlinkByteStreamConnection
     {
         public int CloseCount { get; private set; }
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2833,12 +2836,12 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseCount++;
             return ValueTask.CompletedTask;
@@ -2846,7 +2849,7 @@ public sealed partial class StreamConnectorTests
     }
 
     private sealed class ReconnectWriteConnection(bool failAfterRelease = false)
-        : IZlinkStreamConnection
+        : ZlinkByteStreamConnection
     {
         public TaskCompletionSource EndRead { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2855,7 +2858,7 @@ public sealed partial class StreamConnectorTests
         public TaskCompletionSource ReleaseWrite { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2864,7 +2867,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2875,15 +2878,16 @@ public sealed partial class StreamConnectorTests
                 throw new IOException("old connection write failed");
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask CloseAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
-    private sealed class RecordingWriteConnection : IZlinkStreamConnection
+    private sealed class RecordingWriteConnection : ZlinkByteStreamConnection
     {
         private int _writeCount;
         public int WriteCount => Volatile.Read(ref _writeCount);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2892,7 +2896,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2901,17 +2905,18 @@ public sealed partial class StreamConnectorTests
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask CloseAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
-    private sealed class BlockingWriteConnection : IZlinkStreamConnection
+    private sealed class BlockingWriteConnection : ZlinkByteStreamConnection
     {
         public TaskCompletionSource WriteStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseWrite { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2920,7 +2925,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2929,14 +2934,14 @@ public sealed partial class StreamConnectorTests
             await ReleaseWrite.Task.WaitAsync(cancellationToken);
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             ReleaseWrite.TrySetResult();
             return ValueTask.CompletedTask;
         }
     }
 
-    private sealed class OrderedDisposeConnection : IZlinkStreamConnection
+    private sealed class OrderedDisposeConnection : ZlinkByteStreamConnection
     {
         public TaskCompletionSource WriteStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2945,7 +2950,7 @@ public sealed partial class StreamConnectorTests
         public TaskCompletionSource CloseStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2954,7 +2959,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -2963,7 +2968,7 @@ public sealed partial class StreamConnectorTests
             await ReleaseWrite.Task.WaitAsync(cancellationToken);
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseStarted.TrySetResult();
             return ValueTask.CompletedTask;

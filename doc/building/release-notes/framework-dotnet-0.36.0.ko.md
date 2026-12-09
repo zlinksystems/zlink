@@ -2,11 +2,17 @@
 
 # ZLink .NET Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 .NET binding 1.27.0과 Core 1.27.0을 사용합니다.
+Framework 0.36.0은 .NET binding 1.30.0과 Core 1.30.0을 사용합니다.
 
 ## 배포
 
 - linux-x64 및 win-x64 UDP issuer 파일을 `Zlink` binding nupkg의 `runtimes/<RID>/native/`에 포함합니다. `Zlink.Framework` nupkg에는 중복으로 넣지 않습니다. (#6601)
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
+
+## 결함 수정
+
+- 거부되는 원격 Actor frame은 session 순번 검사 전에 Message wrapper를 할당하지 않습니다. (#6691)
+- 수신 입력 검증을 Message 소유권 이전 전에 수행하여 검증 오류가 나면 Message와 payload owner를 해제합니다. (#6725)
 
 ## 성능
 
@@ -28,4 +34,4 @@ Framework 0.36.0은 .NET binding 1.27.0과 Core 1.27.0을 사용합니다.
 ## 동작 변화 후보
 
 - 확인된 공개 API 파괴 변경은 없습니다. #6601은 UDP issuer 파일을 Framework 패키지에서 binding 패키지로 옮깁니다. Framework nupkg의 native 파일을 직접 참조하는 배포 절차는 확인해야 합니다. 일반적인 `Zlink` 의존성 사용에 미치는 영향은 확인되지 않았습니다.
-- #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 저장소 pin은 1.27.0입니다. 게시된 binding 패키지에 이 변경이 포함됐는지와 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
+- #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 .NET binding 1.30.0에는 이 변경이 포함됩니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.

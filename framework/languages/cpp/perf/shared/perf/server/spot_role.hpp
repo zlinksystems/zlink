@@ -72,11 +72,14 @@ inline spot_objects_t create_spots (role_t &role, const std::atomic<bool> &stopp
             throw std::runtime_error ("Spot " + spot_id + " was rejected.");
         created.push_back ({{"spotId", spot_id}, {"state", static_cast<int> (result.state)}, {"meshName", std::string (result.spot.mesh_name ())}});
     }
-    wait_for_public (role, stopping, [&] {
-        const auto placement = role.mesh.load ()->snapshot (*config.mesh_name).placement;
-        return placement.is_available && placement.active_spot_count >= config.spot_ids.size ();
-    }, "the User Spots to be active");
-    const auto placement = role.mesh.load ()->snapshot (*config.mesh_name).placement;
+    wait_for_public (
+      role, stopping,
+      [&] {
+          const auto placement = role.mesh.load ()->snapshot (*config.mesh_name)->placement;
+          return placement.is_available && placement.active_spot_count >= config.spot_ids.size ();
+      },
+      "the User Spots to be active");
+    const auto placement = role.mesh.load ()->snapshot (*config.mesh_name)->placement;
     return {true,
             json::array ({{{"kind", "spotCreate"}, {"source", "spot_manager_t.get_or_create.async"}, {"observedValue", created}},
                           {{"kind", "spotPlacement"}, {"source", "route_mesh_runtime_t.snapshot.placement"},
@@ -91,7 +94,7 @@ inline json find_spots (role_t &role, const std::atomic<bool> &stopping)
     const auto &config = role.config;
     wait_for_public (role, stopping, [&] {
         const auto mesh = role.mesh.load ()->snapshot (*config.mesh_name);
-        return mesh.is_ready && mesh.ready_peer_count > 0;
+        return mesh->is_ready && mesh->ready_peer_count > 0;
     }, "the RouteMesh to have a ready Object Server peer");
     auto &manager = role.service<fw::spot_manager_t> ();
     json found = json::array ();

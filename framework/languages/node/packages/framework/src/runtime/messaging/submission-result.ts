@@ -53,7 +53,8 @@ export function submitToRequestResult(result: number, phase: 'submit' | 'complet
 export function classifySubmitResult(
   result: number,
   operation: string,
-  phase: 'submit' | 'completion' = 'submit'
+  phase: 'submit' | 'completion' = 'submit',
+  cause?: unknown
 ): ZLinkSubmitResult {
   const terminal = submitToRequestResult(result, phase);
   switch (terminal) {
@@ -70,7 +71,8 @@ export function classifySubmitResult(
     default:
       throw new ZLinkFrameworkException(
         requestResultToPublicErrorKind(terminal),
-        `${operation} failed with submit result ${result}.`
+        `${operation} failed with submit result ${result}.`,
+        cause
       );
   }
 }

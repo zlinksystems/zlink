@@ -222,7 +222,7 @@ test('managed STREAM binding orders lifecycle controls around slotted Actor pack
   const actorRef = { nodeRid: 'node-a', actorId: 'actor-slot-a', generation: 1n };
   const actor = await context.actors.bind(actorRef);
 
-  assert.equal(socket.sends.length, 1);
+  assert.equal(socket.sends.length, 2);
   const bound = decodeServerFrame(bytesOf(socket.sends[0][1]));
   assert.equal(bound.header.name, '$zlink.actor.bound');
   assert.equal(bound.header.actorSlot, undefined);
@@ -232,7 +232,10 @@ test('managed STREAM binding orders lifecycle controls around slotted Actor pack
     await runtime.sendLocalBoundSession(actor.actorId, { ready: true }, 'ActorReady', new Map()),
     true
   );
-  const packet = decodeServerFrame(bytesOf(socket.sends[1][1]));
+  const generation = decodeServerFrame(bytesOf(socket.sends[1][1]));
+  assert.equal(generation.header.name, '$zlink.actor.generation');
+  assert.deepEqual([...generation.payload], [1, 0, 1, 0, 1]);
+  const packet = decodeServerFrame(bytesOf(socket.sends[2][1]));
   assert.equal(packet.header.actorSlot, 1);
   const dispatch = createSessionDispatchContext(packet.header, context.actorForSlot(1));
   assert.equal(dispatch.actor, actor);
@@ -243,21 +246,24 @@ test('managed STREAM binding orders lifecycle controls around slotted Actor pack
   );
 
   assert.equal(await context.actors.bindOrGet(actorRef), actor);
-  assert.equal(socket.sends.length, 2);
+  assert.equal(socket.sends.length, 3);
 
   await actor.notifyDisconnected();
-  const unbound = decodeServerFrame(bytesOf(socket.sends[2][1]));
+  const unbound = decodeServerFrame(bytesOf(socket.sends[3][1]));
   assert.equal(unbound.header.name, '$zlink.actor.unbound');
   assert.equal(unbound.header.actorSlot, undefined);
   assert.deepEqual([...unbound.payload], [1, 0, 1]);
 
   await context.actors.bind({ nodeRid: 'node-b', actorId: 'actor-slot-b', generation: 1n });
-  const rebound = decodeServerFrame(bytesOf(socket.sends[3][1]));
+  const rebound = decodeServerFrame(bytesOf(socket.sends[4][1]));
   assert.equal(rebound.header.name, '$zlink.actor.bound');
   assert.deepEqual([...rebound.payload.slice(0, 4)], [1, 0, 2, 12]);
+  const reboundGeneration = decodeServerFrame(bytesOf(socket.sends[5][1]));
+  assert.equal(reboundGeneration.header.name, '$zlink.actor.generation');
+  assert.deepEqual([...reboundGeneration.payload], [1, 0, 2, 0, 1]);
 });
 
-test('managed STREAM submits bound control before first slotted delivery', async () => {
+test('managed STREAM submits both binding controls before first slotted delivery', async () => {
   const socket = new FakeStreamSocket();
   let releaseBound;
   const boundCanFinish = new Promise((resolve) => {
@@ -298,9 +304,9 @@ test('managed STREAM submits bound control before first slotted delivery', async
   await binding;
   assert.deepEqual(
     socket.sends.map(([, message]) => decodeServerFrame(bytesOf(message)).header.name),
-    ['$zlink.actor.bound', 'ActorReady']
+    ['$zlink.actor.bound', '$zlink.actor.generation', 'ActorReady']
   );
-  assert.equal(decodeServerFrame(bytesOf(socket.sends[1][1])).header.actorSlot, 1);
+  assert.equal(decodeServerFrame(bytesOf(socket.sends[2][1])).header.actorSlot, 1);
 });
 
 test('managed STREAM relocation preserves the Actor slot and emits no lifecycle controls', async () => {
@@ -323,14 +329,16 @@ test('managed STREAM relocation preserves the Actor slot and emits no lifecycle 
     generation: 7n
   });
   assert.equal((await context.actors.find(actor.actorId)).ref.nodeRid, 'node-b');
-  assert.equal(socket.sends.length, 1);
-  assert.equal(decodeServerFrame(bytesOf(socket.sends[0][1])).header.name, '$zlink.actor.bound');
+  assert.deepEqual(
+    socket.sends.map(([, message]) => decodeServerFrame(bytesOf(message)).header.name),
+    ['$zlink.actor.bound', '$zlink.actor.generation']
+  );
 
   assert.equal(
     await runtime.sendLocalBoundSession(actor.actorId, { moved: true }, 'Relocated', new Map()),
     true
   );
-  assert.equal(decodeServerFrame(bytesOf(socket.sends[1][1])).header.actorSlot, 1);
+  assert.equal(decodeServerFrame(bytesOf(socket.sends[2][1])).header.actorSlot, 1);
 });
 
 test('managed STREAM serializes concurrent Actor slot exhaustion at binding commit', async () => {
@@ -373,11 +381,14 @@ test('managed STREAM serializes concurrent Actor slot exhaustion at binding comm
   assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
   const rejected = outcomes.find(({ status }) => status === 'rejected');
   assert.equal(rejected?.reason?.kind, framework.ZLinkFrameworkErrorKind.InvalidOperation);
-  assert.equal(socket.sends.length, 1);
+  assert.equal(socket.sends.length, 2);
   assert.deepEqual(
     [...decodeServerFrame(bytesOf(socket.sends[0][1])).payload.slice(0, 3)],
     [1, 0xff, 0xff]
   );
+  const generation = decodeServerFrame(bytesOf(socket.sends[1][1]));
+  assert.equal(generation.header.name, '$zlink.actor.generation');
+  assert.deepEqual([...generation.payload], [1, 0xff, 0xff, 0, 1]);
 });
 
 test('managed stream synchronous writes preserve blocking defaults and explicit DontWait', () => {
@@ -7442,11 +7453,12 @@ test('bound-session response keeps its stream route during an ownership refresh'
     ),
     true
   );
-  assert.equal(written.length, 2);
+  assert.equal(written.length, 3);
   const bound = decodeServerFrame(written[0]);
   assert.equal(bound.header.name, '$zlink.actor.bound');
   assert.deepEqual([...bound.payload.slice(0, 4)], [1, 0, 1, 7]);
-  const frame = decodeServerFrame(written[1]);
+  assert.equal(decodeServerFrame(written[1]).header.name, '$zlink.actor.generation');
+  const frame = decodeServerFrame(written[2]);
   assert.equal(frame.header.kind, connector.ZlinkStreamMessageKind.Response);
   assert.equal(frame.header.requestSeq, 7n);
   assert.equal(frame.header.actorSlot, 1);
@@ -8660,7 +8672,10 @@ test('physical disconnect notifies the Actor after its STREAM transport is close
   await runtime.cleanup(context);
 
   assert.deepEqual(callbacks, ['actor-closed-disconnect']);
-  assert.equal(socket.sends.length, 1);
+  assert.deepEqual(
+    socket.sends.map(([, message]) => decodeServerFrame(bytesOf(message)).header.name),
+    ['$zlink.actor.bound', '$zlink.actor.generation']
+  );
   assert.equal(await runtime.find('actor-closed-disconnect'), undefined);
 });
 
@@ -9562,15 +9577,16 @@ test('stream send keeps validation and duplicate submission checks', async () =>
   assert.equal(attempts, 1);
 });
 
-test('session send exposes no timeout modifier and submits only its message', async () => {
-  const arities = [];
+test('session send exposes no timeout modifier and forwards the optional channel', async () => {
+  const channels = [];
   const runtime = new framework.ZLinkStreamBindingRuntime({
     messageFactory: binaryMessageFactory()
   });
   const context = runtime.createSessionContext({
     ...fakeStream('session-send', 'rid-send'),
-    async submitRaw(...args) {
-      arities.push(args.length);
+    async submitRaw(message, channel) {
+      assert.ok(message);
+      channels.push(channel);
       return { status: ZLinkSubmitStatus.Submitted };
     }
   });
@@ -9578,7 +9594,8 @@ test('session send exposes no timeout modifier and submits only its message', as
   assert.equal(call.timeout, undefined);
   assert.equal(call.submit.length, 0);
   await call.submit();
-  assert.deepEqual(arities, [1]);
+  await context.client.send({ value: 'notice' }).packetName('Notice').unreliable(0).submit();
+  assert.deepEqual(channels, [undefined, 0]);
 });
 
 test('session client reply uses configured stream payload codec', async () => {
@@ -9711,7 +9728,7 @@ test('session client reply compress uses configured stream compression codec', a
   assert.equal(new TextDecoder().decode(frame.payload), 'reply:{"accepted":true}');
 });
 
-test('session context payloadForHeader uses configured stream compression codec and runtime limit', () => {
+test('session context payloadForHeader uses configured stream compression codec and the node MaxMessageSize', () => {
   const compression = prefixCompressionCodec('in');
   const runtime = new framework.ZLinkStreamBindingRuntime({
     streamCompression: { codec: compression }
@@ -9746,8 +9763,17 @@ test('session context payloadForHeader uses configured stream compression codec 
     fakeStream('session-custom-too-large', 'rid-custom-too-large')
   );
   assert.throws(
-    () => oversizedContext.payloadForHeader(header, bindingMessage('compressed')),
-    /maximum stream payload size/
+    () => oversizedContext.payloadForHeader(header, bindingMessage('compressed'), 64 * 1024),
+    /EMSGSIZE/
+  );
+  // At the limit, and with no MaxMessageSize (0), the result is delivered.
+  assert.equal(
+    bytesOf(oversizedContext.payloadForHeader(header, bindingMessage('compressed'), 64 * 1024 + 1)).length,
+    64 * 1024 + 1
+  );
+  assert.equal(
+    bytesOf(oversizedContext.payloadForHeader(header, bindingMessage('compressed'))).length,
+    64 * 1024 + 1
   );
 });
 

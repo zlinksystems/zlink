@@ -120,6 +120,9 @@ public readonly record struct ZLinkConnectTokenClaims(
 
 public interface IZLinkSessionSendCall : IZLinkMetadataCall<IZLinkSessionSendCall>
 {
+    /// <summary>Uses the logical unreliable channel when sending to a local UDP session.</summary>
+    IZLinkSessionSendCall Unreliable(byte channel);
+
     IZLinkSessionSendCall Compress();
 
     /// <summary>

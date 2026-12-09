@@ -1,6 +1,6 @@
-"""Wire-level stop token shared by python perf single/multi benchmarks.
+"""Wire-level stop token shared by Python multi benchmarks.
 
-PERF_SINGLE_TEST_POLICY § 1.4 and PERF_MULTI_TEST_POLICY § 1.3.1 require
+PERF_MULTI_TEST_POLICY § 1.3.1 requires
 that sender / phase termination is signalled on the data wire by sending
 this literal token once, instead of using out-of-band ``threading.Event``
 flags combined with short polling cadences. Receivers wait with

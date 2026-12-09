@@ -53,6 +53,7 @@ export interface ZLinkSessionClient {
 
 export interface ZLinkSessionSendCall {
   metadata(key: string, value: string): this;
+  unreliable(channel: number): this;
   compress(enabled?: boolean): this;
   submit(): Promise<void>;
 }

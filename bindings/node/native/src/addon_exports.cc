@@ -80,6 +80,8 @@ void define_core_exports (napi_env env, napi_value exports)
       ZLINK_METHOD ("socketSubscriptionEvent", socket_subscription_event),
       ZLINK_METHOD ("socketTrySubscriptionEvent", socket_try_subscription_event),
       ZLINK_METHOD ("subscriptionAt", subscription_at),
+      ZLINK_METHOD ("socketStreamConfigureUdp", socket_stream_configure_udp),
+      ZLINK_METHOD ("socketStreamSendUnreliable", socket_stream_send_unreliable),
       ZLINK_METHOD ("socketStreamRecvPacket", socket_stream_recv_packet),
       ZLINK_SOCKET_METHOD ("socketSetOpt", socket_setopt),
       ZLINK_SOCKET_METHOD ("socketGetOpt", socket_getopt),

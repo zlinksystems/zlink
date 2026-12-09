@@ -122,7 +122,6 @@ final class SecureWebSocketStreamConnectorTestServer implements Closeable {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 false,
                 Duration.ofMillis(25),
                 Duration.ofMillis(500),
@@ -153,7 +152,7 @@ final class SecureWebSocketStreamConnectorTestServer implements Closeable {
     CompletableFuture<Void> sendAsync(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         CompletableFuture<Void> result = new CompletableFuture<>();
         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
-        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload, 64 * 1024);
+        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
         Channel channel = awaitClientChannel();
         channel.writeAndFlush(new BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame)))
                 .addListener(

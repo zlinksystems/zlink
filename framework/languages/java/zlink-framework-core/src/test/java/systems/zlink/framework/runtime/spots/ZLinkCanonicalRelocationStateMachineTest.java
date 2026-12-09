@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -70,11 +72,15 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +94,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
+import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationStateMachineTest {
     private static final Duration PREPARE_REPLY_WAIT = Duration.ofSeconds(3);
@@ -95,6 +102,24 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     static final ZLinkStoreCancellation OPEN = () -> false;
     private static final java.time.Clock STORE_CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-08T00:00:00Z"), java.time.ZoneOffset.UTC);
+
+    @Test
+    void boundaryChecksumMatchesGoldenH() throws IOException {
+        var fixture = ZLinkWireFiles.golden("canonical-wire-regressions-v1.json");
+        var golden = new ObjectMapper().readTree(Files.readString(fixture)).required("H");
+        var expected = golden.required("expected");
+        var hex = HexFormat.of();
+        CRC32C checksum = new CRC32C();
+        int recordCount = 0;
+        for (var record : golden.required("frozenRecordHex")) {
+            ZLinkCanonicalRelocationStateMachine.appendBoundaryFrozenRecord(
+                    checksum, hex.parseHex(record.asText()));
+            recordCount++;
+        }
+
+        assertEquals(expected.required("boundaryRecordCount").intValue(), recordCount);
+        assertEquals(expected.required("boundaryChecksumCrc32c").longValue(), checksum.getValue());
+    }
 
     @Test
     void sourcePhaseCasPrecedesPrepareWithoutChangingApplicationPayload() {
@@ -794,6 +819,48 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void sourceDeadlineFailsAssemblyAfterPrepareTakeover() {
+        var deadlines = new java.util.ArrayList<Runnable>();
+        var accepted = new CompletableFuture<CompletionStage<Void>>();
+        CountingEndpoint endpoint = new CountingEndpoint() {
+            @Override
+            public CompletionStage<Boolean> beginPrepare(
+                    UUID id, Instant arrivedAt, CompletionStage<Void> terminal, Runnable superseded) {
+                accepted.complete(terminal);
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        Fixture f = fixture(endpoint, false, null, deadlines);
+        var request = f.request(new byte[] {1});
+        var prepare = prepare(f, request);
+        var reply = f.target.apply(
+                        f.sourceRid,
+                        1L,
+                        ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                        ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                .toCompletableFuture();
+        var attempt = targetAttempt(f.target, request.fence());
+        var assembly = attempt.assembler().assembled().toCompletableFuture();
+        assertSame(attempt.terminal(), accepted.getNow(null));
+        assertEquals(STAGE_DEADLINE.toEpochMilli(), prepare.deadlineUnixMs());
+        assertFalse(assembly.isDone(), "the state chunk is withheld after takeover");
+        assertFalse(reply.isDone());
+
+        List.copyOf(deadlines).forEach(Runnable::run);
+
+        assertTrue(assembly.isCompletedExceptionally(),
+                () -> "assembly still pending after advancing the source deadline; scheduled tasks: "
+                        + deadlines.size());
+        var failure = assertThrows(java.util.concurrent.CompletionException.class, assembly::join);
+        var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
+        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply.join());
+        assertEquals(ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT, failed.failureCode());
+        assertEquals(0, endpoint.staged.get());
+        assertEquals(0, f.prepareInvocations.get());
+    }
+
+    @Test
     void sourceDeadlineFailsRouteWaitAndDiscardsStaging() {
         var route = new CompletableFuture<Void>();
         var deadlines = new java.util.ArrayList<Runnable>();
@@ -852,7 +919,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         CountingEndpoint endpoint =
                 new CountingEndpoint() {
                     @Override
-                    public CompletionStage<Void> endPrepare(UUID relocationId) {
+                    public CompletionStage<Void> endPrepare(
+                            UUID relocationId, CompletionStage<Void> terminal) {
                         cleanupEntered.complete(null);
                         return cleanup;
                     }

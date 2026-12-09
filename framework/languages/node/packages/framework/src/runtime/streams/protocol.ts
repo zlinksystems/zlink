@@ -6,8 +6,8 @@ import {
   ZlinkStreamControlPacket,
   decodeStreamWireFrame,
   decodeStreamWireHeader,
-  defaultMaxDecompressedPayloadSize,
   encodeStreamWireActorBoundPayload,
+  encodeStreamWireActorGenerationPayload,
   encodeStreamWireActorUnboundPayload,
   encodeStreamWireFrame,
   encodeStreamWireHeader,
@@ -124,6 +124,13 @@ export function encodeActorBoundFrame(actorSlot: number, actorId: string): Uint8
   return encodeStreamFrame(
     controlHeader(ZlinkStreamControlPacket.ActorBound),
     encodeStreamWireActorBoundPayload(actorSlot, actorId)
+  );
+}
+
+export function encodeActorGenerationFrame(actorSlot: number, generation: number): Uint8Array {
+  return encodeStreamFrame(
+    controlHeader(ZlinkStreamControlPacket.ActorGeneration),
+    encodeStreamWireActorGenerationPayload(actorSlot, generation)
   );
 }
 
@@ -305,9 +312,6 @@ export function lz4Pickle(payload: Uint8Array): Uint8Array {
   return lz4PickleUncompressed(payload);
 }
 
-export function lz4Unpickle(
-  payload: Uint8Array,
-  maxDecompressedSize = defaultMaxDecompressedPayloadSize
-): Uint8Array {
+export function lz4Unpickle(payload: Uint8Array, maxDecompressedSize: number): Uint8Array {
   return lz4UnpicklePayload(payload, maxDecompressedSize);
 }

@@ -20,11 +20,13 @@ public sealed partial class StreamConnectorTests
             .Metadata("k", "v")
             .Metadata(ZlinkStreamMetadata.Empty.With("m", "n"))
             .Compress()
+            .Unreliable(19)
             .Async();
 
         Assert.Equal(ZlinkStreamCodec.Json, connector.SendCall.Payload.Codec);
         Assert.Equal("json.send", connector.SendCall.Name);
         Assert.True(connector.SendCall.Compressed);
+        Assert.Equal((byte)19, connector.SendCall.UnreliableChannel);
         Assert.Equal("v", connector.SendCall.RecordedMetadata.Get("k"));
         Assert.Equal("n", connector.SendCall.RecordedMetadata.Get("m"));
 
@@ -669,6 +671,8 @@ public sealed partial class StreamConnectorTests
 
         public bool Compressed { get; private set; }
 
+        public byte? UnreliableChannel { get; private set; }
+
         public IZlinkStreamSendCall PacketName(string name)
         {
             Name = name;
@@ -690,6 +694,12 @@ public sealed partial class StreamConnectorTests
         public IZlinkStreamSendCall Compress()
         {
             Compressed = true;
+            return this;
+        }
+
+        public IZlinkStreamSendCall Unreliable(byte channel)
+        {
+            UnreliableChannel = channel;
             return this;
         }
 

@@ -10,7 +10,7 @@ export {
   Received,
   ReplyToken,
 } from './received';
-export { StreamPacket } from './stream_packet';
+export { StreamPacket, type StreamUnreliableInfo } from './stream_packet';
 export {
   TopicMessage,
 } from './topic_message';

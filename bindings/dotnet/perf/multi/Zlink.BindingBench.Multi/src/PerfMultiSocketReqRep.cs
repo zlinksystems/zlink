@@ -242,7 +242,7 @@ internal static class PerfMultiSocketReqRep
         long pacedReceived = 0;
         long sampleSeen = 0;
         double sampleSum = 0.0;
-        uint rng = 0xA341316Cu;
+        uint rng = LatencyReservoirSeed;
         long deadlineTicks = schedule?.EndTicks(latencySeconds)
             ?? Stopwatch.GetTimestamp() + durationSeconds * Stopwatch.Frequency;
         ulong deadlineNs = EpochNsFromTimestamp(deadlineTicks);

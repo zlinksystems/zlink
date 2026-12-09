@@ -68,6 +68,14 @@ internal static class ZLinkRuntimeMetrics
 
     private static readonly Meter Meter = new(ZLinkMeters.Framework);
 
+    private static readonly Counter<long> StreamUnreliableDropped = Meter.CreateCounter<long>(
+        "zlink.stream.unreliable.dropped",
+        "{packet}"
+    );
+
+    internal static void RecordUnreliableStreamDrop(string reason) =>
+        SafeAdd(StreamUnreliableDropped, 1, ReasonTag, reason);
+
     private static readonly UpDownCounter<long> StreamConnectionsActive =
         Meter.CreateUpDownCounter<long>("zlink.stream.connections.active", "{connection}");
     private static readonly Counter<long> StreamConnectionsOpened = Meter.CreateCounter<long>(

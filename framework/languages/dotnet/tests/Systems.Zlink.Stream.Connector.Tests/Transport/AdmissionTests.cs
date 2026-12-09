@@ -412,7 +412,8 @@ public sealed partial class StreamConnectorTests
 
     private sealed record AdmissionWrite(TimeSpan At, ZlinkStreamHeader Header, byte[] Payload);
 
-    private sealed class AdmissionTestConnection(AdmissionTestClock clock) : IZlinkStreamConnection
+    private sealed class AdmissionTestConnection(AdmissionTestClock clock)
+        : ZlinkByteStreamConnection
     {
         private readonly ZlinkStreamHeaderCodec _codec = new();
         private readonly Channel<byte[]> _reads = Channel.CreateUnbounded<byte[]>();
@@ -465,7 +466,7 @@ public sealed partial class StreamConnectorTests
                 )
             );
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -482,7 +483,7 @@ public sealed partial class StreamConnectorTests
             return count;
         }
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -502,7 +503,7 @@ public sealed partial class StreamConnectorTests
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             EndReads();
             return ValueTask.CompletedTask;

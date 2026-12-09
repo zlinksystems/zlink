@@ -102,6 +102,7 @@ import {
 } from './protocol';
 import { createSessionDispatchContext, DefaultZLinkSessionContext } from './session-context';
 import { sessionSerialTurn, ZLinkSessionSerialExecutor } from './session-serial-executor';
+import { ZLinkStreamMessageTooLargeError } from './stream-frame-factory';
 import { ownedMessage } from './stream-message-utils';
 import { normalizeStreamLiveness } from '../../contracts/Configuration/RegistrationNormalizers';
 
@@ -479,7 +480,8 @@ export class ZLinkStreamSessionRuntime {
       admit?: () => Promise<AdmissionResult>;
       reject: (reason: 'queueRequired' | 'unavailable') => Promise<void>;
       used: () => void;
-    }
+    },
+    unreliable?: ZLinkBackendStreamPacket['unreliable']
   ): void {
     this.recordInbound();
     this.lastApplicationActivityAt = this.lastInboundFrameAt;
@@ -561,7 +563,8 @@ export class ZLinkStreamSessionRuntime {
               decodedHeader,
               completeAdmission,
               queueAdmission?.used,
-              releasePermit
+              releasePermit,
+              unreliable
             );
           if (applicationJobPermit === undefined) await dispatch();
           else await runWithApplicationJobPermit(applicationJobPermit, dispatch);
@@ -807,14 +810,24 @@ export class ZLinkStreamSessionRuntime {
     decodedHeader: ZLinkStreamFrameHeader,
     completeAdmission?: () => void,
     ticketUsed?: () => void,
-    releasePermit?: () => void
+    releasePermit?: () => void,
+    unreliable?: ZLinkBackendStreamPacket['unreliable']
   ): Promise<void> {
     let dispatchPayload = payload;
     let enteredDispatch = false;
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
-      dispatchPayload = this.context.payloadForHeader(decodedHeader, payload);
+      if (unreliable !== undefined &&
+          this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !== unreliable.bindingGeneration) {
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' });
+        return;
+      }
+      dispatchPayload = this.context.payloadForHeader(
+        decodedHeader,
+        payload,
+        this.options.socket.maxMessageSize
+      );
       const dispatchActor = this.context.actorForSlot(decodedHeader.actorSlot);
       if (decodedHeader.actorSlot !== undefined && dispatchActor === undefined) {
         const staleFlowEnabled = this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true;
@@ -916,10 +929,7 @@ export class ZLinkStreamSessionRuntime {
               this.context.routingId === undefined ? undefined : String(this.context.routingId)
           });
           if (session.onDispatch !== undefined) {
-            const sessionDispatchContext = createSessionDispatchContext(
-              inboundHeader,
-              dispatchActor
-            );
+            const sessionDispatchContext = createSessionDispatchContext(inboundHeader, dispatchActor);
             const frameworkPayload = wrapFrameworkPayloadMessage(
               dispatchPayload,
               this.options.messageSerializers,
@@ -963,6 +973,10 @@ export class ZLinkStreamSessionRuntime {
     } catch (error) {
       completeAdmission?.();
       if (this.stream.isShutdownForced()) return;
+      if (error instanceof ZLinkStreamMessageTooLargeError) {
+        this.closeForMessageSize(error);
+        return;
+      }
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.StreamSession,
         messageKind:
@@ -1063,6 +1077,17 @@ export class ZLinkStreamSessionRuntime {
     }
     this.scheduleLivenessCheck();
     return submission;
+  }
+
+  /**
+   * A compressed message decompressed past the node's MaxMessageSize. Same handling as the
+   * transport's check of an uncompressed message: the connection is dropped, nothing is delivered
+   * and no reply is sent.
+   */
+  private closeForMessageSize(error: ZLinkStreamMessageTooLargeError): void {
+    if (this.disconnected || this.stream.shutdownTransportClosed) return;
+    this.options.onError?.(error);
+    void this.close().catch((closeError) => this.options.onError?.(closeError));
   }
 
   private async closeForLiveness(
@@ -1698,6 +1723,15 @@ export class ZLinkStreamSessionNodeRuntime {
         throw error;
       }
       const admission = this.options.authenticationAdmission;
+      if (
+        packet.unreliable !== undefined &&
+        (decodedHeader.kind !== ZLinkStreamMessageKind.Send ||
+          decodedHeader.name === enqueuePacketName ||
+          admission?.matchesPacketName(decodedHeader.name) === true)
+      ) {
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'invalid_kind' });
+        return bytes;
+      }
       const queue = this.options.admissionQueue;
       const socket = this.options.socket;
       let queueAdmission: Parameters<ZLinkStreamSessionRuntime['enqueuePacket']>[5];
@@ -1787,7 +1821,8 @@ export class ZLinkStreamSessionNodeRuntime {
         owner,
         applicationPermit,
         releaseAuthentication,
-        queueAdmission
+        queueAdmission,
+        packet.unreliable
       );
       releaseAuthentication = undefined;
       releasePermitOnFailure = false;

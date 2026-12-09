@@ -3,8 +3,7 @@ namespace Systems.Zlink.Stream.Connector.Runtime;
 internal sealed class ZlinkStreamReceiveLoop(
     ZlinkStreamReceiveDispatcher dispatcher,
     Func<IZlinkStreamConnection?> connectionProvider,
-    Action recordInbound,
-    int maxReceivePayloadSize
+    Action recordInbound
 )
 {
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -15,8 +14,8 @@ internal sealed class ZlinkStreamReceiveLoop(
             if (connection is null)
                 return;
 
-            var packet = await ZlinkStreamFrameCodec
-                .ReadAsync(connection, maxReceivePayloadSize, cancellationToken)
+            var packet = await connection
+                .ReadFrameAsync(cancellationToken)
                 .ConfigureAwait(false);
             recordInbound();
             await dispatcher.DispatchPacketAsync(packet, cancellationToken).ConfigureAwait(false);

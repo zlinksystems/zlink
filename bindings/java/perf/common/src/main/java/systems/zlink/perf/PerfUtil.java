@@ -22,7 +22,6 @@ import java.util.Optional;
 import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.CountDownLatch;
 
 public final class PerfUtil {
     public static final int PHASE_UNKNOWN = -1;
@@ -72,7 +71,8 @@ public final class PerfUtil {
         int recvTimeoutMs,
         long monitorHwm,
         int connectReadyTimeoutMs,
-        int connectConcurrency
+        int connectConcurrency,
+        int batchSize
     ) {
     }
 
@@ -261,10 +261,6 @@ public final class PerfUtil {
         };
     }
 
-    public static boolean isEchoPattern(String suite, String pattern) {
-        return PerfMeasurement.isEchoPattern(suite, pattern);
-    }
-
     public static Result classifyFailure(Config config, Throwable failure) {
         return PerfPolicy.classifyFailure(config, failure);
     }
@@ -281,19 +277,16 @@ public final class PerfUtil {
         return PerfTransport.newContext(config);
     }
 
+    public static boolean singleManualSocketOverridesEnabled() {
+        return PerfArgs.singleManualSocketOverridesEnabled();
+    }
+
     public static void applySocketOptions(Socket socket, Config config) {
         PerfTransport.applySocketOptions(socket, config);
     }
 
     public static void recalculateAutoHwm(Context ctx) {
         PerfTransport.recalculateAutoHwm(ctx);
-    }
-
-    public static void printSingleMonitorAutoHwm(Config config,
-                                                 SocketMonitor monitor,
-                                                 String component,
-                                                 SocketType socketType) {
-        PerfAutoHwm.printSingleMonitor(config, monitor, component, socketType);
     }
 
     public static void printMultiSocketAutoHwm(Config config, Socket socket,
@@ -311,14 +304,6 @@ public final class PerfUtil {
             socketType);
     }
 
-    public static void await(CountDownLatch latch, String label, Duration timeout) {
-        PerfTransport.await(latch, label, timeout);
-    }
-
-    public static void join(Thread thread, String label, Duration timeout) {
-        PerfTransport.join(thread, label, timeout);
-    }
-
     public static <T> T awaitStage(CompletionStage<T> stage) {
         try {
             return stage.toCompletableFuture().join();
@@ -331,16 +316,6 @@ public final class PerfUtil {
                 throw error;
             }
             throw ex;
-        }
-    }
-
-    public static void pauseOneWaySendRetry(String label) {
-        try {
-            Thread.sleep(1L);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(
-                label + " active send retry interrupted", ex);
         }
     }
 
@@ -358,14 +333,6 @@ public final class PerfUtil {
         var wait = PerfTransport.beginMonitorEventWait(monitor, expectedEvent,
             expectedCount);
         return () -> wait.await(timeout, label);
-    }
-
-    public static void waitForMonitorEventWithActivity(
-        SocketMonitor monitor, Socket activitySocket,
-        systems.zlink.contracts.eventing.MonitorEventType expectedEvent,
-        int expectedCount, Duration timeout, String label) {
-        PerfTransport.waitForMonitorEventWithActivity(monitor,
-            activitySocket, expectedEvent, expectedCount, timeout, label);
     }
 
     public static boolean recvNoWait(

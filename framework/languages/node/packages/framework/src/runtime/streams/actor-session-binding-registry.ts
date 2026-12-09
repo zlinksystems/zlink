@@ -23,6 +23,7 @@ import {
 } from '../foundation/service-stateful-wire-codec';
 import { ServiceWireProtocolError } from '../foundation/service-wire-m6a-codec';
 import { ZLinkRemoteBoundSessionFenceError } from '../actors/bound-session-wire';
+import { ZLinkActorGenerationCleanupError } from './managed-stream';
 
 export interface ZLinkPreparedSessionRelocationSeal {
   readonly response: ServiceSessionRelocationSealed;
@@ -45,10 +46,10 @@ export interface ZLinkActorSessionBindingActor {
 export interface ZLinkActorSessionBindingContext<TActor extends ZLinkActorSessionBindingActor> {
   readonly routingId?: RoutingId;
   readonly actorSlotControls?: {
-    enqueueBound(actorSlot: number, actorId: string): Promise<void>;
+    enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
     enqueueUnbound(actorSlot: number): Promise<void>;
   };
-  bindLocal(actor: TActor, bindingToken: string, actorSlot?: number): void;
+  bindLocal(actor: TActor, bindingToken: string, actorSlot?: number, generation?: number): void;
   unbindLocal(actorId: string, bindingToken: string): void;
 }
 
@@ -60,6 +61,7 @@ export interface ZLinkActorSessionRoute<
   readonly actor: TActor;
   readonly bindingToken: string;
   readonly actorSlot?: number;
+  readonly slotAnnouncement?: Promise<void>;
   readonly sessionIdentity?: RoutingId;
   readonly activeFrames: ZLinkActorSessionActiveFrames;
   sealId?: string;
@@ -245,9 +247,17 @@ export class ZLinkActorSessionBindingRegistry<
         (previous.sessionIdentity !== undefined &&
           currentSessionIdentity !== undefined &&
           routingIdsEqual(previous.sessionIdentity, currentSessionIdentity)));
-    const actorSlot = sameBinding ? previous.actorSlot : this.issueActorSlot(context);
+    const controls = context.actorSlotControls;
+    const actorSlot = sameBinding
+      ? previous.actorSlot
+      : controls === undefined
+        ? undefined
+        : this.issueActorSlot(context);
+    // Each new binding receives a slot that has never been used in this session.
+    const generation = 1;
     commitActor?.();
-    context.bindLocal(actor, bindingToken, actorSlot);
+    context.bindLocal(actor, bindingToken, actorSlot, actorSlot === undefined ? undefined : generation);
+    let slotAnnouncement = sameBinding ? previous.slotAnnouncement : undefined;
 
     try {
       if (previous !== undefined && !sameBinding) {
@@ -266,17 +276,16 @@ export class ZLinkActorSessionBindingRegistry<
         // Session–Actor binding §5-2: `$zlink.actor.bound` enters the ordered
         // STREAM queue before the slot is published; transport completion is
         // not awaited inside the state lane (execution gate).
-        void context
-          .actorSlotControls!.enqueueBound(actorSlot, actor.actorId)
-          .catch(async (error) => {
+        slotAnnouncement = controls!.enqueueBound(actorSlot, actor.actorId, generation);
+        void slotAnnouncement.catch(async (error) => {
             this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);
-            // The client never learned the slot, so the binding ends through
-            // the one unbind path; no `$zlink.actor.unbound` follows.
             await this.unbind(
               actor.actorId,
               context,
               bindingToken,
-              ZLinkActorSessionBindingTermination.PhysicalDisconnect
+              error instanceof ZLinkActorGenerationCleanupError
+                ? ZLinkActorSessionBindingTermination.BindingEnd
+                : ZLinkActorSessionBindingTermination.PhysicalDisconnect
             ).catch((unbindError) =>
               this.errorSink?.()?.reportRuntimeTaskException('session actor bound', unbindError)
             );
@@ -293,6 +302,7 @@ export class ZLinkActorSessionBindingRegistry<
       actor,
       bindingToken,
       actorSlot,
+      slotAnnouncement,
       sessionIdentity: currentSessionIdentity,
       // Accepted frames retain their completion fence across route replacement;
       // the successor's seal must still drain them (Session binding §8.1).
@@ -303,8 +313,7 @@ export class ZLinkActorSessionBindingRegistry<
     });
   }
 
-  private issueActorSlot(context: TContext): number | undefined {
-    if (context.actorSlotControls === undefined) return undefined;
+  private issueActorSlot(context: TContext): number {
     const actorSlot = this.nextActorSlots.get(context) ?? 1;
     if (actorSlot > 0xffff) {
       throw createInternalFrameworkException(
@@ -530,15 +539,20 @@ export class ZLinkActorSessionBindingRegistry<
       new Error(`Actor '${actorId}' session binding was removed while accepted frames were active.`)
     );
     this.clearRouteRelocation(actorId, route);
+    const { actorSlot, slotAnnouncement } = route;
     if (
       termination === ZLinkActorSessionBindingTermination.BindingEnd &&
-      route.actorSlot !== undefined
+      actorSlot !== undefined &&
+      slotAnnouncement !== undefined
     ) {
-      try {
-        return context.actorSlotControls?.enqueueUnbound(route.actorSlot);
-      } catch (error) {
-        return Promise.reject(error);
-      }
+      const controls = context.actorSlotControls;
+      const enqueueUnbound = () => controls?.enqueueUnbound(actorSlot);
+      return startOutsideStateLane(() =>
+        slotAnnouncement.then(enqueueUnbound, (error: unknown) => {
+          // Only a failed cleanup leaves the announced slot open.
+          if (error instanceof ZLinkActorGenerationCleanupError) return enqueueUnbound();
+        })
+      );
     }
     return undefined;
   }

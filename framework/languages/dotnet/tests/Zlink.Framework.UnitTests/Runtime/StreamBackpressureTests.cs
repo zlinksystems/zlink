@@ -451,8 +451,7 @@ public sealed class StreamBackpressureTests(ITestOutputHelper output)
                 fixture.Stream = new ZLinkManagedStream(
                     fixture._backend,
                     fixture.RoutingId,
-                    new ZLinkCodecRegistryBuilder(),
-                    "tcp"
+                    new ZLinkCodecRegistryBuilder()
                 );
                 return fixture;
             }

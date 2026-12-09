@@ -47,8 +47,12 @@ export class ZLinkAuthenticationAdmission {
   isAuthentication(header: ZLinkStreamFrameHeader): boolean {
     return (
       header.kind === ZLinkStreamMessageKind.Request &&
-      header.name === this.settings.authenticationPacketName
+      this.matchesPacketName(header.name)
     );
+  }
+
+  matchesPacketName(name: string): boolean {
+    return name === this.settings.authenticationPacketName;
   }
 
   get activeCount(): number {

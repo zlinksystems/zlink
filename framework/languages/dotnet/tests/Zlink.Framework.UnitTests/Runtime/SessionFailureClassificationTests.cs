@@ -265,8 +265,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkManagedStream(
                     new RelayStreamSocket(),
                     sessionRid,
-                    runtime.Registration.Codecs,
-                    "test"
+                    runtime.Registration.Codecs
                 ),
                 new RelaySessionHandlerRegistry(),
                 static () => ValueTask.CompletedTask,
@@ -334,8 +333,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkManagedStream(
                     new RelayStreamSocket(),
                     sessionRid,
-                    runtime.Registration.Codecs,
-                    "test"
+                    runtime.Registration.Codecs
                 ),
                 new RelaySessionHandlerRegistry(),
                 static () => ValueTask.CompletedTask,
