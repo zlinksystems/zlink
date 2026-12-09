@@ -101,35 +101,38 @@ def base_cmd(args, lang, role, pattern, transport, size):
     argv = ['--pattern', pattern, '--transports', transport, '--msg-sizes', str(size),
             '--runs', '1', '--duration', str(args.duration), '--results-dir', str(out),
             '--results-tag', f'baseline-{lang}-{pattern}-{transport}-{size}']
-    # One C build directory feeds both the C cells and the shared STREAM client
-    # handed to the C++ and Rust runners. The C Multi runner accepts no other
-    # build directory: it rejects any --build-dir but bindings/c/build and, with
-    # --core-version, builds in bindings/c/build-release-<version> (main checks
-    # that --c-build-dir is not given with --suite multi).
-    c_build = args.c_build_dir or root / f'bindings/c/build-release-{args.core_version}'
-    if target == 'c':
-        runner = root / f'bindings/c/perf/run_benchmarks{suite}.sh'
-        if args.suite == 'multi':
-            # The C runner incrementally builds the selected pattern's targets.
-            # The campaign changes patterns cell by cell, so reusing the first
-            # pattern's build would leave later targets missing.
-            return [str(runner), *argv, '--core-version', args.core_version]
-        return [str(runner), *argv, '--build-dir', str(c_build), '--reuse-build', '--core-version', args.core_version]
+    c_build = c_build_dir(args)
+    runner = root / f'bindings/{target}/perf/run_benchmarks{suite}.sh'
     argv += ['--core-version', args.core_version]
-    if args.suite == 'multi' and target in ('cpp', 'java', 'node', 'dotnet', 'python'):
-        argv += ['--reuse-build']
-    elif target in ('cpp', 'java', 'node', 'dotnet'):
-        argv += ['--reuse-build']
-    if target == 'go' and (root/f'bindings/go/perf/build/{"multi/perf_multi" if args.suite == "multi" else "single/perf_single"}').is_file():
-        argv += ['--reuse-build']
-    rust_target = Path(os.environ.get('CARGO_TARGET_DIR', str(args.out/'rust-target')))
-    rust_binary = 'perf_multi_dealer_dealer_server' if args.suite == 'multi' else 'perf_pair'
-    if target == 'rust' and (rust_target/'release'/rust_binary).is_file():
-        argv += ['--reuse-build']
-    runner = root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'
-    if args.suite == 'multi' and target in ('cpp', 'rust') and pattern == 'STREAM':
+    if target == 'c':
+        # Multi incrementally builds the selected server and other pattern binaries.
+        if args.suite == 'single':
+            argv += ['--build-dir', str(c_build), '--reuse-build']
+    else:
+        if target in ('cpp', 'java', 'node', 'dotnet') or (
+            args.suite == 'multi' and target == 'python'
+        ):
+            argv += ['--reuse-build']
+        if target == 'go' and (root/f'bindings/go/perf/build/{"multi/perf_multi" if args.suite == "multi" else "single/perf_single"}').is_file():
+            argv += ['--reuse-build']
+        rust_target = Path(os.environ.get('CARGO_TARGET_DIR', str(args.out/'rust-target')))
+        rust_binary = 'perf_multi_dealer_dealer_server' if args.suite == 'multi' else 'perf_pair'
+        if target == 'rust' and (rust_target/'release'/rust_binary).is_file():
+            argv += ['--reuse-build']
+    if args.suite == 'multi' and pattern == 'STREAM':
         return ['env', f'PERF_STREAM_CLIENT={c_build}/perf/perf_stream_client', str(runner), *argv]
     return [str(runner), *argv]
+
+
+def c_build_dir(args):
+    # --core-version makes the C Multi runner use this versioned CMake tree.
+    return args.c_build_dir or args.worktree / f'bindings/c/build-release-{args.core_version}'
+
+
+def prepare_stream_client(args):
+    resolver = args.worktree / 'bindings/c/perf/common/streamclient/resolve.sh'
+    subprocess.run(['bash', str(resolver), '', str(c_build_dir(args))],
+                   stdout=subprocess.DEVNULL, check=True)
 
 
 def descendants(pid):
@@ -588,6 +591,12 @@ def main():
     write_toolchain(args)
     if args.preflight:
         raise SystemExit(run_preflight(args, runtime))
+    if (args.suite == 'multi' and 'STREAM' in args.patterns and args.langs
+            and args.transports and set(args.sizes).intersection(MULTI_STREAM_SIZES)):
+        try:
+            prepare_stream_client(args)
+        except subprocess.CalledProcessError as error:
+            raise SystemExit(error.returncode) from None
     for lang in args.langs:
         for _, pat, tr, size in selected_cells(args, [lang]):
             # execute() returns the stored JSON when a role already finished (resume).

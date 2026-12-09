@@ -1115,19 +1115,15 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 
 **3. 작업 폴더 표준 경로**
 
-새 worktree·새 머신에서 시작하기 전에 runner가 기대하는 산출물이 있는지 확인한다. runner는 없는 것을
-스스로 찾아 주지 않거나 다른 폴더에 빌드한다.
-
-| 산출물 | 표준 경로 | 쓰는 곳 |
+| 산출물 | Linux 표준 경로 | 쓰는 곳 |
 |---|---|---|
-| 공용 STREAM client | `bindings/c/build/perf/perf_stream_client` | C++ (`run_binding_multi.sh`, `prepare_cpp_runtime.py`), Java·.NET·Node multi runner |
+| 공용 STREAM client | `bindings/c/build/perf/perf_stream_client` | C와 7개 언어의 Multi runner |
 | Core release runtime | `~/.cache/zlink/core/<버전>/<플랫폼>/lib/` | 모든 binding (`--core-version`) |
 
-- C를 `bindings/c/build-release-<버전>`처럼 다른 폴더에 빌드했다면 `bindings/c/build`가 그 폴더를 가리키게 링크한다.
-  (.NET은 `PERF_STREAM_CLIENT`로 경로를 줄 수 있다.)
-- 시작 전 `test -x bindings/c/build/perf/perf_stream_client`로 확인한다. 이 파일이 없으면
-  C++ multi는 `missing benchmark binaries ... current missing: STREAM`, Node multi는
-  `shared perf_stream_client not found`로 멈춘다.
+- 공용 STREAM client는 `--reuse-build`에서도 CMake 대상 `perf_stream_client`로 빌드할 수 있다.
+  `PERF_STREAM_CLIENT`를 지정하면 해당 실행 파일을 그대로 사용하며, 실행할 수 없는 경로는 오류로 처리한다.
+- 릴리스 Core 측정 캠페인은 C runner의 `bindings/c/build-release-<버전>`에서 공용 클라이언트를 먼저
+  빌드하고, 그 경로를 C 역할과 모든 언어에 `PERF_STREAM_CLIENT`로 전달한다.
 
 ## 4. 결과 파일 형식 (공통)
 

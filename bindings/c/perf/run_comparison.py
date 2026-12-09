@@ -4649,12 +4649,20 @@ def main():
         sys.exit(1)
     only_run = bool(selected_patterns) and all(is_pattern(p) for p in selected_patterns)
 
-    if not IS_WINDOWS and any(pattern in STREAM_VARIANT_PATTERNS for pattern in selected_patterns):
+    stream_client_override = os.environ.get("PERF_STREAM_CLIENT", "")
+    if (not IS_WINDOWS or stream_client_override) and any(
+        pattern in STREAM_VARIANT_PATTERNS for pattern in selected_patterns
+    ):
         resolver = os.path.join(SCRIPT_DIR, "common", "streamclient", "resolve.sh")
+        cmake_build_dir = derive_cmake_build_dir(BUILD_DIR)
         try:
-            STREAM_CLIENT_PATH = subprocess.check_output(["bash", resolver], text=True).strip()
+            STREAM_CLIENT_PATH = subprocess.check_output(
+                ["bash", resolver, stream_client_override, cmake_build_dir], text=True
+            ).strip()
         except subprocess.CalledProcessError as error:
             sys.exit(error.returncode)
+        except OSError as error:
+            sys.exit(f"Error: could not run shared STREAM client resolver: {error}")
 
     results_root = resolve_results_root(args["results_dir"])
     results_layout = resolve_results_dirs(results_root)

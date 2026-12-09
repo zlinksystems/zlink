@@ -10,6 +10,20 @@ endif()
 get_filename_component(ZLINK_C_BINDINGS_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_C_BINDINGS_DIR}/../.." ABSOLUTE)
 
+option(
+  ENABLE_LTO
+  "Enable Link-Time Optimization (LTO/IPO) for C binding targets"
+  OFF
+)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${ENABLE_LTO}")
+
+option(ZLINK_C_BUILD_BENCHMARKS "Build C binding benchmarks" OFF)
+option(ZLINK_C_BUILD_STREAM_CLIENT_ONLY "Build the shared STREAM perf client without Core" OFF)
+if(ZLINK_C_BUILD_STREAM_CLIENT_ONLY AND NOT ZLINK_C_BUILD_BENCHMARKS)
+  add_subdirectory(perf)
+  return()
+endif()
+
 set(ZLINK_CORE_DIR "${ZLINK_REPO_ROOT_DIR}/core" CACHE PATH "Path to zlink core")
 set(ZLINK_C_CORE_BUILD_DIR "${ZLINK_REPO_ROOT_DIR}/core/build" CACHE PATH
     "Path to an existing zlink core build directory")
@@ -115,13 +129,6 @@ endfunction()
 
 zlink_c_ensure_core_target(ZLINK_C_CORE_TARGET ZLINK_C_CORE_RUNTIME_DIR)
 
-option(
-  ENABLE_LTO
-  "Enable Link-Time Optimization (LTO/IPO) for C binding targets"
-  OFF
-)
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${ENABLE_LTO}")
-
 add_library(zlink_c INTERFACE)
 set(ZLINK_C_PUBLIC_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 if(EXISTS "${ZLINK_C_CORE_BUILD_DIR}/include/zlink.h")
@@ -188,7 +195,6 @@ if(ZLINK_C_BUILD_TESTS)
   zlink_c_add_contract_test(test_c_request_writable_contract)
 endif()
 
-option(ZLINK_C_BUILD_BENCHMARKS "Build C binding benchmarks" OFF)
 if(ZLINK_C_BUILD_BENCHMARKS)
   add_subdirectory(perf)
 endif()

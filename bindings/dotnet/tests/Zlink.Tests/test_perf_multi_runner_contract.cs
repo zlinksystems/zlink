@@ -46,16 +46,19 @@ public sealed class test_perf_multi_runner_contract
         Assert.Contains(".NET multi ${CONFIGURATION} perf output is missing",
             reuseBody, StringComparison.Ordinal);
         Assert.DoesNotContain("STREAM_CLIENT", reuseBody, StringComparison.Ordinal);
-        Assert.Contains(
+        const string resolveClient =
             "prepare_core_runtime\nif [[ \",${PATTERN},\" == *,STREAM,* ]]; then\n" +
-            "  STREAM_CLIENT=\"$(bash \"${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh\"",
-            source, StringComparison.Ordinal);
+            "  STREAM_CLIENT=\"$(bash \"${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh\" " +
+            "\"${PERF_STREAM_CLIENT:-}\")\"\nfi";
+        Assert.Contains(resolveClient, source, StringComparison.Ordinal);
 
         int validation = source.IndexOf("validate_reuse_outputs\n",
             StringComparison.Ordinal);
         int resultDirectories = source.IndexOf("mkdir -p \"${RESULTS_ROOT}/multi/tmp\"",
             StringComparison.Ordinal);
         Assert.True(validation >= 0);
+        int resolution = source.IndexOf(resolveClient, StringComparison.Ordinal);
+        Assert.True(resolution > validation);
         Assert.True(resultDirectories > validation);
 
         if (OperatingSystem.IsWindows())

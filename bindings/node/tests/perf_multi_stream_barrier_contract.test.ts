@@ -58,9 +58,9 @@ test('STREAM client preparation failure reaps its already-ready server', async (
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zlink-stream-ready-'));
   const pidFile = path.join(directory, 'server.pid');
   const oldPidFile = process.env.PERF_TEST_SERVER_PID_FILE;
-  const oldClient = process.env.PERF_STREAM_CLIENT_BINARY;
+  const oldClient = process.env.PERF_STREAM_CLIENT;
   process.env.PERF_TEST_SERVER_PID_FILE = pidFile;
-  delete process.env.PERF_STREAM_CLIENT_BINARY;
+  delete process.env.PERF_STREAM_CLIENT;
   let serverPid;
   try {
     await assert.rejects(spawnMultiPair(
@@ -76,15 +76,15 @@ test('STREAM client preparation failure reaps its already-ready server', async (
     }
     if (oldPidFile === undefined) delete process.env.PERF_TEST_SERVER_PID_FILE;
     else process.env.PERF_TEST_SERVER_PID_FILE = oldPidFile;
-    if (oldClient === undefined) delete process.env.PERF_STREAM_CLIENT_BINARY;
-    else process.env.PERF_STREAM_CLIENT_BINARY = oldClient;
+    if (oldClient === undefined) delete process.env.PERF_STREAM_CLIENT;
+    else process.env.PERF_STREAM_CLIENT = oldClient;
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
 test('shared STREAM client is spawned behind the START gate', () => {
-  const previous = process.env.PERF_STREAM_CLIENT_BINARY;
-  process.env.PERF_STREAM_CLIENT_BINARY = '/tmp/perf_stream_client';
+  const previous = process.env.PERF_STREAM_CLIENT;
+  process.env.PERF_STREAM_CLIENT = '/tmp/perf_stream_client';
   try {
     const spawn = buildClientSpawn(null, ['--endpoint', 'tcp://127.0.0.1:5555'], {
       pattern: 'STREAM',
@@ -98,9 +98,9 @@ test('shared STREAM client is spawned behind the START gate', () => {
     assert.equal(spawn.args[index + 1], '1');
   } finally {
     if (previous === undefined) {
-      delete process.env.PERF_STREAM_CLIENT_BINARY;
+      delete process.env.PERF_STREAM_CLIENT;
     } else {
-      process.env.PERF_STREAM_CLIENT_BINARY = previous;
+      process.env.PERF_STREAM_CLIENT = previous;
     }
   }
 });

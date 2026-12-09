@@ -262,46 +262,78 @@ class PerfMultiRunnerTests(unittest.TestCase):
 
     def test_shared_stream_client_resolution_order_and_build_failure(self):
         cases = (
-            ("canonical", True, True, False, 0, "canonical"),
-            ("fallback", False, True, False, 0, "fallback"),
-            ("build", False, False, True, 1, "fallback"),
-            ("failure", False, False, False, 1, None),
+            ("override", True, True, [], "override"),
+            ("invalid_override", False, True, [], None),
+            ("build", None, False, ["configure", "build"], "canonical"),
+            ("configured", None, True, ["build"], "canonical"),
+            ("failure", None, True, ["build"], None),
+            ("foreign", None, "foreign", [], None),
         )
-        for name, has_canonical, has_fallback, build_succeeds, attempts, selected in cases:
+        for name, override_executable, configured, commands, selected in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                binding = Path(directory) / "bindings" / "c"
+                root = Path(directory)
+                binding = root / "bindings" / "c"
                 client_dir = binding / "perf" / "common" / "streamclient"
                 client_dir.mkdir(parents=True)
                 resolver = client_dir / "resolve.sh"
                 shutil.copyfile(STREAM_CLIENT_RESOLVER, resolver)
-                canonical = binding / "build" / "perf" / "perf_stream_client"
-                fallback = client_dir / "build" / "perf_stream_client"
-                for binary, present in ((canonical, has_canonical), (fallback, has_fallback)):
-                    binary.parent.mkdir(parents=True)
-                    if present:
-                        binary.touch()
-                        binary.chmod(0o755)
-                build = client_dir / "build.sh"
-                build.write_text(
-                    'cd "$(dirname "$0")"\n'
-                    'echo build >> attempts\n'
-                    + ('touch build/perf_stream_client\nchmod +x build/perf_stream_client\n'
-                       if build_succeeds else 'exit 1\n')
+                build_dir = binding / "build"
+                canonical = build_dir / "perf" / "perf_stream_client"
+                canonical.parent.mkdir(parents=True)
+                override = root / "custom client"
+                if override_executable is not None:
+                    override.touch(mode=0o755 if override_executable else 0o644)
+                if configured == "foreign":
+                    (build_dir / "CMakeCache.txt").write_text("ZLINK_C_BUILD_BENCHMARKS:BOOL=OFF\n")
+                elif configured:
+                    (build_dir / "CMakeCache.txt").write_text("ZLINK_C_BUILD_BENCHMARKS:BOOL=ON\n")
+                    canonical.touch(mode=0o755)
+                cmake = root / "cmake"
+                cmake.write_text(
+                    '#!/usr/bin/env bash\n'
+                    'set -eu\n'
+                    'if [[ "$1" == "-S" ]]; then\n'
+                    '  [[ "$2" == "$BINDING" && "$3" == "-B" && "$4" == "$BUILD_DIR" ]]\n'
+                    '  [[ "$5" == "-DCMAKE_BUILD_TYPE=Release" && "$6" == "-DENABLE_LTO=OFF" ]]\n'
+                    '  [[ "$7" == "-DZLINK_C_BUILD_STREAM_CLIENT_ONLY=ON" && "$#" == 7 ]]\n'
+                    '  echo configure >> "$ATTEMPTS"\n'
+                    'else\n'
+                    '  [[ "$*" == "--build $BUILD_DIR --target perf_stream_client" ]]\n'
+                    '  echo build >> "$ATTEMPTS"\n'
+                    '  [[ "$FAIL_BUILD" == 0 ]]\n'
+                    '  touch "$BUILD_DIR/perf/perf_stream_client"\n'
+                    '  chmod +x "$BUILD_DIR/perf/perf_stream_client"\n'
+                    '  echo build output\n'
+                    'fi\n'
                 )
-                result = subprocess.run(["bash", str(resolver)], capture_output=True, text=True)
-                attempted = client_dir / "attempts"
-                self.assertEqual(attempted.read_text().splitlines() if attempted.exists() else [],
-                                 ["build"] * attempts)
+                cmake.chmod(0o755)
+                attempts = root / "attempts"
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                           BINDING=str(binding), BUILD_DIR=str(build_dir),
+                           ATTEMPTS=str(attempts), FAIL_BUILD=str(int(name == "failure")))
+                result = subprocess.run(
+                    ["bash", str(resolver), override.name if override_executable is not None else ""],
+                    env=env, cwd=root, capture_output=True, text=True,
+                )
+                self.assertEqual(attempts.read_text().splitlines() if attempts.exists() else [],
+                                 commands)
                 if selected is None:
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
-                    self.assertIn(str(canonical), result.stderr)
-                    self.assertIn(str(fallback), result.stderr)
-                    self.assertIn("build.sh did not produce an executable", result.stderr)
+                    if name == "failure":
+                        self.assertIn("could not build the CMake target perf_stream_client", result.stderr)
+                        self.assertIn(str(build_dir), result.stderr)
+                    elif name == "foreign":
+                        self.assertIn("is a C build without perf targets", result.stderr)
+                        self.assertIn(str(build_dir), result.stderr)
+                    else:
+                        self.assertIn("PERF_STREAM_CLIENT is not an executable file", result.stderr)
+                        self.assertIn(override.name, result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(),
-                                     str({"canonical": canonical, "fallback": fallback}[selected]))
+                    expected = override if selected == "override" else canonical
+                    self.assertEqual(result.stdout.splitlines(), [str(expected)])
+                    self.assertIn(f"Perf STREAM client: {expected}", result.stderr)
 
     def test_stream_start_barrier_waits_for_server_ack_before_client_start(self):
         events = []

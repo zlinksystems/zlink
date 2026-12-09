@@ -44,6 +44,28 @@ class BaselineCampaignTest(unittest.TestCase):
         self.directory.mkdir(parents=True)
         self.log = self.directory / 'lang.log'
 
+    def test_stream_uses_one_cmake_client_for_every_campaign_role(self):
+        build = self.args.worktree / 'bindings/c/build-release-1.26.0'
+        resolver = self.args.worktree / 'bindings/c/perf/common/streamclient/resolve.sh'
+        with patch.object(campaign.subprocess, 'run') as run:
+            campaign.prepare_stream_client(self.args)
+        run.assert_called_once_with(
+            ['bash', str(resolver), '', str(build)],
+            stdout=subprocess.DEVNULL, check=True,
+        )
+
+        for lang in campaign.DEFAULT_LANGS:
+            for role in ('c', 'lang'):
+                with self.subTest(lang=lang, role=role):
+                    target = 'c' if role == 'c' else lang
+                    cmd = campaign.base_cmd(self.args, lang, role, 'STREAM', 'tcp', 64)
+                    self.assertEqual(cmd[:3], [
+                        'env', f'PERF_STREAM_CLIENT={build}/perf/perf_stream_client',
+                        str(self.args.worktree / f'bindings/{target}/perf/run_benchmarks_multi.sh'),
+                    ])
+                    other = campaign.base_cmd(self.args, lang, role, 'PUBSUB', 'tcp', 64)
+                    self.assertEqual(other[0], cmd[2])
+
     def test_only_explicit_unsupported_results_are_classified_as_unsupported(self):
         for message, expected in (
             ('    Testing tcp: unsupported Done\n- unsupported: 0\n', '미지원'),

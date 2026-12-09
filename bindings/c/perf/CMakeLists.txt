@@ -1,14 +1,41 @@
 # bindings/c/perf - current zlink C binding benchmark targets
 
-if(NOT TARGET zlink_c)
-    message(FATAL_ERROR "C binding target not found. Build bindings/c first.")
-endif()
-
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 get_filename_component(ZLINK_C_BINDINGS_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_C_BINDINGS_DIR}/../.." ABSOLUTE)
+
+set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/core/external")
+if(NOT EXISTS "${PERF_EXTERNAL_INCLUDE_DIR}")
+    set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/external")
+endif()
+
+if(MSVC)
+    set(PERF_CXX_FLAGS "/O2")
+else()
+    set(PERF_CXX_FLAGS "-O3")
+endif()
+
+add_executable(perf_stream_client common/streamclient/perf_stream_client.cpp)
+target_link_libraries(perf_stream_client PRIVATE
+    Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
+if(WIN32)
+    target_link_libraries(perf_stream_client PRIVATE Crypt32)
+endif()
+target_include_directories(perf_stream_client PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/streamclient
+    ${PERF_EXTERNAL_INCLUDE_DIR}/boost)
+target_compile_options(perf_stream_client PRIVATE ${PERF_CXX_FLAGS})
+target_compile_features(perf_stream_client PRIVATE cxx_std_17)
+
+if(NOT ZLINK_C_BUILD_BENCHMARKS)
+    return()
+endif()
+
+if(NOT TARGET zlink_c)
+    message(FATAL_ERROR "C binding target not found. Build bindings/c first.")
+endif()
 
 set(PERF_BINDINGS_C_INCLUDE_DIR "${ZLINK_C_BINDINGS_DIR}/include")
 
@@ -39,18 +66,8 @@ check_cxx_source_compiles([=[
 ]=] PERF_ZLINK_HAS_COMPLETION_RECORD_API)
 cmake_pop_check_state()
 
-set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/core/external")
-if(NOT EXISTS "${PERF_EXTERNAL_INCLUDE_DIR}")
-    set(PERF_EXTERNAL_INCLUDE_DIR "${ZLINK_REPO_ROOT_DIR}/external")
-endif()
 set(PERF_BENCH_MULTI_COMMON_DIR
     "${ZLINK_C_BINDINGS_DIR}/bench/with_zmq/multi/common")
-
-if(MSVC)
-    set(PERF_CXX_FLAGS "/O2")
-else()
-    set(PERF_CXX_FLAGS "-O3")
-endif()
 
 function(configure_current_bench_runtime target_name)
     if(WIN32)
@@ -101,24 +118,6 @@ endfunction()
     add_current_bench_single(perf_dealer_router_reqrep single/src/perf_dealer_router_reqrep.cpp)
     add_current_bench_single(perf_router_router single/src/perf_router_router.cpp)
     add_current_bench_single(perf_router_router_reqrep single/src/perf_router_router_reqrep.cpp)
-
-    add_executable(
-        perf_stream_client
-        common/streamclient/perf_stream_client.cpp)
-    target_link_libraries(
-        perf_stream_client PRIVATE
-        Threads::Threads
-        OpenSSL::SSL
-        OpenSSL::Crypto)
-if(WIN32)
-    target_link_libraries(perf_stream_client PRIVATE Crypt32)
-endif()
-    target_include_directories(
-        perf_stream_client PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/common/streamclient
-        ${PERF_EXTERNAL_INCLUDE_DIR}/boost)
-    target_compile_options(perf_stream_client PRIVATE ${PERF_CXX_FLAGS})
-    target_compile_features(perf_stream_client PRIVATE cxx_std_17)
 
     add_current_bench_multi(comp_src_dealer_dealer_server
                            multi/src/perf_multi_dealer_dealer_server.cpp)

@@ -1314,7 +1314,7 @@ run_socket_case() {
 }
 
 if printf '%s\n' "${patterns[@]}" | grep -qx 'STREAM'; then
-  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh")"
+  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh" "${PERF_STREAM_CLIENT:-}")"
 fi
 IFS=',' read -r -a transports <<< "$(trim_csv "${TRANSPORTS}")"
 requested_patterns="$(IFS=,; echo "${patterns[*]}")"

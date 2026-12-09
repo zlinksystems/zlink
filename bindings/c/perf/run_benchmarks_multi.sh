@@ -579,7 +579,8 @@ Options:
   --core-version VERSION Download and use the specified released Core version.
                          Without this option, use the local core/build runtime.
   --help                 Show this help.
-  --reuse-build          Reuse existing build directory as-is (skip configure/build).
+  --reuse-build          Reuse existing build directory (skip its configure/build).
+                         The shared STREAM client may still be built.
   --clean-build          Remove build directory and do a clean build.
   --results-dir PATH     Override results root directory.
   --results-tag NAME     Optional tag appended to the results filename.

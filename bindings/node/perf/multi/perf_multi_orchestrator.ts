@@ -581,7 +581,7 @@ function buildClientSpawn(clientPath, clientArgs, args) {
   if (args.pattern !== 'STREAM') {
     return buildPinnedSpawn(process.execPath, [clientPath, ...clientArgs], args);
   }
-  const streamClient = process.env.PERF_STREAM_CLIENT_BINARY;
+  const streamClient = process.env.PERF_STREAM_CLIENT;
   if (!streamClient) {
     throw new Error('shared perf_stream_client not set');
   }

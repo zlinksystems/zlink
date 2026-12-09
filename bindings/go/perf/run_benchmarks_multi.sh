@@ -1478,7 +1478,7 @@ exec 3>&1
 exec >/dev/null
 
 if [[ " ${PATTERNS[*]} " == *" STREAM "* ]]; then
-  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh")"
+  STREAM_CLIENT="$(bash "${REPO_DIR}/bindings/c/perf/common/streamclient/resolve.sh" "${PERF_STREAM_CLIENT:-}")"
 fi
 
 result_lines=0

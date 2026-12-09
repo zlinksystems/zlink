@@ -171,8 +171,8 @@ async function main() {
   const patternNames = resolveMultiPatternNames(options.pattern);
   if (patternNames.includes('STREAM')) {
     const resolver = path.resolve(__dirname, '../../../../c/perf/common/streamclient/resolve.sh');
-    process.env.PERF_STREAM_CLIENT_BINARY = execFileSync(
-      'bash', [resolver, process.env.PERF_STREAM_CLIENT_BINARY || ''],
+    process.env.PERF_STREAM_CLIENT = execFileSync(
+      'bash', [resolver, process.env.PERF_STREAM_CLIENT || ''],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
     ).trim();
   }

@@ -44,13 +44,7 @@ STREAM_CLIENT_RESOLVER = (
 
 
 def _ensure_stream_client():
-    configured = os.environ.get("PERF_STREAM_CLIENT_BIN", "")
-    if os.name == "nt":
-        canonical = REPO_ROOT / "bindings" / "c" / "build-windows" / "perf" / "Release" / "perf_stream_client.exe"
-        for candidate in (Path(configured), canonical):
-            if candidate.is_file():
-                return candidate.resolve()
-
+    configured = os.environ.get("PERF_STREAM_CLIENT", "")
     try:
         return Path(subprocess.check_output(
             ["bash", str(STREAM_CLIENT_RESOLVER), configured],
@@ -895,7 +889,7 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
             # runner: --pattern STREAM so RESULT lines match the
             # Python runner parser. Server teardown remains owned by the
             # runner's control channel after the client exits.
-            stream_client_bin = Path(env["PERF_STREAM_CLIENT_BIN"])
+            stream_client_bin = Path(env["PERF_STREAM_CLIENT"])
             stream_clients = clients
             non_tcp_max = os.environ.get("PERF_STREAM_NON_TCP_CLIENTS_MAX") or os.environ.get(
                 "PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX", "10000"
@@ -1313,7 +1307,7 @@ def main(argv=None):
 
     env = dict(os.environ)
     if stream_client_bin is not None:
-        env["PERF_STREAM_CLIENT_BIN"] = str(stream_client_bin)
+        env["PERF_STREAM_CLIENT"] = str(stream_client_bin)
     env["PYTHONPATH"] = str(DEFAULT_PYTHONPATH.resolve())
     env["PERF_MULTI_DURATION_SECONDS"] = str(args.duration)
     env["PERF_MULTI_LATENCY_DURATION_SECONDS"] = args.latency_duration
