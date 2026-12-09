@@ -232,7 +232,8 @@ template <typename Metrics> struct fixed_handler_t
     Metrics &metrics;
     int level;
     decltype (serializer ()) codec = serializer ();
-    payload_t decode (zlink::received_t &received)
+    payload_t decode (zlink::received_t &received,
+                      std::optional<messaging::envelope_header_t> &header)
     {
         const auto &parts = received.parts ();
         if (parts.size () != 2 || parts[0].size () == 0)
@@ -247,7 +248,7 @@ template <typename Metrics> struct fixed_handler_t
         if (views.size () != 2)
             throw std::runtime_error ("ladder application must have two parts");
         if (level >= 2)
-            messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
+            header.emplace (messaging::envelope_codec_t{}.decode_header (views[0], false).value ());
         payload_t payload;
         if (level >= 4) {
             payload = codec.deserialize (fw::detail::encoded_payload_from_raw (views[1]));
@@ -265,7 +266,8 @@ template <typename Metrics> struct fixed_handler_t
 
 // Raw cross peer: only its admission/liveness and canonical wire adaptation are
 // imitated. It deliberately constructs no Framework owner or handler runtime.
-inline void raw_reply (zlink::received_t &received, const payload_t &payload)
+inline void raw_reply (zlink::received_t &received, const payload_t &payload,
+                       std::optional<messaging::envelope_header_t> &request)
 {
     // #4350 correction 2026-11-12 09:00 UTC: same fresh response work as
     // zlink/bench_zlink_cpp_server.cpp request_loop; never echo request parts.
@@ -287,11 +289,13 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
     // adapter is outside the primary L0 raw wire.
     const auto correlation = protocol::decode_node_request_header (
       protocol::message_bytes (received.parts ()[0]));
-    const auto views = application_views (received.parts ());
-    const auto request = messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
+    if (!request) {
+        const auto views = application_views (received.parts ());
+        request.emplace (messaging::envelope_codec_t{}.decode_header (views[0], false).value ());
+    }
     fw::detail::channel_reply_writer_t writer;
     auto response = writer.reply_raw_envelope (
-      writer.create_reply_header (messaging::message_kind_t::response, "bench", request),
+      writer.create_reply_header (messaging::message_kind_t::response, "bench", *request),
       std::move (echo));
     auto service_header = protocol::encode_reply_header_message (correlation, 0, 0);
     auto service_body = protocol::encode_application_payload_message (
@@ -355,10 +359,11 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
             while (socket.recv (received, zlink::recv_flags_t::dontwait) == 0) {
                 if (handle_control (socket, received, local))
                     continue;
-                auto payload = handler.decode (received);
+                std::optional<messaging::envelope_header_t> request;
+                auto payload = handler.decode (received, request);
                 handler.handle (payload);
                 if (received.reply_token ())
-                    raw_reply (received, payload);
+                    raw_reply (received, payload, request);
             }
         }
         return 0;
@@ -372,11 +377,12 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
     auto dispatch = [&] (zlink::received_t &received, auto before_handler) {
         if (handle_control (owner.ablation_socket (), received, owner.startup_descriptor ()))
             return;
-        auto payload = handler.decode (received);
+        std::optional<messaging::envelope_header_t> request;
+        auto payload = handler.decode (received, request);
         before_handler ();
         handler.handle (payload);
         if (received.reply_token ())
-            raw_reply (received, payload);
+            raw_reply (received, payload, request);
     };
     if (restore_permit) {
         auto queue = std::make_shared<fw::runtime::application_job_queue_t> (
