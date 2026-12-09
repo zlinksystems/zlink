@@ -7,6 +7,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Handlers;
 
 namespace Zlink.Framework.UnitTests;
