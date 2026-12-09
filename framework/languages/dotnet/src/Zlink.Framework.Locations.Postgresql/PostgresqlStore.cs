@@ -114,7 +114,7 @@ internal sealed class PostgresqlStore : IAsyncDisposable
             deadline.Token.ThrowIfCancellationRequested();
             return result;
         }
-        catch (Exception e) when (e is NpgsqlException or TimeoutException || e is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (e is NpgsqlException or TimeoutException or System.Net.Sockets.SocketException || e is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         { throw Failure(); }
         finally
         {
