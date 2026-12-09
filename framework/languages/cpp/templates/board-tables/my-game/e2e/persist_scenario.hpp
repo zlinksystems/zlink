@@ -28,7 +28,7 @@ inline void persist (const std::string &endpoint, World &fresh_world)
     const auto session = fresh.info ();
     require (view.seats.size () == 1 && view.yourSeat == 0
                && view.seats.front ().playerId == balance.playerId
-               && fresh.info ().actorId == balance.playerId,
+               && session.actorId == balance.playerId,
              "The recreated Actor or seat has the wrong player ID");
     require (view.seats.front ().chips == balance.chips,
              "The recreated Actor did not load the settled balance");
@@ -37,6 +37,9 @@ inline void persist (const std::string &endpoint, World &fresh_world)
     const auto unavailable = fresh.next<ActionRejected> ();
     require (unavailable.reason == Rules::actor_unavailable && unavailable.retryAfterMs == 0,
              "An unavailable Table did not produce the expected rejection");
+    const auto reply = fresh.request<ActionRejected> (TableViewRequest{});
+    require (reply.reason == Rules::actor_unavailable && reply.retryAfterMs == 0,
+             "An unavailable Table did not reply with the expected rejection");
     require (fresh.info () == session, "The Session changed after the unavailable Actor response");
     fresh.healthy ();
     fresh.close ();

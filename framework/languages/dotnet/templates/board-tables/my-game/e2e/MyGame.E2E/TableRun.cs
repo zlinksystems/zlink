@@ -227,7 +227,8 @@ internal sealed class TableRun(
         tables[nodeId] = (tables[nodeId].Config, replacement.Process);
     }
 
-    public async Task StopTableAsync(string nodeId) => await tables[nodeId].Process.StopAsync();
+    public async Task StopTableAsync(string nodeId, CancellationToken ct) =>
+        await tables[nodeId].Process.StopAsync(ct);
 
     public async ValueTask DisposeAsync()
     {

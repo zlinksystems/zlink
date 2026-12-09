@@ -535,7 +535,7 @@ export async function scenario(
         .request(new TableViewRequest())
         .submit<ActionRejected>();
       assert.deepEqual(unavailable, {
-        reason: 'actor-unavailable',
+        reason: Reasons.actorUnavailable,
         retryAfterMs: 0
       });
       assert.deepEqual(await client.sessionInfo(), session);

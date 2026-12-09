@@ -55,7 +55,7 @@ internal static partial class Scenarios
             seat.Chips == balance.Chips,
             "The recreated Actor did not load the settled balance."
         );
-        await fresh.StopTableAsync(view.NodeId);
+        await fresh.StopTableAsync(view.NodeId, ct);
         await player.SendAsync(new TableViewRequest(), ct);
         Require(
             await player.WaitAsync<ActionRejected>(_ => true, ct)

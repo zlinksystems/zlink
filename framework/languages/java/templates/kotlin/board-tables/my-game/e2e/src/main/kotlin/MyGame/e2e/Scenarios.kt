@@ -181,7 +181,7 @@ suspend fun scenario(
             nodes.stop(record.nodeId)
             p1.clear()
             p1.send(TableViewRequest())
-            check(p1.next<ActionRejected>() == ActionRejected("actor-unavailable", 0)) {
+            check(p1.next<ActionRejected>() == ActionRejected(Rules.ACTOR_UNAVAILABLE, 0)) {
                 "A relay to the stopped Table owner must return ActionRejected"
             }
             check(p1.sessionInfo() == fresh && p1.disconnects == 0) {

@@ -382,8 +382,9 @@ public final class Scenarios {
                 reconnected.clear();
                 reconnected.send(new TableViewRequest());
                 check(
-                        reconnected.next(ActionRejected.class)
-                                .equals(new ActionRejected("actor-unavailable", 0)),
+                        reconnected
+                                .next(ActionRejected.class)
+                                .equals(new ActionRejected(Rules.ACTOR_UNAVAILABLE, 0)),
                         "A relay to the stopped Table owner must return ActionRejected");
                 check(
                         reconnected.sessionInfo().equals(session)

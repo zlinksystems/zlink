@@ -196,7 +196,7 @@ Message Follow는 30초로 설정합니다. `SAFE_TO_SHUTDOWN` 관찰 시간은 
 - **중복 로그인**. 이 템플릿은 기본 설정에 따라 새 Session의 바인딩을 받아들입니다. 거부하려면 Actor의 중복 바인딩 콜백에 거부 규칙을 추가합니다. [중복 Session 바인딩](https://docs.zlink.systems/kotlin/guide/server/39-session-binding/#duplicate-session-bind)
 - **ObjectGeneration**. 같은 ID로 생성된 논리적 인스턴스를 구분하는 값입니다. [활성화와 수명](https://docs.zlink.systems/kotlin/guide/server/34-activation-lifetime/#object-generation)
 - **READY와 Serving**. Framework 호스트는 런타임의 `Serving` 상태를 관찰한 뒤 `READY`를 출력합니다. [운영 가이드](https://docs.zlink.systems/kotlin/guide/server/12-operations/#wait-for-serving)
-- **owner process 강제 종료** — Table을 호스팅하던 process가 SIGKILL 등으로 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 상태를 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 확정된 판 상태(착수 순서 등)를 application이 Store에 저장하고 새 Table에서 복원해야 합니다. [가이드](https://docs.zlink.systems/kotlin/guide/server/34-activation-lifetime/).
+- **Table process 강제 종료** — Table을 호스팅하던 process가 정상 종료 절차 없이(예: SIGKILL) 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 진행 중인 판을 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 좌석·칩·진행 중인 핸드의 베팅 상태를 application이 DB에 저장하고 새 Table에서 복원해야 합니다. e2e `persist` 시나리오는 정상 종료(shutdown)로 Table을 멈춰 이 응답을 확인합니다. [가이드](https://docs.zlink.systems/kotlin/guide/server/34-activation-lifetime/).
 
 ## 배포 순서
 

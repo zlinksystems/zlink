@@ -94,9 +94,7 @@ class Session final : public fx::packet_stream_session_t
             const auto rejection = ActionRejected{Rules::actor_unavailable, 0};
             auto response = fx::message_t::from (rejection);
             if (dispatch.can_reply)
-                co_await stream.reply_packet (response)
-                  .packet_name (ActionRejected::packet_name)
-                  .async ();
+                co_await stream.reply_packet (response).async ();
             else
                 co_await stream.write_packet (response)
                   .packet_name (ActionRejected::packet_name)
