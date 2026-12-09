@@ -2,7 +2,7 @@
 
 # ZLink C++ Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the C++ binding 1.30.0 and Core 1.30.0.
+Framework 0.36.0 uses the C++ binding 1.30.1 and Core 1.30.0.
 
 ## Distribution
 
