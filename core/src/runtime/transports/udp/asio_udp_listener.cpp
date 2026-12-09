@@ -261,7 +261,7 @@ class udp_stream_engine_t final : public i_engine
             if (zlink_udp::IsPayloadMessage (message)) {
                 const auto bytes = zlink_udp::PayloadBytes (message);
                 try {
-                    valid = bytes.second <= zlink_udp::InlinePayloadBytes
+                    valid = bytes.second <= zlink::unreliable::InlinePayloadBytes
                             && _incoming.ReceiveUnreliable (
                               bytes.first, bytes.second, frame);
                 } catch (const std::bad_alloc &) {

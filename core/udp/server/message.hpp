@@ -13,8 +13,6 @@
 #include <new>
 
 namespace zlink_udp {
-// Leave room for message, connection and reliable headers in a 1200-byte packet.
-static constexpr size_t InlinePayloadBytes = 900;
 static const uint32_t MaxWireBytes = zlink::unreliable::MaxPayloadBytes + static_cast<uint32_t>(zlink::unreliable::ChannelLayer::PrefixBytes);
 static constexpr int BlockFragmentBytes = 1024;
 
@@ -104,8 +102,8 @@ YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
 inline int PayloadType(int channel, size_t size) {
     if (size > zlink::unreliable::MaxPayloadBytes) return -1;
-    if (channel != 0 && size > InlinePayloadBytes) return -1;
-    return channel == 0 && size > InlinePayloadBytes ? PayloadBlockMessageType : PayloadMessageType;
+    if (channel != 0 && size > zlink::unreliable::InlinePayloadBytes) return -1;
+    return channel == 0 && size > zlink::unreliable::InlinePayloadBytes ? PayloadBlockMessageType : PayloadMessageType;
 }
 inline bool IsPayloadMessage(const yojimbo::Message *message) {
     return message && (message->GetType() == PayloadMessageType ||
