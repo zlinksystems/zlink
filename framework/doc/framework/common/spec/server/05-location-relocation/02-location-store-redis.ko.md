@@ -211,7 +211,9 @@ Snapshot scan은 복구와 maintenance가 Framework record를 제한된 크기�
 - Snapshot을 고정할 때 그 관측의 `StoreNow`도 함께 고정한다. 모든 page는 이 시각을 `StoreNow`로
   반환하고 만료 판정에도 이 시각만 사용한다. Provider instance가 실행되는 host의 local clock으로
   대신하지 않는다.
-- Page limit은 `1..1000`이고 encoded page 크기는 최대 4 MiB다.
+- Page limit은 `1..1000`이고 encoded page 크기는 최대 4 MiB다. Encoded page 크기는 page의 item마다 key UTF-8
+  bytes, value bytes와 128 bytes(version·만료 시각·길이 같은 item 고정 필드 몫)를 더한 합이다. 모든 provider가
+  이 한 가지 셈으로 page를 자른다.
 - Cursor는 opaque UTF-8 `1..4096` bytes다.
 - Snapshot이 더 이상 존재하지 않거나 cursor가 유효하지 않으면 `Expired`를 반환한다.
 
