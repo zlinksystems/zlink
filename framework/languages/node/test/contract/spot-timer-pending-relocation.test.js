@@ -341,7 +341,7 @@ for (const [scenario, failHandler] of [
   ['failed', true],
   ['cancelled', false]
 ]) {
-  test(`${scenario} timer is terminal before the next Spot turn`, async (t) => {
+  test(`${scenario} timer is terminal before the next Spot turn`, async () => {
     const clock = createClock(0, SOURCE_UNIX_ORIGIN);
     const spotSerial = new ZLinkSpotSerialTurnExecutor(true, 'spot', { ownerTimeBudget: 0 });
     const serialExecutor = new ZLinkSpotSerialExecutor(
@@ -351,6 +351,7 @@ for (const [scenario, failHandler] of [
     );
     const started = deferred();
     const handler = deferred();
+    const releaseDispatch = deferred();
     const failure = new Error('timer handler failed');
     let dispatch;
     const timers = new ZLinkSpotTimerRegistry(
@@ -360,7 +361,7 @@ for (const [scenario, failHandler] of [
       undefined,
       (name, operation) => {
         dispatch = serialExecutor.executeTimer(name, operation);
-        return dispatch;
+        return dispatch.finally(() => releaseDispatch.promise);
       },
       (name) => serialExecutor.isTimerExecuting(name),
       clock
@@ -379,7 +380,6 @@ for (const [scenario, failHandler] of [
       spotSerial,
       {}
     );
-    const lane = timers.timers.get('heartbeat').timer.lane;
     clock.fireNext();
     await started.promise;
     const requested = failHandler ? undefined : timer.cancel();
@@ -402,21 +402,17 @@ for (const [scenario, failHandler] of [
     });
     assert.equal(nextTurnStarted, false, 'timer callback still owns the Spot turn');
 
-    // Keep the timer's completion work pending through the next microtask drain.
-    // A gate that only waits for the handler can start the barrier turn here.
-    const run = lane.run.bind(lane);
-    const release = deferred();
-    t.mock.method(lane, 'run', (work) => release.promise.then(() => run(work)));
     try {
-      if (failHandler) handler.reject(failure);
-      else handler.resolve();
-      await new Promise((resolve) => setImmediate(resolve));
-    } finally {
-      release.resolve();
-    }
-
-    try {
-      assert.deepEqual(await nextTurn, { disposed: true, cancelCompleted: true });
+      // Hold the dispatch result outside the Spot turn through the microtask drain.
+      // Terminal state must already be observable before the registry gets that result.
+      try {
+        if (failHandler) handler.reject(failure);
+        else handler.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(await nextTurn, { disposed: true, cancelCompleted: true });
+      } finally {
+        releaseDispatch.resolve();
+      }
       if (failHandler) await assert.rejects(dispatch, (error) => error === failure);
       else await dispatch;
     } finally {
