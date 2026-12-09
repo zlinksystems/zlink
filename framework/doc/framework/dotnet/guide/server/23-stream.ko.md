@@ -66,24 +66,9 @@ session은 연결 하나를 대표한다. 연결·해제·오류와 packet 도�
 연결의 callback은 순서대로 실행된다.
 
 **`OnDispatchAsync`에서 `Context.Handlers.TryHandleAsync`를 호출해야 등록한 packet handler가 실행된다.**
-다음 예제는 session의 `Configure`와 `OnDispatchAsync`를 보여 준다.
 
 ```csharp
-public void Configure()
-{
-    Context.Handlers.AddHandler<PingHandler>(nameof(Ping));
-}
-
-public async ValueTask OnDispatchAsync(
-    ZLinkSessionDispatchContext dispatch,
-    ZLinkMessage payload,
-    CancellationToken cancellationToken)
-{
-    if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
-        return;
-
-    throw new InvalidOperationException("Unhandled stream packet.");
-}
+--8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
 ```
 
 **packet이 도착하는 callback이 모든 처리의 시작점이다.** handler를 등록해 두더라도 이 callback이 그쪽으로

@@ -14,7 +14,7 @@ messaging matters** out of several cooperating processes. It goes straight into
 `ASP.NET Core`, so there is no separate runtime to move to.
 
 A single on-premises node that uses Spots and Actors still requires a Location Store.
-Use the official Redis provider for a single-node deployment.
+A single-node deployment can use the official Redis provider.
 For automatic Location Store failover, use the production configuration of the official etcd provider.
 The .NET in-memory store is for internal tests.
 A PostgreSQL provider is planned in [#6837](https://github.com/zlink-systems/zlink/issues/6837).

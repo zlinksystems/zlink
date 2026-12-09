@@ -14,7 +14,7 @@ title: "가이드 홈 · C#/.NET"
 필요가 없다.
 
 설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
-단일 노드의 기본 구성은 공식 Redis provider를 사용한다.
+단일 노드에는 공식 Redis provider를 쓸 수 있다.
 Location Store의 자동 장애 전환이 필요하면 공식 etcd provider의 운영 구성을 사용한다.
 .NET의 in-memory Store는 내부 시험용이다.
 PostgreSQL provider는 [#6837](https://github.com/zlink-systems/zlink/issues/6837)에서 계획하고 있다.
