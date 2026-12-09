@@ -87,6 +87,9 @@ if (ladderLevel is not ("L0" or "L1" or "L2" or "L3" or "L4" or "L5_7"
 #if ZLINK_DOTNET_LADDER_L6
     or "L6"
 #endif
+#if ZLINK_DOTNET_LADDER_L7
+    or "L7"
+#endif
 ))
     throw new ArgumentOutOfRangeException(nameof(ladderLevel), ladderLevel, "Unknown ladder level.");
 if (ladderLevel == "L5_7")
@@ -152,9 +155,9 @@ else
         using var queue = new ZLinkApplicationJobQueue(queueCapacity);
 #if ZLINK_DOTNET_LADDER_L5
 #if ZLINK_DOTNET_LADDER_L6
-        var activation = ladderLevel == "L6" ? new LadderHandlerActivation(app.Services) : null;
+        var activation = ladderLevel is "L6" or "L7" ? new LadderHandlerActivation(app.Services) : null;
 #endif
-        var receiver = ladderLevel is "L5" or "L6"
+        var receiver = ladderLevel is "L5" or "L6" or "L7"
             ? Task.Run(() => RunL5Owner(
                 router, handler, metrics, queue, app.Lifetime.ApplicationStopping
 #if ZLINK_DOTNET_LADDER_L6

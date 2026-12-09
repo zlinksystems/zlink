@@ -3,6 +3,7 @@
 
     <PropertyGroup>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L6'">$(DefineConstants);ZLINK_DOTNET_LADDER_L4;ZLINK_DOTNET_LADDER_L5;ZLINK_DOTNET_LADDER_L6</DefineConstants>
+        <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L7'">$(DefineConstants);ZLINK_DOTNET_LADDER_L4;ZLINK_DOTNET_LADDER_L5;ZLINK_DOTNET_LADDER_L6;ZLINK_DOTNET_LADDER_L7</DefineConstants>
         <_ZLinkGrpcBenchFrameworkProjects>;WithGrpcBench.Client;WithGrpcBench.ZLinkServer;</_ZLinkGrpcBenchFrameworkProjects>
     </PropertyGroup>
 

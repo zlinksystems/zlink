@@ -193,7 +193,7 @@ internal static class BenchTransport
             ),
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5" or "L6"
+                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5" or "L6" or "L7"
                     || (Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
                         && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7") =>
                 new RawBenchTransport(options, frameworkTarget: true),
@@ -572,23 +572,32 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
     private readonly Zlink.Framework.Runtime.Execution.ZLinkStateLane? submissionLane;
 #endif
 
+#if ZLINK_DOTNET_LADDER_L7
+    private readonly LadderOperations? operations;
+#endif
+
     public RawBenchTransport(BenchOptions options, bool frameworkTarget = false)
     {
         gameJson = options.Implementation == "zlink-dotnet-json";
         context = Systems.Zlink.Zlink.CreateContext();
         this.frameworkTarget = frameworkTarget;
+        var ladderLevel = Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL");
         encodeEnvelopeHeaders =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L2" or "L3" or "L4" or "L5" or "L6";
+            && ladderLevel is "L2" or "L3" or "L4" or "L5" or "L6" or "L7";
         encodeServiceWire =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L3" or "L4" or "L5" or "L6";
+            && ladderLevel is "L3" or "L4" or "L5" or "L6" or "L7";
         encodeTypedPayload =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5" or "L6";
+            && ladderLevel is "L4" or "L5" or "L6" or "L7";
 #if ZLINK_DOTNET_LADDER_L5
-        if (frameworkTarget && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L5" or "L6")
+        if (frameworkTarget && ladderLevel is "L5" or "L6" or "L7")
             submissionLane = new();
+#endif
+#if ZLINK_DOTNET_LADDER_L7
+        if (submissionLane is not null && ladderLevel == "L7")
+            operations = new(submissionLane);
 #endif
         requestTimeout = options.Timeout;
         if (options.Scenario == "send-saturation")
@@ -782,6 +791,22 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
                 body = servicePayload;
             }
 #endif
+#if ZLINK_DOTNET_LADDER_L7
+            if (operations is not null)
+            {
+                var registered = operations.SubmitRequest(
+                    serviceCorrelation, requestTimeout, request!, header, body, cancellationToken
+                );
+                return new RawRequestSubmission(
+                    registered.Submission.Result,
+                    registered.Submission.Admitted,
+                    DecodeRawReplyAsync(
+                        registered.Reply, header, body, encodeEnvelopeHeaders, serviceCorrelation,
+                        encodeTypedPayload
+                    )
+                );
+            }
+#endif
             RequestSubmission submission =
 #if ZLINK_DOTNET_LADDER_L5
                 submissionLane is not null
@@ -864,6 +889,15 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
                 body = servicePayload;
             }
 #endif
+#if ZLINK_DOTNET_LADDER_L7
+            if (operations is not null)
+            {
+                await operations.SubmitSendAsync(
+                    commands[stream % commands.Length], header, body, cancellationToken
+                );
+                return;
+            }
+#endif
 #if ZLINK_DOTNET_LADDER_L5
             if (submissionLane is not null)
             {
@@ -907,6 +941,10 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
 
     public ValueTask DisposeAsync()
     {
+#if ZLINK_DOTNET_LADDER_L7
+        if (operations is not null)
+            Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait.AwaitStateLane(operations.DisposeAsync());
+#endif
 #if ZLINK_DOTNET_LADDER_L5
         if (submissionLane is not null)
             Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait.AwaitStateLane(submissionLane.DisposeAsync());
