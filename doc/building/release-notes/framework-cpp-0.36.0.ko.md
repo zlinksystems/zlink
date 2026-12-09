@@ -40,6 +40,7 @@ Framework 0.36.0은 C++ binding 1.30.1과 Core 1.30.0을 사용합니다.
 ## 알려진 한계
 
 - Stream client→server 처리량: Framework는 C++ binding의 30.15%입니다(C++ session-echo-only 측정, 1 KiB 메시지, 연결 100). Framework는 typed JSON 메시지를, binding은 raw bytes를 보냅니다. (#1644)
+- Instance Spot을 처음 만들 때 받는 노드가 배치를 다시 검사하지 않아, 보낸 쪽이 고른 첫 서버가 이미 가득 차 있으면 생성과 첫 메시지가 `unavailable`로 끝납니다. 0.37.0에서 고칩니다(#6831).
 
 ## 설치
 
