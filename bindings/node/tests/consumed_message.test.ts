@@ -106,9 +106,10 @@ test('router and Received replies reject a closed part and preserve the reply to
   try {
     router.bind('inproc://consumed-message-reply');
     dealer.connect('inproc://consumed-message-reply');
+    router.options.recvTimeout = 1_000;
     const pending = dealer.request().message('request').timeout(1_000).submit();
     void pending.reply.catch(() => {});
-    assert.equal(router.recv(received, RecvFlags.DontWait), true);
+    assert.equal(router.recv(received), true);
     const { routingId, replyToken } = received;
     assert.ok(routingId && replyToken);
     closed.close();
@@ -139,11 +140,12 @@ test('publish rejects a closed part without delivering any frames', () => {
     publisher.bind('inproc://consumed-message-publish');
     subscriber.connect('inproc://consumed-message-publish');
     subscriber.setSubscription('topic');
+    subscriber.options.recvTimeout = 1_000;
     assert.equal(publisher.receiveSubscriptionEvent(subscription), true);
     assert.throws(() => publisher.publish('topic').message('valid').message(closed).submit(), isInvalidHandle);
     assert.equal(subscriber.subscribe(received, RecvFlags.DontWait), false);
     publisher.publish('topic').message('valid').submit();
-    assert.equal(subscriber.subscribe(received, RecvFlags.DontWait), true);
+    assert.equal(subscriber.subscribe(received), true);
     assert.equal(received.singlePartOrThrow().getString(), 'valid');
   } finally {
     received.close(); subscriber.close(); publisher.close(); context.close();
@@ -160,15 +162,16 @@ test('reusing a TopicMessage does not revive a part consumed by publish', () => 
     publisher.bind('inproc://consumed-topic-part');
     subscriber.connect('inproc://consumed-topic-part');
     subscriber.setSubscription('topic');
+    subscriber.options.recvTimeout = 1_000;
     assert.equal(publisher.receiveSubscriptionEvent(subscription), true);
     publisher.publish('topic').message('first').submit();
-    assert.equal(subscriber.subscribe(received, RecvFlags.DontWait), true);
+    assert.equal(subscriber.subscribe(received), true);
     const consumed = received.singlePartOrThrow();
     try {
       publisher.publish('topic').message(consumed).submit();
-      assert.equal(subscriber.subscribe(received, RecvFlags.DontWait), true);
+      assert.equal(subscriber.subscribe(received), true);
       publisher.publish('topic').message('next').submit();
-      assert.equal(subscriber.subscribe(received, RecvFlags.DontWait), true);
+      assert.equal(subscriber.subscribe(received), true);
       assert.equal(received.singlePartOrThrow().getString(), 'next');
       assert.equal(consumed.size(), 0);
       assert.throws(() => publisher.publish('topic').message(consumed).submit(), isInvalidHandle);

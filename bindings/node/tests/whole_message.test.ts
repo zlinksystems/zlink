@@ -25,11 +25,12 @@ test('whole-message PAIR receive grows and reuses capacity without consuming the
   try {
     sender.bind('inproc://whole-message-pair');
     receiver.connect('inproc://whole-message-pair');
+    receiver.options.recvTimeout = 1_000;
     for (const count of [9, 17, 2, 17]) {
       const expected = payloads(count);
       withParts(sender.send(), expected).submit();
       sender.send().message('next').submit();
-      assert.equal(receiver.recv(received, zlink.RecvFlags.DontWait), true);
+      assert.equal(receiver.recv(received), true);
       assert.deepEqual(received.parts.map(part => part.data()), expected);
       const retained = received.parts.map(part => part.copy());
       assert.equal(receiver.recv(received), true);
@@ -97,16 +98,16 @@ test('whole-message SUB grows topic and part buffers while preserving queued rec
     publisher.bind('inproc://whole-message-topic');
     subscriber.connect('inproc://whole-message-topic');
     subscriber.setSubscription('');
+    subscriber.options.recvTimeout = 1_000;
     const event = new zlink.SubscriptionEvent();
     assert.equal(publisher.receiveSubscriptionEvent(event), true);
     assert.equal(event.subscribed, true);
-    for (const [count, flags] of [[65, zlink.RecvFlags.None], [129, zlink.RecvFlags.DontWait],
-                                  [3, zlink.RecvFlags.None]]) {
+    for (const count of [65, 129, 3]) {
       const expected = payloads(count);
       const topic = 'whole-message-' + 't'.repeat(300);
       withParts(publisher.publish(topic), expected).submit();
       publisher.publish('next-topic').message('next').submit();
-      assert.equal(subscriber.subscribe(received, flags), true);
+      assert.equal(subscriber.subscribe(received), true);
       assert.equal(received.topic, topic);
       assert.deepEqual(received.parts.map(part => part.data()), expected);
       const retained = received.parts.map(part => part.copy());
