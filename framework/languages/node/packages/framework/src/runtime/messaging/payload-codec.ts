@@ -28,6 +28,10 @@ import {
   codecSerializerSelectionsOf,
   matchEveryDeclaredMessageType
 } from '../../contracts/Configuration/CodecSerializerSelection';
+import {
+  FRAMEWORK_PROTOBUF_CONTENT_TYPE,
+  frameworkProtobufMessageSerializer
+} from './protobuf-payload-codec';
 
 const MAX_DECLARED_TYPE_SELECTIONS = 1024;
 
@@ -51,10 +55,13 @@ interface ZLinkSerializerSelectionPlan {
 const noSerializer = Symbol('noSerializer');
 const JSON_CONTENT_TYPE = ZlinkStreamContentType.Json;
 const frameworkJsonReceiveCodec = Symbol('frameworkJsonReceiveCodec');
-const defaultReceiveCodecs: ReadonlyMap<string, typeof frameworkJsonReceiveCodec> = new Map<
+const defaultReceiveCodecs: ReadonlyMap<
   string,
-  typeof frameworkJsonReceiveCodec
->([[JSON_CONTENT_TYPE, frameworkJsonReceiveCodec]]);
+  typeof frameworkJsonReceiveCodec | ZLinkMessageSerializer
+> = new Map<string, typeof frameworkJsonReceiveCodec | ZLinkMessageSerializer>([
+  [JSON_CONTENT_TYPE, frameworkJsonReceiveCodec],
+  [FRAMEWORK_PROTOBUF_CONTENT_TYPE, frameworkProtobufMessageSerializer]
+]);
 
 // Registration maps are created during host configuration and are immutable
 // for the runtime lifetime. Compile the candidate list and reverse content

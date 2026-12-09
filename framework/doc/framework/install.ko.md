@@ -179,7 +179,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 패키지 | 추가하는 경우 |
     |---|---|
     | `@zlink-systems/framework-locations-redis` | Redis location store를 사용할 때 |
-    | `@zlink-systems/framework-codec-protobuf` · `@zlink-systems/framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `@zlink-systems/framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
     | `@zlink-systems/stream-connector` | 서버가 STREAM client도 될 때 |
 
     NestJS를 사용하지 않는 서버(Express 등)는 `@zlink-systems/framework`를 설치하고 host를

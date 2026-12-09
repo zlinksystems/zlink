@@ -12,7 +12,6 @@ const connector = require('../../packages/stream-connector/dist');
 const protocolCodecs = require('./helpers/stream-protocol-codecs');
 const msgpack = require('../../packages/framework-codec-msgpack/dist');
 const protobuf = require('../../packages/framework-codec-protobuf/dist');
-const protobufFramework = require('../../packages/framework-codec-protobuf/dist/server/framework.cjs');
 const msgpackFramework = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
 
 test('stream connector messagepack codec encodes and decodes payloads', () => {
@@ -216,30 +215,6 @@ test('request submit forwards the reply constructor and cancellation signal inde
   } finally { await instance.close(); }
 });
 
-test('framework protobuf serializer preserves bytes bodies', () => {
-  const serializer = protobufFramework.createProtobufMessageSerializer();
-  const cases = [
-    Buffer.alloc(0),
-    Buffer.from([0x7f]),
-    Buffer.from({ length: 64 * 1024 }, (_, index) => index % 251)
-  ];
-
-  for (const body of cases) {
-    const payload = serializer.serialize({ body });
-    const decoded = serializer.deserialize(payload);
-
-    assert.ok(Buffer.isBuffer(decoded.body));
-    assert.deepEqual(decoded.body, body);
-  }
-});
-
-test('framework dynamic protobuf deserializer decodes through the byte view', () => {
-  const serializer = protobufFramework.createProtobufMessageSerializer();
-  const encoded = serializer.serialize({ value: 7 });
-  encoded.data = () => { throw new Error('deserialize copied the payload'); };
-  assert.deepEqual(serializer.deserialize(encoded), { value: 7 });
-});
-
 test('framework MessagePack deserialization isolates each binary result', () => {
   const serializer = msgpackFramework.createMessagePackSerializer();
   const encoded = serializer.serialize({ bin: Uint8Array.from([1, 2, 3]) });
@@ -247,18 +222,6 @@ test('framework MessagePack deserialization isolates each binary result', () => 
   first.bin[0] = 9;
   const second = serializer.deserialize(encoded);
   assert.deepEqual([...second.bin], [1, 2, 3]);
-});
-
-test('framework protobuf envelope deserialization isolates returned byte subarrays', () => {
-  const serializer = protobufFramework.createProtobufEnvelopeMessageSerializer({
-    encode: (value) => ({ codec: connector.ZlinkStreamCodec.Protobuf, payload: value }),
-    decode: (payload) => payload.payload.subarray(1, 3)
-  });
-  const encoded = serializer.serialize(Uint8Array.from([0, 1, 2, 0]));
-  const first = serializer.deserialize(encoded);
-  first[0] = 9;
-  const second = serializer.deserialize(encoded);
-  assert.deepEqual([...second], [1, 2]);
 });
 
 test('stream connector protobuf codec dispatches typed payloads through connector', async () => {
@@ -294,52 +257,6 @@ test('stream connector protobuf codec dispatches typed payloads through connecto
     // A connected connector holds its heartbeat interval until close().
     await instance.close();
   }
-});
-
-test('protobuf envelope extension registers the schema-backed envelope serializer', () => {
-  const encodedBytes = Uint8Array.from([7, 8, 9]);
-  const calls = [];
-  let serializer;
-  const extension = protobufFramework.createZlinkProtobufEnvelopeCodec({
-    encode(value, context) {
-      calls.push({ direction: 'encode', value, context });
-      return {
-        codec: connector.ZlinkStreamCodec.Protobuf,
-        payload: encodedBytes
-      };
-    },
-    decode(payload) {
-      calls.push({ direction: 'decode', payload });
-      return { decoded: true };
-    }
-  });
-
-  extension.register({
-    addSerializer(contentType, candidate) {
-      assert.equal(contentType, protobuf.ZLINK_PROTOBUF_CONTENT_TYPE);
-      serializer = candidate;
-    },
-    addStreamCodec(contentType, candidate) {
-      assert.equal(contentType, protobuf.ZLINK_PROTOBUF_CONTENT_TYPE);
-      assert.equal(candidate, extension);
-    }
-  });
-
-  const value = new Join();
-  const encoded = serializer.serialize(value);
-  assert.equal(encoded.view().buffer, encodedBytes.buffer);
-  assert.equal(encoded.view().byteOffset, encodedBytes.byteOffset);
-  assert.equal(encoded.view().byteLength, encodedBytes.byteLength);
-  assert.deepEqual([...encoded.data()], [...encodedBytes]);
-  assert.equal(calls[0].direction, 'encode');
-  assert.equal(calls[0].value, value);
-  assert.equal(calls[0].context, Join);
-
-  assert.deepEqual(serializer.deserialize(encoded), { decoded: true });
-  assert.notEqual(calls[1].payload.payload.buffer, encoded.view().buffer);
-  assert.equal(calls[1].direction, 'decode');
-  assert.equal(calls[1].payload.codec, connector.ZlinkStreamCodec.Protobuf);
-  assert.deepEqual([...calls[1].payload.payload], [...encodedBytes]);
 });
 
 test('generated Bingo browser codec is deterministic and round-trips without filesystem lookup', async () => {

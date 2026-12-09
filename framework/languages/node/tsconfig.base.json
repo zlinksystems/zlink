@@ -36,9 +36,6 @@
       "@zlink-systems/framework-codec-protobuf": [
         "packages/framework-codec-protobuf/src"
       ],
-      "@zlink-systems/framework-codec-protobuf/framework": [
-        "packages/framework-codec-protobuf/src/framework"
-      ],
       "@zlink-systems/framework-locations-redis": [
         "packages/framework-locations-redis/src"
       ],
