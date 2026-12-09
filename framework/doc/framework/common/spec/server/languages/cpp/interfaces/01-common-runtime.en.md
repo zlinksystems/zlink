@@ -368,9 +368,7 @@ path does not transform another representation and instead completes it with
 
 ```cmake
 target_link_libraries(app PRIVATE zlink::cpp)
-
-# Add only when Protobuf is needed.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
+# The JSON and Protobuf codecs are built in and need no separate link.
 ```
 
 ### 5.1 DTO and Enum Declarations for the Default Typed JSON

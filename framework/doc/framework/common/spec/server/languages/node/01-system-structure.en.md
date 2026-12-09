@@ -31,7 +31,6 @@
 |---|---|---|
 | `@zlink-systems/framework` | Framework core — contract, runtime, dispatcher | `zlink`, `stream-wire`, OpenTelemetry API |
 | `@zlink-systems/nestjs` | NestJS host adapter — the `ZLinkModule.forRoot(...)` registration surface | `framework`, NestJS common/core, `reflect-metadata`, `rxjs` |
-| `@zlink-systems/framework-codec-protobuf` | Protobuf codec **extension** | `framework`, `stream-connector`, `protobufjs` |
 | `@zlink-systems/framework-codec-msgpack` | MessagePack codec **extension** | `framework`, `stream-connector`, `@msgpack/msgpack` |
 | `@zlink-systems/framework-locations-redis` | Redis location store **extension** | `framework`, `zlink`, `redis` |
 | `@zlink-systems/http-client` | Fluent HTTP/JSON client | `framework`, `undici` |

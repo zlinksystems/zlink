@@ -657,9 +657,14 @@ in the application execution area.
 
 ## 12. Codec
 
-JSON is the default codec for typed messages. An application using only JSON doesn't
-register a codec per message type. Protobuf, MessagePack, and custom codecs are registered
-in the root codec registry as optional extension packages.
+**Framework has the JSON and Protobuf codecs built in.** Both are registered in the root codec registry from the
+start, and an application adds no package and registers no codec for them. The Protobuf codec matches the language's
+protobuf-generated message types (types implementing .NET `Google.Protobuf.IMessage`, Java
+`com.google.protobuf.Message`, Node.js protobufjs `Message`, or C++ `google::protobuf::MessageLite`) and records the
+content-type `application/x-protobuf`. Every other typed message uses the JSON codec. Framework already includes the
+protobuf runtime for its header codec, so building the codec in adds no dependency. MessagePack and custom codecs are
+registered in the root codec registry as optional extension packages and, under the ordering rule below, count as
+registered after the built-in ones.
 
 A codec extension registers its content type as an ASCII media type in the form
 `type/subtype`, without parameters. The `type` and `subtype` may contain only the media-type

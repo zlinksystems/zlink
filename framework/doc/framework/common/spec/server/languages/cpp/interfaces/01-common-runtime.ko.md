@@ -324,9 +324,7 @@ Framework service wire에서 받은 값은 이미 canonical content-type이어�
 
 ```cmake
 target_link_libraries(app PRIVATE zlink::cpp)
-
-# Protobuf가 필요할 때만 추가한다.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
+# JSON과 Protobuf codec은 내장이라 따로 link하지 않는다.
 ```
 
 ### 5.1 기본 typed JSON의 DTO와 enum 선언
