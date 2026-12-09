@@ -173,6 +173,13 @@ Binding 교체, relay 완료, disconnect와 relocation route 갱신은
 [Session–Actor binding](../../../04-session/02-session-actor-binding.ko.md)이 정한다.
 `IZLinkSessionActor.Ref`의 타입은 `ActorRef`다.
 
+**`IZLinkSessionContext.Client.Send(...)`는 callback 밖에서도, 여러 thread에서 동시에 호출할 수 있다.** Application은
+callback에서 받은 context를 보관해 두고 background service 같은 다른 실행 문맥에서 보낼 수 있다. 각 call은 독립적으로
+제출·완료되며([Submit과 completion §2](../../../01-execution/01-submit-and-completion.ko.md)의 동시 제출 규칙),
+서로 다른 thread에서 동시에 제출한 call 사이와 callback 안팎의 call 사이에는 도착 순서를 보장하지 않는다. 순서가
+필요하면 한 실행 문맥에서 앞 call의 `Async()`가 끝난 뒤 다음 call을 제출한다. Session이 닫힌 뒤의 send는
+`ShuttingDown`으로 실패한다. Reply는 그 request를 dispatch한 callback 안에서만 만들 수 있다.
+
 **Framework는 STREAM session마다 DI scope를 하나 만들고 그 session이 끝날 때 dispose한다.** Session handler와
 session packet handler는 이 scope에서 처음 쓸 때 한 번 만들고 session이 끝날 때까지 다시 쓴다. 그래서 handler에 주입한
 scoped service(예: Entity Framework `DbContext`)도 connection이 유지되는 동안 같은 instance다. 요청 하나마다 새
