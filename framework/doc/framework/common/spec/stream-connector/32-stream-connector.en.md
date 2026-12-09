@@ -409,7 +409,13 @@ and as an `Unreliable` packet into Core's per-connection unreliable queue on a
 TCP, TLS, WS or IPC connection. Either way, Core keeps only the latest message
 per channel. There is no negotiation of the peer's version; clients and
 servers are deployed at the same version (대표님 2026-12-09 23:32). An older
-peer that doesn't know `Unreliable` treats the packet as a decode error.
+peer that doesn't know `Unreliable` treats the packet as a decode error. An
+`Unreliable` kind received on a UDP connection is a decode error (UDP uses only
+`Send` plus the Core prefix). The path is chosen from the connection's
+transport; there is no send whose path is unknown. A connector implementation
+that doesn't use Core (TCP, TLS and WS implemented in managed code) keeps the
+same per-channel latest queue and 890-byte check itself, and a test pins its
+constant to the Core value.
 
 ### 5.2 Request Correlation
 
