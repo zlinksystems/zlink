@@ -496,6 +496,119 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
     }
 
     [Fact]
+    public Task Failed_timer_is_terminal_before_the_next_spot_turn() =>
+        AssertTimerTerminalBeforeNextSpotTurnAsync(failHandler: true);
+
+    [Fact]
+    public Task Cancelled_timer_is_terminal_before_the_next_spot_turn() =>
+        AssertTimerTerminalBeforeNextSpotTurnAsync(failHandler: false);
+
+    private static async Task AssertTimerTerminalBeforeNextSpotTurnAsync(bool failHandler)
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var period = TimeSpan.FromSeconds(1);
+        var time = new ControllableTimeProvider();
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        await using var executor = new ZLinkSpotSerialExecutor(
+            null!,
+            static () => false,
+            CancellationToken.None,
+            errorSink,
+            executionMode: ZLinkUserSpotExecutionMode.SpotWide
+        );
+        await using var scheduler = new ZLinkTimerScheduler(time);
+        await using var registry = new ZLinkSpotTimerRegistry(static () => false, scheduler: scheduler);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerFailure = new InvalidOperationException("timer handler failed");
+        var reportedFailure = new TaskCompletionSource<(Exception Error, bool Stopped)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var timer = await registry.AddAsync(
+            "terminal-before-turn",
+            period,
+            new ZLinkTimerOptions { StopOnUnhandledException = true },
+            typeof(TestTimerHandler),
+            typeof(TestTimerSpot),
+            CancellationToken.None,
+            async (descriptor, _, ct) =>
+            {
+                try
+                {
+                    await executor.ExecuteTimerAsync(
+                        descriptor.Name,
+                        async (_, _, _) =>
+                        {
+                            started.SetResult();
+                            await releaseHandler.Task.ConfigureAwait(false);
+                            if (failHandler)
+                                throw handlerFailure;
+                        },
+                        0,
+                        ct
+                    );
+                    return true;
+                }
+                finally
+                {
+                    // Keep the timer's dispatch caller from processing the queue result
+                    // until the next Spot turn has sampled the generation.
+                    await releaseDispatch.Task.ConfigureAwait(false);
+                }
+            },
+            (_, _, error, stopped, _) =>
+            {
+                reportedFailure.SetResult((error, stopped));
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None
+        );
+
+        try
+        {
+            time.Advance(period);
+            await started.Task.WaitAsync(timeout);
+            Task? pendingCancel = null;
+            if (!failHandler)
+            {
+                pendingCancel = timer.CancelAsync().AsTask();
+                Assert.False(pendingCancel.IsCompleted);
+                Assert.True(timer.IsDisposed);
+            }
+
+            (bool Disposed, bool CancelDone, bool? PendingCancelDone) observed = default;
+            var nextTurn = executor.ExecuteLifecycleAsync(
+                (_, _) =>
+                {
+                    var disposed = timer.IsDisposed;
+                    var pendingCancelDone = pendingCancel?.IsCompleted;
+                    observed = (disposed, timer.CancelAsync().IsCompleted, pendingCancelDone);
+                    return ValueTask.CompletedTask;
+                },
+                CancellationToken.None
+            ).AsTask();
+            Assert.False(nextTurn.IsCompleted, "timer callback still owns the Spot turn");
+
+            releaseHandler.SetResult();
+            await nextTurn.WaitAsync(timeout);
+            Assert.True(
+                observed.Disposed && observed.CancelDone && observed.PendingCancelDone != false,
+                $"Next Spot turn: disposed={observed.Disposed}, cancel completed={observed.CancelDone}, "
+                    + $"pending cancel completed={observed.PendingCancelDone?.ToString() ?? "n/a"}"
+            );
+            if (failHandler)
+                Assert.Equal((handlerFailure, true), await reportedFailure.Task.WaitAsync(timeout));
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+            releaseDispatch.TrySetResult();
+            await timer.CancelAsync().AsTask().WaitAsync(timeout);
+        }
+    }
+
+    [Fact]
     public async Task Concurrent_cancel_and_dispose_wait_for_the_same_blocked_timer_pump()
     {
         await using var scheduler = new ZLinkTimerScheduler();
