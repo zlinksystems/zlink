@@ -4655,7 +4655,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     // (stream_session_id on pushes): the one place that records a boundSessionSend(36) the
     // Session owner does not deliver. A push that is not admitted (no binding,
     // stale generation) and one whose submission fails are both dropped with the
-    // flow vocabulary; the record is identified by its command, not a packet.
+    // flow vocabulary; a record 36 has no packet name, so PacketName is omitted (03-message-flow-tracing.en.md:196).
     internal async ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
         ServiceWireCodec.BoundSessionSend36 record,
@@ -4663,13 +4663,14 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var actorId = record.Actor.Actor.ActorId.Value;
-        // Unknown only when the Actor has no binding on this node.
-        string? sessionRid = null;
+        // The session id stays a RoutingId until a record is written; it is unknown
+        // only when the Actor has no binding on this node.
         ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery;
+        RoutingId? sessionRid;
         try
         {
-            delivery = await _actorBoundSessionCoordinator
-                .AdmitBoundSessionSendAsync(record, frame, rid => sessionRid = rid.ToHex())
+            (delivery, sessionRid) = await _actorBoundSessionCoordinator
+                .AdmitBoundSessionSendAsync(record, frame)
                 .ConfigureAwait(false);
         }
         catch (Exception failure)
@@ -4677,7 +4678,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             TraceDroppedSessionPush(
                 actorId,
                 sourceNodeRid,
-                sessionRid,
+                failure.Data[ZLinkSessionActorBindingTable.SessionRidDataKey] as RoutingId?,
                 ZLinkDispatchErrorReporter.ReasonFrom(failure),
                 failure
             );
@@ -4703,7 +4704,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     private void TraceDroppedSessionPush(
         string actorId,
         RoutingId sourceNodeRid,
-        string? sessionRid,
+        RoutingId? sessionRid,
         ZLinkDispatchErrorReason reason,
         Exception? failure
     )
@@ -4716,16 +4717,14 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkDispatchMessageKind.Send,
                 reason,
                 ZLinkDispatchErrorAction.Drop,
-                BoundSessionSendPacketName,
+                null,
                 ActorId: actorId,
                 SourceRid: sourceNodeRid.ToHex(),
                 Exception: failure,
-                StreamSessionId: sessionRid
+                StreamSessionId: sessionRid?.ToHex()
             )
         );
     }
-
-    private const string BoundSessionSendPacketName = "boundSessionSend(36)";
 
 
     /// <summary>Actor-node submission of a push whose bound session lives on

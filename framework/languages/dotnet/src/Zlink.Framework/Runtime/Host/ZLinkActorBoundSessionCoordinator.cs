@@ -102,10 +102,9 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     // the peer; the Session owner admits the push by binding identity only, and
     // the same binding lane that serves a local push submits it (kind 6 when the
     // record carries 0x10 and a channel).
-    internal async ValueTask<RemotePushDelivery> AdmitBoundSessionSendAsync(
+    internal async ValueTask<(RemotePushDelivery Delivery, RoutingId? SessionRid)> AdmitBoundSessionSendAsync(
         ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame,
-        Action<RoutingId>? onSession = null
+        byte[] frame
     )
     {
         var admission = await _sessionBindings
@@ -116,16 +115,16 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     record.ExpectedBindingGeneration.Value
                 ),
                 frame,
-                record.Channel?.Value,
-                onSession
+                record.Channel?.Value
             )
             .ConfigureAwait(false);
-        return admission.Kind switch
+        var delivery = admission.Kind switch
         {
             ZLinkSessionOutboundAdmissionKind.Immediate => MapOutboundDelivery(admission.Delivery),
             ZLinkSessionOutboundAdmissionKind.NoBinding => RemotePushDelivery.NoBinding,
             _ => RemotePushDelivery.WrongSession,
         };
+        return (delivery, admission.SessionRid);
     }
 
     private static RemotePushDelivery MapOutboundDelivery(ZLinkSessionOutboundDelivery? delivery) =>

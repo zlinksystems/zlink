@@ -94,11 +94,15 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal(1, stream.Attempts);
             // The failed push is recorded once with the flow vocabulary: a drop with the
-            // classified reason, identified as boundSessionSend(36) and the session.
+            // classified reason and the session; a record 36 has no packet name, so none is recorded.
             var diagnostic = Assert.Single(
                 flow.Events,
-                item => item.PacketName == "boundSessionSend(36)" && item.Action == "drop"
+                item =>
+                    item.Action == "drop"
+                    && item.ActorId == actor.ActorId
+                    && item.StreamSessionId == stream.SessionId
             );
+            Assert.Null(diagnostic.PacketName);
             Assert.Equal(reason, diagnostic.Reason);
             Assert.Equal(stream.SessionId, diagnostic.StreamSessionId);
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
@@ -107,7 +111,11 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(2, stream.Attempts);
             Assert.Equal(
                 2,
-                flow.Events.Count(item => item.PacketName == "boundSessionSend(36)" && item.Action == "drop")
+                flow.Events.Count(item =>
+                    item.Action == "drop"
+                    && item.ActorId == actor.ActorId
+                    && item.StreamSessionId == stream.SessionId
+                )
             );
             Assert.Equal(
                 ZLinkDispatchErrorReason.HandlerException,
