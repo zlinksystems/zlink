@@ -247,6 +247,12 @@ Framework가 instance 수명을 소유하는 구성에서는 Store를 사용하�
 operation이 모두 끝난 뒤 정확히 한 번 정리한다. 여러 Store가 물리 connection을 공유할 때
 중복 정리를 막는 책임은 provider 구현에 있다.
 
+**정리(close·dispose)는 새 operation을 거부하고, 이미 받은 operation이 끝난 뒤 Store가 가진 자원을 해제한다.**
+그 Store가 operation 완료를 알리는 실행 문맥(완료 callback·continuation) 안에서 정리가 불리면 기다리지 않고
+해제를 예약한 뒤 바로 반환한다. 그 문맥에서 받은 operation의 끝을 기다리면, 끝을 알려야 할 문맥이 자기 자신을
+기다려 정리가 끝나지 않기 때문이다. 해제 결과(실패 포함)는 동기 정리면 언어별 오류 보고로, 비동기 정리면 반환한
+완료로 알린다.
+
 이 등록 조건은 provider 종류와 무관한 SPI 계약이다. 아래부터는 공식 Redis provider가 이
 계약을 만족하기 위해 실제로 사용하는 key와 data type을 정의한다.
 
