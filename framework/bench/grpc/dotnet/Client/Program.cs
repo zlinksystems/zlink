@@ -193,7 +193,7 @@ internal static class BenchTransport
             ),
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") == "L4"
+                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5"
                     || (Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
                         && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7") =>
                 new RawBenchTransport(options, frameworkTarget: true),
@@ -568,6 +568,9 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
     private readonly TimeSpan requestTimeout;
     private readonly CancellationTokenSource completionStopping = new();
     private Thread? completionThread;
+#if ZLINK_DOTNET_LADDER_L5
+    private readonly Zlink.Framework.Runtime.Execution.ZLinkStateLane? submissionLane;
+#endif
 
     public RawBenchTransport(BenchOptions options, bool frameworkTarget = false)
     {
@@ -576,13 +579,17 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
         this.frameworkTarget = frameworkTarget;
         encodeEnvelopeHeaders =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L2" or "L3" or "L4";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L2" or "L3" or "L4" or "L5";
         encodeServiceWire =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L3" or "L4";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L3" or "L4" or "L5";
         encodeTypedPayload =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") == "L4";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5";
+#if ZLINK_DOTNET_LADDER_L5
+        if (frameworkTarget && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") == "L5")
+            submissionLane = new();
+#endif
         requestTimeout = options.Timeout;
         if (options.Scenario == "send-saturation")
         {
@@ -775,7 +782,14 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
                 body = servicePayload;
             }
 #endif
-            RequestSubmission submission = request!.SubmitRequest(header, body, cancellationToken);
+            RequestSubmission submission =
+#if ZLINK_DOTNET_LADDER_L5
+                submissionLane is not null
+                    ? Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait.AwaitStateLane(
+                        submissionLane.RunAsync(() => request!.SubmitRequest(header, body, cancellationToken)))
+                    :
+#endif
+                request!.SubmitRequest(header, body, cancellationToken);
             return new RawRequestSubmission(
                 submission.Result,
                 submission.Admitted,
@@ -850,6 +864,15 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
                 body = servicePayload;
             }
 #endif
+#if ZLINK_DOTNET_LADDER_L5
+            if (submissionLane is not null)
+            {
+                var submission = await submissionLane.RunAsync(() => commands[stream % commands.Length]
+                    .SubmitSendAsync(header, body, cancellationToken));
+                await submission;
+                return;
+            }
+#endif
             await commands[stream % commands.Length]
                 .SubmitSendAsync(header, body, cancellationToken);
         }
@@ -884,6 +907,10 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
 
     public ValueTask DisposeAsync()
     {
+#if ZLINK_DOTNET_LADDER_L5
+        if (submissionLane is not null)
+            Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait.AwaitStateLane(submissionLane.DisposeAsync());
+#endif
         completionStopping.Cancel();
         completionThread?.Join(TimeSpan.FromSeconds(1));
         request?.Dispose();

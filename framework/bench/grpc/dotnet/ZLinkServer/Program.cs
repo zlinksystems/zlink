@@ -7,6 +7,7 @@ using Zlink.Framework.Contracts.Channels;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Codecs;
@@ -76,7 +77,11 @@ app.MapPost(
 );
 app.MapGet("/bench/stats", () => Results.Ok(metrics.Snapshot()));
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
-if (ladderLevel is not ("L0" or "L1" or "L2" or "L3" or "L4" or "L5_7"))
+if (ladderLevel is not ("L0" or "L1" or "L2" or "L3" or "L4" or "L5_7"
+#if ZLINK_DOTNET_LADDER_L5
+    or "L5"
+#endif
+))
     throw new ArgumentOutOfRangeException(nameof(ladderLevel), ladderLevel, "Unknown ladder level.");
 if (ladderLevel == "L5_7")
 {
@@ -98,7 +103,7 @@ else
     var decodeServiceWire = ladderLevel is "L3" or "L4";
     var decodeTypedPayload = ladderLevel == "L4";
     ZLinkEnvelopeHeader? preparedReplyHeader = null;
-#if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3
+#if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
     var ladderCodecs = CreateLadderCodecs();
     preparedReplyHeader = ZLinkEnvelopeCodec.PrepareResponse(
         "bench",
@@ -139,7 +144,13 @@ else
             )
         );
         using var queue = new ZLinkApplicationJobQueue(queueCapacity);
+#if ZLINK_DOTNET_LADDER_L5
+        var receiver = ladderLevel == "L5"
+            ? Task.Run(() => RunL5Owner(router, handler, metrics, queue, app.Lifetime.ApplicationStopping))
+            : Task.Run(() =>
+#else
         var receiver = Task.Run(() =>
+#endif
             RunL1Owner(
                 router,
                 handler,
@@ -177,7 +188,7 @@ static void ConfigureQuietLogging(WebApplicationBuilder builder)
     );
 }
 
-#if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3
+#if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
 static ZLinkCodecRegistryBuilder CreateLadderCodecs()
 {
     var codecs = new ZLinkCodecRegistryBuilder();
@@ -390,6 +401,80 @@ static IReadOnlyList<Message> EncodeRawReplyParts(
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
 static Message PayloadPart(Received received) =>
     received.IsSinglePart ? received.FirstPart() : received.Parts[^1];
+#endif
+
+#if ZLINK_DOTNET_LADDER_L5
+static async Task RunL5Owner(
+    IRouterSocket router,
+    L0BenchHandler handler,
+    BenchServerMetrics metrics,
+    ZLinkApplicationJobQueue permits,
+    CancellationToken stopping
+)
+{
+    var failures = new LadderDispatchFailures(metrics);
+    await using var mailbox = new ZLinkChannelApplicationDispatchQueue<LadderDispatchRecord>(
+        "ladder-bench-owner",
+        failures,
+        stopping,
+        CancellationToken.None,
+        async (record, _) =>
+        {
+            using (record)
+            {
+                await HandleServiceWire(record.Received, handler, record.Permit, null, true);
+            }
+        },
+        static record => record.Dispose()
+    );
+
+    var flags = RecvFlags.None;
+    while (!stopping.IsCancellationRequested)
+    {
+        var received = Received.Create();
+        ZLinkApplicationJobQueueLease? permit = null;
+        var transferred = false;
+        try
+        {
+            permit = await permits.AcquireAsync(stopping, ZLinkApplicationJobOrigin.Remote);
+            if (!router.Recv(received, flags))
+            {
+                flags = RecvFlags.None;
+                continue;
+            }
+            flags = RecvFlags.DontWait;
+            permit.MarkQueued();
+            var record = new LadderDispatchRecord(received, permit);
+            transferred = true;
+            await mailbox.PostAsync(record, stopping);
+        }
+        catch (ZlinkRecvException ex)
+            when (stopping.IsCancellationRequested || ex.Result == ZlinkRecvException.ErrorCode.Terminated)
+        {
+            return;
+        }
+        catch (ZlinkRecvException ex) when (ex.Result == ZlinkRecvException.ErrorCode.NoData)
+        {
+            flags = RecvFlags.None;
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error)
+        {
+            failures.ReportRuntimeTaskException("ladder-bench-receive", error);
+        }
+        finally
+        {
+            if (!transferred)
+            {
+                received.Dispose();
+                permit?.Dispose();
+            }
+        }
+    }
+}
 #endif
 
 #if ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
@@ -654,3 +739,32 @@ internal sealed class GameCommandHandler(BenchServerMetrics metrics)
         return ValueTask.CompletedTask;
     }
 }
+
+#if ZLINK_DOTNET_LADDER_L5
+internal readonly record struct LadderDispatchRecord(
+    Received Received,
+    ZLinkApplicationJobQueueLease Permit
+) : IDisposable
+{
+    public void Dispose()
+    {
+        Received.Dispose();
+        Permit.Dispose();
+    }
+}
+
+internal sealed class LadderDispatchFailures(BenchServerMetrics metrics) : IZLinkRuntimeFailureReporter
+{
+    public void ReportHandlerException(Exception exception) =>
+        ReportRuntimeTaskException("ladder-bench-handler", exception);
+
+    public void ReportUnhandledCallbackException(Exception exception) =>
+        ReportRuntimeTaskException("ladder-bench-callback", exception);
+
+    public void ReportRuntimeTaskException(string taskName, Exception exception)
+    {
+        Console.Error.WriteLine($"{taskName}: {exception}");
+        metrics.RecordError();
+    }
+}
+#endif
