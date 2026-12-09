@@ -144,6 +144,150 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
+    [Theory]
+    [InlineData("udp://127.0.0.1:4000", ZLinkStreamRoute.Datagram)]
+    [InlineData("quic://127.0.0.1:4000", ZLinkStreamRoute.Datagram)]
+    [InlineData("tcp://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
+    [InlineData("tls://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
+    [InlineData("ws://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
+    [InlineData("wss://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
+    [InlineData("ipc:///tmp/zlink.sock", ZLinkStreamRoute.ByteStream)]
+    public void Connection_route_is_set_once_from_the_transport_core_reports(
+        string localAddr,
+        ZLinkStreamRoute expected
+    )
+    {
+        var stream = new ZLinkManagedStream(
+            new TestStreamSocket(), RoutingId.From("route-peer"), new ZLinkCodecRegistryBuilder()
+        );
+        Assert.Null(stream.KnownRoute);
+
+        stream.UpdateAddresses(localAddr, "peer");
+        stream.UpdateAddresses(localAddr, "peer");
+
+        Assert.Equal(expected, stream.KnownRoute);
+        Assert.Equal(expected, stream.Route);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("local")]
+    [InlineData("udp:/127.0.0.1:4000")]
+    [InlineData("http://127.0.0.1:4000")]
+    public void Connection_report_without_a_known_transport_is_an_error(string? localAddr)
+    {
+        var stream = new ZLinkManagedStream(
+            new TestStreamSocket(), RoutingId.From("route-peer"), new ZLinkCodecRegistryBuilder()
+        );
+
+        Assert.Throws<InvalidOperationException>(() => stream.UpdateAddresses(localAddr, "peer"));
+
+        Assert.Null(stream.KnownRoute);
+        Assert.Null(stream.LocalAddr);
+        Assert.Throws<InvalidOperationException>(() => stream.Route);
+    }
+
+    [Fact]
+    public void Connection_report_cannot_change_the_route()
+    {
+        var stream = new ZLinkManagedStream(
+            new TestStreamSocket(), RoutingId.From("route-peer"), new ZLinkCodecRegistryBuilder()
+        );
+        stream.UpdateAddresses(TcpLocalAddr, "peer");
+
+        Assert.Throws<InvalidOperationException>(() => stream.UpdateAddresses(UdpLocalAddr, "peer"));
+
+        Assert.Equal(ZLinkStreamRoute.ByteStream, stream.Route);
+        Assert.Equal(TcpLocalAddr, stream.LocalAddr);
+    }
+
+    [Fact]
+    public async Task Unreliable_send_before_core_reports_the_connection_throws()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream();
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, RoutingId.From("early-peer")).Client;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.Send(new UdpUpdate(1)).Unreliable(0).Async().AsTask()
+        );
+
+        Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unreliable_kind_on_a_udp_connection_is_a_decode_error(bool withCorePrefix)
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var observed = new UdpReceiveObservation();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(observed)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            runtime.ErrorSink, CancellationToken.None, runtime.ExecutionOwner
+        );
+        var node = new ZLinkStreamNodeRuntime(
+            "udp", provider, socket, monitor, typeof(UdpReceiveSession), runner, "udp"
+        );
+        var rid = RoutingId.From("udp-kind6-peer");
+
+        try
+        {
+            node.Start();
+            monitor.Emit(new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.ConnectionReady, rid, UdpLocalAddr, "udp://127.0.0.1:5000", 0,
+                MonitorEventFlags.ConnectionReadyEdge
+            ));
+            await observed.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // With the prefix it came on the unreliable lane; without it, on the reliable lane.
+            var header = new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Unreliable, ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None, null, "kind6", ZlinkStreamMetadata.Empty, Channel: 7
+            );
+            socket.EnqueuePacket(
+                rid, ZLinkStreamProtocolDefaults.EncodeHeader(header).Span, [1],
+                withCorePrefix ? new ZLinkStreamUnreliableMetadata(7, 0) : null
+            );
+
+            await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(observed.Packets.Reader.TryRead(out _));
+        }
+        finally
+        {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+        }
+    }
+
+    [Fact]
+    [Trait("native", "true")]
+    public async Task Connector_unreliable_bound_is_the_core_value()
+    {
+        // The managed connector keeps Core's 890-byte check itself on TCP, TLS and WS
+        // (stream-connector spec §5.1); this pins its constant to the value Core reports.
+        await using var native = Systems.Zlink.Zlink.CreateContext();
+        using var socket = native.CreateStreamSocket();
+
+        Assert.Equal(
+            checked((int)socket.Options.UdpMaxUnreliableBody),
+            ZlinkStreamOneWaySubmitQueue.MaxUnreliableBody
+        );
+    }
+
     [Fact]
     [Trait("native", "true")]
     public async Task Tcp_connector_unreliable_arrives_at_native_stream_as_the_unreliable_kind()

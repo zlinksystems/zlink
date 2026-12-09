@@ -340,6 +340,69 @@ public sealed partial class StreamConnectorTests
         );
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UdpUnreliableKindIsADecodeErrorThatClosesTheConnection(bool withPacketInfo)
+    {
+        // Stream Connector §5.1: UDP carries only Send plus the Core prefix, so an Unreliable
+        // (kind 6) packet on a UDP connection is a decode error on either lane.
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
+            native
+        );
+        var received = ObserveUdpEcho(connector);
+        var error = new TaskCompletionSource<ZlinkStreamError>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var disconnected = new TaskCompletionSource<ZlinkStreamDisconnected>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var errorSubscription = connector.OnErrorReceived(
+            (failure, _) =>
+            {
+                error.TrySetResult(failure);
+                return ValueTask.CompletedTask;
+            }
+        );
+        using var disconnectSubscription = connector.OnDisconnected(
+            (reason, _) =>
+            {
+                disconnected.TrySetResult(reason);
+                return ValueTask.CompletedTask;
+            }
+        );
+        var header = new ZlinkStreamHeaderCodec().Encode(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Unreliable,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None,
+                null,
+                "udp-echo",
+                ZlinkStreamMetadata.Empty,
+                Channel: 4
+            )
+        );
+
+        await connector.Connect.Async();
+        native.Events.Enqueue(
+            new(
+                ZlinkUdpEventType.Message,
+                Data: ZlinkStreamFrameCodec.Encode(header.Span, "payload"u8),
+                PacketInfo: withPacketInfo ? new ZlinkUdpPacketInfo(4, 1, 0) : null
+            )
+        );
+
+        Assert.Same(error.Task, await Task.WhenAny(error.Task, received).WaitAsync(UdpTestTimeout));
+        Assert.Equal(ZlinkStreamErrorCode.FrameDecodeFailed, (await error.Task).Code);
+        Assert.Equal(
+            ZlinkStreamCloseReason.ProtocolError,
+            (await disconnected.Task.WaitAsync(UdpTestTimeout)).CloseReason
+        );
+        Assert.False(received.IsCompleted, "The Unreliable packet reached the packet handler.");
+    }
+
     [Fact]
     public async Task UdpRejectsTruncatedReliableMessageWithoutJoiningTheNextMessage()
     {
