@@ -23,7 +23,7 @@ int main ()
     const auto serializer = registry.get<zlink_cpp_bench::game_message_t> ();
     constexpr uint64_t sent_ns = 1700000000000000000ULL;
 
-    for (const auto payload_size : {1024U, 4096U}) {
+    for (const auto payload_size : {1024U, 4096U, 65536U}) {
         const auto &golden = fixture.at ("golden").at (std::to_string (payload_size));
         const auto expected = golden.at ("json").get<std::string> ();
         require (expected.size () == golden.at ("byteLength").get<size_t> (),
@@ -114,5 +114,19 @@ int main ()
                      "both JSON codecs must reject with the same invalid_argument cause");
         }
     }
-    std::cout << "cpp game JSON fixture 1024/4096 encode and decode PASS\n";
+    const auto &small_golden = fixture.at ("golden").at ("64");
+    require (small_golden.at ("shape").get<std::string> () == "small"
+               && small_golden.at ("itemCount").get<size_t> () == 0,
+             "fixture 64-byte JSON must use the no-item small shape");
+    const auto small_expected = small_golden.at ("json").get<std::string> ();
+    require (small_expected.size () == small_golden.at ("byteLength").get<size_t> (),
+             "fixture small JSON byte length mismatch");
+    const auto small = zlink_cpp_bench::small_message_t{"xxxxxxxxxx", 1, 123, 456};
+    const auto small_raw = zlink::detail::json_profile::encode (small);
+    const fw::serializer_registry_t small_registry;
+    const auto small_serializer = small_registry.get<zlink_cpp_bench::small_message_t> ();
+    const auto small_framework = small_serializer.serialize (small).to_string ();
+    require (small_raw == small_expected, "binding small JSON differs from golden bytes");
+    require (small_framework == small_expected, "framework small JSON differs from golden bytes");
+    std::cout << "cpp game JSON fixture 64/1024/4096/65536 encode and decode PASS\n";
 }

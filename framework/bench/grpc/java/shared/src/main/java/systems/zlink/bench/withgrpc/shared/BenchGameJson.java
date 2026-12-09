@@ -22,6 +22,14 @@ public final class BenchGameJson {
         }
     }
 
+    public static byte[] encodeSmall(BenchSmallPayload payload) {
+        try {
+            return MAPPER.writeValueAsBytes(payload);
+        } catch (IOException error) {
+            throw new IllegalStateException("cannot encode small JSON payload", error);
+        }
+    }
+
     public static BenchGamePayload decode(byte[] json) {
         try {
             return MAPPER.readValue(json, BenchGamePayload.class);

@@ -72,7 +72,7 @@ using (
 )
 {
     var fixtureGolden = fixture.RootElement.GetProperty("golden");
-    foreach (var payloadSize in new[] { 1024, 4096 })
+    foreach (var payloadSize in new[] { 1024, 4096, 65536 })
     {
         var expected = fixtureGolden
             .GetProperty(payloadSize.ToString())
@@ -192,4 +192,16 @@ using (
             $"dotnet game JSON fixture {payloadSize}: binding + Framework typed JSON bytes, decode, rejection parity PASS ({expectedBytes.Length} bytes)"
         );
     }
+    var smallGolden = fixtureGolden.GetProperty("64");
+    if (smallGolden.GetProperty("shape").GetString() != "small" || smallGolden.GetProperty("itemCount").GetInt32() != 0)
+        throw new InvalidOperationException("64-byte fixture must select the no-item small shape.");
+    var smallExpected = Encoding.UTF8.GetBytes(smallGolden.GetProperty("json").GetString()!);
+    if (smallExpected.Length != smallGolden.GetProperty("byteLength").GetInt32())
+        throw new InvalidOperationException("Fixture small JSON byte length mismatch.");
+    var small = new BenchSmallMessage { DisplayName = new string('x', 10), Phase = 1, Run = 123, Seq = 456 };
+    var smallRaw = BenchGamePayloads.EncodeSmallStandard(small);
+    var smallFramework = frameworkJson.Serialize(small, typeof(BenchSmallMessage)).Bytes.ToArray();
+    if (!smallRaw.AsSpan().SequenceEqual(smallExpected) || !smallFramework.AsSpan().SequenceEqual(smallExpected))
+        throw new InvalidOperationException("Small JSON codecs differ from the 64-byte fixture golden.");
+    Console.WriteLine("dotnet game JSON fixture small 64B binding + Framework typed JSON PASS");
 }

@@ -40,6 +40,15 @@ class GameMessage {
   }
 }
 
+class SmallMessage {
+  constructor(displayName = 'xxxxxxxxxx', phase = '1', run = '123', seq = '456') {
+    this.displayName = displayName;
+    this.phase = BigInt(phase);
+    this.run = BigInt(run);
+    this.seq = BigInt(seq);
+  }
+}
+
 // Both bench rows register and use this one Framework schema contract.
 const itemProperties = {
   count: { type: 'int32' },
@@ -80,12 +89,21 @@ const { ZLinkPacket } = require('@zlink-systems/framework');
 const { readZLinkPacketJsonContract } = require('@zlink-systems/stream-wire/internal/json');
 ZLinkPacket('BenchGameMessage', { payload: gameSchema, reply: gameSchema })(GameMessage);
 const gameJsonContract = readZLinkPacketJsonContract('BenchGameMessage');
+const smallProperties = {
+  displayName: { type: 'string' },
+  phase: { type: 'int64' },
+  run: { type: 'int64' },
+  seq: { type: 'int64' }
+};
+const smallSchema = { type: 'object', properties: smallProperties, required: Object.keys(smallProperties) };
+ZLinkPacket('BenchSmallMessage', { payload: smallSchema, reply: smallSchema })(SmallMessage);
+const smallJsonContract = readZLinkPacketJsonContract('BenchSmallMessage');
 
 function itemCountForSize(payloadSize, implementation) {
   const count = ITEM_COUNTS[String(payloadSize)];
   if (count === undefined) {
     throw new RangeError(
-      `${implementation} supports payload sizes 1024 and 4096; got ${payloadSize}`
+      `${implementation} supports payload sizes 1024, 4096, and 65536; got ${payloadSize}`
     );
   }
   return count;
@@ -127,10 +145,12 @@ function assertGameMessageStamp(value, run, phase, sequence, payloadSize, implem
 
 module.exports = {
   gameJsonContract,
+  smallJsonContract,
   FIXTURE_PATH,
   fixture,
   GameItem,
   GameMessage,
+  SmallMessage,
   itemCountForSize,
   createGameMessage,
   assertGameMessageStamp

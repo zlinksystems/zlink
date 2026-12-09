@@ -47,6 +47,15 @@ struct game_message_t
     int32_t z = 654321;
 };
 
+struct small_message_t
+{
+    static constexpr const char *packet_name = "SmallMessage";
+    std::string display_name;
+    int64_t phase = 1;
+    int64_t run = 123;
+    int64_t seq = 456;
+};
+
 inline size_t game_item_count (size_t payload_size)
 {
     switch (payload_size) {
@@ -54,9 +63,11 @@ inline size_t game_item_count (size_t payload_size)
             return 16;
         case 4096:
             return 88;
+        case 65536:
+            return 1527;
         default:
             throw std::invalid_argument ("zlink-cpp-json and zlink-framework-cpp-json support "
-                                         "payload sizes 1024 and 4096 only");
+                                         "payload sizes 1024, 4096, and 65536 only");
     }
 }
 
@@ -123,6 +134,14 @@ template <> struct dto_traits<zlink_cpp_bench::game_message_t>
                  field ("x", &zlink_cpp_bench::game_message_t::x),
                  field ("y", &zlink_cpp_bench::game_message_t::y),
                  field ("z", &zlink_cpp_bench::game_message_t::z)};
+};
+template <> struct dto_traits<zlink_cpp_bench::small_message_t>
+{
+    static constexpr auto fields =
+      std::tuple{field ("displayName", &zlink_cpp_bench::small_message_t::display_name),
+                 field ("phase", &zlink_cpp_bench::small_message_t::phase),
+                 field ("run", &zlink_cpp_bench::small_message_t::run),
+                 field ("seq", &zlink_cpp_bench::small_message_t::seq)};
 };
 } // namespace zlink::json
 

@@ -25,12 +25,12 @@ L7 load balancer, multi-node 분배, 네트워크 지연을 대표하지 않는�
 | `grpc-<lang>` | 해당 언어의 gRPC unary RPC |
 | `zlink-<lang>` | framework를 거치지 않는 raw binding의 ROUTER↔ROUTER TCP 경로 |
 | `zlink-framework-<lang>` | framework RouteMesh의 RID 직접 node request/send |
-| `zlink-<lang>-json` | `zlink-<lang>`과 같은 raw binding 경로. 본문은 공통 게임 메시지를 그 언어의 표준 JSON 라이브러리(C++ nlohmann, .NET System.Text.Json, Java Jackson, Node `JSON.stringify`/`JSON.parse`)로 encode·decode한 것 (1024·4096만 지원) |
-| `zlink-framework-<lang>-json` | `zlink-framework-<lang>`과 같은 RouteMesh 경로. 같은 게임 메시지를 framework 기본 typed JSON으로 보낸다 (1024·4096만 지원) |
+| `zlink-<lang>-json` | `zlink-<lang>`과 같은 raw binding 경로. 본문은 공통 게임 메시지를 그 언어의 표준 JSON 라이브러리(C++ nlohmann, .NET System.Text.Json, Java Jackson, Node `JSON.stringify`/`JSON.parse`)로 encode·decode한 것 (1024·4096, §8.4 사다리 L4-JSON 칸은 64·1024·65536) |
+| `zlink-framework-<lang>-json` | `zlink-framework-<lang>`과 같은 RouteMesh 경로. 같은 게임 메시지를 framework 기본 typed JSON으로 보낸다 (1024·4096, §8.4 사다리 L4-JSON 칸은 64·1024·65536) |
 
 기본 실행 순서는 `grpc-<lang>`, `zlink-<lang>`, `zlink-framework-<lang>`, `zlink-<lang>-json`,
 `zlink-framework-<lang>-json`이다. 두 JSON 구현은 네 언어 모두
-`framework/bench/grpc/ladder-mixed-payload.json`(필드·순서·크기별 item 수·stamp 위치·golden 본문)을
+`framework/bench/grpc/ladder-mixed-payload.json`(모양·필드·순서·크기별 item 수·stamp 위치·golden 본문)을
 공유하고, 언어마다 두 encoder의 결과가 golden 본문과 byte 단위로 같은지 시험한다. 같은 payload 크기와 같은 active duration에서 구현을 같은 패턴으로
 실행하므로, 표에서는 한 패턴 아래에 해당 구현이 나란히 출력된다.
 
@@ -80,8 +80,7 @@ bench에서 다룬다. 이 bench는 gRPC와 같은 모양의 1:1 요청 경로�
 처음 범위는 두 payload 크기와 세 패턴만 사용한다. 기본 payload 크기는 `1024`, `4096` bytes다.
 기존 protobuf 행에서 payload 크기는 protobuf `bytes body` 또는 raw ZLink message body의 길이다.
 앞 29 bytes는 측정 header로 사용하고, 나머지를 business payload 영역으로 채운다. JSON 행은
-공통 fixture가 크기별 item 수를 고른다. 실제 JSON 본문 길이는 각각 1,011 bytes와 4,087 bytes이며
-golden 검사가 이 길이와 내용을 확인한다. gRPC HTTP/2 frame, protobuf field overhead, ZLink
+공통 fixture가 모양과 크기별 item 수를 정한다. mixed 모양 JSON 본문 길이는 1,011·4,087 bytes이며, §8.4 사다리 L4의 65,536 bytes는 1,527개 item으로 65,514 bytes에 맞춘다. 64 bytes는 stamp와 문자열 하나로 된 small 모양을 사용하며 golden 본문은 정확히 64 bytes다. golden 검사가 길이와 내용을 확인한다. gRPC HTTP/2 frame, protobuf field overhead, ZLink
 envelope, ZMP header는 payload 크기에 포함하지 않는다.
 
 | 패턴 이름 | gRPC | ZLink raw binding | ZLink framework | 해석 |
@@ -563,6 +562,8 @@ driver·완료 수·처리량 정의는 그대로다. Java와 같은 driver·HTT
 - 직전 층과 기록된 warmup·payload·반복이 같은 두 결과만 비교한다. 다르면 비교하지 않는다. 빠른 측정 표시가 없는 원본은 비교하지 않는다.
 - 층 손실이 예산 경계(예산 ±3%p)에 걸린 셀만 §8.2 조건(warmup 30초, run 3개)으로 다시 잰다. 다시 잰 셀은 두 층 모두 §8.2 조건으로 잰 결과끼리 비교하고, 셀의 대표값은 3회 중 가장 낮은 처리량이다. 이 셀에는 빠른 측정 표시가 없어도 된다. 한 비교 안에 빠른 측정 셀과 다시 잰 셀이 섞일 수 있으며, 보고서는 셀마다 어느 측정인지 표시한다.
 - 결과 원본과 보고서에 빠른 측정임을 표시하고 사용한 warmup·반복·payload를 남긴다.
+
+- 사다리 L4는 codec에 따라 두 칸으로 잰다. L4-JSON은 `ladder-mixed-payload.json`의 게임 모양 메시지를 framework 기본 typed JSON으로 보내며, payload 크기는 직렬화한 JSON 본문 길이다(크기마다 item 수로 맞추고 golden 본문 길이를 기록한다). L4-Protobuf는 언어별 protobuf codec 확장(§8.1 표)을 등록해 `BenchPayload`의 `bytes body`를 그대로 보내며, payload 크기는 `bytes body` 길이다. 두 칸 모두 L3와 같은 크기 셀끼리 비교하고 각각 0.93 예산을 적용한다. perf 공통 스키마의 `PerfEcho` payload(Base64 Text)는 이 판정에 쓰지 않는다.
 
 ## 9. 포트 대역
 

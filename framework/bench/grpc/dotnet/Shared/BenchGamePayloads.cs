@@ -34,6 +34,14 @@ public sealed record BenchGameItem
     public required int Slot { get; init; }
 }
 
+public sealed record BenchSmallMessage
+{
+    public required string DisplayName { get; init; }
+    public required long Phase { get; init; }
+    public required long Run { get; init; }
+    public required long Seq { get; init; }
+}
+
 public static class BenchGamePayloads
 {
     private const long TimestampOffsetNs = 1_000_000_000_000_000_000L;
@@ -45,10 +53,11 @@ public static class BenchGamePayloads
         {
             1024 => 16,
             4096 => 88,
+            65536 => 1527,
             _ => throw new ArgumentOutOfRangeException(
                 nameof(payloadSize),
                 payloadSize,
-                $"zlink-dotnet-json and zlink-framework-dotnet-json support payload sizes 1024 and 4096 only. Received {payloadSize}."
+                $"zlink-dotnet-json and zlink-framework-dotnet-json support payload sizes 1024, 4096, and 65536 only. Received {payloadSize}."
             ),
         };
 
@@ -97,6 +106,9 @@ public static class BenchGamePayloads
         };
 
     public static byte[] EncodeStandard(BenchGameMessage value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, ZLinkJsonSerializerOptions.FrameworkPayload);
+
+    public static byte[] EncodeSmallStandard(BenchSmallMessage value) =>
         JsonSerializer.SerializeToUtf8Bytes(value, ZLinkJsonSerializerOptions.FrameworkPayload);
 
     public static BenchGameMessage DecodeStandard(ReadOnlySpan<byte> value)

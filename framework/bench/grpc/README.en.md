@@ -28,12 +28,12 @@ Five implementations are compared per language (`kotlin` has only the first thre
 | `grpc-<lang>` | That language's gRPC unary RPC |
 | `zlink-<lang>` | The raw binding's ROUTER↔ROUTER TCP path, bypassing the framework |
 | `zlink-framework-<lang>` | Framework RouteMesh request/send addressed directly to a node RID |
-| `zlink-<lang>-json` | The same raw binding path as `zlink-<lang>`; the body is the shared game message encoded and decoded with the language's standard JSON library (C++ nlohmann, .NET System.Text.Json, Java Jackson, Node `JSON.stringify`/`JSON.parse`) (sizes 1024/4096 only) |
-| `zlink-framework-<lang>-json` | The same RouteMesh path as `zlink-framework-<lang>`; the same game message is sent with the framework's default typed JSON (sizes 1024/4096 only) |
+| `zlink-<lang>-json` | The same raw binding path as `zlink-<lang>`; the body is the shared game message encoded and decoded with the language's standard JSON library (C++ nlohmann, .NET System.Text.Json, Java Jackson, Node `JSON.stringify`/`JSON.parse`) (sizes 1024/4096; the §8.4 ladder L4-JSON cell supports 64/1024/65536) |
+| `zlink-framework-<lang>-json` | The same RouteMesh path as `zlink-framework-<lang>`; the same game message is sent with the framework's default typed JSON (sizes 1024/4096; the §8.4 ladder L4-JSON cell supports 64/1024/65536) |
 
 The default execution order is `grpc-<lang>`, `zlink-<lang>`, `zlink-framework-<lang>`,
 `zlink-<lang>-json`, `zlink-framework-<lang>-json`. In all four languages both JSON implementations
-share `framework/bench/grpc/ladder-mixed-payload.json` (fields, order, item count per size, stamp
+share `framework/bench/grpc/ladder-mixed-payload.json` (shape, fields, order, item count per size, stamp
 fields, golden bodies), and each language tests that both encoders produce the golden body byte for
 byte. Each implementation runs the same pattern at the same payload size
 and active duration, so the table shows the implementations side by side under one pattern.
@@ -89,8 +89,7 @@ and a value obtained before that change completes isn't a value that satisfies t
 The initial scope uses two payload sizes and three patterns. The default payload sizes are `1024`
 and `4096` bytes. For the existing protobuf rows, payload size is the length of the protobuf
 `bytes body` or raw ZLink message body. The first 29 bytes hold the measurement header, and the rest
-is filled as the business payload area. The JSON rows use the shared fixture's item count for
-each size; their JSON bodies are 1,011 and 4,087 bytes, as checked by the golden test. The gRPC
+is filled as the business payload area. The JSON rows follow the shared fixture's shape and item counts. Mixed-shape bodies are 1,011 and 4,087 bytes; the 65,536-byte ladder L4 size uses 1,527 items for a 65,514-byte body. The 64-byte ladder L4 size uses a small shape with stamp fields and one string, whose golden body is exactly 64 bytes. The golden test checks length and content. The gRPC
 HTTP/2 frame, protobuf field overhead, ZLink envelope, and ZMP header aren't included in payload
 size.
 
@@ -609,6 +608,8 @@ Layer judgment on the performance ladder (#1639) uses a quick measurement aligne
 - Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ. Do not compare raw data that lacks the quick-measurement mark.
 - Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs). A re-measured cell is compared only with a result of the same cell measured under the §8.2 conditions in the other layer, and its representative value is the lowest throughput of the three runs. Such a cell does not need the quick-measurement mark. One comparison may mix quick-measured cells and re-measured cells; the report marks the measurement kind of each cell.
 - Mark the raw data and report as a quick measurement and record the warmup, repetitions, and payload used.
+
+- Ladder L4 is measured as two cells by codec. L4-JSON sends the game-shaped message from `ladder-mixed-payload.json` through the Framework's default typed JSON; its payload size is the serialized JSON body length (item count chosen per size, golden body length recorded). L4-Protobuf registers each language's protobuf codec extension (§8.1 table) and sends `BenchPayload`'s `bytes body` as is; its payload size is the `bytes body` length. Both cells compare against L3 cells of the same size, each with the 0.93 budget. The `PerfEcho` payload of the shared perf schema (Base64 Text) is not used for this judgment.
 
 ## 9. Port Bands
 

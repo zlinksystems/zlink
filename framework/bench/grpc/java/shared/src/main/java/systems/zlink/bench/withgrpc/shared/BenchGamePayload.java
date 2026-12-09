@@ -62,9 +62,10 @@ public record BenchGamePayload(
                 switch (payloadSize) {
                     case 1024 -> 16;
                     case 4096 -> 88;
+                    case 65536 -> 1527;
                     default ->
                             throw new IllegalArgumentException(
-                                    "JSON bench implementation supports payload sizes 1024 and 4096: "
+                                    "JSON bench implementation supports payload sizes 1024, 4096, and 65536: "
                                             + payloadSize);
                 };
         List<Item> items = new ArrayList<>(itemCount);

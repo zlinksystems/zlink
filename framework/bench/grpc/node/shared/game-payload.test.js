@@ -17,7 +17,7 @@ const { encodeFrameworkPayloadMessage, decodeFrameworkPayloadMessage } = require
   )
 );
 
-for (const payloadSize of [1024, 4096]) {
+for (const payloadSize of [1024, 4096, 65536]) {
   test(`raw JSON and framework typed JSON match game fixture at ${payloadSize}`, () => {
     assert.equal(JSON.parse(REQUEST_ENVELOPE).messageName, 'BenchGameMessage');
     assert.equal(JSON.parse(RESPONSE_ENVELOPE).messageName, 'BenchGameMessage');
@@ -78,11 +78,30 @@ for (const payloadSize of [1024, 4096]) {
   });
 }
 
+test('raw and framework typed JSON match the 64-byte small fixture', () => {
+  const golden = gamePayload.fixture.golden['64'];
+  assert.equal(golden.shape, 'small');
+  assert.equal(golden.itemCount, 0);
+  const value = new gamePayload.SmallMessage();
+  const expected = Buffer.from(golden.json, 'utf8');
+  assert.equal(expected.length, golden.byteLength);
+  assert.deepEqual(
+    Buffer.from(stringifyFrameworkJsonV1(value, gamePayload.smallJsonContract.payload), 'utf8'),
+    expected
+  );
+  const frameworkEncoded = encodeFrameworkPayloadMessage(value, undefined, 'BenchSmallMessage');
+  try {
+    assert.deepEqual(Buffer.from(frameworkEncoded.data()), expected);
+  } finally {
+    frameworkEncoded.close();
+  }
+});
+
 test('JSON game implementations reject unsupported payload sizes by implementation name', () => {
   for (const implementation of ['zlink-node-json', 'zlink-framework-node-json']) {
     assert.throws(
       () => gamePayload.createGameMessage(2048, '1', '0', '0', '1', implementation),
-      new RegExp(`${implementation} supports payload sizes 1024 and 4096`)
+      new RegExp(`${implementation} supports payload sizes 1024, 4096, and 65536`)
     );
   }
 });

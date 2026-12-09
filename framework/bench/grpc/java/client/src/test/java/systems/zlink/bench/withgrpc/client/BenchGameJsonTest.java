@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import systems.zlink.bench.withgrpc.shared.BenchGameJson;
 import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
+import systems.zlink.bench.withgrpc.shared.BenchSmallPayload;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
@@ -32,7 +33,7 @@ final class BenchGameJsonTest {
         JsonNode root = fixtureMapper.readTree(fixture.toFile());
         ZLinkJsonMessageSerializer frameworkJson = new ZLinkJsonMessageSerializer();
 
-        for (String size : new String[] {"1024", "4096"}) {
+        for (String size : new String[] {"1024", "4096", "65536"}) {
             JsonNode golden = root.path("golden").path(size);
             byte[] expected = golden.path("json").asText().getBytes(StandardCharsets.UTF_8);
             BenchGamePayload payload =
@@ -114,6 +115,22 @@ final class BenchGameJsonTest {
             }
             System.out.println("Java fixture " + size + " bytes/decode/rejection parity PASS");
         }
+        JsonNode smallGolden = root.path("golden").path("64");
+        if (!"small".equals(smallGolden.path("shape").asText())
+                || smallGolden.path("itemCount").asInt() != 0) {
+            throw new AssertionError("64-byte fixture must select the no-item small shape");
+        }
+        byte[] smallExpected = smallGolden.path("json").asText().getBytes(StandardCharsets.UTF_8);
+        if (smallExpected.length != smallGolden.path("byteLength").asInt()) {
+            throw new AssertionError("small fixture byte length mismatch");
+        }
+        BenchSmallPayload small = BenchSmallPayload.fixtureValue();
+        assertBytes(smallExpected, BenchGameJson.encodeSmall(small), "raw small JSON 64");
+        assertBytes(
+                smallExpected,
+                frameworkJson.serialize(small, BenchSmallPayload.class).bytes(),
+                "framework small typed JSON 64");
+        System.out.println("Java small fixture 64 bytes PASS (" + smallExpected.length + " bytes)");
     }
 
     private static Throwable rejection(Runnable decode, String label) {
