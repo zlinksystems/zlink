@@ -1134,30 +1134,50 @@ internal sealed class ZLinkActorRemoteJoiner(
                     sourceAuthoritySnapshot.OwnerId,
                     sourceAuthoritySnapshot.OwnerLeaseGeneration
                 );
-                var settlement = await ZLinkStandaloneActorRelocationRuntime
-                    .SettleSourceAsync(
-                        authorityStore,
-                        authorityKey,
-                        sourceAuthoritySnapshot,
-                        relocationId,
-                        targetDescriptor,
-                        deadline.Monotonic,
-                        () => runtime.LocationLifecycle?.IsOwnerLeaseValid(sourceOwner) == true,
-                        token =>
-                            ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
-                                canonical,
-                                targetNodeRid,
-                                boundaryData,
-                                cutover,
-                                token,
-                                markCutoverTerminal
-                            ),
-                        registration.Locations.Options.PollingInterval,
-                        cancellationToken,
-                        () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
-                        runtime.ForceStopToken
-                    )
-                    .ConfigureAwait(false);
+                ZLinkSourceSettlementResult settlement;
+                try
+                {
+                    settlement = await ZLinkStandaloneActorRelocationRuntime
+                        .SettleSourceAsync(
+                            authorityStore,
+                            authorityKey,
+                            sourceAuthoritySnapshot,
+                            relocationId,
+                            targetDescriptor,
+                            deadline.Monotonic,
+                            () => runtime.LocationLifecycle?.IsOwnerLeaseValid(sourceOwner) == true,
+                            token =>
+                                ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
+                                    canonical,
+                                    targetNodeRid,
+                                    boundaryData,
+                                    cutover,
+                                    token,
+                                    markCutoverTerminal
+                                ),
+                            registration.Locations.Options.PollingInterval,
+                            cancellationToken,
+                            () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
+                            runtime.ForceStopToken,
+                            (
+                                leave,
+                                () => actorSessionManager.ObserveSourceMembershipReceiptAsync(leave),
+                                () => runtime.LocationLifecycle!.GetOwnerAdmissionDeadlineAsync(
+                                    sourceOwner,
+                                    registration.TimeProvider
+                                ),
+                                registration.TimeProvider
+                            )
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    await actorSessionManager
+                        .DiscardSourceMembershipNoticeAsync(leave)
+                        .ConfigureAwait(false);
+                    throw;
+                }
                 //  Relocation flow §4.4: a confirmed Preserve returns the retained
                 //  work to the source (the caller's rollback); an expired source
                 //  lease ends the unit without reopening its dispatch.
@@ -1166,6 +1186,10 @@ internal sealed class ZLinkActorRemoteJoiner(
                 relocationMetric.CompleteSource(settlement.Outcome);
                 if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
                 {
+                    actorState.ForgetSourceSessionRelocation(handoffId);
+                    await actorSessionManager
+                        .DiscardSourceMembershipNoticeAsync(leave)
+                        .ConfigureAwait(false);
                     await runtime
                         .FailStandaloneActorRelocationSourceAsync(actorState, actorRef)
                         .ConfigureAwait(false);

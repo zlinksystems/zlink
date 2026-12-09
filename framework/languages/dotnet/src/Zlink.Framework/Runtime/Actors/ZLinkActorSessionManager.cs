@@ -335,6 +335,14 @@ internal sealed partial class ZLinkActorSessionManager(
         IDisposable shutdownToken
     ) => _actorSessions.SealSourceMembershipNoticeAsync(notice, handoff, shutdownToken);
 
+    internal ValueTask<Task<ZLinkActorSessionRegistry.SourceMembershipReceipt?>?>
+        ObserveSourceMembershipReceiptAsync(ZLinkActorSessionRegistry.SourceMembershipNotice notice) =>
+        _actorSessions.ObserveSourceMembershipReceiptAsync(notice);
+
+    internal ValueTask DiscardSourceMembershipNoticeAsync(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice
+    ) => _actorSessions.DiscardSourceMembershipNoticeAsync(notice);
+
     internal async ValueTask ConfirmSourceMembershipCommitAsync(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice
     )
