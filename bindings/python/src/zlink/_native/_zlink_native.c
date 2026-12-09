@@ -1663,7 +1663,8 @@ static struct PyModuleDef zlink_native_module = {
 PyMODINIT_FUNC PyInit__zlink_native (void)
 {
     PyObject *module = NULL;
-    if (PyType_Ready (&retained_request_parts_type) < 0)
+    if (PyType_Ready (&staged_parts_type) < 0
+        || PyType_Ready (&retained_request_parts_type) < 0)
         return NULL;
     if (PyType_Ready (&managed_send_op_type) < 0)
         return NULL;

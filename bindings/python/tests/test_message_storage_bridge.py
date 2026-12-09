@@ -223,8 +223,7 @@ def test_writable_received_during_submit_is_not_lost_before_registration():
                 return 0
 
         def submit(target, parts, flags, entry=None, timeout_ms=None):
-            for part in parts:
-                native.zlink_msg_close(ctypes.byref(part))
+            owner._close_unsubmitted(parts)
             submissions.append(entry)
             if len(submissions) == 1:
                 admitted.set()
