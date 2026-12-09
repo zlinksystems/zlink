@@ -23,6 +23,7 @@ const l0Server = process.env.ZLINK_LADDER_L0_SERVER === '1' && !ladderL5ToL7 && 
 const lazyFramework = l0Server && process.env.ZLINK_LADDER_L0_LAZY_FRAMEWORK !== '0';
 const l0rServer = l0Server && process.env.ZLINK_LADDER_L0R === '1';
 const l5Dispatch = l0Server && process.env.ZLINK_LADDER_L5_SERVER === '1';
+const l6Activation = l5Dispatch && process.env.ZLINK_LADDER_L6_SERVER === '1';
 const l1Permit = l0Server && (process.env.ZLINK_LADDER_L1_PERMIT === '1' || l5Dispatch);
 const l2Envelope = l0Server && process.env.ZLINK_LADDER_L2_ENVELOPE === '1';
 const l2rEnvelope = l0Server && process.env.ZLINK_LADDER_L2R_ENVELOPE === '1';
@@ -55,7 +56,7 @@ let NestFactory;
 let ZLinkModule;
 let zlinkFramework;
 let ZLINK_PROTOBUF_CONTENT_TYPE;
-if (!lazyFramework) {
+if (!lazyFramework || l6Activation) {
   contract = require('../shared/framework-bench-contract');
   if (!jsonBody && !ladderL5ToL7) {
     ({ createBenchPayloadSerializer } = require('../shared/framework-protobuf'));
@@ -95,11 +96,13 @@ if (l0Server) {
   }
   router.bind(endpoint);
   if (commandRouter !== null) commandRouter.bind(argValue(argv, '--command-endpoint', 'tcp://127.0.0.1:5236'));
-  startStatsServer(metricsUrl, metrics, { implementation: 'zlink-framework-node-l0', endpoint });
+  const startLadderStats = () =>
+    startStatsServer(metricsUrl, metrics, { implementation: 'zlink-framework-node-l0', endpoint });
+  if (!l6Activation) startLadderStats();
   const received = new zlink.Received();
   const commandReceived = commandRouter === null ? null : new zlink.Received();
-  const echoHandler = new EchoHandler(metrics);
-  const commandHandler = new CommandHandler(metrics);
+  const echoHandler = l6Activation ? null : new EchoHandler(metrics);
+  const commandHandler = l6Activation ? null : new CommandHandler(metrics);
   const IDLE_SPIN_LIMIT = 20000;
   let idleSpins = 0;
 
@@ -260,7 +263,7 @@ if (l0Server) {
     return handled;
   }
 
-  function dispatchPermittedRequest(targetReceived, permit) {
+  function dispatchPermittedRequest(targetReceived, permit, runScopedHandler) {
     const decoded = decodeLadderParts(targetReceived);
     const parts = decoded.parts;
     try {
@@ -271,6 +274,13 @@ if (l0Server) {
         ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
         : decodeBenchPayloadBody(parts[parts.length - 1].data());
       if (payload === null) throw new Error('invalid benchmark payload');
+      if (runScopedHandler !== undefined) {
+        const isRequest = targetReceived.replyToken !== null;
+        return runScopedHandler(isRequest ? EchoHandler : CommandHandler, payload, permit)
+          .then((reply) => {
+            if (isRequest) submitLadderReply(targetReceived, decoded, reply, channelHeader);
+          });
+      }
       if (targetReceived.replyToken !== null) {
         permit.releaseBeforeHandler();
         echoHandler.handleL0(payload);
@@ -338,7 +348,7 @@ if (l0Server) {
     else setTimeout(schedulePump, 1);
   }
 
-  function runOwnerDispatch() {
+  function runOwnerDispatch(runScopedHandler, closeHandlerContext) {
     const runtime = '../../../../languages/node/packages/framework/dist/runtime';
     const {
       ZLinkChannelReceiveLoop,
@@ -366,7 +376,8 @@ if (l0Server) {
       socket,
       {
         flowEnabled: () => false,
-        dispatch: (record) => dispatchPermittedRequest(record, currentApplicationJobPermit())
+        dispatch: (record) =>
+          dispatchPermittedRequest(record, currentApplicationJobPermit(), runScopedHandler)
       },
       undefined,
       undefined,
@@ -385,13 +396,49 @@ if (l0Server) {
       } finally {
         for (const socket of sockets) socket.close();
         ctx.close();
+        await closeHandlerContext?.();
       }
       process.exit(0);
     });
   }
 
+  async function startScopedOwnerDispatch() {
+    const { ContextIdFactory, ModuleRef } = require('@nestjs/core');
+    const { prepareNestHandlerFactory } = require(
+      '../../../../languages/node/packages/nestjs/dist/providers'
+    );
+    const { runInHandlerInstanceScope } = require(
+      '../../../../languages/node/packages/framework/dist/runtime/handlers/handler-instance-scope'
+    );
+    class LadderHandlerModule {}
+    Module({ providers: [{ provide: BENCH_SERVER_METRICS, useValue: metrics }] })(LadderHandlerModule);
+    const app = await NestFactory.createApplicationContext(LadderHandlerModule, {
+      logger: false,
+      abortOnError: false
+    });
+    const moduleRef = app.get(ModuleRef);
+    const factories = new Map([EchoHandler, CommandHandler]
+      .map((type) => [type, prepareNestHandlerFactory(type, moduleRef)]));
+    const resolver = {
+      create: (type) => factories.get(type)(moduleRef, ContextIdFactory.create(), new Map())
+    };
+    const runScopedHandler = (type, payload, permit) =>
+      runInHandlerInstanceScope(resolver, undefined, async (scope) => {
+        const handler = await scope.resolve(type);
+        permit.releaseBeforeHandler();
+        return handler.handleL0(payload);
+      });
+    runOwnerDispatch(runScopedHandler, () => app.close());
+    startLadderStats();
+  }
+
   process.stderr.write(`[framework-server-l0] endpoint=${endpoint} stats=${metricsUrl}\n`);
-  if (l5Dispatch) {
+  if (l6Activation) {
+    startScopedOwnerDispatch().catch((error) => {
+      console.error(`ladder handler activation failed: ${error.stack ?? error}`);
+      process.exit(1);
+    });
+  } else if (l5Dispatch) {
     runOwnerDispatch();
   } else {
     process.on('SIGTERM', () => {
