@@ -4,6 +4,13 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
 
+internal delegate ValueTask<bool> ZLinkSpotTimerDispatch(
+    ZLinkSpotTimerDescriptor descriptor,
+    ZLinkTimerTick tick,
+    ZLinkTimerTurn runInTurnAsync,
+    CancellationToken cancellationToken
+);
+
 internal sealed record ZLinkSpotLogicalTimerSnapshot(
     Type HandlerType,
     Type SpotType,
@@ -66,12 +73,7 @@ internal sealed class ZLinkSpotTimerRegistry(
         Type handlerType,
         Type spotType,
         CancellationToken stopToken,
-        Func<
-            ZLinkSpotTimerDescriptor,
-            ZLinkTimerTick,
-            CancellationToken,
-            ValueTask<bool>
-        > dispatchAsync,
+        ZLinkSpotTimerDispatch dispatchAsync,
         Func<
             ZLinkSpotTimerDescriptor,
             ZLinkTimerTick,
@@ -139,7 +141,7 @@ internal sealed class ZLinkSpotTimerRegistry(
                         null
                     ),
                     stopToken,
-                    (tick, ct) => dispatchAsync(descriptor, tick, ct),
+                    (tick, runInTurnAsync, ct) => dispatchAsync(descriptor, tick, runInTurnAsync, ct),
                     (tick, error, stopped, ct) =>
                         reportFailureAsync(descriptor, tick, error, stopped, ct),
                     () =>
@@ -160,7 +162,7 @@ internal sealed class ZLinkSpotTimerRegistry(
             // Registration retires the previous generation without waiting for
             // a callback that may itself be registering its replacement. The
             // registry retains it and owns its existing finalization terminal.
-            _ = await previous.Timer.BeginCancellationAsync().ConfigureAwait(false);
+            await previous.Timer.BeginCancellationAsync().ConfigureAwait(false);
         return registration.Timer;
     }
 
@@ -238,12 +240,7 @@ internal sealed class ZLinkSpotTimerRegistry(
     internal void RestoreRelocation(
         IReadOnlyList<ZLinkRelocationLogicalTimer> logicalTimers,
         CancellationToken stopToken,
-        Func<
-            ZLinkSpotTimerDescriptor,
-            ZLinkTimerTick,
-            CancellationToken,
-            ValueTask<bool>
-        > dispatchAsync,
+        ZLinkSpotTimerDispatch dispatchAsync,
         Func<
             ZLinkSpotTimerDescriptor,
             ZLinkTimerTick,
@@ -265,12 +262,7 @@ internal sealed class ZLinkSpotTimerRegistry(
         IReadOnlyList<ZLinkRelocationLogicalTimer> logicalTimers,
         Type spotType,
         CancellationToken stopToken,
-        Func<
-            ZLinkSpotTimerDescriptor,
-            ZLinkTimerTick,
-            CancellationToken,
-            ValueTask<bool>
-        > dispatchAsync,
+        ZLinkSpotTimerDispatch dispatchAsync,
         Func<
             ZLinkSpotTimerDescriptor,
             ZLinkTimerTick,
@@ -315,7 +307,7 @@ internal sealed class ZLinkSpotTimerRegistry(
                     var timer = new ZLinkTimer(
                         snapshot.Timer,
                         stopToken,
-                        (tick, ct) => dispatchAsync(descriptor, tick, ct),
+                        (tick, runInTurnAsync, ct) => dispatchAsync(descriptor, tick, runInTurnAsync, ct),
                         (tick, error, stopped, ct) =>
                             reportFailureAsync(descriptor, tick, error, stopped, ct),
                         () =>
