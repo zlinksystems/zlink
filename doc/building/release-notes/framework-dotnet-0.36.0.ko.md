@@ -23,6 +23,10 @@ Framework 0.36.0은 .NET binding 1.30.1과 Core 1.30.0을 사용합니다.
 
 - 저장소에서 .NET Framework를 빌드하려면 `framework/runtime/wire`의 wire 생성 source와 schema가 필요합니다. 프로젝트는 `ZLinkWireDir`를 통해 이를 참조합니다. .NET 빌드 지침은 빌드 전에 `scripts/wire/fetch-wire.sh`를 실행하도록 합니다. (#6606)
 
+## 알려진 한계
+
+- 원격 Actor Join을 보낼 때 대상 노드와의 연결이 아직 준비되지 않았으면, 준비를 기다리지 않고 바로 `NotFound`로 끝날 수 있습니다(다른 언어는 남은 시간 안에서 기다립니다). 0.37.0에서 고칩니다.
+
 ## 설치
 
 ```xml
