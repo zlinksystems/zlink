@@ -145,18 +145,19 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Theory]
-    [InlineData("udp://127.0.0.1:4000", ZLinkStreamRoute.Datagram)]
-    [InlineData("quic://127.0.0.1:4000", ZLinkStreamRoute.Datagram)]
-    [InlineData("tcp://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
-    [InlineData("tls://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
-    [InlineData("ws://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
-    [InlineData("wss://127.0.0.1:4000", ZLinkStreamRoute.ByteStream)]
-    [InlineData("ipc:///tmp/zlink.sock", ZLinkStreamRoute.ByteStream)]
+    [InlineData("udp://127.0.0.1:4000", true)]
+    [InlineData("quic://127.0.0.1:4000", true)]
+    [InlineData("tcp://127.0.0.1:4000", false)]
+    [InlineData("tls://127.0.0.1:4000", false)]
+    [InlineData("ws://127.0.0.1:4000", false)]
+    [InlineData("wss://127.0.0.1:4000", false)]
+    [InlineData("ipc:///tmp/zlink.sock", false)]
     public void Connection_route_is_set_once_from_the_transport_core_reports(
         string localAddr,
-        ZLinkStreamRoute expected
+        bool datagram
     )
     {
+        var expected = datagram ? ZLinkStreamRoute.Datagram : ZLinkStreamRoute.ByteStream;
         var stream = new ZLinkManagedStream(
             new TestStreamSocket(), RoutingId.From("route-peer"), new ZLinkCodecRegistryBuilder()
         );
