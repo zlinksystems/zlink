@@ -51,7 +51,7 @@ need them.
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | Default JSON serializer | Cannot be turned off |
     | `opentelemetry-cpp` | Observation | Cannot be turned off |
-    | `protobuf` | Built-in C++ Framework Protobuf codec | Required by `zlink::framework` |
+    | `protobuf` | Built-in C++ Framework Protobuf codec | Cannot be turned off |
     | `redis-plus-plus` · `libuv` | Redis location store | Only when that target is linked |
 
     Both compression options default to `ON`, and while they are on the build runs

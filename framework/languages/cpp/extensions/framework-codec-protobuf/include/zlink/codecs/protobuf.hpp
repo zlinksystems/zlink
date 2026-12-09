@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <zlink/detail/protobuf_payload.hpp>
 #include <zlink/framework/codecs/json_stream_connector.hpp>
-#include <zlink/framework/contracts/codecs/serializer.hpp>
 #include <zlink/stream_connector/contracts/zlink_stream_codec.hpp>
 
 #include <google/protobuf/message_lite.h>
 
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -52,7 +53,7 @@ struct codec_traits<T>
 
     static std::vector<std::uint8_t> encode (const T &value)
     {
-        return zlink::framework::detail::serialize_protobuf (value).to_bytes ();
+        return zlink::detail::protobuf::serialize_protobuf (value).to_bytes ();
     }
 
     static T decode (const std::vector<std::uint8_t> &payload)
@@ -60,7 +61,7 @@ struct codec_traits<T>
         T value;
         const auto bytes = std::as_bytes (
           std::span<const std::uint8_t> (payload.data (), payload.size ()));
-        zlink::framework::detail::parse_protobuf (value, bytes);
+        zlink::detail::protobuf::parse_protobuf (value, bytes);
         return value;
     }
 

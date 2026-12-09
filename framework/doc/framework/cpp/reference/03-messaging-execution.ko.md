@@ -150,6 +150,8 @@ co_await publisher
 
 Protobuf generated message는 별도 등록 없이 내장 Protobuf serializer를 사용한다. 이 구성 API는 MessagePack과
 사용자 serializer extension을 등록할 때 사용한다.
+내장 codec과 같은 content type으로 serializer를 등록하면 모든 payload 타입의 내장 codec을 교체한다.
+payload 타입 하나의 serializer만 바꾸려면 다른 content type으로 등록한다.
 
 ```cpp
 app.add_zlink_framework([&](auto &options) {
@@ -165,11 +167,9 @@ app.add_zlink_framework([&](auto &options) {
 
 **완료 결과.** 반환값 없이 동기로 등록된다. Host 시작 전에만 호출한다.
 
-**선택 기준.** `options.codecs().use(...)`는 기본 JSON과 Protobuf 외의 serializer extension을 연결하는
-확장점이다. Protobuf generated message는 추가 등록 없이 Protobuf를 사용한다.
-Handler와 client의 typed API는 `request_type`/`reply_type`/`message_type`/`event_type`을 handler
-등록에서 읽어 자동으로 JSON serializer를 선택하므로, 모든 request/reply 타입을 codec 설정에
-나열할 필요가 없다.
+**선택 기준.** `options.codecs().use(...)`로 serializer extension을 등록한다.
+handler와 client의 typed API는 선언된 payload 타입으로 serializer를 선택한다. 기본 구성에서는
+Protobuf 생성 타입은 Protobuf를 사용하고 그 밖의 typed message는 JSON을 사용한다.
 
 STREAM 연결의 wire codec은 별도 계약(`stream_compression_options_builder_t`, topology-discovery
 category의 "기타 host-wide 옵션" 항목)이다. 이 항목은 business payload serializer만 다룬다.

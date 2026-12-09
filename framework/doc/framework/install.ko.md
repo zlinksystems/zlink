@@ -49,7 +49,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | `openssl` | Stream Connector TLS | `-DZLINK_STREAM_CONNECTOR_WITH_TLS=OFF` |
     | `nlohmann_json` | 기본 JSON serializer | 끌 수 없다 |
     | `opentelemetry-cpp` | 관측 | 끌 수 없다 |
-    | `protobuf` | C++ Framework 내장 Protobuf codec | `zlink::framework` 필수 의존성 |
+    | `protobuf` | C++ Framework 내장 Protobuf codec | 끌 수 없다 |
     | `redis-plus-plus` · `libuv` | Redis location store | 해당 타깃을 링크할 때만 |
 
     압축 옵션은 둘 다 기본값이 `ON`이고, 켜져 있으면 `find_package(lz4 REQUIRED)`라 **없으면

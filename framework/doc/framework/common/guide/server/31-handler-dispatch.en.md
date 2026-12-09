@@ -284,9 +284,8 @@ A codec is enabled in the framework registration. Register none and the default 
 
 === "C++"
 
-    ```cpp
-    --8<-- "framework/languages/cpp/samples/Bingo/Server/Api/api_server_framework.hpp:doc-codec-register"
-    ```
+    The Framework uses the built-in Protobuf codec for generated Protobuf message types
+    without registration. Register MessagePack and custom serializers in the host configuration.
 
 === "Java"
 
