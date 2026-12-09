@@ -11,7 +11,7 @@ public sealed partial class EntrySpotActorDispatchTests
     /// A push from an Actor to a session bound on another node is one
     /// boundSessionSend(36) record to the Session owner: the Actor fence and
     /// expected binding generation from the Actor's binding, flag 0x10 and the
-    /// channel only for `.Unreliable(n)` (04-session/02-session-actor-binding §6).
+    /// channel only for `.Unreliable(n)` (04-session/02-session-actor-binding §5).
     /// </summary>
     private static (ZlinkStreamMessageKind Kind, string Body) DescribePushFrame(byte[] frame)
     {

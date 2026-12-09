@@ -3,7 +3,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 namespace Zlink.Framework.UnitTests;
 
 /// <summary>Builds the generated boundSessionSend(36) head record the way the
-/// Actor owner does (04-session/02-session-actor-binding §6).</summary>
+/// Actor owner does (04-session/02-session-actor-binding §5).</summary>
 internal static class BoundSessionSendFixture
 {
     internal static ServiceWireCodec.BoundSessionSend36 Record(

@@ -623,10 +623,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 frames,
                 GeneratedCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
             );
-            // The pilot oracle covers only the commands it implements; the wire module has
-            // none for boundSessionSend(36), whose golden vector is checked above and by
-            // the byte-exact Actor-owner head test.
-            if (PilotCommands.Contains(surface.GetProperty("commandId").GetInt32()))
+            // The independent pilot oracle must cover every other command: an unimplemented
+            // one fails with "unhandled command oracle". Only boundSessionSend(36) is exempt:
+            // the wire module has no pilot codec for it, and its golden vector is checked
+            // above and by the byte-exact Actor-owner head test.
+            if (
+                surface.GetProperty("commandId").GetInt32()
+                != (int)ServiceWireConstants.Command.BoundSessionSend
+            )
                 Assert.Equal(
                     frames,
                     PilotCommandRoundTrip(surface.GetProperty("commandId").GetInt32(), frames)
@@ -1305,8 +1309,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ),
             _ => throw new InvalidDataException($"unhandled command {commandId}"),
         };
-
-    private static readonly HashSet<int> PilotCommands = [28, 47, 48, 49];
 
     private static byte[][] PilotCommandRoundTrip(int commandId, byte[][] frames) =>
         commandId switch

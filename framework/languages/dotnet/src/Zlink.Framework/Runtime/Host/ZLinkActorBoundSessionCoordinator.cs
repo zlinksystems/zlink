@@ -57,7 +57,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     /// <summary>Set by the runtime after construction: submits a push for a
     /// session bound on another node as boundSessionSend(36) to its Session
     /// owner as (actorId, session, frame, unreliableChannel); a null channel is
-    /// the reliable path (04-session/02-session-actor-binding §6).</summary>
+    /// the reliable path (04-session/02-session-actor-binding §5).</summary>
     public Func<string, ZLinkActorBoundSession, byte[], byte?, bool>? RemoteBoundSessionPush { get; set; }
 
     public Func<
@@ -98,35 +98,24 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         WrongSession,
     }
 
-    // 04-session/02-session-actor-binding §6/§8.1: transport already authenticated
-    // the peer; the Session owner admits the push by binding identity only, and
-    // the same binding lane that serves a local push submits it (kind 6 when the
-    // record carries 0x10 and a channel).
-    internal async ValueTask<RemotePushDelivery> AdmitBoundSessionSendAsync(
+    // 04-session/02-session-actor-binding §5 and §8.1: transport already authenticated
+    // the peer; the Session owner admits the push by binding identity only, and the
+    // same binding lane that serves a local push submits it (kind 6 when the record
+    // carries 0x10 and a channel). The admission says what happened, including the
+    // matched session and a failed submission, so the runtime records it once.
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionSendAsync(
         ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame,
-        Action<RoutingId>? onSession = null
-    )
-    {
-        var admission = await _sessionBindings
-            .AdmitBoundSessionPushAsync(
-                new ZLinkSessionPushIdentity(
-                    record.Actor.Actor.ActorId.Value,
-                    record.Actor.Actor.ObjectGeneration.Value,
-                    record.ExpectedBindingGeneration.Value
-                ),
-                frame,
-                record.Channel?.Value,
-                onSession
-            )
-            .ConfigureAwait(false);
-        return admission.Kind switch
-        {
-            ZLinkSessionOutboundAdmissionKind.Immediate => MapOutboundDelivery(admission.Delivery),
-            ZLinkSessionOutboundAdmissionKind.NoBinding => RemotePushDelivery.NoBinding,
-            _ => RemotePushDelivery.WrongSession,
-        };
-    }
+        byte[] frame
+    ) =>
+        _sessionBindings.AdmitBoundSessionPushAsync(
+            new ZLinkSessionPushIdentity(
+                record.Actor.Actor.ActorId.Value,
+                record.Actor.Actor.ObjectGeneration.Value,
+                record.ExpectedBindingGeneration.Value
+            ),
+            frame,
+            record.Channel?.Value
+        );
 
     private static RemotePushDelivery MapOutboundDelivery(ZLinkSessionOutboundDelivery? delivery) =>
         delivery switch

@@ -1559,7 +1559,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         });
     }
 
-    // 04-session/02-session-actor-binding §6: the push is boundSessionSend(36)
+    // 04-session/02-session-actor-binding §5: the push is boundSessionSend(36)
     // with the generated head frame and one framework multipart payload frame.
     private static IReadOnlyList<ReadOnlyMemory<byte>> CreateBoundSessionSendWire(
         ServiceWireCodec.BoundSessionSend36 record,
@@ -1605,11 +1605,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: sessionNodeRid);
     }
 
-    // 04-session/02-session-actor-binding §6/§8.1: ingress only decodes and
+    // 04-session/02-session-actor-binding §5 and §8.1: ingress only decodes and
     // orders the record; the Session owner's binding lane decides admission.
     private bool ProcessBoundSessionSend(
         RoutingId sourceRid,
-        byte[] head,
+        ReadOnlySpan<byte> head,
         Received received,
         ref RawIngressOwnership ownership
     )
@@ -7757,7 +7757,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return ProcessStateful(sourceRid, sourceGeneration, stateful, ref ownership);
             }
             case ServiceWireConstants.Command.BoundSessionSend:
-                return ProcessBoundSessionSend(sourceRid, head.ToArray(), received, ref ownership);
+                return ProcessBoundSessionSend(sourceRid, head, received, ref ownership);
             case ServiceWireConstants.Command.ActorJoin:
             {
                 if (

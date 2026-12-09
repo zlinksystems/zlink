@@ -264,9 +264,15 @@ internal enum ZLinkSessionOutboundDelivery
     Backpressured,
 }
 
+// SessionRid is the session of the entry the push matched, so it is only set when the
+// binding identity matched (spec 06-observability/03-message-flow-tracing.en.md:198:
+// the session the push went to); a push that matched nothing has none. Failure is set
+// only for a push that asked for failures as data (record 36), never for a local push.
 internal readonly record struct ZLinkSessionOutboundAdmission(
     ZLinkSessionOutboundAdmissionKind Kind,
-    ZLinkSessionOutboundDelivery? Delivery = null
+    ZLinkSessionOutboundDelivery? Delivery = null,
+    RoutingId? SessionRid = null,
+    Exception? Failure = null
 );
 
 internal static class ZLinkSessionOutboundSubmission
@@ -623,39 +629,39 @@ internal sealed class ZLinkSessionActorBindingTable
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
         byte? unreliableChannel = null
-    ) =>
-        AdmitAsync(
-            tenure.ActorId,
-            entry => MatchesPhysicalSession(entry, tenure),
-            frame,
-            unreliableChannel
-        );
+    ) => AdmitAsync(tenure, byPhysicalSession: true, frame, unreliableChannel, failureAsData: false);
 
-    // 04-session/02-session-actor-binding §8.1: a boundSessionSend(36) names the
-    // binding only by ActorId, ObjectGeneration and expected binding generation;
-    // the Session owner resolves the physical session from its own entry.
+    // 04-session/02-session-actor-binding §5 and §8.1: a boundSessionSend(36) names the
+    // binding only by ActorId, ObjectGeneration and expected binding generation; the
+    // Session owner resolves the physical session from its own entry. A failing
+    // submission comes back as data (Failure) so the caller records it once.
     internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionPushAsync(
         ZLinkSessionPushIdentity push,
         byte[] frame,
-        byte? unreliableChannel,
-        Action<RoutingId>? onSession = null
+        byte? unreliableChannel
     ) =>
         AdmitAsync(
-            push.ActorId,
-            entry =>
-                entry.ObjectGeneration == push.ObjectGeneration
-                && entry.BindingGeneration == push.ExpectedBindingGeneration,
+            new ZLinkSessionOutboundTenure(
+                push.ActorId,
+                push.ObjectGeneration,
+                push.ExpectedBindingGeneration,
+                0,
+                default
+            ),
+            byPhysicalSession: false,
             frame,
             unreliableChannel,
-            onSession
+            failureAsData: true
         );
 
+    // One decision for both entries; the only difference is whether the physical
+    // session (owner generation and session rid) is part of what must match.
     private async ValueTask<ZLinkSessionOutboundAdmission> AdmitAsync(
-        string actorIdText,
-        Func<ZLinkSessionBindingEntry, bool> matchesBinding,
+        ZLinkSessionOutboundTenure tenure,
+        bool byPhysicalSession,
         byte[] frame,
         byte? unreliableChannel,
-        Action<RoutingId>? onSession = null
+        bool failureAsData
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -664,7 +670,7 @@ internal sealed class ZLinkSessionActorBindingTable
         await _lane
             .RunAsync(() =>
             {
-                var actorId = ZLinkActorId.FromBoundary(actorIdText, nameof(actorIdText));
+                var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
                 if (!TryGetCurrentEntry(actorId, out var entry))
                 {
                     result = new ZLinkSessionOutboundAdmission(
@@ -672,11 +678,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                // The binding entry is the one place that knows the session's routing id; the
-                // caller keeps it as a RoutingId and renders it only when it writes a record.
-                if (entry.Context.RoutingId is { } sessionRid)
-                    onSession?.Invoke(sessionRid);
-                if (!matchesBinding(entry))
+                if (
+                    byPhysicalSession
+                        ? !MatchesPhysicalSession(entry, tenure)
+                        : entry.ObjectGeneration != tenure.ObjectGeneration
+                            || entry.BindingGeneration != tenure.BindingGeneration
+                )
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession
@@ -696,18 +703,30 @@ internal sealed class ZLinkSessionActorBindingTable
                     entry,
                     async () =>
                     {
-                        var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(
-                                entry.Context,
-                                frameWithActorSlot,
-                                unreliableChannel,
-                                entry.WireBindingGeneration
-                            )
-                            .ConfigureAwait(false);
-                        result = new ZLinkSessionOutboundAdmission(
-                            ZLinkSessionOutboundAdmissionKind.Immediate,
-                            delivery
-                        );
+                        try
+                        {
+                            var delivery = await ZLinkSessionOutboundSubmission
+                                .SubmitAsync(
+                                    entry.Context,
+                                    frameWithActorSlot,
+                                    unreliableChannel,
+                                    entry.WireBindingGeneration
+                                )
+                                .ConfigureAwait(false);
+                            result = new ZLinkSessionOutboundAdmission(
+                                ZLinkSessionOutboundAdmissionKind.Immediate,
+                                delivery,
+                                entry.Context.RoutingId
+                            );
+                        }
+                        catch (Exception failure) when (failureAsData)
+                        {
+                            result = new ZLinkSessionOutboundAdmission(
+                                ZLinkSessionOutboundAdmissionKind.Immediate,
+                                SessionRid: entry.Context.RoutingId,
+                                Failure: failure
+                            );
+                        }
                     }
                 );
             })
