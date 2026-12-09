@@ -579,9 +579,10 @@ Service-wire control과 Core completion의 수신 경계는
 
 **Framework는 JSON과 Protobuf codec을 내장한다.** 두 codec은 root codec registry에 처음부터 등록되어 있으며
 application은 package를 더하거나 codec을 등록하지 않는다. Protobuf codec은 그 언어의 protobuf 생성 message
-type(.NET `Google.Protobuf.IMessage`, Java `com.google.protobuf.MessageLite`, Node.js protobufjs `Message`, C++
+type(.NET `Google.Protobuf.IMessage`, Java `com.google.protobuf.MessageLite`, Node.js protobufjs가 생성한 message class, C++
 `google::protobuf::MessageLite`를 구현한 type)에 맞고 content-type `application/x-protobuf`로 기록한다. 그 밖의
-typed message는 JSON codec을 쓴다. Framework는 header codec 때문에 protobuf runtime을 이미 포함하므로 내장에 따른
+typed message는 JSON codec을 쓴다. Node.js의 plain object와 같이 생성 type이 아닌 값은 Protobuf로 보내지
+않고 JSON으로 보낸다. 값마다 종류를 붙이는 동적 값 형식은 다른 언어의 생성 type이 읽을 수 없으므로 쓰지 않는다. Framework는 header codec 때문에 protobuf runtime을 이미 포함하므로 내장에 따른
 의존성 추가는 없다. MessagePack과 사용자 codec은 선택 extension package로 root codec registry에 등록하며, 아래
 순서 규칙에 따라 내장 등록보다 뒤에 등록한 것으로 취급한다.
 

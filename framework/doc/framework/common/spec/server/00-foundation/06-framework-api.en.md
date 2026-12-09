@@ -660,8 +660,10 @@ in the application execution area.
 **Framework has the JSON and Protobuf codecs built in.** Both are registered in the root codec registry from the
 start, and an application adds no package and registers no codec for them. The Protobuf codec matches the language's
 protobuf-generated message types (types implementing .NET `Google.Protobuf.IMessage`, Java
-`com.google.protobuf.Message`, Node.js protobufjs `Message`, or C++ `google::protobuf::MessageLite`) and records the
-content-type `application/x-protobuf`. Every other typed message uses the JSON codec. Framework already includes the
+`com.google.protobuf.MessageLite`, Node.js protobufjs-generated message classes, or C++ `google::protobuf::MessageLite`) and records the
+content-type `application/x-protobuf`. Every other typed message uses the JSON codec. A value that isn't of a generated type, such as a Node.js plain
+object, is sent as JSON, not Protobuf. A dynamic-value format that tags each value with its kind isn't used, because
+generated types in other languages can't read it. Framework already includes the
 protobuf runtime for its header codec, so building the codec in adds no dependency. MessagePack and custom codecs are
 registered in the root codec registry as optional extension packages and, under the ordering rule below, count as
 registered after the built-in ones.
