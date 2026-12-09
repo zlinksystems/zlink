@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - 'core/udp/**'
+      - 'core/src/runtime/sockets/stream/unreliable_channel_queue.hpp'
       - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
   workflow_dispatch:

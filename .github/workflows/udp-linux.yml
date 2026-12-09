@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'core/udp/**'
+      - 'core/src/runtime/sockets/stream/unreliable_channel_queue.hpp'
       - 'core/external/boost/**'
       - '.github/workflows/udp-linux.yml'
   workflow_dispatch:
