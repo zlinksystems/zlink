@@ -19,7 +19,6 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
     /// </summary>
     internal const int MaxUnreliableBody = 890;
 
-    private static readonly ZlinkStreamHeaderCodec UnreliableHeaderCodec = new();
     private readonly Task _completion;
     private readonly Channel<SubmitItem> _queue;
     private readonly Func<IZlinkStreamConnection?> _connectionProvider;
@@ -68,42 +67,30 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
         _completion = taskRunner.Run(DrainAsync);
     }
 
-    /// <summary>
-    ///     Completes when a reliable frame is written, or when an unreliable frame is accepted by
-    ///     the UDP path or by this connection's latest-per-channel queue.
-    /// </summary>
-    public ValueTask SendAsync(
-        ZlinkStreamOutboundFrame frame,
-        CancellationToken cancellationToken,
-        byte? unreliableChannel = null,
-        ZlinkStreamActor? actor = null
-    )
+    /// <summary>Completes when the reliable frame is written to the transport.</summary>
+    public ValueTask SendAsync(ZlinkStreamOutboundFrame frame, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var connection = GetConnection();
-        if (unreliableChannel is not { } channel)
-            return SendAcceptedAsync(connection, frame, cancellationToken);
-
-        if (connection.HasDatagramUnreliablePath)
-            connection.SubmitDatagramUnreliable(frame, channel, actor, cancellationToken);
-        else
-            EnqueueUnreliable(connection, frame, channel, actor);
-        return default;
+        return SendAcceptedAsync(GetConnection(), frame, cancellationToken);
     }
 
-    private void EnqueueUnreliable(
+    /// <summary>
+    ///     The connection an unreliable send is decided on. The caller reads its route once and
+    ///     builds the frame for that route, then submits it on the same connection.
+    /// </summary>
+    internal IZlinkStreamConnection CurrentConnection() => GetConnection();
+
+    /// <summary>
+    ///     Accepts an <c>Unreliable</c> (kind 6) frame into this connection's latest-per-channel
+    ///     queue. The frame was built as kind 6; this queue doesn't re-encode it.
+    /// </summary>
+    internal void EnqueueUnreliable(
         IZlinkStreamConnection connection,
         ZlinkStreamOutboundFrame frame,
-        byte channel,
-        ZlinkStreamActor? actor
+        byte channel
     )
     {
-        var header = UnreliableHeaderCodec.EncodeUnreliable(
-            frame.HeaderBytes.Span,
-            channel,
-            actor?.GetUnreliableBindingGeneration() ?? 0
-        );
-        if (header.Length + frame.PayloadBytes.Length > MaxUnreliableBody)
+        if (frame.HeaderBytes.Length + frame.PayloadBytes.Length > MaxUnreliableBody)
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
                 $"An unreliable message exceeds {MaxUnreliableBody} bytes of header and payload."
@@ -112,7 +99,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
         // The send completes on acceptance, so the queue keeps its own copy of the payload.
         var item = new UnreliableItem(
             connection,
-            new ZlinkStreamOutboundFrame(header, frame.PayloadBytes.ToArray())
+            new ZlinkStreamOutboundFrame(frame.HeaderBytes, frame.PayloadBytes.ToArray())
         );
         lock (_unreliableGate)
         {

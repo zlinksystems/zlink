@@ -588,6 +588,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     header.AsReadOnlyMemory(),
                     _runtime.Flow.CaptureEnabled
                 );
+                // A packet with the Core UDP prefix came over UDP, where kind 6 is a decode error.
+                if (frame.Unreliable is not null)
+                    ZlinkStreamHeaderCodec.RejectUnreliableOnDatagram(decoded.Kind);
             }
             catch (Exception protocolError)
             {
@@ -605,7 +608,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 // in the session dispatch applies to it (stream-connector spec §5.1, §5.6).
                 unreliable = new ZLinkStreamUnreliableMetadata(
                     decoded.Channel,
-                    decoded.BindingGeneration
+                    decoded.BindingGeneration,
+                    FromUnreliableKind: true
                 );
                 decoded = decoded with
                 {

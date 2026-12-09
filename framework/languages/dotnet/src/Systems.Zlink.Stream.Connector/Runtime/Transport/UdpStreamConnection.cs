@@ -131,6 +131,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 ZlinkStreamErrorCode.FrameDecodeFailed,
                 "A UDP message must contain one complete STREAM frame."
             );
+        // Reliable or unreliable, a UDP packet is never kind 6 (stream-connector spec §5.1).
+        if (ZlinkStreamHeaderCodec.IsUnreliableKind(header))
+            ZlinkStreamHeaderCodec.RejectUnreliableOnDatagram(ZlinkStreamMessageKind.Unreliable);
         var first = ZlinkStreamFrameCodec.PrefixSize;
         return new ZlinkStreamFrame(
             frame.Slice(first, header.Length),
