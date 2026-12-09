@@ -16,8 +16,8 @@ title: "가이드 홈 · C#/.NET"
 설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
 단일 노드에는 공식 Redis provider를 쓸 수 있다.
 Location Store의 자동 장애 전환이 필요하면 공식 etcd provider의 운영 구성을 사용한다.
-.NET의 in-memory Store는 내부 시험용이다.
-PostgreSQL provider는 [#6837](https://github.com/zlink-systems/zlink/issues/6837)에서 계획하고 있다.
+앱이 등록할 수 있는 in-memory Location Store는 없다(.NET의 in-memory Store는 internal 시험용이다). 개발 환경에서도 Redis를 사용한다.
+PostgreSQL provider는 0.36.1에서 제공할 예정이다([#6837](https://github.com/zlink-systems/zlink/issues/6837)).
 [Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
 
 ```csharp
@@ -212,6 +212,7 @@ Spot·Actor의 mutable 상태는 그 소유 turn에서만 변경한다.
 
 에이전트 CLI의 작업 상태가 접속보다 오래 필요하면, 인증한 에이전트나 작업의 안정적인 ID로 `GetOrCreate(...).Async()`를 호출한다.
 생성 또는 조회에 성공하면 결과의 `ActorRef`를 `BindOrGetAsync`에 전달해 현재 session을 bind한다.
+Actor를 대화 Spot에 넣는 join은 그 Actor의 handler에서 `Context.JoinSpot(...).Defer()`로만 예약한다([인터페이스 목록](13-interface-catalog.ko.md)). session callback이나 HTTP 요청에서 Spot에 직접 join할 수는 없으므로, Actor를 만든 뒤 그 Actor에 join을 요청하는 메시지를 보낸다.
 재접속 시 같은 ID로 이 절차를 다시 수행한다.
 작업이 끝나면 앱의 수명 관리자가 해당 `ActorRef`로 `DestroyAsync`를 호출한다.
 
