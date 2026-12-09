@@ -360,7 +360,8 @@ Store 시각의 갱신 주기, snapshot 유효 시간과 동시 snapshot 수는 
 명령 — 만으로 다음을 확인한다. 각 항목은 test 하나로 이어진다.
 [Location Store SPI §10](02-location-store-redis.ko.md#10-검증-요구)과
 [Relocation Store SPI §9](03-relocation-store-redis.ko.md#9-검증-요구)의 모든 provider 공통 항목도 이 provider로
-통과해야 한다. 두 SPI의 공통 항목은 언어마다 provider 하나를 받는 공통 계약 test 하나로 두고, Redis·etcd·
+통과해야 한다. 두 SPI의 공통 항목 중 provider 하나의 SPI operation으로 관측되는 항목은 언어마다 provider 하나를 받는 공통 계약 test 하나로
+두고(chunk 복원·게시 순서·두 Store 등록처럼 Framework나 구성이 판정하는 항목은 Framework 시험이 맡는다), Redis·etcd·
 PostgreSQL provider가 같은 test를 실행한다.
 
 **언어 간 형식** (0.37.0에서 다른 언어 provider가 나온 뒤)

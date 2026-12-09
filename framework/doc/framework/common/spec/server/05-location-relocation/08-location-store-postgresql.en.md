@@ -378,7 +378,9 @@ Check the following using only the public surface — SPI operation results of e
 the rows stored in the §3 format, and the Store admin tool commands. Each item maps to one test. Every
 provider-common item in [Location Store SPI §10](02-location-store-redis.en.md#10-verification-requirements) and
 [Relocation Store SPI §9](03-relocation-store-redis.en.md#9-verification-requirements) must also pass with this
-provider. The common items of both SPIs live in one common contract test per language that takes a provider, and
+provider. The common items of both SPIs that are observable through one provider's SPI operations live in one common contract
+test per language that takes a provider (items that Framework or configuration decides, such as chunk reassembly,
+publication order and registering both Stores, belong to Framework tests), and
 the Redis, etcd and PostgreSQL providers run the same test.
 
 **Cross-language format** (once providers in other languages exist)
