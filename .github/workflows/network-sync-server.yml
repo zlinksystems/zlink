@@ -65,7 +65,19 @@ jobs:
         uses: ./.github/actions/udp-issuer
         with:
           platform: linux-x64
+      # The checkout's connector can use UDP client exports that are newer than the Core release.
+      - name: Build the UDP test client
+        working-directory: .
+        run: |
+          cmake -S core/udp/unity/native -B "$RUNNER_TEMP/udp-client-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/udp-client-build" --target zlink_udp_client --parallel 8
       - name: Test server plugin
         env:
           LD_LIBRARY_PATH: ${{ steps.udp-issuer.outputs.issuer_prefix }}/lib
-        run: dotnet test Server.Tests --nologo
+        run: |
+          test_output="$RUNNER_TEMP/network-sync-server-tests"
+          dotnet build Server.Tests --nologo --output "$test_output"
+          install -m 755 "$RUNNER_TEMP/udp-client-build/libzlink_udp_client.so" \
+            "$test_output/runtimes/linux-x64/native/libzlink_udp_client.so"
+          dotnet test Server.Tests --nologo --no-build --output "$test_output"
