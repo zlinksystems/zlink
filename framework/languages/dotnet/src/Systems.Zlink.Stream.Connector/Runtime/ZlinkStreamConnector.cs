@@ -352,13 +352,76 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
 
     ValueTask IZlinkStreamConnectorInternal.SubmitFrameAsync(
         ZlinkStreamOutboundFrame frame,
-        byte? unreliableChannel,
-        ZlinkStreamActor? actor,
         CancellationToken cancellationToken
     )
     {
         ThrowIfDisposed();
-        return _oneWaySubmits.SendAsync(frame, cancellationToken, unreliableChannel, actor);
+        return _oneWaySubmits.SendAsync(frame, cancellationToken);
+    }
+
+    void IZlinkStreamConnectorInternal.SubmitUnreliable(
+        string name,
+        ZlinkStreamEncodedPayload payload,
+        ZlinkStreamMetadata metadata,
+        bool compress,
+        ZlinkStreamActor? actor,
+        byte channel,
+        CancellationToken cancellationToken
+    )
+    {
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        // One connection decides the route; the frame is built once for that route.
+        var connection = _oneWaySubmits.CurrentConnection();
+        var actorSlot = actor?.CurrentSlot();
+        if (connection.HasDatagramUnreliablePath)
+        {
+            var datagram = BuildUnreliableRouteFrame(
+                ZlinkStreamMessageKind.Send, name, payload, metadata, compress, actorSlot, 0, 0
+            );
+            connection.SubmitDatagramUnreliable(datagram, channel, actor, cancellationToken);
+            return;
+        }
+
+        // The connector has no Core under TCP, TLS or WS, so it keeps Core's latest-per-channel
+        // rule and 890-byte check itself (stream-connector spec §5.1).
+        var frame = BuildUnreliableRouteFrame(
+            ZlinkStreamMessageKind.Unreliable,
+            name,
+            payload,
+            metadata,
+            compress,
+            actorSlot,
+            channel,
+            actor?.GetUnreliableBindingGeneration() ?? 0
+        );
+        _oneWaySubmits.EnqueueUnreliable(connection, frame, channel);
+    }
+
+    private ZlinkStreamOutboundFrame BuildUnreliableRouteFrame(
+        ZlinkStreamMessageKind kind,
+        string name,
+        ZlinkStreamEncodedPayload payload,
+        ZlinkStreamMetadata metadata,
+        bool compress,
+        ushort? actorSlot,
+        byte channel,
+        ushort bindingGeneration
+    )
+    {
+        var frame = _frameSender.BuildOutboundFrame(
+            kind,
+            name,
+            payload,
+            metadata,
+            compress,
+            null,
+            actorSlot,
+            channel,
+            bindingGeneration
+        );
+        _frameSender.ValidateSendReady(frame.HeaderBytes, frame.PayloadBytes);
+        return frame;
     }
 
     async ValueTask<ZlinkStreamEncodedPayload> IZlinkStreamConnectorInternal.RequestEncodedAsync(

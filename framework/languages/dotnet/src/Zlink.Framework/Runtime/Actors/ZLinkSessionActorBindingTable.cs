@@ -643,7 +643,11 @@ internal sealed class ZLinkSessionActorBindingTable
 
                 var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
                     frame,
-                    entry.ActorRef.Slot
+                    entry.ActorRef.Slot,
+                    unreliableChannel is { } channel
+                    && entry.Context.ManagedStream is { } managedStream
+                        ? (managedStream, channel, entry.WireBindingGeneration)
+                        : null
                 );
                 queuedSubmission = QueueBindingEgress(
                     entry,

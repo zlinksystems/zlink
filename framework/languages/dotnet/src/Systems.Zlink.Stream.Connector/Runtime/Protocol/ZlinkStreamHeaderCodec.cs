@@ -35,32 +35,54 @@ internal sealed class ZlinkStreamHeaderCodec
         Encode(header, header.CorrelationId.AsSpan());
 
     /// <summary>
-    ///     Re-encodes an encoded <c>Send</c> header as an <c>Unreliable</c> (kind 6) header with the
-    ///     given channel and binding generation, keeping every other field (stream-connector spec
-    ///     §4.2, §5.1). Used by the TCP, TLS, WS and IPC unreliable path on both the connector and
-    ///     the server.
+    ///     Turns a <c>Send</c> header model into the <c>Unreliable</c> (kind 6) header model with
+    ///     the given channel and binding generation, keeping every other field (stream-connector
+    ///     spec §4.2, §5.1). Callers on a TCP, TLS, WS or IPC connection build the header this way
+    ///     before its single <see cref="Encode(ZlinkStreamHeader)" />; nothing re-encodes bytes.
     /// </summary>
-    internal ReadOnlyMemory<byte> EncodeUnreliable(
-        ReadOnlySpan<byte> sendHeader,
+    internal static ZlinkStreamHeader AsUnreliable(
+        ZlinkStreamHeader send,
         byte channel,
         ushort bindingGeneration
     )
     {
-        var header = Decode(sendHeader.ToArray());
-        if (header.Kind != ZlinkStreamMessageKind.Send)
+        if (send.Kind != ZlinkStreamMessageKind.Send)
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
                 "Only a Send packet can be sent unreliably."
             );
-        return Encode(
-            header with
-            {
-                Kind = ZlinkStreamMessageKind.Unreliable,
-                Channel = channel,
-                BindingGeneration = bindingGeneration,
-            }
-        );
+        return send with
+        {
+            Kind = ZlinkStreamMessageKind.Unreliable,
+            Channel = channel,
+            BindingGeneration = bindingGeneration,
+        };
     }
+
+    /// <summary>
+    ///     True when an encoded header's kind byte is <c>Unreliable</c> (kind 6). It reads only the
+    ///     kind byte; a header too short to carry one is left to <see cref="Decode" />.
+    /// </summary>
+    internal static bool IsUnreliableKind(ReadOnlySpan<byte> header) =>
+        header.Length > KindOffset
+        && header[KindOffset] == (byte)ZlinkStreamMessageKind.Unreliable;
+
+    /// <summary>
+    ///     UDP carries only <c>Send</c> plus the Core unreliable prefix, so an <c>Unreliable</c>
+    ///     (kind 6) packet received on a UDP connection is a decode error (stream-connector spec
+    ///     §5.1). The connector and the server both apply this one rule.
+    /// </summary>
+    internal static void RejectUnreliableOnDatagram(ZlinkStreamMessageKind kind)
+    {
+        if (kind == ZlinkStreamMessageKind.Unreliable)
+            throw UnreliableOnDatagramError();
+    }
+
+    internal static ZlinkStreamException UnreliableOnDatagramError() =>
+        ZlinkStreamConnector.Error(
+            ZlinkStreamErrorCode.FrameDecodeFailed,
+            "An Unreliable packet received on a UDP connection is a decode error."
+        );
 
     internal ReadOnlyMemory<byte> Encode(ZlinkStreamHeader header, ReadOnlySpan<char> correlationId)
     {
