@@ -105,6 +105,9 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
 수동으로 packet 이름을 지정할 때는 handler 타입마다 이 인터페이스를 하나만 구현한다.
 `AddHandlersFromAssemblyOf`로 스캔하면 해당 session context에 맞는 handler 인터페이스마다 payload 타입에서 정한 이름으로 등록한다.
 
+`Context.Client.Send(...)`는 callback 밖에서도, 여러 thread에서 동시에 호출할 수 있다. 서로 다른 실행 문맥의 send 사이에는 도착 순서를 보장하지 않으므로 순서가 필요하면 한 실행 문맥에서 앞 call의 `Async()`가 끝난 뒤 보낸다.
+Framework는 session마다 DI scope를 하나 만들고 session이 끝날 때 dispose한다. handler에 주입한 scoped service(예: `DbContext`)는 연결이 유지되는 동안 같은 instance이므로, 요청마다 새 scope가 필요하면 `IServiceScopeFactory`로 handler 안에서 만든다([STREAM session 인터페이스 §1](../../../common/spec/server/languages/dotnet/interfaces/07-stream-session.ko.md#1-stream-server-session)).
+
 ## 4. 접속하는 쪽 — mesh 밖의 client
 
 !!! info "접속하는 쪽 process"
