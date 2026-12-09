@@ -36,6 +36,7 @@ mkdir -p "$out_dir"
 dotnet pack "$repo_root/bindings/dotnet/src/Zlink/Zlink.csproj" \
   -c "$configuration" -o "$out_dir" \
   -p:ZLinkLinuxX64NativeRoot="$core_prefix/lib" \
+  -p:ZLinkLinuxX64UdpClientRoot="$core_prefix/lib" \
   -p:ZLinkCoreVersion="$core_version" \
   -p:ZLinkCoreProvenancePath="$manifest"
 
