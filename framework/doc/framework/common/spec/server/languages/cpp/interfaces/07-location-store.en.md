@@ -568,7 +568,42 @@ option `namespace`. The constructor throws `std::invalid_argument` before connec
 those conditions are violated. Public headers don't expose gRPC or etcd client types. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
-## 8. Types Not Made Public
+## 8. PostgreSQL Extension
+
+```cpp
+namespace zlink::framework::postgresql {
+
+struct postgresql_location_options_t {
+    std::string connection_string;
+    std::string schema{"zlink"};
+    std::string key_namespace;
+    std::chrono::milliseconds operation_timeout{5000};
+};
+
+class postgresql_location_store_t final : public location_store_t {
+public:
+    explicit postgresql_location_store_t(postgresql_location_options_t options);
+    ~postgresql_location_store_t() override;
+};
+
+class postgresql_relocation_store_t final : public relocation_store_t {
+public:
+    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
+    ~postgresql_relocation_store_t() override;
+};
+
+} // namespace zlink::framework::postgresql
+```
+
+The public provider surface of the official PostgreSQL package is one options type and two Store classes, and the
+two Stores are registered separately. The meaning and conditions of each option are owned by the [common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options);
+as in the etcd extension, `key_namespace` is the common `namespace` option. A constructor throws
+`std::invalid_argument` before connecting to the database when they're violated. The public header doesn't expose
+PostgreSQL client types. SQL, advisory lock numbers, the storage format, snapshot cursors, and the connection pool
+are implementation details. The Store admin tool isn't in this package ([common spec §4.2](../../../05-location-relocation/08-location-store-postgresql.en.md#42-store-admin-tool)). The rest of the behavior is
+owned by the [official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md).
+
+## 9. Types Not Made Public
 
 The following types and operations are Framework-private records or
 Redis implementation details.

@@ -85,3 +85,9 @@ Kotlin application과 provider는 Java `ZLinkRedisLocationStore`,
 `ZLinkRedisRelocationStore`와 각 options class를 그대로 사용한다. Kotlin 전용 registration helper나 두
 Store를 묶는 wrapper는 제공하지 않는다. Redis 공개 표면은 두 public Store class의 최소 constructor와
 connection, key namespace, operation timeout options로 제한한다.
+
+## PostgreSQL extension
+
+Kotlin application과 provider는 Java `ZLinkPostgresqlLocationStore`, `ZLinkPostgresqlRelocationStore`와
+`ZLinkPostgresqlLocationOptions`를 그대로 사용한다([Java PostgreSQL extension](../../java/interfaces/location-maintenance.ko.md#postgresql-extension)).
+Kotlin 전용 registration helper나 두 Store를 묶는 wrapper는 제공하지 않는다.
