@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "stream_connect_token_fixture.hpp"
+#include "actor_maintenance_join_observations.hpp"
 #include "metric_test_reader.hpp"
+#include "telemetry_observation.hpp"
 #include <zlink_udp_issuer.h>
 
 #include <cstring>
@@ -120,6 +122,14 @@ void validation ()
                                               {"wrong_server", 1},
                                               {"spent", 1}};
     require (counts == expected, "metric recorded the five validation results");
+    constexpr auto log_failure = "operational log recorded the five validation results";
+    try {
+        acknowledge_delivery (std::chrono::steady_clock::now ()
+                              + actor_maintenance_join::wait_budget);
+    }
+    catch (const std::runtime_error &) {
+        require (false, log_failure);
+    }
     counts.clear ();
     for (const auto &record : logs.captured_records ()) {
         if (record.message != "STREAM connect token validation")
@@ -131,7 +141,7 @@ void validation ()
             throw std::runtime_error ("Invalid validation log fields");
         ++counts[result->value];
     }
-    require (counts == expected, "operational log recorded the five validation results");
+    require (counts == expected, log_failure);
     for (const auto &[result, count] : counts)
         std::cout << "validation result=" << result << " count=" << count << '\n';
 }
