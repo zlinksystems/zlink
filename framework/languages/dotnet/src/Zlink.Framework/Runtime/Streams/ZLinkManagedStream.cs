@@ -178,7 +178,10 @@ internal enum ZLinkStreamRoute
     /// <summary>UDP or QUIC: a <c>Send</c> header and the Core unreliable prefix.</summary>
     Datagram = 1,
 
-    /// <summary>TCP, TLS, WS, WSS or IPC: an <c>Unreliable</c> (kind 6) header in Core's queue.</summary>
+    /// <summary>
+    ///     TCP, TLS, WS, WSS, IPC or INPROC: an <c>Unreliable</c> (kind 6) header in Core's queue.
+    ///     An inproc peer has no Core unreliable queue, so Core answers its sends with NotSupported.
+    /// </summary>
     ByteStream = 2,
 }
 
@@ -186,7 +189,7 @@ internal static class ZLinkStreamRoutes
 {
     /// <summary>
     ///     The route of a connection from the local endpoint Core reports in ConnectionReady. Core
-    ///     names every STREAM transport by that scheme (udp, tcp, tls, ws, wss, ipc) and has no
+    ///     names every STREAM transport by that scheme (udp, tcp, tls, ws, wss, ipc, inproc) and has no
     ///     other per-connection transport field. Any other value is an error, not a default.
     /// </summary>
     internal static ZLinkStreamRoute FromLocalEndpoint(string? localEndpoint)
@@ -195,7 +198,7 @@ internal static class ZLinkStreamRoutes
         return (separator > 0 ? localEndpoint![..separator] : null) switch
         {
             "udp" or "quic" => ZLinkStreamRoute.Datagram,
-            "tcp" or "tls" or "ws" or "wss" or "ipc" => ZLinkStreamRoute.ByteStream,
+            "tcp" or "tls" or "ws" or "wss" or "ipc" or "inproc" => ZLinkStreamRoute.ByteStream,
             _ => throw new InvalidOperationException(
                 $"STREAM connection local endpoint '{localEndpoint}' names no known transport."
             ),
