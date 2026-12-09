@@ -427,16 +427,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkServiceOperationRegistry.Operation<R> receiver) {
         var submitted =
                 owner.inSourceTurn(
-                        () ->
-                                owner.requestNode(
-                                        target,
-                                        metadata,
-                                        parts,
-                                        timeout,
-                                        operations,
-                                        id,
-                                        admission,
-                                        receiver));
+                        () -> {
+                            owner.requireNodeRequestTarget(target);
+                            return owner.requestNode(
+                                    target, metadata, parts, timeout, operations, id, admission, receiver);
+                        });
         if (submitted != receiver)
             submitted.whenComplete(
                     (ignored, failure) -> {
