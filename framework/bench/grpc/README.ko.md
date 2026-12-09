@@ -80,7 +80,7 @@ bench에서 다룬다. 이 bench는 gRPC와 같은 모양의 1:1 요청 경로�
 처음 범위는 두 payload 크기와 세 패턴만 사용한다. 기본 payload 크기는 `1024`, `4096` bytes다.
 기존 protobuf 행에서 payload 크기는 protobuf `bytes body` 또는 raw ZLink message body의 길이다.
 앞 29 bytes는 측정 header로 사용하고, 나머지를 business payload 영역으로 채운다. JSON 행은
-공통 fixture가 모양과 크기별 item 수를 정한다. mixed 모양 JSON 본문은 크기별 item 수와 고정 문자열로 1,024·4,096·65,536 bytes에 맞춘다. 64 bytes는 한 글자 키 네 개로 된 small 모양을 사용하며 displayName에 시간 값 10자를 담는다. 고정 폭 stamp를 사용하며 golden 검사가 본문 길이와 내용을 확인한다. gRPC HTTP/2 frame, protobuf field overhead, ZLink
+공통 fixture가 모양과 크기별 item 수를 정한다. 6f32b9bb57 이전 JSON 행 결과는 1,011·4,087 bytes 본문으로 잰 것이므로 그 뒤 결과와 섞어 비교하지 않는다. mixed 모양 JSON 본문은 크기별 item 수와 고정 문자열로 1,024·4,096·65,536 bytes에 맞춘다. 64 bytes는 한 글자 키 네 개로 된 small 모양을 사용하며 displayName에 시간 값 10자를 담는다. 고정 폭 stamp를 사용하며 golden 검사가 본문 길이와 내용을 확인한다. gRPC HTTP/2 frame, protobuf field overhead, ZLink
 envelope, ZMP header는 payload 크기에 포함하지 않는다.
 
 | 패턴 이름 | gRPC | ZLink raw binding | ZLink framework | 해석 |
