@@ -408,7 +408,9 @@ no public `selectNode`, `selectOne`, or `selectMany` stage.
 
 <a id="channel-selection-result"></a>
 The Channel client looks up ChannelName in the process-local route index and selects one
-RouteMesh MeshNode or ClientServer client. This section decides the selection result.
+RouteMesh MeshNode or ClientServer client. This section decides the selection result. A Node direct
+request that names the RID doesn't go through this selection and follows "Requests before the connection is ready" in
+[Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 
 - A name not in the index ends with `NotFound` and doesn't search or relay to a different
   MeshNode or ClientServer client.
