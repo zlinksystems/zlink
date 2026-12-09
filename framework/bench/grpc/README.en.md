@@ -608,7 +608,6 @@ Layer judgment on the performance ladder (#1639) uses a quick measurement aligne
 - Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ. Do not compare raw data that lacks the quick-measurement mark.
 - Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs). A re-measured cell is compared only with a result of the same cell measured under the §8.2 conditions in the other layer, and its representative value is the lowest throughput of the three runs. Such a cell does not need the quick-measurement mark. One comparison may mix quick-measured cells and re-measured cells; the report marks the measurement kind of each cell.
 - Mark the raw data and report as a quick measurement and record the warmup, repetitions, and payload used.
-
 - Ladder L4 is measured as two cells by codec. L4-JSON sends the game-shaped message from `ladder-mixed-payload.json` through the Framework's default typed JSON; its payload size is the serialized JSON body length (item count chosen per size, golden body length recorded). L4-Protobuf registers each language's protobuf codec extension (§8.1 table) and sends `BenchPayload`'s `bytes body` as is; its payload size is the `bytes body` length. Both cells compare against L3 cells of the same size, each with the 0.93 budget. The `PerfEcho` payload of the shared perf schema (Base64 Text) is not used for this judgment.
 
 ## 9. Port Bands

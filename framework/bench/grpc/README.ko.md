@@ -562,7 +562,6 @@ driver·완료 수·처리량 정의는 그대로다. Java와 같은 driver·HTT
 - 직전 층과 기록된 warmup·payload·반복이 같은 두 결과만 비교한다. 다르면 비교하지 않는다. 빠른 측정 표시가 없는 원본은 비교하지 않는다.
 - 층 손실이 예산 경계(예산 ±3%p)에 걸린 셀만 §8.2 조건(warmup 30초, run 3개)으로 다시 잰다. 다시 잰 셀은 두 층 모두 §8.2 조건으로 잰 결과끼리 비교하고, 셀의 대표값은 3회 중 가장 낮은 처리량이다. 이 셀에는 빠른 측정 표시가 없어도 된다. 한 비교 안에 빠른 측정 셀과 다시 잰 셀이 섞일 수 있으며, 보고서는 셀마다 어느 측정인지 표시한다.
 - 결과 원본과 보고서에 빠른 측정임을 표시하고 사용한 warmup·반복·payload를 남긴다.
-
 - 사다리 L4는 codec에 따라 두 칸으로 잰다. L4-JSON은 `ladder-mixed-payload.json`의 게임 모양 메시지를 framework 기본 typed JSON으로 보내며, payload 크기는 직렬화한 JSON 본문 길이다(크기마다 item 수로 맞추고 golden 본문 길이를 기록한다). L4-Protobuf는 언어별 protobuf codec 확장(§8.1 표)을 등록해 `BenchPayload`의 `bytes body`를 그대로 보내며, payload 크기는 `bytes body` 길이다. 두 칸 모두 L3와 같은 크기 셀끼리 비교하고 각각 0.93 예산을 적용한다. perf 공통 스키마의 `PerfEcho` payload(Base64 Text)는 이 판정에 쓰지 않는다.
 
 ## 9. 포트 대역
