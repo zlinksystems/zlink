@@ -12,12 +12,6 @@ assembly Zlink.Framework
     method override System.String ToString() [return=read:unknown,write:unknown]
     method static System.Boolean op_Equality(Systems.Zlink.ActorRef left [nullability=read:not-null,write:not-null], Systems.Zlink.ActorRef right [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method static System.Boolean op_Inequality(Systems.Zlink.ActorRef left [nullability=read:not-null,write:not-null], Systems.Zlink.ActorRef right [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-  type sealed-class Zlink.Framework.Codecs.ZLinkProtobufCodec : Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamCodecRegistration, Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamPayloadCodec
-    property static Zlink.Framework.Codecs.ZLinkProtobufCodec Default { get; } [nullability=read:not-null,write:unknown]
-    method virtual TPayload? Decode<TPayload>(Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamEncodedPayload payload [nullability=read:not-null,write:not-null]) [return=read:nullable,write:nullable]
-      generic TPayload variance=invariant nullable=nullable
-    method virtual Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamEncodedPayload Encode<TPayload>(TPayload? payload [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
-      generic TPayload variance=invariant nullable=nullable
   type interface Zlink.Framework.Contracts.Actors.IZLinkActor
     property Zlink.Framework.Contracts.Actors.IZLinkActorContext Context { get; } [nullability=read:not-null,write:unknown]
     method virtual System.Void Configure() [return=read:not-null,write:not-null]

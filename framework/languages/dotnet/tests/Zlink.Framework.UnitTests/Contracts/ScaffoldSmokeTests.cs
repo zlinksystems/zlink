@@ -146,7 +146,7 @@ public sealed class ScaffoldSmokeTests
     {
         var violations = typeof(IZLinkActor)
             .Assembly.GetExportedTypes()
-            .Where(static type => type != typeof(ActorRef) && type != typeof(ZLinkProtobufCodec))
+            .Where(static type => type != typeof(ActorRef))
             .Where(static type =>
                 type.Namespace is null
                 || (
@@ -162,7 +162,7 @@ public sealed class ScaffoldSmokeTests
             .ToArray();
 
         Assert.Empty(violations);
-        Assert.Equal("Zlink.Framework.Codecs.ZLinkProtobufCodec", typeof(ZLinkProtobufCodec).FullName);
+        Assert.False(typeof(ZLinkProtobufCodec).IsPublic);
         Assert.Same(typeof(IZLinkActor).Assembly, typeof(ZLinkProtobufCodec).Assembly);
         Assert.Same(typeof(IZLinkActor).Assembly, typeof(ActorRef).Assembly);
         Assert.Equal("Systems.Zlink.ActorRef", typeof(ActorRef).FullName);

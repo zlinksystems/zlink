@@ -351,13 +351,14 @@ public sealed class ContractSurfaceCoverage
     }
 
     [Fact]
-    public void BuiltIn_Protobuf_Codec_Is_Exported_By_Framework_Without_Server_Extension_Registration()
+    public void BuiltIn_Protobuf_Codec_Is_Internal_To_Framework_Without_Server_Extension_Registration()
     {
         var codec = typeof(ZLinkProtobufCodec);
 
         Assert.Equal("Zlink.Framework", codec.Assembly.GetName().Name);
         Assert.Equal("Zlink.Framework.Codecs", codec.Namespace);
-        Assert.NotNull(codec.GetProperty(nameof(ZLinkProtobufCodec.Default)));
+        Assert.False(codec.IsPublic);
+        Assert.DoesNotContain(codec, codec.Assembly.GetExportedTypes());
         Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Encode)));
         Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Decode)));
         Assert.Contains(typeof(IZlinkStreamPayloadCodec), codec.GetInterfaces());

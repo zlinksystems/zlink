@@ -7,7 +7,7 @@ using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Codecs;
 
-public sealed class ZLinkProtobufCodec
+internal sealed class ZLinkProtobufCodec
     : IZlinkStreamPayloadCodec,
         IZlinkStreamCodecRegistration
 {
@@ -22,7 +22,7 @@ public sealed class ZLinkProtobufCodec
     internal static bool CanSerialize(Type declaredType) =>
         typeof(IMessage).IsAssignableFrom(declaredType);
 
-    public static ZLinkProtobufCodec Default { get; } = new();
+    internal static ZLinkProtobufCodec Default { get; } = new();
 
     string IZlinkStreamCodecRegistration.ContentType => CodecContentType;
 
