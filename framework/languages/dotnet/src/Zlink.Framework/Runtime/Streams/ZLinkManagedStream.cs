@@ -2,6 +2,7 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkManagedStream : IZLinkStream
 {
+    private static readonly ZlinkStreamHeaderCodec UnreliableHeaderCodec = new();
     private readonly ZLinkCodecRegistryBuilder _codecs;
     private readonly RoutingId _routingId;
     private readonly IZLinkBackendStreamSocket _socket;
@@ -47,6 +48,20 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         return true;
     }
 
+    /// <summary>
+    ///     True when this route is a datagram (UDP or QUIC) connection. Its unreliable sends keep
+    ///     the <c>Send</c> header and the Core unreliable prefix carries the channel and binding
+    ///     generation. Every other route sends an <c>Unreliable</c> (kind 6) header through Core's
+    ///     per-connection unreliable queue (stream-connector spec §5.1). A route whose local
+    ///     address is not known yet uses kind 6, which receivers accept on either path.
+    /// </summary>
+    internal bool IsDatagramRoute =>
+        LocalAddr is { } local
+        && (
+            local.StartsWith("udp://", StringComparison.OrdinalIgnoreCase)
+            || local.StartsWith("quic://", StringComparison.OrdinalIgnoreCase)
+        );
+
     internal Task SubmitRawAsync(
         Message payload,
         CancellationToken cancellationToken,
@@ -54,34 +69,65 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         ushort bindingGeneration
     )
     {
-        if (unreliableChannel is { } channel)
-        {
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var frame = payload.AsReadOnlySpan();
-                if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _))
-                    throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
+        if (unreliableChannel is not { } channel)
+            return SubmitRawAsync(payload, cancellationToken);
 
-                if (_socket.TrySendUnreliable(
+        using (payload)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var frame = payload.AsReadOnlySpan();
+            if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out var body))
+                throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
+
+            bool accepted;
+            if (IsDatagramRoute)
+            {
+                accepted = _socket.TrySendUnreliable(
                     _routingId,
                     channel,
                     bindingGeneration,
                     checked((ushort)header.Length),
                     frame[ZLinkStreamFrameCodec.PrefixSize..]
-                ))
-                {
-                    payload.Dispose();
-                    return Task.CompletedTask;
-                }
+                );
             }
-            catch
+            else
             {
-                payload.Dispose();
-                throw;
+                ReadOnlyMemory<byte> unreliableHeader;
+                try
+                {
+                    unreliableHeader = UnreliableHeaderCodec.EncodeUnreliable(
+                        header,
+                        channel,
+                        bindingGeneration
+                    );
+                }
+                catch (ZlinkStreamException error)
+                    when (error.Error.Code == ZlinkStreamErrorCode.ValidationFailed)
+                {
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.InvalidOperation,
+                        error.Message,
+                        innerException: error
+                    );
+                }
+
+                var unreliableBody = new byte[unreliableHeader.Length + body.Length];
+                unreliableHeader.Span.CopyTo(unreliableBody);
+                body.CopyTo(unreliableBody.AsSpan(unreliableHeader.Length));
+                accepted = _socket.TrySendUnreliable(
+                    _routingId,
+                    channel,
+                    bindingGeneration,
+                    checked((ushort)unreliableHeader.Length),
+                    unreliableBody
+                );
             }
+
+            // Core accepts unreliable sends on every STREAM route; there is no reliable fallback.
+            if (!accepted)
+                throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotSupported);
+            return Task.CompletedTask;
         }
-        return SubmitRawAsync(payload, cancellationToken);
     }
 
     internal Task SubmitRawAsync(Message payload, CancellationToken cancellationToken) =>

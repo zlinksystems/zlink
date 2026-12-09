@@ -57,6 +57,22 @@ internal sealed class ZlinkStreamReceiveDispatcher(
     )
     {
         var header = headerCodec.Decode(frame.Header, captureFlow: false);
+        if (header.Kind == ZlinkStreamMessageKind.Unreliable)
+        {
+            // An Unreliable (kind 6) packet goes to the Send handlers with the same unreliable
+            // metadata a UDP packet carries in its Core prefix; there is no sequence to compare
+            // (stream-connector spec §5.1, §5.6).
+            frame = frame with
+            {
+                UdpInfo = new ZlinkUdpPacketInfo(header.Channel, 0, header.BindingGeneration),
+            };
+            header = header with
+            {
+                Kind = ZlinkStreamMessageKind.Send,
+                Channel = 0,
+                BindingGeneration = 0,
+            };
+        }
         ZlinkStreamActor? actor = null;
         if (frame.UdpInfo is { } info && !AcceptUnreliable(header, info, out actor))
             return;

@@ -279,7 +279,7 @@ public sealed partial class StreamConnectorTests
             );
             Assert.Equal(ZlinkStreamErrorCode.Disconnected, disconnected.Error.Code);
             var rejected = Assert.Throws<ZlinkStreamException>(() =>
-                udp.TrySubmitUnreliable(default, 0, null, CancellationToken.None)
+                udp.SubmitDatagramUnreliable(default, 0, null, CancellationToken.None)
             );
             Assert.Equal(ZlinkStreamErrorCode.Disconnected, rejected.Error.Code);
             await Assert.ThrowsAsync<IOException>(() => write.WaitAsync(UdpTestTimeout));
