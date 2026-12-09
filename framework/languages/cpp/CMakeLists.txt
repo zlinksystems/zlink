@@ -487,7 +487,7 @@ target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework PRIVATE protobuf::libprotobuf)
+target_link_libraries(zlink_framework PUBLIC protobuf::libprotobuf)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
@@ -821,7 +821,7 @@ set(ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
 foreach(dependency_dir IN ITEMS
     "${redis++_DIR}" "${hiredis_DIR}" "${libuv_DIR}"
     "${opentelemetry-cpp_DIR}" "${nlohmann_json_DIR}" "${Protobuf_DIR}"
-    "${protobuf_DIR}" "${gRPC_DIR}")
+    "${protobuf_DIR}" "${gRPC_DIR}" "${zlink_udp_issuer_DIR}")
   if(dependency_dir)
     list(APPEND ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
       "${dependency_dir}")
@@ -960,6 +960,13 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     endif()
     install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
       DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
+    if(NOT ZLINK_FRAMEWORK_CPP_SHARED AND zlink_udp_issuer_DIR)
+      zlink_framework_cpp_stage_dependency_config("${zlink_udp_issuer_DIR}")
+      if(WIN32)
+        install(FILES "$<TARGET_LINKER_FILE:zlink::udp_issuer>"
+          DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Framework)
+      endif()
+    endif()
   endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
@@ -1022,15 +1029,10 @@ endif()
 
 set(ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES "find_dependency(opentelemetry-cpp CONFIG COMPONENTS api)\n")
 set(ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
-set(ZLINK_FRAMEWORK_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
 if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
   string(CONCAT ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES}"
     "find_dependency(yyjson CONFIG)\n"
-    "find_package(protobuf CONFIG QUIET)\n"
-    "if(NOT protobuf_FOUND)\n"
-    "  find_dependency(Protobuf MODULE)\n"
-    "endif()\n"
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}\n"
     "${ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES}"
     "set(_zlink_saved_module_path \"\${CMAKE_MODULE_PATH}\")\n"
@@ -1040,11 +1042,12 @@ if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
     "unset(_zlink_saved_module_path)")
   string(CONCAT ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}")
-  string(CONCAT ZLINK_FRAMEWORK_CONFIG_IMPLEMENTATION_DEPENDENCIES
-    "find_package(protobuf CONFIG QUIET)\n"
-    "if(NOT protobuf_FOUND)\n"
-    "  find_dependency(Protobuf)\n"
-    "endif()")
+  if(TARGET zlink::udp_issuer)
+    string(APPEND ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
+      "\nif(NOT TARGET zlink::udp_issuer)\n"
+      "  find_dependency(zlink_udp_issuer CONFIG)\n"
+      "endif()\n")
+  endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   install(FILES "${CMAKE_CURRENT_LIST_DIR}/cmake/Findlz4.cmake"
@@ -1361,7 +1364,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ZLINK_ACTOR_JOIN_REQUEST_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-request-v1.json"
     ZLINK_ACTOR_JOIN_REPLY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-reply-v1.json")
   target_link_libraries(test_cpp_framework_service_wire_codec PRIVATE
-    zlink::framework protobuf::libprotobuf
+    zlink::framework
     zlink::framework_provider_abstractions
     nlohmann_json::nlohmann_json
     opentelemetry-cpp::api
@@ -2510,7 +2513,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
   target_use_zlink_gtest_main(test_cpp_framework_metadata_boundary)
-  target_link_libraries(test_cpp_framework_metadata_boundary PRIVATE protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_metadata_boundary zlink_framework_channel_header_proto)
   add_zlink_framework_test(
     test_cpp_framework_client_server_runtime
@@ -2577,8 +2579,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_client_server_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
-  target_link_libraries(test_cpp_framework_client_server_runtime PRIVATE
-    protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_client_server_runtime
     zlink_framework_channel_header_proto)
   set_tests_properties(test_cpp_framework_client_server_runtime PROPERTIES
@@ -3661,7 +3661,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_channel_messaging)
   target_link_libraries(test_cpp_framework_channel_messaging PRIVATE
-    zlink::framework protobuf::libprotobuf)
+    zlink::framework)
   add_zlink_framework_test(
     test_cpp_framework_fanout_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_fanout_admission.cpp
@@ -4524,8 +4524,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_route_payload_ownership PRIVATE
     framework/src ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
-  target_link_libraries(test_cpp_framework_route_payload_ownership PRIVATE
-    protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_route_payload_ownership
     zlink_framework_channel_header_proto)
   zlink_framework_cpp_add_test(
