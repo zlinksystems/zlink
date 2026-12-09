@@ -153,6 +153,7 @@ public sealed partial class StreamSessionForcedCleanupTests
     [InlineData("ws://127.0.0.1:4000", false)]
     [InlineData("wss://127.0.0.1:4000", false)]
     [InlineData("ipc:///tmp/zlink.sock", false)]
+    [InlineData("inproc://stream", false)]
     public void Connection_route_is_set_once_from_the_transport_core_reports(
         string localAddr,
         bool datagram
