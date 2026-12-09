@@ -106,13 +106,25 @@ public sealed partial class ZLinkPostgresqlLocationStore
             var size = 0;
             var more = false;
             byte[] position = last;
-            await using (var command = store.Command(snapshot.Connection, snapshot.Transaction,
-                $"SELECT key,value,version,expires_ms FROM {store.Records} WHERE namespace=@p0 AND substring(key from 1 for @p1)=@p2 AND key>@p3 ORDER BY key",
-                store.Namespace, prefix.Length, prefix, last))
-            await using (var reader = await command.ExecuteReaderAsync(token))
+            byte[]? upper = prefix.ToArray();
+            var bound = upper.Length - 1;
+            while (bound >= 0 && upper[bound] == byte.MaxValue) bound--;
+            if (bound < 0) upper = null;
+            else { upper = upper[..(bound + 1)]; upper[bound]++; }
+            while (true)
             {
+                var sql = $"SELECT key,value,version,expires_ms FROM {store.Records} WHERE namespace=@p0 AND key>=@p1 AND key>@p2" +
+                    (upper is null ? "" : " AND key<@p3") +
+                    (upper is null ? " ORDER BY key LIMIT @p3" : " ORDER BY key LIMIT @p4");
+                object[] args = upper is null
+                    ? [store.Namespace, prefix, position, request.Limit + 1]
+                    : [store.Namespace, prefix, position, upper, request.Limit + 1];
+                var rows = 0;
+                await using var command = store.Command(snapshot.Connection, snapshot.Transaction, sql, args);
+                await using var reader = await command.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
                 {
+                    rows++;
                     var key = reader.GetFieldValue<byte[]>(0);
                     var value = reader.GetFieldValue<byte[]>(1);
                     var version = reader.GetInt64(2);
@@ -127,6 +139,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                     size += itemSize;
                     position = key;
                 }
+                if (more || rows < request.Limit + 1) break;
             }
             if (Stopwatch.GetElapsedTime(snapshot.Started) >= TimeSpan.FromMinutes(5))
                 return new ZLinkStoreScanResult.Expired();
