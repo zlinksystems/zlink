@@ -39,11 +39,31 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
 
     protected async ValueTask<ZLinkOneWaySubmitResult> ExecuteAsync(byte? unreliableChannel = null)
     {
-        var frame = _builder.Build(
-            (codec, flags, messageName, metadata) =>
-                CreateHeader(codec, flags, messageName, metadata, context.CurrentDispatchContext),
-            out var header
-        );
+        // An unreliable send on a Core-backed stream builds its header for that connection's
+        // route here, once: Send on UDP, Unreliable (kind 6) on TCP, TLS, WS, WSS and IPC.
+        var route = unreliableChannel is not null ? context.ManagedStream : null;
+        Message frame;
+        ZlinkStreamHeader header;
+        try
+        {
+            frame = _builder.Build(
+                (codec, flags, messageName, metadata) =>
+                {
+                    var created = CreateHeader(
+                        codec, flags, messageName, metadata, context.CurrentDispatchContext
+                    );
+                    return route is null
+                        ? created
+                        : route.UnreliableHeader(created, unreliableChannel!.Value, 0);
+                },
+                out header
+            );
+        }
+        catch (ZlinkStreamException error)
+            when (route is not null && error.Error.Code == ZlinkStreamErrorCode.ValidationFailed)
+        {
+            throw ZLinkManagedStream.InvalidUnreliable(error);
+        }
         var result = await context.SubmitAsync(frame, header, unreliableChannel, bindingGeneration: 0).ConfigureAwait(false);
         if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
             context.TraceWritten(header);

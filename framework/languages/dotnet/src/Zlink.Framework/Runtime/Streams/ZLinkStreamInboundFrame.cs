@@ -2,7 +2,15 @@ using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Streams;
 
-internal readonly record struct ZLinkStreamUnreliableMetadata(byte Channel, ushort BindingGeneration);
+/// <param name="FromUnreliableKind">
+///     True when the metadata came from an <c>Unreliable</c> (kind 6) header rather than the Core
+///     UDP prefix. The session rejects such a packet on a UDP connection (stream-connector §5.1).
+/// </param>
+internal readonly record struct ZLinkStreamUnreliableMetadata(
+    byte Channel,
+    ushort BindingGeneration,
+    bool FromUnreliableKind = false
+);
 
 internal sealed class ZLinkStreamInboundFrame(
     Message header,
