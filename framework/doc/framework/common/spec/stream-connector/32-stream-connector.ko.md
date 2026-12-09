@@ -336,12 +336,13 @@ codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않�
 | Response | 3 | request의 성공 응답 |
 | Error | 4 | request의 실패 응답, 또는 request와 무관한 stream 오류 |
 | Control | 5 | connector 내부 control frame(§4.6) |
-| Unreliable | 6 | 채널마다 가장 최근 1건만 남는 단방향 packet. TCP·TLS·WS·IPC 연결에서 쓴다. UDP 연결의 비신뢰 송신은 Core 비신뢰 prefix가 채널과 세대를 나르고 framework header는 `Send`다 |
+| Unreliable | 6 | 채널마다 가장 최근 1건만 남는 단방향 packet. TCP·TLS·WS·WSS·IPC 연결에서 쓴다. UDP 연결의 비신뢰 송신은 Core 비신뢰 prefix가 채널과 세대를 나르고 framework header는 `Send`다 |
 
-비신뢰 송신은 연결 경로가 UDP면 Core 비신뢰 경로로, TCP·TLS·WS·IPC면 `Unreliable` packet으로 Core 연결별 비신뢰 큐에
+비신뢰 송신은 연결 경로가 UDP면 Core 비신뢰 경로로, TCP·TLS·WS·WSS·IPC면 `Unreliable` packet으로 Core 연결별 비신뢰 큐에
 넣는다. 어느 경로든 Core가 채널마다 가장 최근 1건만 남긴다. 상대 버전을 확인하는 협상은 없으며, client와 server는 같은
 버전으로 배포한다(대표님 2026-12-09 23:32). `Unreliable`을 모르는 옛 상대는 그 packet을 decode error로 처리한다. UDP 연결에서 `Unreliable` kind를 받으면 decode error다(UDP는
-`Send`+Core prefix 하나만 쓴다). 경로는 연결의 transport로 정하며, 경로를 모르는 송신은 없다.
+`Send`+Core prefix 하나만 쓴다). 경로는 연결의 transport로 정하며, 경로를 모르는 송신은 없다. INPROC 연결에는 Core
+비신뢰 큐가 없어 비신뢰 송신이 `NotSupported`로 실패한다(신뢰 송신으로 바꾸지 않는다).
 Core를 쓰지 않는 connector 구현(관리 코드로 TCP·TLS·WS를 직접 구현한 것)은 채널별 최신 큐와 890 bytes 검사를 같은 규칙으로
 직접 지키고, 그 상수가 Core 값과 같은지 시험으로 고정한다.
 
@@ -432,7 +433,7 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
   유지한다. 이미 열린 slot의 bound, 다른 열린 slot이 이미 쓰는 `actor_id`의 bound, 표에 없는
   slot의 unbound와 표에 없는 `actor_slot`을 실은 packet은 모두 `FrameDecodeFailed`이며 §9에 따라
   연결을 끝낸다.
-- **binding 세대**(비신뢰 경로용 — UDP는 Core prefix의 `bind_gen`, TCP·TLS·WS·IPC는 `Unreliable` header의 `binding_generation`): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
+- **binding 세대**(비신뢰 경로용 — UDP는 Core prefix의 `bind_gen`, TCP·TLS·WS·WSS·IPC는 `Unreliable` header의 `binding_generation`): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
   Framework의 bind 경로 한 곳이다. 한 session 안에서 slot이 처음 bind되면 1이고, 같은 slot이 unbound 뒤
   다시 bind될 때마다 1 늘며 65535 다음은 1이다(0은 쓰지 않는다). 세대 0은 "Actor slot이 없는 packet"을 뜻한다.
   [Session과 Actor binding §4](../server/04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)이 한 물리 session 안에서 끝난 binding의 slot을 다시 쓰지 않으므로(Actor slot 행), 0.36.0에서 세대는 늘 1이다. 재bind·순환 규칙은 slot 재사용을 허용할 때를 위해 둔다(PM 판정 2026-12-08 13:14).
