@@ -73,7 +73,7 @@ namespace Zlink.NetworkSync
     /// Owns the clock and snapshots for one joined Actor on a Manual-dispatch connection.
     /// Call from the same thread that pumps the connector.
     /// </summary>
-    public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
+    public sealed partial class NetworkSyncClient<TInput, TAction, TState> : IDisposable
     {
         private const ulong SampleLifetimeUs = 2_000_000;
         private const ulong IdleProbeIntervalUs = 500_000;
@@ -87,7 +87,7 @@ namespace Zlink.NetworkSync
         private ulong? _announcedSnapshotUs;
         private decimal _tickWaitUs;
         private readonly List<PendingAction> _pendingActions = new();
-        private Func<TState, JsonElement, TState>? _applyDelta;
+        private (Type Type, PrepareDelta Prepare)? _deltaDecoder;
         private readonly MatchClock _clock = new();
         private NetworkSyncPrediction<TInput, TAction, TState>? _prediction;
         private INetworkSyncPredictor<TInput, TAction, TState>? _predictionCallbacks;
@@ -98,6 +98,8 @@ namespace Zlink.NetworkSync
         private readonly PendingSamples _samples = new();
 
         private IZlinkStreamConnector? _connector;
+        private PayloadCodec _payloadCodec = PayloadCodec.Json;
+        private PayloadRejectionWarnings _snapshotWarnings;
         private IDisposable? _connectionStateHandler;
         private IDisposable? _pongHandler;
         private IDisposable? _snapshotHandler;
@@ -132,7 +134,7 @@ namespace Zlink.NetworkSync
 
         private decimal SnapshotIntervalUs => _announcedSnapshotUs ?? _defaultSnapshotUs;
 
-        /// <summary>Raised when a delta snapshot could not be applied (decoder or delta deserialization threw). The snapshot is dropped.</summary>
+        /// <summary>Raised when snapshot payload decoding or delta application fails. The snapshot is dropped.</summary>
         internal event Action<Exception>? SnapshotRejected;
 
         /// <summary>Raised with the missing base tick when a delta snapshot is dropped for lack of a baseline.</summary>
@@ -155,10 +157,14 @@ namespace Zlink.NetworkSync
         {
             if (_disposed) throw new ObjectDisposedException(GetType().Name);
             if (decoder is null) throw new ArgumentNullException(nameof(decoder));
-            if (_applyDelta is not null) throw new InvalidOperationException("A delta decoder is already registered.");
-            _applyDelta = (baseline, element) => decoder.Apply(
-                baseline,
-                JsonSerializer.Deserialize<TDelta>(element.GetRawText(), ZlinkStreamJsonCodec.SerializerOptions)!);
+            if (_deltaDecoder is not null) throw new InvalidOperationException("A delta decoder is already registered.");
+            _payloadCodec.ValidateGameType(typeof(TDelta), nameof(decoder));
+            PrepareDelta prepare = (codec, element) =>
+            {
+                var delta = codec.Decode<TDelta>(element);
+                return baseline => decoder.Apply(baseline, delta);
+            };
+            _deltaDecoder = (typeof(TDelta), prepare);
             return this;
         }
 
@@ -173,22 +179,27 @@ namespace Zlink.NetworkSync
                 throw new ArgumentNullException(nameof(connector));
             if (string.IsNullOrEmpty(matchId))
                 throw new ArgumentException("A match ID is required.", nameof(matchId));
-            if (connector.Options.DispatchMode != ZlinkStreamDispatchMode.Manual ||
-                connector.Options.PayloadCodec != null)
-                throw new ArgumentException("Use Manual dispatch and the default JSON codec.", nameof(connector));
+            if (connector.Options.DispatchMode != ZlinkStreamDispatchMode.Manual)
+                throw new ArgumentException("Use Manual dispatch.", nameof(connector));
+
+            var payloadCodec = PayloadCodec.Resolve(connector.Options.PayloadCodec);
+            payloadCodec.ValidateGameType(typeof(TInput), nameof(connector));
+            payloadCodec.ValidateGameType(typeof(TAction), nameof(connector));
+            payloadCodec.ValidateGameType(typeof(TState), nameof(connector));
+            if (_deltaDecoder is { } delta)
+                payloadCodec.ValidateGameType(delta.Type, nameof(connector));
 
             _connectionStateHandler = connector.OnConnectionStateChanged(OnConnectionStateChanged);
-            _pongHandler = connector.On<NetworkSyncPongV1>(NetworkSyncPackets.Pong, OnPong);
             try
             {
-                _snapshotHandler = connector.On<NetworkSyncSnapshotV1<TState>>(
-                    NetworkSyncPackets.Snapshot, OnSnapshot);
+                _pongHandler = connector.On(NetworkSyncPackets.Pong, OnPong);
+                _snapshotHandler = connector.On(NetworkSyncPackets.Snapshot, OnSnapshot);
             }
             finally
             {
                 if (_snapshotHandler is null)
                 {
-                    _pongHandler.Dispose();
+                    _pongHandler?.Dispose();
                     _pongHandler = null;
                     _connectionStateHandler?.Dispose();
                     _connectionStateHandler = null;
@@ -196,6 +207,7 @@ namespace Zlink.NetworkSync
             }
 
             _matchId = matchId;
+            _payloadCodec = payloadCodec;
             _connector = connector;
         }
 
@@ -318,7 +330,7 @@ namespace Zlink.NetworkSync
 
             var probe = _nextProbeId++;
             var ping = new NetworkSyncPingV1 { MatchId = _matchId!, ProbeId = probe, T1Us = now };
-            var send = connector.Send(ping).PacketName(NetworkSyncPackets.Ping);
+            var send = connector.Send(ping.ToJson()).PacketName(NetworkSyncPackets.Ping);
             _nextProbeAt = now + (_clock.HasSample ? IdleProbeIntervalUs : WarmupProbeIntervalUs);
             _samples.Remember(true, probe, now);
             return send.Async();
@@ -417,6 +429,8 @@ namespace Zlink.NetworkSync
             else
                 entries = Array.Empty<NetworkSyncAction<TAction>>();
 
+            var packet = _payloadCodec.PrepareInput(input, entries, out var encodedPayloadSize);
+
             if (_prediction is { } prediction)
             {
                 TAction[]? actions = null;
@@ -426,7 +440,7 @@ namespace Zlink.NetworkSync
                     for (var i = 0; i < entries.Length; i++)
                         actions[i] = entries[i].Payload!;
                 }
-                prediction.Run(targetTick, input, actions);
+                prediction.Run(targetTick, input, actions, encodedPayloadSize);
             }
 
             if (pending is not null)
@@ -434,20 +448,12 @@ namespace Zlink.NetworkSync
                     action.Attempted = true;
 
             var sentAt = _now();
-            var packet = new NetworkSyncInputV1<TInput, TAction>
-            {
-                MatchId = _matchId!,
-                Epoch = _epoch!.Value,
-                TargetTick = targetTick,
-                T1Us = sentAt,
-                LastSnapshotTick = FullSnapshotRequired ? null : _lastRestoredSnapshotTick,
-                Input = input,
-                Actions = entries,
-            };
-            var send = connector.Send(packet).PacketName(NetworkSyncPackets.Input);
-            _lastTargetTick = packet.TargetTick;
+            var payload = packet.EncodeAt(_matchId!, _epoch!.Value, targetTick, sentAt,
+                FullSnapshotRequired ? null : _lastRestoredSnapshotTick);
+            var send = connector.Send(payload).PacketName(NetworkSyncPackets.Input);
+            _lastTargetTick = targetTick;
             _nextProbeAt = sentAt + IdleProbeIntervalUs;
-            _samples.Remember(false, packet.TargetTick, sentAt);
+            _samples.Remember(false, targetTick, sentAt);
             await send.Async(cancellationToken).ConfigureAwait(false);
         }
 
@@ -501,8 +507,9 @@ namespace Zlink.NetworkSync
             _pongHandler = null;
             _snapshotHandler = null;
             _connector = null;
+            _payloadCodec = PayloadCodec.Json;
             _predictionCallbacks = null;
-            _applyDelta = null;
+            _deltaDecoder = null;
             _pendingActions.Clear();
             _prediction = null;
             _matchId = null;
@@ -512,10 +519,10 @@ namespace Zlink.NetworkSync
             _clock.Reset();
         }
 
-        private ValueTask OnPong(ZlinkStreamMessage<NetworkSyncPongV1> message, CancellationToken _)
+        private ValueTask OnPong(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            var pong = message.Payload;
+            var pong = message.Payload.FromJson<NetworkSyncPongV1>();
             if (pong != null && Matches(pong.Anchor) &&
                 TryEcho(true, pong.ProbeId, pong.T1Us, pong.HoldUs, now, out var rtt))
             {
@@ -533,23 +540,42 @@ namespace Zlink.NetworkSync
         )
         {
             if (change.Current == ZlinkStreamConnectionState.Connected &&
-                (change.Previous is ZlinkStreamConnectionState.Reconnecting or ZlinkStreamConnectionState.Disconnected) &&
-                _epoch is not null)
-                ResetTimeline(_clock.TickUs);
+                change.Previous is ZlinkStreamConnectionState.Reconnecting or ZlinkStreamConnectionState.Disconnected)
+            {
+                _snapshotWarnings = default;
+                if (_epoch is not null)
+                    ResetTimeline(_clock.TickUs);
+            }
             return default;
         }
 
-        private ValueTask OnSnapshot(ZlinkStreamMessage<NetworkSyncSnapshotV1<TState>> message, CancellationToken _)
+        private ValueTask OnSnapshot(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            var snapshot = message.Payload;
-            if (snapshot is null || !Matches(snapshot.Anchor))
+            NetworkSyncSnapshotV1<TState>? snapshot;
+            Func<TState, TState>? applyDelta;
+            ulong? decodingBaseTick = null;
+            try
+            {
+                snapshot = _payloadCodec.ReadSnapshot(message.Payload, this);
+                if (snapshot is null)
+                    return default;
+
+                decodingBaseTick = snapshot.BaseTick;
+                applyDelta = snapshot.HasDelta ? _payloadCodec.ReadDelta(snapshot.Delta, _deltaDecoder?.Prepare) : null;
+            }
+            catch (Exception error)
+            {
+                if (decodingBaseTick is { } baseTick)
+                    RequireFullSnapshot(baseTick);
+                DropSnapshot(error, now);
                 return default;
+            }
 
             EnterEpoch(snapshot.Anchor);
             AdoptAnchor(snapshot.Anchor);
             var fullState = snapshot.HasState;
-            var usable = fullState || TryApplyDelta(snapshot);
+            var usable = fullState || TryApplyDelta(snapshot, applyDelta!, now);
             if (fullState)
                 FullSnapshotRequired = false;
             if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
@@ -577,6 +603,13 @@ namespace Zlink.NetworkSync
             return default;
         }
 
+        private void DropSnapshot(Exception error, ulong now)
+        {
+            if (_snapshotWarnings.TryReport(unchecked((long)now), 1_000_000, out var rejected))
+                SnapshotPayloadWarning.Report(rejected, error);
+            SnapshotRejected?.Invoke(error);
+        }
+
         // The server is ahead of the IDs handed out so far (for example after a reconnect). Actions never sent
         // can take new IDs; an action that was already sent keeps its ID so the server's duplicate check applies.
         private void RenumberUnsentActions()
@@ -593,7 +626,7 @@ namespace Zlink.NetworkSync
         }
 
         // Applies the delta to the retained baseline. Without one, the input acknowledgement is omitted so the server sends full state.
-        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot)
+        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot, Func<TState, TState> applyDelta, ulong now)
         {
             var baseTick = snapshot.BaseTick!.Value;
             NetworkSyncSnapshotV1<TState>? baseline = null;
@@ -601,27 +634,29 @@ namespace Zlink.NetworkSync
                 if (_snapshots[i].Anchor.Tick == baseTick)
                     baseline = _snapshots[i];
 
-            if (baseline is null || _applyDelta is null)
+            if (baseline is null)
             {
-                FullSnapshotRequired = true;
-                BaselineMissing?.Invoke(baseTick);
+                RequireFullSnapshot(baseTick);
                 return false;
             }
 
             try
             {
-                snapshot.State = _applyDelta(baseline.State!, snapshot.Delta);
+                snapshot.State = applyDelta(baseline.State!);
             }
             catch (Exception error)
             {
-                // A delta the decoder or the DTO cannot handle is dropped like one without a baseline. The error
-                // is reported, not swallowed, but it must not travel into the game's dispatch.
-                FullSnapshotRequired = true;
-                BaselineMissing?.Invoke(baseTick);
-                SnapshotRejected?.Invoke(error);
+                RequireFullSnapshot(baseTick);
+                DropSnapshot(error, now);
                 return false;
             }
             return true;
+        }
+
+        private void RequireFullSnapshot(ulong baseTick)
+        {
+            FullSnapshotRequired = true;
+            BaselineMissing?.Invoke(baseTick);
         }
 
         private bool Matches(MatchTimelineAnchor anchor) =>

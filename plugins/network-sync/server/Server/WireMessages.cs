@@ -13,7 +13,10 @@ internal sealed record NetworkSyncInputV1<TInput, TAction>(
     [property: JsonPropertyName("t1_us")] ulong T1Us,
     [property: JsonPropertyName("last_snapshot_tick")] ulong? LastSnapshotTick,
     TInput Input,
-    ActionV1<TAction>[] Actions);
+    // The input handler rejects both a missing array and an explicit null before accepting the packet.
+    ActionV1<TAction>[]? Actions = null,
+    [property: JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? PayloadCodec = null);
 
 internal readonly record struct ActionV1<TAction>(
     [property: JsonPropertyName("action_id")] ulong Id,
@@ -52,7 +55,9 @@ internal sealed record NetworkSyncSnapshotV1<TState>(
     [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
     [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
     [property: JsonPropertyName("used_fallback_input")] bool UsedFallbackInput,
-    [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback);
+    [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback,
+    [property: JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? PayloadCodec = null);
 
 /// <summary>The delta form of a snapshot (12 spec section 4): <c>base_tick</c> and <c>delta</c> replace <c>state</c>.</summary>
 [ZLinkPacket("NetworkSyncSnapshotV1")]
@@ -63,7 +68,9 @@ internal sealed record NetworkSyncDeltaSnapshotV1<TDelta>(
     [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
     [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
     [property: JsonPropertyName("used_fallback_input")] bool UsedFallbackInput,
-    [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback);
+    [property: JsonPropertyName("input_feedback")] FeedbackV1? InputFeedback,
+    [property: JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? PayloadCodec = null);
 
 internal sealed record NetworkSyncPongV1(
     AnchorV1 Anchor,

@@ -134,6 +134,7 @@ class bound_session_delivery_fence_t
 
 namespace
 {
+constexpr std::uint16_t actor_binding_generation = 1;
 
 void require_valid_raw_message (const zlink::message_t &message)
 {
@@ -210,6 +211,42 @@ void observe_bound_session_write (
               trace_detached_bound_session_send_failure (
                 state, actor_id, "accepted=true detached=true",
                 message_flow_reason_t::target_closed, nullptr, nullptr);
+      });
+}
+
+std::string failure_text (const result_t<void> &terminal)
+{
+    return terminal.error () ? terminal.error ()->what () : "unknown failure";
+}
+
+//  The client must learn the Actor slot (`$zlink.actor.bound`) and its generation
+//  (`$zlink.actor.generation`) before the binding is usable. When either write fails the binding
+//  ends through the one disconnect path a closed Session uses: the owner's disconnect dispatch
+//  runs once, then the binding is unbound and `$zlink.actor.unbound` is sent. Ending it with the
+//  unbind alone would mark the Actor disconnected and the later Session close would find nothing
+//  to dispatch.
+void observe_binding_notification (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                   std::string actor_id,
+                                   std::function<task_t<void> ()> disconnect,
+                                   task_t<void> task)
+{
+    auto running = std::make_shared<task_t<void>> (std::move (task));
+    detail::observe_task_terminal (
+      *running, [running, state, actor_id = std::move (actor_id),
+                 disconnect = std::move (disconnect)] (const result_t<void> &terminal) {
+          if (terminal)
+              return;
+          trace_detached_bound_session_send_failure (
+            state, actor_id, "binding_notification_failed=" + failure_text (terminal),
+            message_flow_reason_t::target_closed, nullptr, nullptr);
+          auto disconnecting = std::make_shared<task_t<void>> (disconnect ());
+          detail::observe_task_terminal (*disconnecting, [disconnecting, state, actor_id] (
+                                                           const result_t<void> &disconnected) {
+              if (!disconnected)
+                  trace_detached_bound_session_send_failure (
+                    state, actor_id, "binding_notification_disconnect_failed=" + failure_text (disconnected),
+                    message_flow_reason_t::target_closed, nullptr, nullptr);
+          });
       });
 }
 
@@ -948,6 +985,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     std::shared_ptr<detail::bound_session_sink_t> sink;
     std::optional<std::uint64_t> stream_binding_token;
     bool local_submission = false;
+    bool udp_submission = false;
     std::shared_ptr<detail::bound_session_delivery_fence_t> completion_fence;
     detail::actor_gateway_state_t::bound_session_sender_t remote_sender;
     stream_header_t header;
@@ -1000,8 +1038,10 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             local_submission =
               found->second.bound_session_stream_sink || !found->second.bound_session_route;
             queue_key = bound_session_send_queue_key (actor_id, found->second);
-            if (found->second.bound_session_stream_sink)
+            if (found->second.bound_session_stream_sink) {
                 stream_binding_token = found->second.binding_token;
+                udp_submission = found->second.bound_stream && found->second.bound_stream->_state->udp;
+            }
         }
         return std::nullopt;
     });
@@ -1019,9 +1059,10 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
       [state = _state, queue_key = std::move (queue_key), actor_id, sink = std::move (sink),
        remote_sender = std::move (remote_sender), actor_ref = *_actor_ref,
        expected_binding_generation = _expected_binding_generation, header = std::move (header),
-       payload, codec, stream_binding_token, local_submission,
+       payload, codec, stream_binding_token, local_submission, udp_submission,
        completion_fence = std::move (completion_fence)] (
-        const std::string &name, const send_call_t::metadata_map_t &) mutable -> task_t<void> {
+        const std::string &name, const send_call_t::metadata_map_t &,
+        std::optional<std::uint8_t> channel) mutable -> task_t<void> {
           if (completion_fence && !completion_fence->try_add ())
               completion_fence.reset ();
           std::function<void (result_t<void>)> complete;
@@ -1059,23 +1100,35 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
               };
           }
+          std::optional<task_t<void>> udp_accepted;
+          if (udp_submission && channel) {
+              auto accepted = std::make_shared<task_completion_source_t<void>> ();
+              udp_accepted.emplace (accepted->task ());
+              complete = [accepted = std::move (accepted), after = std::move (complete)] (
+                           result_t<void> terminal) mutable {
+                  accepted->complete (terminal);
+                  if (after)
+                      after (std::move (terminal));
+              };
+          }
           const auto submitted = enqueue_bound_session_send (
             state, queue_key, actor_id,
             {[before_dispatch = std::move (before_dispatch), sink, remote_sender, actor_ref,
               expected_binding_generation, header, payload, codec,
-              name] () mutable -> task_t<result_t<void>> {
+              name, channel] () mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
                      before_dispatch ();
                  try {
                      if (sink) {
-                         co_await (*sink) (name, codec, payload);
+                         co_await (*sink) (name, codec, payload, channel);
                          co_return result_t<void>::success ();
                      }
                      co_return co_await remote_sender (actor_ref, expected_binding_generation,
                                                        header, payload);
                  }
-                 catch (const framework_exception_t &error) {
-                     co_return detail::result_access_t::failure<void> (error);
+                 catch (const framework_exception_t &) {
+                     // Keep the thrown object: a Core submit failure rides on it as the nested cause.
+                     co_return detail::result_access_t::failure<void> (std::current_exception ());
                  }
                  catch (const std::exception &error) {
                      co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
@@ -1092,6 +1145,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                 state, actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
+          if (udp_accepted)
+              return std::move (*udp_accepted);
           return task_t<void> (result_t<void>::success ());
       }));
 }
@@ -2116,6 +2171,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     {
         std::optional<detail::actor_session_binding_snapshot_t> previous;
         std::optional<task_t<void>> submitted;
+        std::optional<task_t<void>> generation_submitted;
     };
     auto publication = std::make_shared<publication_t> ();
     state->sync ([&] {
@@ -2162,13 +2218,15 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             return;
         }
         (void) reuse_current;
-        if (binding_context->next_actor_slot > std::numeric_limits<std::uint16_t>::max ())
-            throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                         "Session Actor slots are exhausted");
+
         if (state->next_binding_token == 0
             || state->next_binding_token == std::numeric_limits<std::uint64_t>::max ())
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                          "Session binding generation is exhausted");
+        constexpr auto max_slot = std::numeric_limits<std::uint16_t>::max ();
+        if (binding_context->next_actor_slot > max_slot)
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Session Actor slots are exhausted");
         actor_slot = static_cast<std::uint16_t> (binding_context->next_actor_slot++);
         token = state->next_binding_token++;
         if (current != binding_context->actor_tokens.end ())
@@ -2195,11 +2253,12 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         co_return bound_actor ();
     }
     try {
-        auto publish_stream = [state, actor_ref, actor_slot, token, actor_id, publication,
+        auto publish_stream = [state, actor_ref, actor_slot, token, actor_id,
+                               publication,
                                stream = *stream, codec, session_id] {
             publication->previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
-              [state, stream, actor_slot, actor_id, publication] () mutable {
+              [stream, actor_slot, actor_id, publication] () mutable {
                   const auto payload =
                     detail::stream_runtime_t::encode_actor_bound_payload (actor_slot, actor_id);
                   stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
@@ -2211,6 +2270,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                         std::move (header),
                         zlink::message_t::from (std::string (payload.begin (), payload.end ())))
                       .async ());
+                  const auto generation = detail::stream_runtime_t::encode_actor_generation_payload (
+                    actor_slot, actor_binding_generation);
+                  stream_header_t generation_header (
+                    stream_message_kind_t::control, stream_codec_t::raw, stream_header_flags_t::none,
+                    std::nullopt, "$zlink.actor.generation", {});
+                  publication->generation_submitted.emplace (
+                    stream.write_packet_with_header (
+                      std::move (generation_header), zlink::message_t::from (generation)).async ());
               });
         };
         if (native_binder)
@@ -2218,8 +2285,15 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
               native_binder (actor_ref, token, actor_slot, std::move (publish_stream)));
         else
             state->sync (publish_stream);
+        const auto disconnect_binding = [state, actor_ref, token, binding_context] {
+            return session_actor_t (state, actor_ref, token, binding_context).notify_disconnected ();
+        };
         if (publication->submitted)
-            observe_bound_session_write (state, actor_id, std::move (*publication->submitted));
+            observe_binding_notification (state, actor_id, disconnect_binding,
+                                          std::move (*publication->submitted));
+        if (publication->generation_submitted)
+            observe_binding_notification (state, actor_id, disconnect_binding,
+                                          std::move (*publication->generation_submitted));
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
             registrar (actor_ref).value ();
@@ -2337,11 +2411,18 @@ void detail::session_actor_manager_access_t::bind_native (
 
 std::optional<session_actor_t>
 detail::session_actor_manager_access_t::find_slot (session_actor_manager_t &manager,
-                                                   std::uint16_t actor_slot)
+                                                   std::uint16_t actor_slot,
+                                                   std::optional<std::uint16_t> generation)
 {
     if (actor_slot == 0 || !manager._binding_context)
         return std::nullopt;
-    return manager._state->sync ([&] { return find_slot_on_lane (manager, actor_slot); });
+    return manager._state->sync ([&] () -> std::optional<session_actor_t> {
+        if (generation
+            && (!manager._binding_context->stream_state->udp
+                || *generation != actor_binding_generation))
+            return std::nullopt;
+        return find_slot_on_lane (manager, actor_slot);
+    });
 }
 
 std::optional<session_actor_t>
@@ -2550,7 +2631,8 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
     return std::make_shared<bound_session_sink_t> (
       [weak_state = std::move (weak_state), staged_actor = std::move (staged_actor),
        staged_route = std::move (staged_route), actor_id] (
-        std::string packet_name, stream_codec_t codec, const zlink::message_t &payload) mutable {
+        std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
+        std::optional<std::uint8_t>) mutable {
           const auto state = weak_state.lock ();
           if (!state) {
               return task_t<void> (result_t<void>::failure (
@@ -2724,13 +2806,20 @@ result_t<void> admit_bound_session_registration (const actor_bound_session_route
 result_t<void> bind_session_components (
   const std::shared_ptr<actor_gateway_state_t> &state,
   actor_ref_t actor_ref,
-  bound_session_sink_t sink,
+  bound_session_reliable_sink_t sink,
   stream_codec_t codec,
   bool replace_existing,
   std::optional<actor_bound_session_route_t> route,
   actor_bound_session_transition_t *transition = nullptr,
   const std::function<bool (const actor_bound_session_route_t &)> &before_publish = {})
 {
+    const auto reliable_sink = [&] {
+        return std::make_shared<bound_session_sink_t> (
+          [sink = std::move (sink)] (std::string name, stream_codec_t codec,
+                                   const zlink::message_t &payload, std::optional<std::uint8_t>) {
+              return sink (std::move (name), codec, payload);
+          });
+    };
     const auto actor_id = std::string (actor_ref.actor_id ().value ());
     return state->sync ([&] {
         auto found = state->actors_by_id.find (actor_id);
@@ -2814,7 +2903,7 @@ result_t<void> bind_session_components (
                     if (!keep_existing_sink) {
                         found->second.bound_session_stream_sink = false;
                         state->bound_session_sinks[actor_id] =
-                          std::make_shared<bound_session_sink_t> (std::move (sink));
+                          reliable_sink ();
                     }
                     if (transition != nullptr) {
                         transition->current = *route;
@@ -2835,7 +2924,7 @@ result_t<void> bind_session_components (
             if (current != state->actors_by_id.end ())
                 current->second.bound_session_stream_sink = false;
             state->bound_session_sinks[actor_id] =
-              std::make_shared<bound_session_sink_t> (std::move (sink));
+              reliable_sink ();
         }
         return result_t<void>::success ();
     });
@@ -3113,14 +3202,19 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.actor_slot = actor_slot;
     found->second.bound_stream = stream;
     state->bound_session_sinks[actor_id] = std::make_shared<detail::bound_session_sink_t> (
-      [stream = std::move (stream), actor_slot] (std::string packet_name,
-                                                 stream_codec_t payload_codec,
-                                                 const zlink::message_t &payload) mutable {
+      [stream = std::move (stream), actor_slot] (
+        std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
+        std::optional<std::uint8_t> channel) mutable {
           stream_header_t header (stream_message_kind_t::send, payload_codec,
                                   stream_header_flags_t::none, std::nullopt,
                                   std::move (packet_name));
           if (actor_slot != 0)
               header.with_actor_slot (actor_slot);
+          if (channel) {
+              const std::uint16_t generation =
+                actor_slot != 0 ? actor_binding_generation : detail::no_actor_binding_generation;
+              header.unreliable = stream_unreliable_t{*channel, generation};
+          }
           return stream.write_packet_with_header (std::move (header), payload).async ();
       });
 
@@ -3235,7 +3329,7 @@ result_t<void> actor_gateway_runtime_t::bind_session_route (
 
 result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_session_route (
   actor_ref_t actor_ref,
-  bound_session_sink_t sink,
+  bound_session_reliable_sink_t sink,
   actor_bound_session_route_t route,
   stream_codec_t codec,
   std::function<bool (const actor_bound_session_route_t &)> before_publish)
@@ -3595,9 +3689,10 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
     });
 }
 
-void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
-                                                     std::string session_id,
-                                                     std::uint64_t binding_token)
+void actor_gateway_runtime_t::unbind_session_stream (
+  std::string actor_id,
+  std::string session_id,
+  std::uint64_t binding_token)
 {
     std::optional<stream_t> stream;
     std::uint16_t actor_slot = 0;
@@ -3710,13 +3805,13 @@ actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_r
         }
         sink = found_sink->second;
         if (found->second.bound_session_stream_sink || !found->second.bound_session_route)
-            submitted.emplace ((*sink) (std::move (packet_name), codec, payload));
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
         return result_t<void>::success ();
     });
     if (!admitted)
         return admitted;
     if (!submitted)
-        submitted.emplace ((*sink) (std::move (packet_name), codec, payload));
+        submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
     auto sent = detail::task_result_access_t::read (*submitted);
     if (!sent) {
         return result_t<void>::failure (sent.error_kind (),
@@ -3793,13 +3888,13 @@ actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_
                   admitted_session_rid ? &*admitted_session_rid : nullptr);
             }
             if (current->second.bound_session_stream_sink || !current->second.bound_session_route)
-                submitted.emplace ((*sink) (std::move (packet_name), codec, payload));
+                submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
             return result_t<void>::success ();
         });
         if (!admitted)
             return task_t<void> (admitted);
         if (!submitted)
-            submitted.emplace ((*sink) (std::move (packet_name), codec, payload));
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
         std::function<void (const result_t<void> &)> observe;
         if (detail::message_flow_tracer_t (state->dispatch).capture_enabled ()) {
             observe = [actor_gateway, state, actor_id,

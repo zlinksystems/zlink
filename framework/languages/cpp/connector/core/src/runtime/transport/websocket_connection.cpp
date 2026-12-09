@@ -169,8 +169,11 @@ parse_websocket_endpoint_with_prefix (const std::string &endpoint, std::string_v
         return std::nullopt;
     }
 
+    auto host = authority.substr (0, colon);
+    if (host.size () > 2 && host.front () == '[' && host.back () == ']')
+        host = host.substr (1, host.size () - 2);
     return websocket_endpoint_parts_t{
-      authority.substr (0, colon), authority.substr (colon + 1),
+      std::move (host), authority, authority.substr (colon + 1),
       path_start == std::string::npos ? std::string ("/") : endpoint.substr (path_start)};
 }
 
@@ -241,7 +244,7 @@ void connect_websocket_async (
                     }
                     stream->binary (true);
                     stream->async_handshake (
-                      endpoint.host, endpoint.target,
+                      endpoint.authority, endpoint.target,
                       [&io_context, stream, control, callback = std::move (callback)] (
                         boost::system::error_code handshake_error) mutable {
                           if (control->cancelled ()) {
@@ -275,7 +278,10 @@ void connect_websocket_secure_async (
     context->set_default_verify_paths ();
     auto stream =
       std::make_shared<websocket::stream<ssl::stream<tcp::socket>>> (connect_strand, *context);
-    SSL_set_tlsext_host_name (stream->next_layer ().native_handle (), endpoint.host.c_str ());
+    boost::system::error_code address_error;
+    (void) asio::ip::make_address (endpoint.host, address_error);
+    if (address_error)
+        SSL_set_tlsext_host_name (stream->next_layer ().native_handle (), endpoint.host.c_str ());
     if (skip_server_certificate_validation) {
         stream->next_layer ().set_verify_mode (ssl::verify_none);
     } else {
@@ -341,7 +347,7 @@ void connect_websocket_secure_async (
                           }
                           stream->binary (true);
                           stream->async_handshake (
-                            endpoint.host, endpoint.target,
+                            endpoint.authority, endpoint.target,
                             [&io_context, context, stream, control,
                              callback = std::move (callback)] (
                               boost::system::error_code websocket_error) mutable {

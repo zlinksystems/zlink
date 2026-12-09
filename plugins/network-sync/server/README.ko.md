@@ -6,7 +6,7 @@
 ## 사용
 
 - 매치 Spot은 `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>`를 상속하고 `OnActorJoinAsync`, `Step(in NetworkSyncStep)`, `Capture()`를 재정의합니다(`Capture()` 대신 `INetworkSyncInterest<TState>`를 구현해도 됩니다). `Options`를 재정의해 `NetworkSyncOptions`(틱·스냅샷 속도, `InputHold`, 늦은 행동·되감기 실패 정책, 코덱)를 정합니다. Framework 생명주기 이름(`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`)은 protected virtual이며 기반 클래스의 처리 뒤에 불립니다. SpotWide 실행 방식과 재배치 끄기로 등록합니다.
-- `Options.Codec`은 `application/json`만 지원합니다. 다른 Framework 코덱은 구성 단계에서 `NotSupportedException`입니다.
+- `Options.Codec`은 대소문자를 구분하지 않고 `application/json`(기본값), `application/x-protobuf`, `application/x-msgpack`을 받습니다. 입력, 행동, 상태, 델타에는 생성된 Protobuf 메시지 타입이나 MessagePack으로 직렬화할 수 있는 타입을 사용합니다. client도 같은 코덱으로 설정합니다. 매치 패킷은 [Network Sync wire 규약](../protocol/README.ko.md)을 따릅니다.
 - **Session dispatch는 반드시 `NetworkSyncSession.TryRelayAsync`를 거쳐야 합니다.** 입력 바이트 한도는 typed Spot handler가 원본 바이트를 받지 못하므로 Session 입구에서 원본 payload 길이로만 검사합니다. 이 호출 없이 Actor로 넘긴 입력은 크기 검사를 건너뜁니다.
 - 수신자마다 진행 중인 send admission 하나와 아직 보내지 않은 최신 스냅샷 하나만 보관합니다. 틱은 admission을 기다리지 않으므로 느린 client가 Spot을 막지 않습니다.
 - 시뮬레이션(`Step`·`Capture`)이 예외를 던지면 timer를 멈추고 Spot을 닫습니다.

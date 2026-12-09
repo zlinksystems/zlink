@@ -167,12 +167,17 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
 연결 계층의 비신뢰 채널(yojimbo 채널 1)에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`로 싣는다
 (Framework UDP 전송 스펙 §3.3과 같은 배치). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
+`tcp`·`tls`·`ws`·`wss`·`ipc` 연결에서는 같은 연결별 큐에 넣되 비신뢰 prefix를 붙이지 않고 `body_`를 그대로 일반 길이 prefix 메시지로
+쓴다(core wire 변경 없음). 채널과 binding 세대는 Framework header(`Unreliable` kind)가 나르므로 core는 `binding_generation_`을 쓰지 않는다.
+엔진은 쓰기 직전에 신뢰 큐와 비신뢰 큐에서 1건씩 번갈아 꺼낸다. 비신뢰 큐는 SNDHWM·쓰기 가능 판정에 들어가지 않고, 새 연결은 빈
+큐로 시작한다(끊긴 연결의 남은 것은 다시 보내지 않는다).
 남은 1건은 다음 서버 송신 틱에 나간다(틱 주기는 연결 계층 설정이 소유한다, Framework UDP 전송 스펙 §3.4). `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
 `seq`는 연결마다 채널별로 0에서 시작해 1씩 늘고 `2^32`에서 0으로 돈다. 받는 쪽 core는 채널의 첫 packet을 그대로 받고, 그 뒤로는 `(seq - 마지막으로 받은 seq) mod 2^32`가 1 이상 `2^31` 미만일 때만 새 packet으로 받는다(serial number arithmetic). 같거나 오래된 packet은 버린다. 받은 packet은 PACKET frame으로 복원해 일반 수신 경로로 넘긴다.
 신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 최대값을 돌려준다. 값은 연결 계층 비신뢰 메시지의 인라인 상한 900 byte에서
-비신뢰 prefix 10 byte를 뺀 890이다(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/src/runtime/sockets/stream/unreliable_channel_queue.hpp` `zlink::unreliable::ChannelLayer::PrefixBytes`; 상수 소유자는 이 두 곳).
+비신뢰 prefix 10 byte를 뺀 890이다(`core/src/runtime/sockets/stream/unreliable_channel_queue.hpp`의 `zlink::unreliable::InlinePayloadBytes`·`ChannelLayer::PrefixBytes`·`MaxUnreliableBodyBytes`가 소유자다).
+같은 890 상한을 모든 경로에 적용하고 한 곳에서 검사한다.
 Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는 연결 계층 packet 1200 byte(`maxPacketSize`) 안에 netcode·yojimbo 헤더와 묶음 여유를 남기기 때문이다.
 
 | 경우 | 결과 | errno |
@@ -182,13 +187,12 @@ Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는
 | `body_size_` > `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
 | `body_`가 NULL, `body_size_ == 0`, `header_length_ == 0` 또는 `header_length_ > body_size_` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EINVAL` |
 | `target_rid_`의 연결이 없거나 종료 중 | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
-| `target_rid_`가 UDP가 아닌 연결(`tcp`·`tls`·`ws`·`wss`) | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
 | context 종료 | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
-| `ZLINK_HAVE_UDP` 없이 빌드한 core에서 호출 | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
 
 `ZLINK_HAVE_UDP` 없이 빌드한 core에서 `udp://` bind는 다른 미지원 transport와 같이 `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT`이고([소켓 공통 bind](README.ko.md)), UDP stream option 설정·조회는 `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`이다.
 
-UDP가 아닌 연결의 비신뢰 송신 계약(쓰기 직전까지 채널별 최신 큐, 비신뢰 frame 종류)은 Framework가 소유한다(Framework UDP 전송 스펙 §4.1).
+모든 연결의 채널별 최신 큐는 core가 소유하고, 비신뢰 frame 종류(`Unreliable` kind)와 binding 세대 판정은 Framework가 소유한다
+([stream-connector §5.1·§5.6](../../../../../framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md#51-message-kind)).
 큐 대기 시간 상한은 두지 않는다. 채널별 최신 1건만 남고 다음 송신 틱에 나가므로 상한이 따로 버릴 packet이 없다.
 송신 예산(§3.4)을 넣을 때 다시 판정한다.
 
@@ -310,7 +314,7 @@ ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
 | 경우 | 결과 | `info_` |
 |---|---|---|
 | 비신뢰 경로 header | `ZLINK_CONFIG_OK` | `unreliable = 1`, `channel`·`sequence`·`binding_generation`은 prefix 값 그대로 |
-| 신뢰 경로 header(TCP·TLS·WS·WSS 연결, UDP 신뢰 채널) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
+| 신뢰 경로 header(UDP 신뢰 채널), 그리고 TCP·TLS·WS·WSS·IPC 연결의 모든 header(비신뢰 큐로 보낸 것 포함 — 채널은 Framework header가 나른다) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
 | `ZLINK_HAVE_UDP` 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
 | `header_` 또는 `info_`가 NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
 | `info_->size` < 이 판의 크기(12 byte) | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |

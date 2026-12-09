@@ -11,6 +11,7 @@
 #include <boost/beast/websocket.hpp>
 #ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
 #include <boost/asio/ssl/stream.hpp>
+#include <boost/beast/websocket/ssl.hpp>
 #endif
 
 #include <algorithm>
@@ -259,6 +260,7 @@ using stream_host_detail::socket_endpoint_text;
 using stream_host_detail::stream_trace_enabled;
 using stream_host_detail::stream_uses_tls;
 using stream_host_detail::stream_uses_websocket;
+using stream_host_detail::stream_uses_wss;
 
 namespace
 {
@@ -288,7 +290,7 @@ template <typename TStream> tcp::socket &tcp_socket (TStream &stream)
     if constexpr (std::is_same_v<TStream, tcp::socket>) {
         return stream;
     } else {
-        return stream.next_layer ();
+        return tcp_socket (stream.next_layer ());
     }
 }
 
@@ -730,35 +732,41 @@ void stream_host_service_t::listener_t::handle_boost_accept (
     }
     trace_stream_host ("accept", _stream);
     track_socket (connection);
-    if (stream_uses_websocket (_stream)) {
-        auto websocket_connection =
-          make_transport<websocket_stream_t> (connection, std::move (connection->socket));
+    const auto track_and_run = [this, &connection] (auto transport, auto handle) {
         {
             const std::lock_guard<std::mutex> lock (_sockets_mutex);
             _sockets.erase (&connection->socket);
         }
-        track_stream (connection, websocket_connection);
-        {
-            const std::lock_guard<std::mutex> lock (_workers_mutex);
-            _workers.emplace_back ([this, connection, websocket_connection] {
-                handle_websocket_connection (connection, websocket_connection);
-            });
-        }
-    } else if (stream_uses_tls (_stream)) {
+        track_stream (connection, transport);
+        const std::lock_guard<std::mutex> lock (_workers_mutex);
+        _workers.emplace_back ([connection, transport = std::move (transport), handle] {
+            handle (connection, transport);
+        });
+    };
+    const auto websocket = [this] (auto owner, auto transport) {
+        handle_websocket_connection (std::move (owner), std::move (transport));
+    };
+    if (stream_uses_wss (_endpoint)) {
 #ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-        auto tls_connection = make_transport<ssl::stream<tcp::socket>> (
-          connection, std::move (connection->socket), *_tls_context);
-        {
-            const std::lock_guard<std::mutex> lock (_sockets_mutex);
-            _sockets.erase (&connection->socket);
-        }
-        track_stream (connection, tls_connection);
-        {
-            const std::lock_guard<std::mutex> lock (_workers_mutex);
-            _workers.emplace_back ([this, connection, tls_connection] {
-                handle_tls_connection (connection, tls_connection);
-            });
-        }
+        using wss_stream_t = boost::beast::websocket::stream<ssl::stream<tcp::socket>>;
+        track_and_run (
+          make_transport<wss_stream_t> (connection, std::move (connection->socket), *_tls_context),
+          websocket);
+#else
+        close_connection (connection->socket);
+#endif
+    } else if (stream_uses_websocket (_endpoint)) {
+        track_and_run (
+          make_transport<websocket_stream_t> (connection, std::move (connection->socket)),
+          websocket);
+    } else if (stream_uses_tls (_endpoint)) {
+#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
+        track_and_run (
+          make_transport<ssl::stream<tcp::socket>> (
+            connection, std::move (connection->socket), *_tls_context),
+          [this] (auto owner, auto transport) {
+              handle_tls_connection (std::move (owner), std::move (transport));
+          });
 #else
         close_connection (connection->socket);
 #endif
@@ -796,7 +804,7 @@ void stream_host_service_t::listener_t::track_stream (
     const std::lock_guard<std::mutex> lock (_sockets_mutex);
     const auto weak_owner = std::weak_ptr<tcp_connection_t> (owner);
     const auto weak_stream = std::weak_ptr<TStream> (stream);
-    _sockets[&stream->next_layer ()] = [weak_owner, weak_stream] {
+    _sockets[&tcp_socket (*stream)] = [weak_owner, weak_stream] {
         if (const auto owner = weak_owner.lock ()) {
             owner->request_close ();
             asio::post (owner->io, [weak_stream] {
@@ -857,7 +865,7 @@ void stream_host_service_t::listener_t::request_close (tcp::socket &socket) noex
 template <typename TStream>
 void stream_host_service_t::listener_t::request_close (TStream &stream) noexcept
 {
-    request_close (&stream.next_layer ());
+    request_close (&tcp_socket (stream));
 }
 
 void stream_host_service_t::listener_t::close_connection (tcp::socket &socket) noexcept
@@ -914,9 +922,9 @@ stream_host_service_t::listener_t::read_frame (TStream &socket,
     return frame_t{decoded_header, message_from_bytes (payload_bytes)};
 }
 
-template <typename Reserve, typename Progress>
+template <typename TLayer, typename Reserve, typename Progress>
 std::optional<stream_host_service_t::listener_t::frame_t>
-stream_host_service_t::listener_t::read_frame (websocket_stream_t &socket,
+stream_host_service_t::listener_t::read_frame (boost::beast::websocket::stream<TLayer> &socket,
                                                const Reserve &reserve,
                                                asio::io_context &io,
                                                const std::atomic_bool *connection_stop,
@@ -1013,15 +1021,16 @@ stream_host_service_t::listener_t::queue_frame (const std::shared_ptr<tcp_connec
     });
 }
 
+template <typename TLayer>
 std::shared_ptr<stream_host_service_t::listener_t::stream_write_operation_t>
 stream_host_service_t::listener_t::queue_frame (
   const std::shared_ptr<tcp_connection_t> &owner,
-  const std::shared_ptr<websocket_stream_t> &connection,
+  const std::shared_ptr<boost::beast::websocket::stream<TLayer>> &connection,
   const stream_header_t &header,
   const zlink::message_t &payload)
 {
     auto frame = encode_frame_bytes (header, payload);
-    const auto weak_connection = std::weak_ptr<websocket_stream_t> (connection);
+    const auto weak_connection = std::weak_ptr (connection);
     return queue_stream_write_operation (owner, [weak_connection, frame] (auto completion) mutable {
         if (const auto connection = weak_connection.lock ()) {
             connection->binary (true);
@@ -1413,7 +1422,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         }
         if (stream_trace_enabled ()) {
             std::cerr << "zlink-cpp-stream-trace side=server stage=connection-error stream="
-                      << _stream.name << " endpoint=" << _stream.bind_endpoint << " error=\""
+                      << _stream.name << " endpoint=" << _endpoint << " error=\""
                       << error.what () << "\"" << std::endl;
         }
     }
@@ -1427,7 +1436,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         report_control_failure ([] { return std::current_exception (); });
         if (stream_trace_enabled ()) {
             std::cerr << "zlink-cpp-stream-trace side=server stage=connection-error stream="
-                      << _stream.name << " endpoint=" << _stream.bind_endpoint << " error=\""
+                      << _stream.name << " endpoint=" << _endpoint << " error=\""
                       << error.what () << "\"" << std::endl;
         }
     }
@@ -1435,7 +1444,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         report_control_failure ([] { return std::current_exception (); });
         if (stream_trace_enabled ()) {
             std::cerr << "zlink-cpp-stream-trace side=server stage=connection-error stream="
-                      << _stream.name << " endpoint=" << _stream.bind_endpoint << " error=\""
+                      << _stream.name << " endpoint=" << _endpoint << " error=\""
                       << error.what () << "\"" << std::endl;
         }
     }
@@ -1443,7 +1452,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         report_control_failure ([] { return std::current_exception (); });
         if (stream_trace_enabled ()) {
             std::cerr << "zlink-cpp-stream-trace side=server stage=connection-error stream="
-                      << _stream.name << " endpoint=" << _stream.bind_endpoint
+                      << _stream.name << " endpoint=" << _endpoint
                       << " error=\"unknown\"" << std::endl;
         }
     }
@@ -1502,39 +1511,53 @@ void stream_host_service_t::listener_t::handle_stream_connection (
 }
 
 #ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-void stream_host_service_t::listener_t::handle_tls_connection (
-  std::shared_ptr<tcp_connection_t> owner, std::shared_ptr<ssl::stream<tcp::socket>> connection)
+bool stream_host_service_t::listener_t::handshake_tls (
+  tcp_connection_t &owner, ssl::stream<tcp::socket> &connection)
 {
     try {
         const auto error = run_stream_async_operation (
-          owner->io, *_stop,
+          owner.io, *_stop,
           [&] (auto completion) {
-              connection->async_handshake (
+              connection.async_handshake (
                 ssl::stream_base::server,
                 [completion = std::move (completion)] (
                   const boost::system::error_code &handshake_error) mutable {
                     completion (handshake_error, 0);
                 });
           },
-          [connection] { cancel_stream (connection->next_layer ()); }, &owner->closing,
-          [&] { owner->io.run_one (); });
-        if (error) {
+          [&connection] { cancel_stream (connection.next_layer ()); }, &owner.closing,
+          [&] { owner.io.run_one (); });
+        if (error)
             throw boost::system::system_error (error);
-        }
+        return true;
     }
     catch (const boost::system::system_error &) {
         const std::lock_guard<std::mutex> lock (_sockets_mutex);
-        _sockets.erase (&connection->next_layer ());
-        return;
+        _sockets.erase (&tcp_socket (connection));
+        return false;
     }
-    handle_stream_connection (owner, connection, &connection->next_layer (), owner->io);
+}
+
+void stream_host_service_t::listener_t::handle_tls_connection (
+  std::shared_ptr<tcp_connection_t> owner, std::shared_ptr<ssl::stream<tcp::socket>> connection)
+{
+    if (handshake_tls (*owner, *connection))
+        handle_stream_connection (owner, connection, &tcp_socket (*connection), owner->io);
 }
 
 #endif
 
+template <typename TLayer>
 void stream_host_service_t::listener_t::handle_websocket_connection (
-  std::shared_ptr<tcp_connection_t> owner, std::shared_ptr<websocket_stream_t> connection)
+  std::shared_ptr<tcp_connection_t> owner,
+  std::shared_ptr<boost::beast::websocket::stream<TLayer>> connection)
 {
+#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
+    if constexpr (std::is_same_v<TLayer, ssl::stream<tcp::socket>>) {
+        if (!handshake_tls (*owner, connection->next_layer ()))
+            return;
+    }
+#endif
     try {
         const auto error = run_stream_async_operation (
           owner->io, *_stop,
@@ -1553,10 +1576,10 @@ void stream_host_service_t::listener_t::handle_websocket_connection (
     }
     catch (const boost::system::system_error &) {
         const std::lock_guard<std::mutex> lock (_sockets_mutex);
-        _sockets.erase (&connection->next_layer ());
+        _sockets.erase (&tcp_socket (*connection));
         return;
     }
-    handle_stream_connection (owner, connection, &connection->next_layer (), owner->io);
+    handle_stream_connection (owner, connection, &tcp_socket (*connection), owner->io);
 }
 
 } // namespace zlink::framework::runtime

@@ -2,7 +2,7 @@
 
 # ZLink Node.js Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 Node.js binding 1.30.0과 Core 1.30.0을 사용합니다.
+Framework 0.36.0은 Node.js binding 1.30.1과 Core 1.30.0을 사용합니다.
 
 ## 배포
 

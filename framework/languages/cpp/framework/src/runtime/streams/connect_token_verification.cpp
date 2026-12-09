@@ -26,6 +26,14 @@ using namespace std::chrono_literals;
 constexpr std::size_t sealed_identity_offset = 37;
 constexpr std::size_t sealed_identity_size = 24 + 1024;
 
+// Fixed maximum token lifetime (Core 1.30.0, docs 02-udp-transport.md:101,112). Kept here so
+// builds without the UDP issuer still bound the lifetime.
+constexpr std::uint64_t token_lifetime_max_seconds = 60;
+#ifdef ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER
+static_assert (token_lifetime_max_seconds == ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS,
+               "token lifetime cap must match the Core UDP issuer");
+#endif
+
 bool canonical_spot_address (std::string_view text)
 {
     const auto separator = text.rfind (':');
@@ -48,15 +56,17 @@ bool canonical_spot_address (std::string_view text)
 
 } // namespace
 
-std::shared_ptr<connect_token_verification_t>
-connect_token_verification_t::start (const stream_snapshot_t &stream,
-                                     const dispatch_options_t &dispatch,
-                                     const std::shared_ptr<monitoring_runtime_state_t> &monitoring)
+std::shared_ptr<connect_token_verification_t> connect_token_verification_t::start (
+  const stream_snapshot_t &stream,
+  const dispatch_options_t &dispatch,
+  const std::shared_ptr<monitoring_runtime_state_t> &monitoring,
+  std::span<const std::shared_ptr<connect_token_verification_t>> started)
 {
     const auto &options = stream.authentication.connect_token_verification;
     if (!options.enabled)
         return {};
-    if (options.key.size () != 32 || (options.previous_key && options.previous_key->size () != 32)
+    if (options.key.size () != 32
+        || (options.previous_key && options.previous_key->size () != 32)
         || !options.protocol_id || !canonical_spot_address (options.spot_address)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "Invalid STREAM connect token verification settings");
@@ -69,6 +79,7 @@ connect_token_verification_t::start (const stream_snapshot_t &stream,
 #ifndef ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER
     (void) dispatch;
     (void) monitoring;
+    (void) started;
     throw framework_exception_t (
       framework_error_kind_t::not_configured,
       "STREAM connect token verification requires " ZLINK_FRAMEWORK_CPP_UDP_ISSUER_FILE
@@ -76,14 +87,15 @@ connect_token_verification_t::start (const stream_snapshot_t &stream,
       "rebuild it with the zlink_udp_issuer package (ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX)");
 #else
     return std::shared_ptr<connect_token_verification_t> (
-      new connect_token_verification_t (stream, dispatch, monitoring));
+      new connect_token_verification_t (stream, dispatch, monitoring, started));
 #endif
 }
 
 connect_token_verification_t::connect_token_verification_t (
   const stream_snapshot_t &stream,
   const dispatch_options_t &dispatch,
-  const std::shared_ptr<monitoring_runtime_state_t> &monitoring) :
+  const std::shared_ptr<monitoring_runtime_state_t> &monitoring,
+  std::span<const std::shared_ptr<connect_token_verification_t>> started) :
     _protocol_id (*stream.authentication.connect_token_verification.protocol_id),
     _spot_address (stream.authentication.connect_token_verification.spot_address),
     _stream_name (stream.name),
@@ -96,6 +108,11 @@ connect_token_verification_t::connect_token_verification_t (
     std::ranges::copy (options.key, _key.begin ());
     if (options.previous_key)
         std::ranges::copy (*options.previous_key, _previous_key.emplace ().begin ());
+    const auto shared = std::ranges::find_if (started, [this] (const auto &other) {
+        return other && other->_protocol_id == _protocol_id && other->_spot_address == _spot_address
+               && CRYPTO_memcmp (other->_key.data (), _key.data (), _key.size ()) == 0;
+    });
+    _record = shared != started.end () ? (*shared)->_record : std::make_shared<record_t> ();
 }
 
 connect_token_verification_t::~connect_token_verification_t ()
@@ -173,14 +190,14 @@ session_connect_tokens_t::session_connect_tokens_t (
 
 void session_connect_tokens_t::release_on_close_t::operator() () const
 {
-    const std::lock_guard lock (session->_verification->_mutex);
+    const std::lock_guard lock (session->_verification->_record->mutex);
     session->finish_locked (false);
 }
 
 std::optional<session_connect_tokens_t::reservation_t>
 session_connect_tokens_t::authorize_bind () const
 {
-    const std::lock_guard lock (_verification->_mutex);
+    const std::lock_guard lock (_verification->_record->mutex);
     if (_closed.stop_requested () || _phase == phase_t::unverified)
         return std::nullopt;
     return _reservation;
@@ -188,7 +205,7 @@ session_connect_tokens_t::authorize_bind () const
 
 void session_connect_tokens_t::bound (const reservation_t &reservation)
 {
-    const std::lock_guard lock (_verification->_mutex);
+    const std::lock_guard lock (_verification->_record->mutex);
     if (reservation && _reservation == reservation)
         _phase = phase_t::bound;
 }
@@ -200,11 +217,11 @@ void session_connect_tokens_t::finish_locked (bool succeeded)
 
     const bool commit = succeeded && !_closed.stop_requested () && _phase == phase_t::bound;
     if (!commit) {
-        auto &tokens = _verification->_tokens;
-        const auto found = tokens.find (_reservation->digest);
-        if (found != tokens.end () && found->second == _reservation) {
-            _verification->_by_expiry.erase (_reservation->expiry);
-            tokens.erase (found);
+        auto &record = *_verification->_record;
+        const auto found = record.tokens.find (_reservation->digest);
+        if (found != record.tokens.end () && found->second == _reservation) {
+            record.by_expiry.erase (_reservation->expiry);
+            record.tokens.erase (found);
         }
     }
     _phase = commit ? phase_t::authenticated : phase_t::unverified;
@@ -218,11 +235,12 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
     using namespace std::chrono;
     using phase_t = session_connect_tokens_t::phase_t;
     auto &registry = *_session->_verification;
+    auto &record = *registry._record;
 
     // The native open and digest run outside the consumption record lock.
     bool spent;
     {
-        const std::lock_guard lock (registry._mutex);
+        const std::lock_guard lock (record.mutex);
         if (_finished || _session->_closed.stop_requested ())
             return std::nullopt;
         spent = _session->_phase != phase_t::unverified;
@@ -237,7 +255,7 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
 
     std::optional<connect_token_claims_t> claims;
     const auto result = [&] () -> std::string_view {
-        const std::lock_guard lock (registry._mutex);
+        const std::lock_guard lock (record.mutex);
         if (_finished || _session->_closed.stop_requested ())
             return {};
         if (_session->_phase != phase_t::unverified)
@@ -246,14 +264,18 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
             return "invalid_or_expired";
 
         const auto now = system_clock::now ();
-        auto &by_expiry = registry._by_expiry;
-        auto &tokens = registry._tokens;
+        auto &by_expiry = record.by_expiry;
+        auto &tokens = record.tokens;
         while (!by_expiry.empty () && by_expiry.begin ()->first <= now) {
             tokens.erase (by_expiry.begin ()->second);
             by_expiry.erase (by_expiry.begin ());
         }
 
-        if (opened->expires_at < opened->issued_at || opened->expires_at - opened->issued_at > 61
+        // One more second than the issuer cap covers the issued-at and expires-at seconds being
+        // counted inclusively.
+        constexpr std::uint64_t max_lifetime_seconds = token_lifetime_max_seconds + 1;
+        if (opened->expires_at < opened->issued_at
+            || opened->expires_at - opened->issued_at > max_lifetime_seconds
             || opened->expires_at > static_cast<std::uint64_t> (
                  duration_cast<seconds> (system_clock::duration::max ()).count ()))
             return "invalid_or_expired";
@@ -261,7 +283,7 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
         const system_clock::time_point expires{seconds (opened->expires_at)};
         const auto allowance =
           std::clamp (seconds (opened->expires_at - opened->issued_at), 1s, 5s);
-        if (expires <= now || issued < registry._started_at - allowance || issued > now + allowance)
+        if (expires <= now || issued < record.started_at - allowance || issued > now + allowance)
             return "invalid_or_expired";
         if (opened->client_id != client_id)
             return "wrong_client";
@@ -294,7 +316,7 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
 
 void connect_token_authentication_t::finish (bool succeeded)
 {
-    const std::lock_guard lock (_session->_verification->_mutex);
+    const std::lock_guard lock (_session->_verification->_record->mutex);
     if (!_finished) {
         _finished = true;
         _session->finish_locked (succeeded);

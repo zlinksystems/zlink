@@ -1231,6 +1231,13 @@ class stream_node_options_builder_t
         return *this;
     }
 
+    stream_node_options_builder_t &set_fallback_endpoint (std::string endpoint)
+    {
+        _fallback_endpoint = std::move (endpoint);
+        apply ();
+        return *this;
+    }
+
     stream_node_options_builder_t &bind (std::uint16_t port = 0)
     {
         _port = port;
@@ -1419,6 +1426,7 @@ class stream_node_options_builder_t
         }
         const auto stream_name = _stream_name;
         const auto endpoint = _endpoint;
+        const auto fallback_endpoint = _fallback_endpoint;
         const auto port = _port;
         const auto bind_host_override = _bind_host_override;
         const auto session_name = _session_name;
@@ -1432,12 +1440,14 @@ class stream_node_options_builder_t
         const auto *options = _options.get ();
         _options->set_zlink_action (
           "stream_node:" + stream_name,
-          [stream_name, endpoint, port, bind_host_override, options, session_name, max_message_size,
-           tls_certificate_file, tls_private_key_file, tls_require_client_certificate,
-           advertise_host_override, liveness, authentication] (zlink_builder_t &zlink) {
+          [stream_name, endpoint, fallback_endpoint, port, bind_host_override, options,
+           session_name, max_message_size, tls_certificate_file, tls_private_key_file,
+           tls_require_client_certificate, advertise_host_override, liveness,
+           authentication] (zlink_builder_t &zlink) {
               auto stream = zlink.stream (stream_name);
               stream.set_max_message_size (max_message_size);
               stream.set_liveness (liveness);
+              stream.set_fallback_endpoint (fallback_endpoint);
               stream.set_authentication (authentication);
               if (port) {
                   stream.bind ("tcp://" + bind_host_override.value_or (options->bind_host) + ":"
@@ -1468,6 +1478,7 @@ class stream_node_options_builder_t
     std::optional<std::string> _bind_host_override;
     std::optional<std::string> _advertise_host_override;
     std::string _session_name;
+    std::string _fallback_endpoint;
     std::string _tls_certificate_file;
     std::string _tls_private_key_file;
     stream_socket_config_t _socket_config;

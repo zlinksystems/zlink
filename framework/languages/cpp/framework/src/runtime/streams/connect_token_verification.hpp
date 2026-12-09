@@ -9,6 +9,7 @@
 #include <array>
 #include <map>
 #include <mutex>
+#include <span>
 #include <stop_token>
 
 namespace zlink::framework::detail
@@ -19,10 +20,14 @@ class monitoring_runtime_state_t;
 class connect_token_verification_t
 {
   public:
+    // `started` holds the verifications this server instance already started. One that checks
+    // the same Spot address, current key and protocol ID lends its consumption record, so a
+    // token is accepted once across STREAM transports (02-udp-transport.md:87,115).
     static std::shared_ptr<connect_token_verification_t>
     start (const stream_snapshot_t &stream,
            const dispatch_options_t &dispatch,
-           const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
+           const std::shared_ptr<monitoring_runtime_state_t> &monitoring,
+           std::span<const std::shared_ptr<connect_token_verification_t>> started = {});
 
     ~connect_token_verification_t ();
 
@@ -48,13 +53,24 @@ class connect_token_verification_t
         std::vector<std::uint8_t> application_data;
     };
 
-    connect_token_verification_t (const stream_snapshot_t &stream,
-                                  const dispatch_options_t &dispatch,
-                                  const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
+    // One server instance's reserved and spent tokens. The mutex also protects the state of
+    // every session that verifies against the record.
+    struct record_t
+    {
+        const clock::time_point started_at = clock::now ();
+        std::mutex mutex;
+        expiry_index_t by_expiry;
+        std::map<digest_t, std::shared_ptr<const reservation_t>> tokens;
+    };
+
+    connect_token_verification_t (
+      const stream_snapshot_t &stream,
+      const dispatch_options_t &dispatch,
+      const std::shared_ptr<monitoring_runtime_state_t> &monitoring,
+      std::span<const std::shared_ptr<connect_token_verification_t>> started);
     std::optional<opened_token_t> open (std::span<const std::uint8_t> token) const;
     void report (std::string_view result) const;
 
-    const clock::time_point _started_at = clock::now ();
     std::array<std::uint8_t, 32> _key;
     std::optional<std::array<std::uint8_t, 32>> _previous_key;
     std::uint64_t _protocol_id;
@@ -62,9 +78,7 @@ class connect_token_verification_t
     std::string _stream_name;
     std::optional<logger_t<>> _logger;
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>> _validations;
-    std::mutex _mutex;
-    expiry_index_t _by_expiry;
-    std::map<digest_t, std::shared_ptr<const reservation_t>> _tokens;
+    std::shared_ptr<record_t> _record;
 };
 
 class session_connect_tokens_t

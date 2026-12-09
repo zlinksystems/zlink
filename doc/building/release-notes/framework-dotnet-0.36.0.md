@@ -2,12 +2,13 @@
 
 # ZLink .NET Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the .NET binding 1.30.0 and Core 1.30.0.
+Framework 0.36.0 uses the .NET binding 1.30.1 and Core 1.30.0.
 
 ## Distribution
 
 - The linux-x64 and win-x64 UDP issuer files are included in the `Zlink` binding nupkg under `runtimes/<RID>/native/`. They are not duplicated in the `Zlink.Framework` nupkg. (#6601)
 - UDP (experimental, not supported): it moves to a QUIC-based transport in 0.37.0. For now one `udp://` listener accepts up to 64 concurrent connections, and the 65th is rejected at once (#6819).
+- When UDP is not available, the connection falls back to TLS and unreliable sends are delivered as ordinary sends. An unreliable message over 64 KiB then closes the connection (on UDP it is rejected with a send error). The .NET connector's UDP needs functions that the published Core 1.30.0 does not have, so in this version it always falls back to TLS.
 
 ## Defect Fixes
 
@@ -22,6 +23,10 @@ Framework 0.36.0 uses the .NET binding 1.30.0 and Core 1.30.0.
 
 - Building the .NET Framework from the repository requires generated wire sources and schema under `framework/runtime/wire`; the project references them through `ZLinkWireDir`; the .NET build instructions run `scripts/wire/fetch-wire.sh` before building. (#6606)
 
+## Known Limitations
+
+- When a remote Actor Join is sent before the connection to the target node is ready, it can end with `NotFound` at once instead of waiting for it (other languages wait within the remaining budget). Fixed in 0.37.0.
+
 ## Install
 
 ```xml
@@ -34,4 +39,4 @@ The release tag is [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems
 ## Behavior Change Candidates
 
 - No confirmed public API breaking change was identified. #6601 moves the UDP issuer files from the Framework package to the binding package. Deployment procedures that directly reference native files in the Framework nupkg should be checked; the effect on users who depend on `Zlink` normally is not confirmed.
-- #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.30.0 includes this change; whether users see an error difference has not been confirmed.
+- #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.30.1 includes this change; whether users see an error difference has not been confirmed.

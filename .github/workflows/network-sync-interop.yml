@@ -33,8 +33,14 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "8.0.x"
+      - name: Prepare local packages
+        run: |
+          source_dir=$(bash ../../../../scripts/local-package/dotnet/build-framework-wsl.sh)
+          echo "RestoreAdditionalProjectSources=$source_dir" >> "$GITHUB_ENV"
+      - name: Restore managed interoperability
+        run: dotnet restore Zlink.NetworkSync.Interop.Tests.csproj
       - name: Check format
-        run: dotnet format --verify-no-changes
+        run: dotnet format --no-restore --verify-no-changes
       - name: Test managed interoperability
         env:
           NETWORK_SYNC_FLOW_LOG: ${{ runner.temp }}/network-sync-flow.log

@@ -1,6 +1,6 @@
 zlink-cpp provides a CMake package:
 
-    find_package(zlink_cpp 1.30.0 CONFIG REQUIRED)
+    find_package(zlink_cpp 1.30.1 CONFIG REQUIRED)
     target_link_libraries(main PRIVATE zlink::cpp)
 
 The binding is static and follows the installed zlink package for Core linkage.

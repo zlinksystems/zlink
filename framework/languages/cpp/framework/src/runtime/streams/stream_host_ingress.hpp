@@ -65,6 +65,14 @@ class stream_host_ingress_t
     stream_host_ingress_t (const stream_host_ingress_t &) = delete;
     stream_host_ingress_t &operator= (const stream_host_ingress_t &) = delete;
 
+    /* Names the host consumes itself: authentication and admission-queue packets. */
+    bool reserved_packet_name (std::string_view name) const noexcept
+    {
+        return (_packet_name && name == *_packet_name)
+               || name == admission_queue::client_enqueue_packet
+               || admission_queue::is_client_delivery_packet (name);
+    }
+
     std::uint32_t limit () const noexcept { return _limit; }
     std::uint32_t in_flight () const noexcept
     {

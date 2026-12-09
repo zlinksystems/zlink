@@ -178,6 +178,10 @@ int main (int argc, char **argv)
             wire (true);
         else if (argc == 2 && std::strcmp (argv[1], "websocket") == 0)
             wire (false);
+        else if (argc == 2 && std::strcmp (argv[1], "shared_record") == 0)
+            shared_record ();
+        else if (argc == 2 && std::strcmp (argv[1], "shared_record_committed") == 0)
+            shared_record_committed ();
         else
             return 2;
     }
