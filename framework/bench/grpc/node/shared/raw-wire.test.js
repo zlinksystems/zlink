@@ -52,7 +52,7 @@ test('production L2 channel header preserves the raw protobuf body path', () => 
   try {
     const header = raw.encodeProductionChannelHeader(1, 30000);
     const decoded = raw.decodeProductionChannelHeader([{ data: () => header }]);
-    assert.equal(decoded.formatMarker, 0xf2);
+    assert.deepEqual(header.subarray(0, 2), Buffer.from([0x08, 1]));
     assert.equal(decoded.kind, 1);
     assert.equal(decoded.channelName, 'bench');
     assert.equal(decoded.messageName, 'BenchPayload');
@@ -60,8 +60,10 @@ test('production L2 channel header preserves the raw protobuf body path', () => 
     assert.match(decoded.correlationId, /^[0-9a-f]{32}$/);
     assert.ok(decoded.deadline);
     assert.deepEqual(body.data(), Buffer.from(wireHex, 'hex'));
-    const badHeader = Buffer.from(header.toString('utf8').replace('"formatMarker":242', '"formatMarker":0'));
-    assert.throws(() => raw.decodeProductionChannelHeader([{ data: () => badHeader }]));
+    const invalidKindHeader = Buffer.from(header);
+    invalidKindHeader[1] = 0;
+    assert.throws(() => raw.decodeProductionChannelHeader([{ data: () => invalidKindHeader }]));
+    assert.throws(() => raw.decodeProductionChannelHeader([{ data: () => raw.frameworkEnvelope(1) }]));
   } finally {
     body.close();
   }
@@ -90,7 +92,7 @@ test('L4 uses the production typed JSON channel codec for request and reply', ()
   try {
     for (const [parts, kind] of [[requestParts, 1], [replyParts, 2]]) {
       const decodedHeader = raw.decodeProductionChannelHeader([{ data: () => parts[0] }]);
-      assert.equal(decodedHeader.formatMarker, 0xf2);
+      assert.deepEqual(parts[0].subarray(0, 2), Buffer.from([0x08, kind]));
       assert.equal(decodedHeader.kind, kind);
       assert.equal(decodedHeader.channelName, 'bench');
       assert.equal(decodedHeader.messageName, 'BenchPayload');
@@ -101,6 +103,9 @@ test('L4 uses the production typed JSON channel codec for request and reply', ()
         : raw.decodeProductionTypedPayload(parts[1].data(), decodedHeader);
       assert.deepEqual(decoded, body);
     }
+    assert.throws(() => raw.decodeProductionTypedPayload(
+      Buffer.from('{"body":"***="}'), requestHeader
+    ));
   } finally {
     requestParts[1].close();
     replyParts[1].close();

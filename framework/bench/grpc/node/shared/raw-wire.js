@@ -116,7 +116,22 @@ function encodeProductionProtobufChannelReply(requestHeader, payload) {
   return encodeChannelReplyParts(requestHeader, { body: payload }, replyCodecs);
 }
 
+let typedPayloadDefined = false;
+
+function defineTypedPayload() {
+  if (typedPayloadDefined) return;
+  const { ZLinkPacket } = require('@zlink-systems/framework');
+  const schema = {
+    type: 'object',
+    properties: { body: { type: 'bytes' } },
+    required: ['body']
+  };
+  ZLinkPacket('BenchPayload', { payload: schema, reply: schema })(BenchPayload);
+  typedPayloadDefined = true;
+}
+
 function encodeProductionTypedChannelPayload(kind, payload, timeoutMs, correlationId) {
+  defineTypedPayload();
   const { encodeChannelEnvelopeParts } = requireProductionChannelEnvelope();
   const parts = encodeChannelEnvelopeParts(
     kind,
@@ -133,25 +148,33 @@ function encodeProductionTypedChannelPayload(kind, payload, timeoutMs, correlati
 }
 
 function encodeProductionTypedChannelReply(requestHeader, payload) {
+  defineTypedPayload();
   const { encodeChannelReplyParts } = requireProductionChannelEnvelope();
   const parts = encodeChannelReplyParts(requestHeader, payload);
   return [parts[0], zlink.Message.from(Buffer.from(parts[1], 'utf8'))];
 }
 
 function decodeProductionTypedPayload(encoded, header) {
+  defineTypedPayload();
   const { decodeChannelPayload } = requireProductionChannelEnvelope();
   const payload = decodeChannelPayload({
     header,
-    packetName: 'BenchPayload',
-    payload: Buffer.from(encoded)
-  });
-  return Buffer.from(payload.body, 'base64');
+    packetName: header.messageName,
+    payload: encoded
+  }, undefined, BenchPayload);
+  return typedPayloadBody(payload);
 }
 
 function decodeProductionTypedReply(parts) {
+  defineTypedPayload();
   const { decodeChannelReply } = requireProductionChannelEnvelope();
-  const payload = decodeChannelReply(parts);
-  return Buffer.from(payload.body, 'base64');
+  return typedPayloadBody(decodeChannelReply(parts));
+}
+
+function typedPayloadBody(payload) {
+  const body = payload?.body;
+  if (!(body instanceof Uint8Array)) throw new Error('invalid typed benchmark payload');
+  return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
 }
 
 function requireProductionServiceWire() {
