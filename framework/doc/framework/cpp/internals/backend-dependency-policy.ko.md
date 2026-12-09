@@ -96,7 +96,7 @@ poller는 호출자가 제공한 `poll_event_t` 저장소를 채우고, framewor
 
 ## 8. protobuf 지원 범위
 
-Framework의 protobuf codec extension(`extensions/framework-codec-protobuf`)이 지원하는 범위다.
+Framework에 내장된 Protobuf codec과 connector Protobuf codec이 지원하는 범위다.
 
 | 항목 | 범위 |
 |---|---|

@@ -506,7 +506,7 @@ production performance or superiority across every payload is made.
 | `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | Framework built-in codec |
 | `java` | grpc-java | `zlink-framework-core` | `bindings/java` | Framework built-in codec |
 | `kotlin` | grpc-kotlin coroutine stub | `zlink-framework-kotlin` | `bindings/kotlin` | Uses the same codec as Java |
-| `cpp` | `grpc++` and `grpc_cpp_plugin` from the Framework vcpkg manifest's `bench` feature | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework_codec_protobuf` |
+| `cpp` | `grpc++` and `grpc_cpp_plugin` from the Framework vcpkg manifest's `bench` feature | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework` (built-in Protobuf) |
 
 A's HTTP trigger listener uses each language's standard HTTP server (ASP.NET Core minimal API, Node
 `http`, the JDK `HttpServer`, C++ framework HTTP hosting). The listener sits outside the measured

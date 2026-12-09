@@ -188,11 +188,9 @@ grow.
 
 ### 3.1 Registration
 
-A codec is enabled in the framework registration. Register none and the default codec is used.
-
-```cpp
---8<-- "framework/languages/cpp/samples/Bingo/Server/Api/api_server_framework.hpp:doc-codec-register"
-```
+A Framework provides JSON and Protobuf as built-in codecs. C++ generated types derived from
+`google::protobuf::MessageLite` use Protobuf without registration. Register MessagePack and user
+codecs as extensions during host configuration.
 
 A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
 or an interface, it is a configuration error unless a codec is named explicitly.

@@ -148,30 +148,25 @@ co_await publisher
 
 ## Codec 등록 (구성 시점)
 
-다른 항목과 달리 terminal이 아니라 host 구성 시점의 등록 호출이다. JSON만 사용하는 application은 이
-항목을 사용할 필요가 없다.
+Protobuf generated message는 별도 등록 없이 내장 Protobuf serializer를 사용한다. 이 구성 API는 MessagePack과
+사용자 serializer extension을 등록할 때 사용한다.
 
 ```cpp
 app.add_zlink_framework([&](auto &options) {
-    options.codecs().use(protobuf_codec_extension); // 선택한 codec extension package가 제공하는 값
+    options.codecs().use(messagepack_codec_extension); // 선택한 extension package가 제공하는 값
 });
-```
-
-```cmake
-# Protobuf가 필요할 때만 추가한다.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
 ```
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
 
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
-| `.use(extension)` | 없으면 JSON | Business payload serializer를 등록한다. 여러 번 호출해 여러 content type을 등록할 수 있다 |
+| `.use(extension)` | 내장 JSON과 Protobuf | MessagePack 또는 사용자 serializer를 등록한다. 여러 번 호출해 여러 content type을 등록할 수 있다 |
 
 **완료 결과.** 반환값 없이 동기로 등록된다. Host 시작 전에만 호출한다.
 
-**선택 기준.** `options.codecs().use(...)`는 일반 message type을 나열하는 단계가 아니라, 기본
-JSON으로 표현할 수 없는 payload나 별도 binary serializer extension을 연결하는 고급 확장점이다.
+**선택 기준.** `options.codecs().use(...)`는 기본 JSON과 Protobuf 외의 serializer extension을 연결하는
+확장점이다. Protobuf generated message는 추가 등록 없이 Protobuf를 사용한다.
 Handler와 client의 typed API는 `request_type`/`reply_type`/`message_type`/`event_type`을 handler
 등록에서 읽어 자동으로 JSON serializer를 선택하므로, 모든 request/reply 타입을 codec 설정에
 나열할 필요가 없다.

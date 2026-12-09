@@ -2,6 +2,7 @@
 #include <zlink/json.hpp>
 
 #include <zlink/framework.hpp>
+#include <google/protobuf/wrappers.pb.h>
 
 #include "runtime/codecs/serializer_test_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -176,6 +177,34 @@ const nlohmann::json &payload_ownership_fixture ()
 
 int main ()
 {
+    google::protobuf::StringValue protobuf_value;
+    protobuf_value.set_value ("registry-default");
+    zlink::framework::serializer_registry_t protobuf_default_serializers;
+    const auto protobuf_default = protobuf_default_serializers.get<google::protobuf::StringValue> ()
+                                    .serialize_with_content_type (protobuf_value);
+    if (protobuf_default.content_type != "application/x-protobuf"
+        || protobuf_default.payload.to_string () != protobuf_value.SerializeAsString ())
+        return 34;
+
+    zlink::framework::codec_registration_context_t protobuf_registration (
+      protobuf_default_serializers);
+    protobuf_registration.add_serializer<google::protobuf::StringValue> (
+      [] (const google::protobuf::StringValue &value) {
+          return zlink::framework::encoded_payload_t::from_string ("custom:" + value.value ());
+      },
+      [] (const zlink::framework::encoded_payload_t &payload) {
+          google::protobuf::StringValue value;
+          value.set_value (payload.to_string ());
+          return value;
+      },
+      "application/x-custom-protobuf");
+    const auto protobuf_override = protobuf_default_serializers
+                                    .get<google::protobuf::StringValue> ()
+                                    .serialize_with_content_type (protobuf_value);
+    if (protobuf_override.content_type != "application/x-custom-protobuf"
+        || protobuf_override.payload.to_string () != "custom:registry-default")
+        return 35;
+
     const auto &fixture = codec_selection_fixture ();
     if (fixture.at ("fixture") != "zlink.framework.codec-selection" || fixture.at ("version") != 1)
         return 20;
