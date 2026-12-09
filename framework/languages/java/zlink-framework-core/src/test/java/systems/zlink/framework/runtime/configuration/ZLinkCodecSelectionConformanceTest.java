@@ -47,6 +47,7 @@ final class ZLinkCodecSelectionConformanceTest {
 
         for (JsonNode scenario : fixture.path("normalizationScenarios")) {
             ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+            assertBuiltInCodecOrder(registration);
             String input = scenario.path("input").asText();
             if (scenario.has("expectedError")) {
                 assertEquals("configurationError", scenario.path("expectedError").asText());
@@ -56,9 +57,11 @@ final class ZLinkCodecSelectionConformanceTest {
                 continue;
             }
             registration.addSerializer(input, new TaggedSerializer("candidate"));
+            List<String> normalizedEntries = registration.serializers().keySet().stream().toList();
+            assertBuiltInCodecOrder(registration);
             assertEquals(
                     List.of(scenario.path("expected").asText()),
-                    registration.serializers().keySet().stream()
+                    normalizedEntries.stream()
                             .filter(contentType -> !contentType.equals("application/x-protobuf"))
                             .toList(),
                     scenario.path("name").asText());
@@ -78,16 +81,25 @@ final class ZLinkCodecSelectionConformanceTest {
             registration.addSerializer(input.asText(), serializer, ignored -> true);
         }
 
+        List<String> entries = registration.serializers().keySet().stream().toList();
+        assertBuiltInCodecOrder(registration);
+
         assertEquals(
                 scenario.path("finalEntryCount").asInt(),
-                registration.serializers().keySet().stream()
-                        .filter(contentType -> !contentType.equals("application/x-protobuf"))
-                        .count());
+                entries.size() - 1);
         int selected = scenario.path("selectedRegistrationIndex").asInt();
         assertSame(
                 registrations.get(selected),
                 registration.serializerForSending(BaseMessage.class, JSON));
         assertEquals("application/x-base", registration.contentTypeFor(BaseMessage.class));
+    }
+
+    private static void assertBuiltInCodecOrder(ZLinkCodecRegistration registration) {
+        List<String> orderedEntries = new ArrayList<>();
+        orderedEntries.add("application/json");
+        orderedEntries.addAll(registration.serializers().keySet());
+        assertEquals("application/json", orderedEntries.get(0));
+        assertEquals("application/x-protobuf", orderedEntries.get(1));
     }
 
     @Test

@@ -333,6 +333,23 @@ final class DefaultZLinkFrameworkOptionsTest {
     }
 
     @Test
+    void singleRegisteredSerializerProvidesDefaultStreamCodec() {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.codecs()
+                .use(
+                        codecs -> {
+                            codecs.addSerializer(
+                                    "application/x-test", new ZLinkJsonMessageSerializer());
+                            codecs.addStreamCodec(
+                                    "application/x-test", ZLinkStreamCodec.MESSAGE_PACK);
+                        });
+
+        assertEquals(
+                ZLinkStreamCodec.MESSAGE_PACK,
+                options.registration().codecs().streamCodecForCustomSerializer().orElseThrow());
+    }
+
+    @Test
     void configureDispatchRejectsReplyErrorForSendAndPublish() {
         DefaultZLinkFrameworkOptions send = new DefaultZLinkFrameworkOptions();
         {
