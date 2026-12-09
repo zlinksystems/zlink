@@ -867,7 +867,7 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
 #if ZLINK_DOTNET_LADDER_L5
             if (submissionLane is not null)
             {
-                var submission = await submissionLane.RunAsync(() => commands[stream % commands.Length]
+                var submission = await submissionLane.RunAsync<ValueTask>(() => commands[stream % commands.Length]
                     .SubmitSendAsync(header, body, cancellationToken));
                 await submission;
                 return;
