@@ -298,6 +298,14 @@ exactly once after every runtime and background operation using the Store
 finishes. Preventing duplicate disposal when several Stores share a physical
 connection is the provider implementation's responsibility.
 
+**Disposal (close, dispose) rejects new operations and releases the Store's resources after the operations
+it already accepted finish.** When disposal is called inside the execution context in which that Store
+reports an operation's completion (a completion callback or continuation), it schedules the release and
+returns without waiting: waiting there for the accepted operations to finish would make the context that
+must report their completion wait for itself, so disposal would never finish. The release result,
+failures included, is reported through the language's error reporting for synchronous disposal, or
+through the returned completion for asynchronous disposal.
+
 This registration condition is an SPI contract independent of provider kind.
 From here on, this document defines the key and data type the official
 Redis provider actually uses to satisfy that contract.
