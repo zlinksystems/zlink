@@ -48,7 +48,6 @@ function entryActorRuntime(resolveActor) {
 
 function boundSessionRuntime(overrides = {}) {
   return {
-    async receiveRoutedBoundSession() {},
     async receiveRoutedBoundSessionResponse() {},
     async receiveRoutedBoundSessionError() {},
     async receiveRemoteBoundSessionOwnership() {},
@@ -390,93 +389,6 @@ test('Entry Spot accepts routed admission for a remotely returning actor', async
   assert.equal(replies[0].accepted, true);
 
   await activation.dispose();
-});
-
-test('Entry Spot routed bound session command decodes registered channel serializer', async () => {
-  let dispatchHandler;
-  let received;
-  const contentType = 'application/x-bound-session-test';
-  const serializer = {
-    deserialize(payload) {
-      assert.equal(Buffer.from(payload.data()).toString('utf8'), 'encoded-bound-session');
-      return {
-        actorId: 'player-1',
-        message: { hello: 'world' },
-        boundPacketName: 'Notify',
-        metadata: { trace: 'yes' }
-      };
-    }
-  };
-
-  class EntrySpot {}
-
-  const nativeSpot = {
-    routingId: 'session-entry',
-    setDispatchHandler(handler) {
-      dispatchHandler = handler;
-    },
-    recvRoute() {
-      return false;
-    },
-    async dispose() {}
-  };
-  const activation = new spots.ZLinkEntrySpotActivation({
-    detachedTaskRunner: detachedTaskRunner,
-    entrySpotType: EntrySpot,
-    nativeSpot,
-    nativeNode: { routingId: 'session-node' },
-    nodeRid: 'session-node',
-    spotNodeName: 'session',
-    messageSerializers: new Map([[contentType, serializer]]),
-    boundSessionRuntime: boundSessionRuntime({
-      async receiveRoutedBoundSession(actorId, message, packetName, metadata) {
-        received = { actorId, message, packetName, metadata: [...metadata.entries()] };
-      }
-    })
-  });
-
-  await activation.create();
-  await activation.configure();
-  await activation.initialize();
-
-  const header = zlink.Message.from(encodeChannelHeader({
-    flowId: '018f2b63-9d4a-7abc-8def-0123456789ab',
-    flowOrigin: 1,
-    kind: 3,
-    channelName: 'bingo.room.route',
-    messageName: '__zlink.actor.bound_session.send',
-    contentType,
-    correlationId: null,
-    deadline: null,
-    topic: null,
-    errorCode: null,
-    errorMessage: null
-  }));
-  const payload = zlink.Message.from(Buffer.from('encoded-bound-session'));
-
-  dispatchHandler({
-    event: 2,
-    routed: {
-      parts: [header, payload],
-      routingId: 'play-node',
-      spotId: 'session-entry',
-      requestSeq: null,
-      reply() {
-        throw new Error('send command is not replyable');
-      },
-      close() {}
-    }
-  });
-
-  await waitFor(() => received !== undefined, 'routed bound session command');
-  assert.deepEqual(received, {
-    actorId: 'player-1',
-    message: { hello: 'world' },
-    packetName: 'Notify',
-    metadata: [['trace', 'yes']]
-  });
-  header.close();
-  payload.close();
 });
 
 test(

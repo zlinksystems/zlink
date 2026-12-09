@@ -1631,7 +1631,6 @@ function bindingMessage(payload) {
 const {
   ZLinkChannelRequestDispatcher
 } = require('../../packages/framework/dist/runtime/channels/channel-dispatchers');
-const boundSessionWire = require('../../packages/framework/dist/runtime/actors/bound-session-wire');
 
 function makeDispatchErrorReporter(mode = 'errors') {
   return new ZLinkDispatchErrorReporter({
@@ -1753,30 +1752,6 @@ test('MFLOW-MAL malformed one-way envelope drops and records invalid_frame/drop'
   assert.equal(attributes.action, 'drop');
 });
 
-test('MFLOW-WIRE relay JSON writes the spec lowercase flow_origin and decodes it back', () => {
-  // Spec 27 §3: the wire spelling of flow_origin is lowercase; the
-  // capitalized value is only the internal TypeScript union.
-  const payload = boundSessionWire.encodeRemoteBoundSessionSendPayload({
-    actorId: 'actor-1',
-    message: { v: 1 },
-    metadata: new Map(),
-    flowId: '01890000-0000-7000-8000-000000000001',
-    flowOrigin: 'Application'
-  });
-  assert.equal(payload.flowOrigin, 'application');
-
-  const decoded = boundSessionWire.decodeRemoteBoundSessionSendPayload(
-    JSON.parse(JSON.stringify(payload))
-  );
-  assert.equal(decoded.flowOrigin, 'Application');
-  assert.equal(decoded.flowId, '01890000-0000-7000-8000-000000000001');
-
-  // The decoder accepts only the spec spelling (repo-internal wire, deployed
-  // atomically): a legacy capitalized value is not readable as a flow origin.
-  const legacy = JSON.parse(JSON.stringify(payload));
-  legacy.flowOrigin = 'Application';
-  assert.equal(boundSessionWire.decodeRemoteBoundSessionSendPayload(legacy).flowOrigin, undefined);
-});
 function physicalFlowRequest(work) {
  return function (...args) {
   const entry=args.at(-2),receiver=args.at(-1);

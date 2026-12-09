@@ -9,6 +9,8 @@ import { isCanonicalWireReplyTerminal } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
 import {
   decodeActorRequestCommand,
+  decodeBoundSessionSendCommand,
+  encodeBoundSessionSendCommand,
   decodeActorSendCommand,
   decodeInstanceSpotFollowCommand,
   decodeMetadataFrame,
@@ -1150,6 +1152,7 @@ export type ServiceStatefulWireRecord =
       readonly kind: 'boundSessionSend';
       readonly actor: ServiceActorRouteFence;
       readonly expectedBindingGeneration: bigint;
+      readonly channel?: number;
     }
   | {
       readonly kind: 'boundSessionBind';
@@ -1432,15 +1435,26 @@ export function encodeActorDestroyHeader(
   return concat(prefix(M6bServiceWireCommand.actorDestroy), u64(correlation), actorFence(actor));
 }
 
-export function encodeBoundSessionSendHeader(
+export function encodeBoundSessionSendRecord(
   actor: ServiceActorRouteFence,
-  expectedBindingGeneration: bigint
-): Buffer {
-  return concat(
-    prefix(M6bServiceWireCommand.boundSessionSend),
-    actorFence(actor),
-    u64(expectedBindingGeneration)
-  );
+  expectedBindingGeneration: bigint,
+  payload: Parameters<typeof encodeBoundSessionSendCommand>[0]['payload'],
+  channel?: number
+): readonly Uint8Array[] {
+  return encodeBoundSessionSendCommand({
+    command: 'boundSessionSend',
+    flags: channel === undefined ? 0 : 0x10,
+    actor: {
+      actor: { actorId: actor.actor.actorId, objectGeneration: actor.actor.generation },
+      targetNodeRid: toGeneratedRoutingId(actor.actor.nodeRid, 'targetNodeRid'),
+      targetNodeGeneration: actor.targetNodeGeneration,
+      expectedAuthorityOwnerGeneration: actor.authorityOwnerGeneration,
+      expectedOwnerLeaseGeneration: actor.ownerLeaseGeneration
+    },
+    expectedBindingGeneration,
+    payload,
+    channel
+  }, STATEFUL_MESSAGE_CONTEXT);
 }
 
 export function encodeBoundSessionBindHeader(
@@ -1682,6 +1696,33 @@ export function decodeStatefulHeader(
   metadataFrame?: Uint8Array
 ): ServiceStatefulWireRecord {
   switch (frame[3]) {
+    case M6bServiceWireCommand.boundSessionSend: {
+      try {
+        const decoded = decodeBoundSessionSendCommand(
+          [frame, ...(payloadFrame === undefined ? [] : [payloadFrame])],
+          STATEFUL_MESSAGE_CONTEXT
+        );
+        return {
+          kind: decoded.command,
+          actor: {
+            actor: {
+              actorId: decoded.actor.actor.actorId,
+              generation: decoded.actor.actor.objectGeneration,
+              nodeRid: fromGeneratedRoutingId(decoded.actor.targetNodeRid, 'targetNodeRid')
+            },
+            targetNodeGeneration: decoded.actor.targetNodeGeneration,
+            authorityOwnerGeneration: decoded.actor.expectedAuthorityOwnerGeneration,
+            ownerLeaseGeneration: decoded.actor.expectedOwnerLeaseGeneration
+          },
+          expectedBindingGeneration: decoded.expectedBindingGeneration,
+          ...(decoded.channel === undefined ? {} : { channel: decoded.channel })
+        };
+      } catch (error) {
+        throw new ServiceWireProtocolError(
+          error instanceof Error ? error.message : 'Invalid bound session send.'
+        );
+      }
+    }
     case M6bServiceWireCommand.userSpotCreate:
       return fromGeneratedUserSpotCreate(decodeGeneratedUserSpotCreate47(frame));
     case M6bServiceWireCommand.userSpotClose:
@@ -1851,13 +1892,6 @@ export function decodeStatefulHeader(
           ownerLeaseGeneration: decoded.targetSpot.expectedOwnerLeaseGeneration
         }
       };
-    }
-    case M6bServiceWireCommand.boundSessionSend: {
-      requireFlags(command.flags, 0);
-      const actor = reader.actorFence();
-      const expectedBindingGeneration = reader.nonZeroU64('expectedBindingGeneration');
-      reader.end();
-      return { kind: 'boundSessionSend', actor, expectedBindingGeneration };
     }
     case M6bServiceWireCommand.boundSessionBind: {
       requireFlags(command.flags, 0);

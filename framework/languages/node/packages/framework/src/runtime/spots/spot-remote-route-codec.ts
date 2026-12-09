@@ -9,28 +9,14 @@ import {
   attachActorMessageFollowContext,
   ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
+  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
 } from '../actors';
 import { decodeWireRoutingId } from '../actors/actor-remote-wire';
 import {
   decodeRemoteBoundSessionErrorPayload,
-  decodeRemoteBoundSessionResponsePayload,
-  decodeRemoteBoundSessionSendPayload
+  decodeRemoteBoundSessionResponsePayload
 } from '../actors/bound-session-wire';
 import { decodeRemoteActorPacketRelayPayload } from '../actors/actor-packet-relay-wire';
-
-export interface ZLinkRemoteBoundSessionSend {
-  readonly actorId: string;
-  readonly message: unknown;
-  readonly packetName?: string;
-  readonly metadata: ReadonlyMap<string, string>;
-  readonly actorRef?: ActorRef;
-  readonly envelope?: ReturnType<typeof decodeChannelEnvelope>;
-  readonly flowId?: string;
-  readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
-  readonly actorPacketTarget?: unknown;
-}
 
 export interface ZLinkRemoteBoundSessionResponse {
   readonly actorId: string;
@@ -62,40 +48,6 @@ export interface ZLinkRemoteActorPacketRelay {
   readonly bindingActorRef?: ActorRef;
   readonly messageFollowContext?: import('../actors').ZLinkActorMessageFollowContext;
   readonly envelope?: ReturnType<typeof decodeChannelEnvelope>;
-}
-
-export function decodeRemoteBoundSessionSend(
-  parts: readonly Message[],
-  codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  flowEnabled = true
-): ZLinkRemoteBoundSessionSend | undefined {
-  try {
-    const decoded = decodeMultipartPayload(parts, codecs, flowEnabled);
-    if (decoded.packetName !== ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET) return undefined;
-    const send = decodeRemoteBoundSessionSendPayload(decoded.payload);
-    return {
-      actorId: send.actorId,
-      message: send.message,
-      packetName: send.boundPacketName,
-      metadata: metadataOf(send.metadata),
-      actorRef: decodeActorRef({
-        actorId: send.actorId,
-        actorMeshName: send.actorMeshName,
-        actorNodeRid: send.actorNodeRid,
-        actorNodeRidHex: send.actorNodeRidHex,
-        actorGeneration: send.actorGeneration,
-        actorOwnershipGeneration: send.actorOwnershipGeneration
-      }),
-      envelope: decoded.envelope,
-      // Spec 27 §4: with tracing Off the relay body's flow fields are not
-      // read into the decoded record (the payload bytes stay untouched).
-      flowId: flowEnabled ? send.flowId : undefined,
-      flowOrigin: flowEnabled ? send.flowOrigin : undefined,
-      actorPacketTarget: send.actorPacketTarget
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 function decodeActorRef(payload: {

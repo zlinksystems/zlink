@@ -1,3 +1,4 @@
+import { ZLinkSubmitStatus } from '../../messaging/submission-result';
 import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
 import type { MeshOperationSubmission } from '../mesh-completion-table';
 import type { RequestRuntime } from '../../foundation/request-runtime';
@@ -1768,12 +1769,14 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     actor: ZLinkBackendActorRef,
     expectedBindingGeneration: bigint,
     parts: MessageLike | readonly MessageLike[],
-    _flags?: number
+    _flags?: number,
+    unreliableChannel?: number
   ): Promise<SubmitResultValue> {
     return (await this.requireStateful().sendBoundSession(
       actor,
       expectedBindingGeneration,
-      encodeMultipart(parts)
+      encodeMultipart(parts),
+      unreliableChannel
     )) as SubmitResultValue;
   }
 
@@ -2503,7 +2506,8 @@ class RawStreamSessionService implements StreamSessionService {
         sessionRid,
         actor,
         timeoutMs,
-        (_targetSessionRid, payloadFrame) => this.deliver(sessionKey, actor.actorId, payloadFrame),
+        (_targetSessionRid, payloadFrame, channel) =>
+          this.deliver(sessionKey, actor.actorId, payloadFrame, channel),
         onBindingReplaced,
         actorAuthority,
         close
@@ -2548,22 +2552,45 @@ class RawStreamSessionService implements StreamSessionService {
   private async deliver(
     sessionRid: string,
     actorId: string,
-    payload: Uint8Array
+    payload: Uint8Array,
+    unreliableChannel?: number
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
     if (target === undefined) return false;
-    const operation = this.stream.send(target as unknown as BindingRoutingId);
     const parts = decodeMultipartParts(
       decodeApplicationPayloadView(payload).payload,
       borrowMultipartPart
     );
     if (parts.length === 0) return false;
-    const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
-      actorId,
-      target
-    );
+    const ingress = serviceSessionBindingIngressPortIfRegistered(this);
+    if (unreliableChannel !== undefined) {
+      const unreliable = await ingress?.unreliableTarget?.(actorId, target);
+      if (unreliable === undefined) return false;
+      const frame = ZLinkBufferMessage.fromOwned(
+        Buffer.from(streamFrameWithActorSlot(parts[0]!, unreliable.actorSlot))
+      );
+      try {
+        const result = await unreliable.submit(frame, unreliableChannel);
+        switch (result.status) {
+          case ZLinkSubmitStatus.Submitted:
+            return true;
+          case ZLinkSubmitStatus.TargetNotFound:
+            return false;
+          case ZLinkSubmitStatus.Backpressured:
+            throw new ZLinkBackendResultError('submit', SubmitResult.Backpressured);
+          case ZLinkSubmitStatus.Shutdown:
+            throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+          default:
+            throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+        }
+      } finally {
+        frame.close();
+      }
+    }
+    const actorSlot = await ingress?.actorSlot(actorId, target);
     if (actorSlot === undefined) return false;
     parts[0] = Buffer.from(streamFrameWithActorSlot(parts[0]!, actorSlot));
+    const operation = this.stream.send(target as unknown as BindingRoutingId);
     let submit = operation.message(parts[0]!);
     for (let index = 1; index < parts.length; index++) {
       submit = submit.message(parts[index]!);

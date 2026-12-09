@@ -228,7 +228,8 @@ export class ZLinkBoundSessionService {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     throwIfAborted(signal);
     return await this.submitNativeBoundSessionPayload(
@@ -240,7 +241,8 @@ export class ZLinkBoundSessionService {
       false,
       undefined,
       message,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 
@@ -440,7 +442,8 @@ export class ZLinkBoundSessionService {
     compressPayload: boolean,
     requestSeq: bigint | undefined,
     payload: unknown,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     const frame = this.frameMessages.createJsonFrameMessage(
       kind,
@@ -451,7 +454,7 @@ export class ZLinkBoundSessionService {
       payload
     );
     try {
-      return await this.submitNativeBoundSessionFrame(node, actorRef, frame, signal);
+      return await this.submitNativeBoundSessionFrame(node, actorRef, frame, signal, unreliableChannel);
     } finally {
       frame.close();
     }
@@ -461,7 +464,8 @@ export class ZLinkBoundSessionService {
     node: ZLinkBackendActorSessionNode,
     actorRef: ActorRef,
     frame: Message,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     const backendActorRef = toBoundSessionSendActorRef(actorRef);
     throwIfAborted(signal);
@@ -469,7 +473,8 @@ export class ZLinkBoundSessionService {
       backendActorRef,
       requireBoundSessionGeneration(actorRef),
       [frame],
-      ZLINK_SEND_DONT_WAIT
+      ZLINK_SEND_DONT_WAIT,
+      unreliableChannel
     );
   }
 

@@ -20,6 +20,9 @@ export interface ZLinkActorSessionBindingRuntimeOwner {
     apply: () => Promise<void>
   ): Promise<boolean>;
   clearSessionRelocationResults(): Promise<void>;
+  unreliableTarget: NonNullable<
+    import('../foundation/service-session-binding-ingress-port').ServiceSessionBindingIngressPort['unreliableTarget']
+  >;
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
   relocationSnapshot(
     actorId: string,

@@ -401,7 +401,8 @@ export class ZLinkStreamRuntimeManager {
           node.nativeSessionServices.push(service);
           const bindingOwner = actorSessionBindingRuntimeOwner(this.options.bindingRuntime);
           registerServiceSessionBindingIngressPort(service, {
-            actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid)
+            actorSlot: bindingOwner.actorSlot,
+            unreliableTarget: bindingOwner.unreliableTarget
           });
           nativeSessionRoutes.set(meshName, {
             service,
@@ -648,6 +649,14 @@ export class ZLinkStreamBindingRuntime {
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
       actorSlot: async (actorId, sessionRid) =>
         (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
+      unreliableTarget: async (actorId, sessionRid) => {
+        const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
+        if (route?.actorSlot === undefined) return undefined;
+        return {
+          actorSlot: route.actorSlot,
+          submit: (payload, channel) => route.context.stream.submitRaw(payload, channel)
+        };
+      },
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),
@@ -874,7 +883,8 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.sendNativeBoundSession(
       node,
@@ -882,7 +892,8 @@ export class ZLinkStreamBindingRuntime {
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 
