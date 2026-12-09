@@ -78,8 +78,25 @@ callbacks, and the callbacks for one connection run in order.
 
 === "C#/.NET"
 
+    **Call `Context.Handlers.TryHandleAsync` from `OnDispatchAsync` to run registered packet handlers.**
+    The example shows the session’s `Configure` and `OnDispatchAsync` methods.
+
     ```csharp
-    --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
+    public void Configure()
+    {
+        Context.Handlers.AddHandler<PingHandler>(nameof(Ping));
+    }
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage payload,
+        CancellationToken cancellationToken)
+    {
+        if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
+            return;
+
+        throw new InvalidOperationException("Unhandled stream packet.");
+    }
     ```
 
 === "C++"
@@ -159,6 +176,10 @@ A stream node opens a port and takes one session type. It is a registration of i
     ```csharp
     --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:stream-register"
     ```
+
+    Manual registration with `Context.Handlers.AddHandler<T>(name)` registers the first `IZLinkSessionPacketHandler<,>` interface on `T`.
+    When specifying packet names manually, implement one such interface per handler type.
+    With `AddHandlersFromAssemblyOf`, each handler interface that matches the session context is registered under the name derived from its payload type.
 
 === "C++"
 

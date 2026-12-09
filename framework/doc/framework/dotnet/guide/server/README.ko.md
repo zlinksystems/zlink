@@ -13,6 +13,13 @@ title: "가이드 홈 · C#/.NET"
 애플리케이션 프레임워크다. `ASP.NET Core` 위에 그대로 들어가므로 별도 런타임으로 옮겨갈
 필요가 없다.
 
+설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
+단일 노드의 기본 구성은 공식 Redis provider를 사용한다.
+Location Store의 자동 장애 전환이 필요하면 공식 etcd provider의 운영 구성을 사용한다.
+.NET의 in-memory Store는 내부 시험용이다.
+PostgreSQL provider는 [#6837](https://github.com/zlink-systems/zlink/issues/6837)에서 계획하고 있다.
+[Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
+
 ```csharp
 --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:mesh-register"
 ```
@@ -123,6 +130,101 @@ ZLink Framework는 그 위에 handler와 mesh를 등록하므로, 같은 프로�
 endpoint와 실시간 연결이 함께 동작한다.
 
 ---
+
+## 설치형 채팅 서버
+
+### 단일 프로세스 채팅 서버 {#single-process-chat}
+
+설치형 채팅 서버는 ASP.NET Core host 하나에서 session·play·api 역할을 함께 실행할 수 있다.
+STREAM session이 연결을 받고, Object Server가 대화 Spot과 기기 Actor를 호스팅한다.
+ASP.NET Core는 같은 host에서 HTTP endpoint를 제공한다.
+역할별로 프로세스를 늘리는 배치는 [개념 가이드 §10.7](03-concepts.ko.md#107-역할-분리--작게-시작해도-스케일아웃할-수-있게)을 참고한다.
+다음 등록에서 session·Spot·Actor와 factory는 앱이 정의하는 타입이다.
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddZLinkFramework(options =>
+{
+    options.AddLocationStore(new ZLinkRedisLocationStore(redis =>
+    {
+        redis.ConnectionString = "127.0.0.1:6379";
+        redis.KeyPrefix = "chat";
+    }));
+
+    var objects = options.AddRouteMesh("chat")
+        .Listen("tcp://127.0.0.1:7201")
+        .Objects().Server();
+    objects.AddEntrySpot<ChatEntrySpot>();
+    objects.AddSpotFactory<ConversationSpot>(
+        "conversation", factory => factory.DisableRelocation());
+    objects.AddActorFactory<DeviceActor, DeviceActorFactory>(
+        "device", factory => factory.DisableRelocation());
+
+    options.AddStreamNode("chat-stream")
+        .Bind("tcp://127.0.0.1:7301")
+        .EnableActorDispatch()
+        .AddSession<ChatSession>();
+});
+
+var app = builder.Build();
+app.MapGet("/ready", (IZLinkFrameworkRuntime runtime) =>
+    runtime.Status.IsReady ? Results.Ok() : Results.StatusCode(503));
+app.Run();
+```
+
+### ASP.NET Core 서비스와 배치의 메시지 제출
+
+같은 host에서 HTTP 서비스나 `BackgroundService`에 `IZLinkSpotClient`와 `IZLinkActorClient`를 주입한다.
+Framework가 준비된 뒤 HTTP 요청이나 배치의 실행 문맥에서 대상 ID로 새 호출을 만들고 `Async()`를 기다린다.
+
+```csharp
+public sealed class ChatNotifications(IZLinkSpotClient spots, IZLinkActorClient actors)
+{
+    public ValueTask SendToConversationAsync<TMessage>(string spotId, TMessage message) =>
+        spots.SendToSpot(spotId, message).InMesh("chat").Async();
+
+    public ValueTask SendToDeviceAsync<TMessage>(string actorId, TMessage message) =>
+        actors.SendToActor(actorId, message).Async();
+}
+```
+
+여러 요청이나 배치가 client를 공유할 때는 호출 빌더를 제출마다 새로 만든다.
+Spot·Actor의 mutable 상태는 그 소유 turn에서만 변경한다.
+`Async()`로 send 제출을 기다리면 수락 결과를 확인할 수 있다. 처리 결과가 필요하면 request와 reply를 사용한다.
+
+### 채팅 메시지 저장과 확인 응답 {#durable-chat-messages}
+
+채팅에서 저장 완료를 뜻하는 확인 응답(ack)은 메시지 트랜잭션이 커밋된 뒤에 보낸다.
+재시도에는 같은 메시지 ID를 사용한다. 업무 DB에서 그 ID의 중복을 막고, 이미 커밋한 ID에는 기존 결과를 돌려준다.
+
+- **Turn 안에서 커밋**. 대화 Spot이 메시지 한 건을 쓰는 트랜잭션을 비동기로 기다리고 커밋 뒤에 응답한다.
+  같은 Spot의 다음 turn은 그동안 대기하므로, 대화별 처리 순서를 유지하기 위해 그 지연을 감수할 수 있을 때 사용한다.
+- **Turn 밖에서 저장(write-behind)**. Spot은 저장에 필요한 값의 불변 사본을 app의 저장 작업에 넘긴 뒤 turn을 끝낸다.
+  접수에 응답한다면 저장 대기 중임을 응답에 표시한다.
+  저장 작업은 대화별 기록 순서를 지켜 커밋한다. 커밋 뒤에는 별도의 저장 완료 통지를 보낸다.
+  메모리에만 대기 중이던 쓰기는 프로세스 종료로 유실될 수 있으므로, 클라이언트는 완료 통지를 받지 못하면 같은 ID로 다시 제출할 수 있게 한다.
+
+[개념 가이드](03-concepts.ko.md) §10.1의 게임 진행 중 DB 대기 제한과 [§10.9](03-concepts.ko.md#109-핸들러와-실행-순서)의 블로킹 금지는 그대로 적용된다.
+
+### 단기 접속 클라이언트와 여러 기기
+
+에이전트 CLI의 작업 상태가 접속보다 오래 필요하면, 인증한 에이전트나 작업의 안정적인 ID로 `GetOrCreate(...).Async()`를 호출한다.
+생성 또는 조회에 성공하면 결과의 `ActorRef`를 `BindOrGetAsync`에 전달해 현재 session을 bind한다.
+재접속 시 같은 ID로 이 절차를 다시 수행한다.
+작업이 끝나면 앱의 수명 관리자가 해당 `ActorRef`로 `DestroyAsync`를 호출한다.
+
+한 사용자가 여러 기기에서 동시에 접속하면, 사용자 ID와 기기 ID의 조합마다 Actor를 두고 해당 기기의 session을 bind한다.
+Actor 하나는 동시에 session 하나에만 bind되므로, 새 binding이 확정되면 같은 Actor의 이전 binding은 무효가 된다.
+여러 기기가 공유하는 기록은 대화 ID로 저장한다.
+
+### 재연결 뒤 대화 기록 복구 {#chat-history-after-reconnect}
+
+재연결한 클라이언트는 마지막으로 적용한 대화별 연속 순번 `seq` 이후의 기록을 앱에 요청한다.
+앱은 순번을 메시지와 같은 트랜잭션에 기록한다. 인증과 bind 뒤에는 요청한 대화의 조회 권한을 확인한다.
+클라이언트는 실시간 알림 수신을 먼저 시작하고, 기록을 받는 동안 도착한 알림을 보관한다.
+서버는 조회 시작 시점에 커밋이 끝난 연속 범위의 마지막 순번을 정하고, 요청한 `seq`보다 크고 그 순번 이하인 기록을 순서대로 반환한다.
+클라이언트는 기록과 알림을 대화 ID와 순번으로 합쳐 중복을 제거하고, 빠진 순번을 조회해 채운 뒤 연속해서 적용한 지점까지 저장한다.
+이 기록 조회는 앱이 구현한다. [SupportChat 샘플](52-supportchat.ko.md)은 실시간 relay를 보여 준다.
 
 ## 목차
 
