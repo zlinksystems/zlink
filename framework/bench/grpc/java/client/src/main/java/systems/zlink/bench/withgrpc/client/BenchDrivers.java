@@ -51,6 +51,20 @@ public final class BenchDrivers {
     }
 
     public void waitForRouteReady(BenchOperation operation, int payloadSize) throws Exception {
+        if (operation instanceof RawStack.RawOperation raw && raw.usesCompletionDispatcher()) {
+            // A binding poll can return before the dispatcher completes the caller's future.
+            // Drive the socket independently while the probe waits for that future.
+            RawCompletionPoller poller = RawCompletionPoller.start(raw);
+            try (poller) {
+                awaitRouteReady(raw::invoke, payloadSize);
+            }
+            poller.rethrowFailure();
+            return;
+        }
+        awaitRouteReady(operation, payloadSize);
+    }
+
+    private void awaitRouteReady(BenchOperation operation, int payloadSize) throws Exception {
         long deadline = System.nanoTime() + options.routeReadyMs * 1_000_000L;
         Exception last = null;
         while (System.nanoTime() < deadline) {

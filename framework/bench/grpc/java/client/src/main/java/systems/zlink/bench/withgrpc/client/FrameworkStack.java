@@ -79,7 +79,7 @@ public final class FrameworkStack implements AutoCloseable {
                         BenchContract.SERVER_ROUTING_ID,
                         options.targetEndpoint);
                 if (ownerLadder()) {
-                    binding.enableOwnerSubmit();
+                    binding.enableOwnerSubmit(operationLadder());
                 }
                 return new FrameworkStack(null, null, bindingContext, binding,
                         options.runId, Duration.ofMillis(options.requestTimeoutMs), false);
@@ -269,6 +269,10 @@ public final class FrameworkStack implements AutoCloseable {
     }
 
     public record PeerEndpoint(String value) {}
+
+    static boolean operationLadder() {
+        return ownerLadder() && System.getenv("ZLINK_BENCH_LADDER_L7") != null;
+    }
 
     static boolean ownerLadder() {
         return System.getenv("ZLINK_BENCH_LADDER_L5") != null;

@@ -15,18 +15,24 @@ import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.messaging.SendSubmission;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 /** Raw binding client: ROUTER&lt;-&gt;ROUTER with an explicit target routing ID. */
 public final class RawStack implements AutoCloseable {
@@ -44,6 +50,7 @@ public final class RawStack implements AutoCloseable {
     private final Duration timeout;
     private final boolean json;
     private ZLinkStateLane submitOwner;
+    private ZLinkServiceOperationRegistry operations;
 
     private RawStack(
             RouterSocket router,
@@ -194,56 +201,101 @@ public final class RawStack implements AutoCloseable {
                 try (Message serviceHeader = Message.from(SERVICE_WIRE.encodeChannelRequestHeader(
                             correlation, BenchContract.CHANNEL_NAME, 0));
                         Message framed = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(envelope)) {
+                    Consumer<List<Message>> validate = parts -> validateServiceReply(
+                            parts, correlation, typed, payloadSize, phase, sequence);
+                    if (operations != null) {
+                        return submitOwner.awaitResult(
+                                () -> submitRegisteredRequest(serviceHeader, framed, validate));
+                    }
                     var submission = submitOwner == null
-                            ? router.request(peer).message(serviceHeader).message(framed)
-                                    .timeout(timeout).submit()
-                            : submitOwner.awaitResult(() -> router.request(peer)
-                                    .message(serviceHeader).message(framed).timeout(timeout).submit());
-                    var admitted = submission.result() == SubmitResult.BACKPRESSURED
-                        ? submission.admitted().toCompletableFuture()
-                        : java.util.concurrent.CompletableFuture.<Void>completedFuture(null);
-                    return new RawSubmission(submission.result(), admitted,
-                        submission.reply().toCompletableFuture().thenAccept(parts -> {
-                            try {
-                                if (parts.size() != 2) {
-                                    throw new IllegalArgumentException("invalid service reply frame count");
-                                }
-                                var reply = SERVICE_WIRE.decodeReplyHeader(parts.getFirst().dataBuffer());
-                                if (reply.correlation() != correlation
-                                        || reply.terminalResult() != 0 || reply.failureCode() != 0) {
-                                    throw new IllegalArgumentException("invalid service reply terminal");
-                                }
-                                try (var decoded = ZLinkServiceM6AWireCodec
-                                        .decodeFrameworkMultipartFrameView(parts.get(1).dataBuffer())) {
-                                    if (decoded.size() != 2) {
-                                        throw new IllegalArgumentException("invalid service reply payload");
-                                    }
-                                    var header = ZLinkChannelEnvelope.decodeHeader(
-                                            decoded.getFirst().dataBuffer(), false);
-                                    if (typed) {
-                                        if (header.kind() != ZLinkChannelEnvelope.KIND_RESPONSE
-                                                || !BenchContract.CHANNEL_NAME.equals(header.channelName())
-                                                || !"BenchPayload".equals(header.messageName())
-                                                || !BenchTypedPayload.CONTENT_TYPE.equals(header.contentType())) {
-                                            throw new IllegalArgumentException("invalid typed reply envelope");
-                                        }
-                                        var payload = BenchTypedPayload.decode(decoded.getLast().dataBuffer());
-                                        validateStamp(ByteBuffer.wrap(payload.body()),
-                                                runId, phase, payloadSize, sequence);
-                                    } else {
-                                        validateBody(decoded.getLast().dataBuffer(),
-                                                runId, phase, payloadSize, sequence, false);
-                                    }
-                                }
-                            } finally {
-                                ZLinkFrameworkMultipartView.closeAll(parts);
-                            }
-                        }));
+                            ? submitServiceRequest(serviceHeader, framed, timeout)
+                            : submitOwner.awaitResult(
+                                    () -> submitServiceRequest(serviceHeader, framed, timeout));
+                    return requestSubmission(submission,
+                            submission.reply().toCompletableFuture().thenAccept(validate));
                 } finally {
                     ZLinkFrameworkMultipartView.closeAll(envelope);
                 }
             }
         };
+    }
+
+    private void validateServiceReply(
+            List<Message> parts, long correlation, boolean typed,
+            int payloadSize, byte phase, long sequence) {
+        try {
+            if (parts.size() != 2) {
+                throw new IllegalArgumentException("invalid service reply frame count");
+            }
+            var reply = SERVICE_WIRE.decodeReplyHeader(parts.getFirst().dataBuffer());
+            if (reply.correlation() != correlation
+                    || reply.terminalResult() != 0 || reply.failureCode() != 0) {
+                throw new IllegalArgumentException("invalid service reply terminal");
+            }
+            try (var decoded = ZLinkServiceM6AWireCodec
+                    .decodeFrameworkMultipartFrameView(parts.get(1).dataBuffer())) {
+                if (decoded.size() != 2) {
+                    throw new IllegalArgumentException("invalid service reply payload");
+                }
+                var header = ZLinkChannelEnvelope.decodeHeader(
+                        decoded.getFirst().dataBuffer(), false);
+                if (typed) {
+                    if (header.kind() != ZLinkChannelEnvelope.KIND_RESPONSE
+                            || !BenchContract.CHANNEL_NAME.equals(header.channelName())
+                            || !"BenchPayload".equals(header.messageName())
+                            || !BenchTypedPayload.CONTENT_TYPE.equals(header.contentType())) {
+                        throw new IllegalArgumentException("invalid typed reply envelope");
+                    }
+                    var payload = BenchTypedPayload.decode(decoded.getLast().dataBuffer());
+                    validateStamp(ByteBuffer.wrap(payload.body()),
+                            runId, phase, payloadSize, sequence);
+                } else {
+                    validateBody(decoded.getLast().dataBuffer(),
+                            runId, phase, payloadSize, sequence, false);
+                }
+            }
+        } finally {
+            ZLinkFrameworkMultipartView.closeAll(parts);
+        }
+    }
+
+    private RequestSubmission submitServiceRequest(
+            Message serviceHeader, Message framed, Duration remaining) {
+        return router.request(peer).message(serviceHeader).message(framed).timeout(remaining).submit();
+    }
+
+    private RawSubmission submitRegisteredRequest(
+            Message serviceHeader, Message framed, Consumer<List<Message>> validate) {
+        var operation = operations.<List<Message>>registerOnOwner(timeout);
+        var completion = operation.thenAccept(validate);
+        try {
+            Duration remaining = operations.remainingTimeout(operation.id());
+            if (remaining.isZero()) {
+                throw new IllegalStateException(
+                        "request deadline expired before binding submission",
+                        new TimeoutException("service operation timed out"));
+            }
+            var submission = submitServiceRequest(serviceHeader, framed, remaining);
+            submission.reply().whenComplete((parts, failure) -> {
+                if (failure != null) {
+                    operations.completeExceptionally(operation.id(), failure);
+                } else if (!operations.complete(operation.id(), parts)) {
+                    ZLinkFrameworkMultipartView.closeAll(parts);
+                }
+            });
+            return requestSubmission(submission, completion);
+        } catch (RuntimeException | Error failure) {
+            operations.discard(operation.id());
+            throw failure;
+        }
+    }
+
+    private static RawSubmission requestSubmission(
+            RequestSubmission submission, CompletableFuture<Void> completion) {
+        var admitted = submission.result() == SubmitResult.BACKPRESSURED
+                ? submission.admitted().toCompletableFuture()
+                : CompletableFuture.<Void>completedFuture(null);
+        return new RawSubmission(submission.result(), admitted, completion);
     }
 
     public RawSendOperation send() {
@@ -300,6 +352,9 @@ public final class RawStack implements AutoCloseable {
         /** Submits prepared messages and closes them after the binding snapshots them. */
         public RawSubmission submitRaw(PreparedSend prepared) {
             try {
+                if (operations != null) {
+                    return submitOwner.awaitResult(() -> submitRegisteredSend(prepared));
+                }
                 var submission = submitOwner == null
                         ? submitPreparedSend(prepared)
                         : submitOwner.awaitResult(() -> submitPreparedSend(prepared));
@@ -325,7 +380,15 @@ public final class RawStack implements AutoCloseable {
         }
     }
 
-    private systems.zlink.contracts.messaging.SendSubmission submitPreparedSend(PreparedSend prepared) {
+    private RawSubmission submitRegisteredSend(PreparedSend prepared) {
+        var submission = submitPreparedSend(prepared);
+        var admitted = submission.result() == SubmitResult.BACKPRESSURED
+                ? operations.submitSend(submission::admitted).toCompletableFuture()
+                : CompletableFuture.<Void>completedFuture(null);
+        return new RawSubmission(submission.result(), admitted, admitted);
+    }
+
+    private SendSubmission submitPreparedSend(PreparedSend prepared) {
         var send = router.send(peer).message(prepared.submitParts.getFirst());
         for (int index = 1; index < prepared.submitParts.size(); index++) {
             send = send.message(prepared.submitParts.get(index));
@@ -333,8 +396,12 @@ public final class RawStack implements AutoCloseable {
         return send.submit();
     }
 
-    void enableOwnerSubmit() {
+    void enableOwnerSubmit(boolean registerOperations) {
         submitOwner = new ZLinkStateLane();
+        if (registerOperations) {
+            operations = new ZLinkServiceOperationRegistry(
+                    submitOwner, new IllegalStateException("benchmark client closed"));
+        }
     }
 
     private final class FrameworkEnvelopeSendOperation extends RawSendOperation {
@@ -410,6 +477,10 @@ public final class RawStack implements AutoCloseable {
     /** Raw operations expose admission separately from request completion. */
     public abstract class RawOperation implements BenchOperation {
         public abstract RawSubmission submitRaw(int payloadSize, byte phase, long sequence);
+
+        boolean usesCompletionDispatcher() {
+            return operations != null;
+        }
 
         /** Runs one pass of this socket's single-owner completion poller. */
         public void pollCompletions(Duration timeout) throws InterruptedException {
@@ -506,6 +577,7 @@ public final class RawStack implements AutoCloseable {
 
     @Override
     public void close() {
+        if (operations != null) operations.close();
         if (submitOwner != null) submitOwner.closeAsync().toCompletableFuture().join();
         completionPoller.close();
         router.close();

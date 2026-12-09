@@ -204,6 +204,8 @@ public final class BenchClient {
         values.put("logicalStreamRuntime", streamImplementation(options));
         values.put("ladderProfile", !FrameworkStack.ladderMode()
             ? "main benchmark path"
+            : FrameworkStack.operationLadder()
+                ? "L7 adds pending operations, completion dispatch and request deadlines"
             : FrameworkStack.ownerLadder() && System.getenv("ZLINK_BENCH_LADDER_L6") != null
                 ? "L6 adds per-dispatch handler activation and DI scope"
             : FrameworkStack.ownerLadder()
