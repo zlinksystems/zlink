@@ -67,21 +67,14 @@ class server_metrics_t
     {
         std::lock_guard<std::mutex> lock (_gate);
         ++_all_phase_messages;
-        const auto valid_size = [&] {
-            try {
-                return payload.items.size () == game_item_count (1024)
-                       || payload.items.size () == game_item_count (4096);
-            }
-            catch (const std::invalid_argument &) {
-                return false;
-            }
-        };
-        if (!valid_size () || payload.run < 0 || payload.phase < phase_warmup
-            || payload.phase > phase_active || payload.seq < 0 || payload.sent_ns < 0) {
+        const auto count = payload.items.size ();
+        const bool valid_size = count == game_item_count (1024) || count == game_item_count (4096)
+                                || count == game_item_count (65536);
+        if (!valid_size || !game_stamp_valid (payload)) {
             ++_errors;
             return;
         }
-        const uint64_t sent_ns = static_cast<uint64_t> (payload.sent_ns);
+        const uint64_t sent_ns = game_monotonic_timestamp (payload.sent_ns);
         const uint64_t now = now_ns ();
         const double latency = now >= sent_ns ? static_cast<double> (now - sent_ns) : 0.0;
         if (payload.phase != phase_active)

@@ -59,6 +59,7 @@ public final class BenchServerMetrics {
 
     /** Records the application stamps carried by the JSON game-message body. */
     public void record(BenchGamePayload payload) {
+        payload.requireValidStamp();
         allPhaseMessages.incrementAndGet();
         if (payload.phase() != 1L) {
             return;

@@ -89,7 +89,7 @@ and a value obtained before that change completes isn't a value that satisfies t
 The initial scope uses two payload sizes and three patterns. The default payload sizes are `1024`
 and `4096` bytes. For the existing protobuf rows, payload size is the length of the protobuf
 `bytes body` or raw ZLink message body. The first 29 bytes hold the measurement header, and the rest
-is filled as the business payload area. The JSON rows follow the shared fixture's shape and item counts. Mixed-shape bodies are 1,011 and 4,087 bytes; the 65,536-byte ladder L4 size uses 1,527 items for a 65,514-byte body. The 64-byte ladder L4 size uses a small shape with stamp fields and one string, whose golden body is exactly 64 bytes. The golden test checks length and content. The gRPC
+is filled as the business payload area. The JSON rows follow the shared fixture's shape and item counts. The item count and fixed string for each mixed shape set the body length to exactly 1,024, 4,096, or 65,536 bytes. The 64-byte ladder L4 size uses a small shape with four single-character keys and a 10-character timestamp in displayName. Both shapes use fixed-width stamps. The golden test checks body length and content. The gRPC
 HTTP/2 frame, protobuf field overhead, ZLink envelope, and ZMP header aren't included in payload
 size.
 

@@ -272,7 +272,7 @@ struct stream_t
             if (!valid)
                 ++counters.header_failures;
             else if (sent == 0)
-                sent = static_cast<uint64_t> (reply->sent_ns);
+                sent = game_monotonic_timestamp (reply->sent_ns);
         }
         if (error)
             counters.record_exception (*error);
@@ -795,7 +795,7 @@ class framework_driver_t final : public driver_t
     {
         if (uses_json_body ()) {
             auto payload = make_game_message (stream->size, stream->run_id, stream->phase, seq);
-            const auto sent = _command ? 0 : static_cast<uint64_t> (payload.sent_ns);
+            const auto sent = _command ? 0 : game_monotonic_timestamp (payload.sent_ns);
             if (_command) {
                 auto task =
                   _client->send_to_node ("bench", _target_node, std::move (payload)).async ();

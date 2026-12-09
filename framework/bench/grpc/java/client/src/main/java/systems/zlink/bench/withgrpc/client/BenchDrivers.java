@@ -4,6 +4,7 @@ package systems.zlink.bench.withgrpc.client;
 
 import systems.zlink.bench.withgrpc.shared.BenchHttpApplication;
 import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
+import systems.zlink.bench.withgrpc.shared.BenchJsonStamp;
 import systems.zlink.bench.withgrpc.shared.MeasurementTiming;
 import systems.zlink.contracts.sockets.SubmitResult;
 
@@ -368,7 +369,10 @@ public final class BenchDrivers {
         }
     }
 
-    private static long sequence(int stream, long ordinal) {
+    private long sequence(int stream, long ordinal) {
+        if (options.implementation.endsWith("-json")) {
+            return BenchJsonStamp.sequenceIndex(stream, ordinal);
+        }
         return ((long) stream << 56) | (ordinal & 0x00ff_ffff_ffff_ffffL);
     }
 
@@ -571,7 +575,7 @@ public final class BenchDrivers {
             long started = source.begin();
             try {
                 CompletableFuture<Void> future =
-                        operation.invoke(trigger.payloadBytes(), phase, sequence++);
+                        operation.invoke(trigger.payloadBytes(), phase, sequence(0, sequence++));
                 future.whenComplete(
                         (ignored, error) -> {
                             source.complete(started, error);

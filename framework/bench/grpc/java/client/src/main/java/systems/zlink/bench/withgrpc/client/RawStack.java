@@ -232,7 +232,7 @@ public final class RawStack implements AutoCloseable {
         }
         BenchGamePayload payload =
                 BenchGamePayload.create(
-                        payloadSize, runId, phase, sequence, BenchGamePayload.timestampNow());
+                        payloadSize, Integer.toUnsignedLong(runId), phase, sequence, BenchGamePayload.timestampNow());
         return Message.from(BenchGameJson.encode(payload));
     }
 
@@ -252,9 +252,7 @@ public final class RawStack implements AutoCloseable {
                 byte[] bytes = new byte[body.remaining()];
                 body.get(bytes);
                 BenchGamePayload decoded = BenchGameJson.decode(bytes);
-                if (decoded.run() != runId
-                        || decoded.phase() != phase
-                        || decoded.seq() != sequence) {
+                if (!decoded.hasExpectedStamp(Integer.toUnsignedLong(runId), phase, sequence)) {
                     throw new IllegalStateException("raw JSON reply stamp mismatch");
                 }
                 return;

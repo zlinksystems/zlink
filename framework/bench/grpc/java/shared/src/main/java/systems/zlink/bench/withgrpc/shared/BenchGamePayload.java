@@ -50,14 +50,26 @@ public record BenchGamePayload(
         int y,
         int z) {
 
-    private static final long TIMESTAMP_OFFSET_NS = 1_000_000_000_000_000_000L;
-
     public static long timestampNow() {
-        return TIMESTAMP_OFFSET_NS + BenchMetricHeader.nowNs();
+        return BenchJsonStamp.timestamp(BenchMetricHeader.nowNs());
+    }
+
+    public void requireValidStamp() {
+        BenchJsonStamp.requireValid(run, phase, seq);
+        BenchJsonStamp.requireTimestamp(sentNs);
+    }
+
+    public boolean hasExpectedStamp(long runId, byte expectedPhase, long index) {
+        return BenchJsonStamp.matches(run, phase, seq, runId, expectedPhase, index)
+                && BenchJsonStamp.hasValidTimestamp(sentNs);
     }
 
     public static BenchGamePayload create(
-            int payloadSize, int runId, byte phase, long sequence, long sentNs) {
+            int payloadSize, long runId, byte phase, long sequence, long sentNs) {
+        long run = BenchJsonStamp.encodeRun(runId);
+        long seq = BenchJsonStamp.encodeSequence(sequence);
+        int wirePhase = BenchJsonStamp.encodePhase(phase);
+        BenchJsonStamp.requireTimestamp(sentNs);
         int itemCount =
                 switch (payloadSize) {
                     case 1024 -> 16;
@@ -71,10 +83,14 @@ public record BenchGamePayload(
         List<Item> items = new ArrayList<>(itemCount);
         for (int index = 0; index < itemCount; index++) {
             int oneBased = index + 1;
-            items.add(new Item(index % 9 + 1, "item-%08d".formatted(oneBased), index % 32));
+            items.add(new Item(index % 9 + 1, String.format(java.util.Locale.ROOT, "item-%08d", oneBased), index % 32));
         }
         return new BenchGamePayload(
-                "Player_12345678",
+                switch (payloadSize) {
+                    case 1024 -> "Player_1";
+                    case 4096 -> "Play";
+                    default -> "Player_1234567890";
+                },
                 987654321L,
                 271,
                 287L,
@@ -82,12 +98,12 @@ public record BenchGamePayload(
                 42L,
                 164L,
                 true,
-                phase,
+                wirePhase,
                 "player-0000000000000001",
                 "room-000000000000000001",
-                runId,
+                run,
                 sentNs,
-                sequence,
+                seq,
                 "session-0000000000000001",
                 -123456,
                 7890,

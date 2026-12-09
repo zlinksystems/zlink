@@ -3,6 +3,7 @@
 
 const http = require('node:http');
 const header = require('./bench-metric-header');
+let gamePayload;
 
 /**
  * What a bench server counts, and the /bench/stats endpoint the client polls.
@@ -42,18 +43,14 @@ class BenchServerMetrics {
   }
 
   recordGamePayload(payload) {
+    gamePayload ??= require('./game-payload');
+    gamePayload.validateGameMessageStamp(payload);
+    const sentNs = gamePayload.gameMessageSentNs(payload);
     this._allPhaseMessages += 1;
-    if (payload === null || typeof payload !== 'object') {
-      throw new Error('invalid JSON game payload');
-    }
-    const phase = Number(payload.phase);
-    const sentTimestampNs = BigInt(payload.sentNs);
-    if (!/^\d+$/.test(payload.run) || !/^\d+$/.test(payload.seq) || phase !== header.PHASE_ACTIVE) {
-      return;
-    }
+    if (Number(payload.phase ?? payload.p) !== header.PHASE_ACTIVE) return;
     this._activeMessages += 1;
     if (this._latencyNs.length < this._latencyLimit) {
-      const latency = header.nowNs() - sentTimestampNs;
+      const latency = gamePayload.gameMessageElapsedNs(payload, header.nowNs(), sentNs);
       this._latencyNs.push(latency > 0n ? Number(latency) : 0);
     }
   }

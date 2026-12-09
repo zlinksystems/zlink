@@ -158,11 +158,11 @@ public final class FrameworkStack implements AutoCloseable {
 
     private BenchGamePayload gamePayload(int payloadSize, byte phase, long sequence) {
         return BenchGamePayload.create(
-                payloadSize, runId, phase, sequence, BenchGamePayload.timestampNow());
+                payloadSize, Integer.toUnsignedLong(runId), phase, sequence, BenchGamePayload.timestampNow());
     }
 
     private boolean expected(BenchGamePayload payload, byte phase, long sequence) {
-        return payload.run() == runId && payload.phase() == phase && payload.seq() == sequence;
+        return payload.hasExpectedStamp(Integer.toUnsignedLong(runId), phase, sequence);
     }
 
     @Override

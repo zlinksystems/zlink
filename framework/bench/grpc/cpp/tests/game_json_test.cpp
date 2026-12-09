@@ -21,7 +21,8 @@ int main ()
     const auto fixture = nlohmann::json::parse (input);
     const fw::serializer_registry_t registry;
     const auto serializer = registry.get<zlink_cpp_bench::game_message_t> ();
-    constexpr uint64_t sent_ns = 1700000000000000000ULL;
+    using namespace zlink_cpp_bench;
+    constexpr uint64_t monotonic_ns = 700'000'000'000'000'000;
 
     for (const auto payload_size : {1024U, 4096U, 65536U}) {
         const auto &golden = fixture.at ("golden").at (std::to_string (payload_size));
@@ -29,13 +30,26 @@ int main ()
         require (expected.size () == golden.at ("byteLength").get<size_t> (),
                  "fixture golden JSON byte length mismatch");
         const auto value = zlink_cpp_bench::make_game_message (
-          payload_size, 123, zlink_cpp_bench::phase_active, 456, sent_ns);
+          payload_size, 123, zlink_cpp_bench::phase_active, 456, monotonic_ns);
         require (value.items.size () == golden.at ("itemCount").get<size_t> (),
                  "fixture item count differs from the selected payload size");
         const auto raw_encoded = zlink_cpp_bench::encode_game_json (value);
         require (raw_encoded == expected, "binding game JSON differs from golden bytes");
         const auto framework_encoded = serializer.serialize (value).to_string ();
         require (framework_encoded == expected, "framework typed JSON differs from golden bytes");
+
+        for (const auto edge : {0U, 1U}) {
+            const uint64_t run = edge == 0 ? 0 : game_run_limit - 1;
+            const uint64_t stream = edge == 0 ? 0 : game_stream_limit - 1;
+            const uint64_t ordinal = edge == 0 ? 0 : game_stream_stride - 1;
+            const auto phase = edge == 0 ? phase_warmup : phase_active;
+            const auto runtime = make_game_message (payload_size, run, phase, ordinal, now_ns (), stream);
+            const auto bytes = serializer.serialize (runtime).to_string ();
+            require (bytes.size () == expected.size (), "runtime mixed JSON length differs from golden");
+            const auto decoded = decode_game_json (bytes.data (), bytes.size ());
+            require (game_stamp_matches (decoded, run, phase, ordinal, payload_size, stream),
+                     "runtime mixed JSON lost the stamp fields");
+        }
 
         const auto raw_decoded =
           zlink_cpp_bench::decode_game_json (expected.data (), expected.size ());
@@ -121,12 +135,34 @@ int main ()
     const auto small_expected = small_golden.at ("json").get<std::string> ();
     require (small_expected.size () == small_golden.at ("byteLength").get<size_t> (),
              "fixture small JSON byte length mismatch");
-    const auto small = zlink_cpp_bench::small_message_t{"xxxxxxxxxx", 1, 123, 456};
+    const auto small = make_small_message (123, phase_active, 456, 0);
     const auto small_raw = zlink::detail::json_profile::encode (small);
     const fw::serializer_registry_t small_registry;
     const auto small_serializer = small_registry.get<zlink_cpp_bench::small_message_t> ();
     const auto small_framework = small_serializer.serialize (small).to_string ();
     require (small_raw == small_expected, "binding small JSON differs from golden bytes");
     require (small_framework == small_expected, "framework small JSON differs from golden bytes");
+    for (const auto edge : {0U, 1U}) {
+        const uint64_t run = edge == 0 ? 0 : game_run_limit - 1;
+        const uint64_t stream = edge == 0 ? 0 : game_stream_limit - 1;
+        const uint64_t ordinal = edge == 0 ? 0 : game_stream_stride - 1;
+        const auto phase = edge == 0 ? phase_warmup : phase_active;
+        const auto runtime = make_small_message (run, phase, ordinal, now_ns (), stream);
+        const auto bytes = small_serializer.serialize (runtime).to_string ();
+        require (bytes.size () == small_expected.size (), "runtime small JSON length differs from golden");
+    }
+    for (const auto &[run, stream, ordinal] :
+         {std::tuple{game_run_limit, uint64_t{0}, uint64_t{0}},
+          std::tuple{uint64_t{0}, game_stream_limit, uint64_t{0}},
+          std::tuple{uint64_t{0}, uint64_t{0}, game_stream_stride}}) {
+        bool rejected = false;
+        try {
+            (void) make_small_message (run, phase_active, ordinal, now_ns (), stream);
+        }
+        catch (const std::out_of_range &) {
+            rejected = true;
+        }
+        require (rejected, "out-of-range JSON stamp was accepted");
+    }
     std::cout << "cpp game JSON fixture 64/1024/4096/65536 encode and decode PASS\n";
 }

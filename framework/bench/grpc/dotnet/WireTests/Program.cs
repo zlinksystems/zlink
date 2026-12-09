@@ -95,7 +95,7 @@ using (
             BenchPhase.Active,
             456,
             1_700_000_000_000_000_000,
-            itemCount
+            payloadSize
         );
         var expectedBytes = Encoding.UTF8.GetBytes(expected);
         if (expectedBytes.Length != byteLength)
@@ -198,10 +198,49 @@ using (
     var smallExpected = Encoding.UTF8.GetBytes(smallGolden.GetProperty("json").GetString()!);
     if (smallExpected.Length != smallGolden.GetProperty("byteLength").GetInt32())
         throw new InvalidOperationException("Fixture small JSON byte length mismatch.");
-    var small = new BenchSmallMessage { DisplayName = new string('x', 10), Phase = 1, Run = 123, Seq = 456 };
+    var small = BenchGamePayloads.CreateSmall(123, BenchPhase.Active, 456, monotonicNs: 0);
     var smallRaw = BenchGamePayloads.EncodeSmallStandard(small);
     var smallFramework = frameworkJson.Serialize(small, typeof(BenchSmallMessage)).Bytes.ToArray();
     if (!smallRaw.AsSpan().SequenceEqual(smallExpected) || !smallFramework.AsSpan().SequenceEqual(smallExpected))
         throw new InvalidOperationException("Small JSON codecs differ from the 64-byte fixture golden.");
+
+    foreach (var (run, phase, stream, ordinal) in new[]
+    {
+        (0L, BenchPhase.Warmup, 0, 0UL),
+        (8_999_999_999L, BenchPhase.Active, 899, 999_999_999_999UL),
+    })
+    {
+        foreach (var size in new[] { 64, 1024, 4096, 65536 })
+        {
+            IBenchGameMessage message = size == 64
+                ? BenchGamePayloads.CreateSmall(run, phase, ordinal, stream)
+                : BenchGamePayloads.Create(run, phase, ordinal, size, stream);
+            var encoded = frameworkJson.Serialize(message, message.GetType());
+            var decoded = (IBenchGameMessage)frameworkJson.Deserialize(encoded, message.GetType())!;
+            if (encoded.Bytes.Length != fixtureGolden.GetProperty(size.ToString()).GetProperty("byteLength").GetInt32()
+                || !BenchGamePayloads.HasExpectedStamp(decoded, run, phase, ordinal, stream))
+                throw new InvalidOperationException($"Runtime JSON size or stamp mismatch for {size}.");
+        }
+    }
+    foreach (var (run, stream, ordinal) in new[]
+    {
+        (-1L, 0, 0UL),
+        (9_000_000_000L, 0, 0UL),
+        (0L, -1, 0UL),
+        (0L, 900, 0UL),
+        (0L, 0, 1_000_000_000_000UL),
+    })
+    {
+        try
+        {
+            BenchGamePayloads.CreateSmall(run, BenchPhase.Active, ordinal, stream);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            continue;
+        }
+        throw new InvalidOperationException("Out-of-range JSON stamp was accepted.");
+    }
+    Console.WriteLine("dotnet runtime stamp boundaries and all four golden lengths PASS");
     Console.WriteLine("dotnet game JSON fixture small 64B binding + Framework typed JSON PASS");
 }

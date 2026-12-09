@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import systems.zlink.bench.withgrpc.shared.BenchGameJson;
 import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
+import systems.zlink.bench.withgrpc.shared.BenchJsonStamp;
+import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
 import systems.zlink.bench.withgrpc.shared.BenchSmallPayload;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -130,6 +132,39 @@ final class BenchGameJsonTest {
                 smallExpected,
                 frameworkJson.serialize(small, BenchSmallPayload.class).bytes(),
                 "framework small typed JSON 64");
+        for (int edge = 0; edge < 2; edge++) {
+            long run = edge == 0 ? 0 : 8_999_999_999L;
+            byte phase = (byte) edge;
+            int stream = edge == 0 ? 0 : 899;
+            long ordinal = edge == 0 ? 0 : 999_999_999_999L;
+            long index = BenchJsonStamp.sequenceIndex(stream, ordinal);
+            for (int size : new int[] {64, 1024, 4096, 65536}) {
+                var goldenSize = root.path("golden").path(Integer.toString(size));
+                byte[] runtime;
+                if (size == 64) {
+                    var value = BenchSmallPayload.createStamped(run, phase, index, BenchMetricHeader.nowNs());
+                    runtime = frameworkJson.serialize(value, BenchSmallPayload.class).bytes();
+                    var decoded = frameworkJson.deserialize(ZLinkEncodedPayload.from(runtime), BenchSmallPayload.class);
+                    assertEquals(true, decoded.hasExpectedStamp(run, phase, index));
+                    assertEquals(value.timestampNs(), decoded.timestampNs());
+                } else {
+                    var value = BenchGamePayload.create(size, run, phase, index, BenchGamePayload.timestampNow());
+                    runtime = frameworkJson.serialize(value, BenchGamePayload.class).bytes();
+                    var decoded = frameworkJson.deserialize(ZLinkEncodedPayload.from(runtime), BenchGamePayload.class);
+                    assertEquals(true, decoded.hasExpectedStamp(run, phase, index));
+                }
+                assertEquals(goldenSize.path("byteLength").asInt(), runtime.length);
+            }
+        }
+        rejection(() -> BenchSmallPayload.createStamped(-1, 1, 0, 0), "negative run");
+        rejection(() -> BenchSmallPayload.createStamped(9_000_000_000L, 1, 0, 0), "run bound");
+        rejection(() -> BenchJsonStamp.sequenceIndex(-1, 0), "negative stream");
+        rejection(() -> BenchJsonStamp.sequenceIndex(900, 0), "stream bound");
+        rejection(() -> BenchJsonStamp.sequenceIndex(0, -1), "negative ordinal");
+        rejection(() -> BenchJsonStamp.sequenceIndex(0, 1_000_000_000_000L), "ordinal bound");
+        rejection(() -> BenchGamePayload.create(1024, 0, (byte) 1, 0, 999_999_999_999_999_999L),
+                "sentNs width");
+        System.out.println("Java runtime stamp boundaries and all four golden lengths PASS");
         System.out.println("Java small fixture 64 bytes PASS (" + smallExpected.length + " bytes)");
     }
 
@@ -143,9 +178,10 @@ final class BenchGameJsonTest {
     }
 
     private static void assertStamp(BenchGamePayload payload, JsonNode golden) {
-        assertEquals(golden.path("run").asLong(), payload.run());
-        assertEquals(golden.path("phase").asLong(), payload.phase());
-        assertEquals(golden.path("seq").asLong(), payload.seq());
+        if (!payload.hasExpectedStamp(golden.path("run").asLong(), (byte) golden.path("phase").asInt(),
+                BenchJsonStamp.sequenceIndex(golden.path("stream").asInt(), golden.path("seq").asLong()))) {
+            throw new AssertionError("decoded JSON stamp differs from golden");
+        }
     }
 
     private static void assertBytes(byte[] expected, byte[] actual, String label) {

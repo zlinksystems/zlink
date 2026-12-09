@@ -27,7 +27,7 @@ for (const payloadSize of [1024, 4096, 65536]) {
       golden.run,
       golden.phase,
       golden.seq,
-      '1700000000000000000'
+      '700000000000000000'
     );
     const expected = Buffer.from(golden.json, 'utf8');
 
@@ -39,9 +39,9 @@ for (const payloadSize of [1024, 4096, 65536]) {
         'Framework schema codec output bytes'
       );
       const rawDecoded = rawJson.decodeGameMessage(expected);
-      assert.equal(rawDecoded.run, 123n);
+      assert.equal(rawDecoded.run, 1000000123n);
       assert.equal(rawDecoded.phase, 1n);
-      assert.equal(rawDecoded.seq, 456n);
+      assert.equal(rawDecoded.seq, 1000000000000456n);
       assert.equal(
         stringifyFrameworkJsonV1(rawDecoded, gamePayload.gameJsonContract.payload),
         golden.json
@@ -64,9 +64,9 @@ for (const payloadSize of [1024, 4096, 65536]) {
         'application/json',
         'BenchGameMessage'
       );
-      assert.equal(frameworkDecoded.run, 123n);
+      assert.equal(frameworkDecoded.run, 1000000123n);
       assert.equal(frameworkDecoded.phase, 1n);
-      assert.equal(frameworkDecoded.seq, 456n);
+      assert.equal(frameworkDecoded.seq, 1000000000000456n);
       assert.equal(
         stringifyFrameworkJsonV1(frameworkDecoded, gamePayload.gameJsonContract.payload),
         golden.json
@@ -95,6 +95,38 @@ test('raw and framework typed JSON match the 64-byte small fixture', () => {
   } finally {
     frameworkEncoded.close();
   }
+});
+
+test('runtime JSON stamp boundaries preserve all four golden lengths', () => {
+  for (const [run, phase, stream, ordinal, now] of [
+    [0n, 0, 0, 0n, 0n],
+    [8_999_999_999n, 1, 899, 999_999_999_999n, (1n << 60n) - 1n]
+  ]) {
+    for (const size of [64, 1024, 4096, 65536]) {
+      const value = gamePayload.createLadderGameMessage(size, run, phase, ordinal, now, 'JSON', stream);
+      const type = size === 64 ? gamePayload.SmallMessage : gamePayload.GameMessage;
+      const packetName = size === 64 ? 'BenchSmallMessage' : 'BenchGameMessage';
+      const encoded = encodeFrameworkPayloadMessage(value, undefined, packetName);
+      try {
+        assert.equal(Buffer.from(encoded.data()).length, gamePayload.fixture.golden[size].byteLength);
+        const decoded = decodeFrameworkPayloadMessage(encoded, undefined, type, 'application/json', packetName);
+        gamePayload.assertLadderGameMessageStamp(decoded, run, phase, ordinal, size, 'JSON', stream);
+        assert.equal(gamePayload.gameMessageSentNs(decoded), now);
+      } finally {
+        encoded.close();
+      }
+    }
+  }
+  for (const [run, stream, ordinal] of [
+    [-1n, 0, 0n], [9_000_000_000n, 0, 0n], [0n, -1, 0n], [0n, 900, 0n],
+    [0n, 0, -1n], [0n, 0, 1_000_000_000_000n]
+  ]) {
+    assert.throws(
+      () => gamePayload.createLadderGameMessage(64, run, 1, ordinal, 0n, 'JSON', stream),
+      RangeError
+    );
+  }
+  assert.throws(() => gamePayload.createGameMessage(1024, 0, 1, 0, 9_000_000_000_000_000_000n), RangeError);
 });
 
 test('JSON game implementations reject unsupported payload sizes by implementation name', () => {
