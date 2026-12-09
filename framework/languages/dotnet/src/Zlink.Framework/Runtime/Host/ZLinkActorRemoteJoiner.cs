@@ -1173,9 +1173,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 }
                 catch
                 {
-                    await actorSessionManager
-                        .DiscardSourceMembershipNoticeAsync(leave)
-                        .ConfigureAwait(false);
+                    actorSessionManager.DiscardSourceMembershipNotice(leave);
                     throw;
                 }
                 //  Relocation flow §4.4: a confirmed Preserve returns the retained
@@ -1187,9 +1185,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
                 {
                     actorState.ForgetSourceSessionRelocation(handoffId);
-                    await actorSessionManager
-                        .DiscardSourceMembershipNoticeAsync(leave)
-                        .ConfigureAwait(false);
+                    actorSessionManager.DiscardSourceMembershipNotice(leave);
                     await runtime
                         .FailStandaloneActorRelocationSourceAsync(actorState, actorRef)
                         .ConfigureAwait(false);

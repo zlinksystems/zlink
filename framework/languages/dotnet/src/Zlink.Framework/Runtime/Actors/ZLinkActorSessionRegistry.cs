@@ -197,8 +197,10 @@ internal sealed class ZLinkActorSessionRegistry(
         SourceMembershipNotice notice
     ) => _lane.RunAsync(() => FindSourceMembershipNotice(notice)?.Receipt?.Task);
 
-    internal ValueTask DiscardSourceMembershipNoticeAsync(SourceMembershipNotice notice) =>
-        _lane.RunAsync(() =>
+    // Posted like expiry and retirement: a closed registry already dropped its notices, so
+    // discarding never throws over the settlement outcome or stop failure being reported.
+    internal void DiscardSourceMembershipNotice(SourceMembershipNotice notice) =>
+        _lane.TryPost(() =>
         {
             if (FindSourceMembershipNotice(notice) is { } entry)
                 RemoveSourceMembershipNotice(entry);
