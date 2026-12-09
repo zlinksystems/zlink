@@ -2,6 +2,7 @@
     <Import Project="../../../languages/dotnet/Directory.Build.props" />
 
     <PropertyGroup>
+        <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L6'">$(DefineConstants);ZLINK_DOTNET_LADDER_L4;ZLINK_DOTNET_LADDER_L5;ZLINK_DOTNET_LADDER_L6</DefineConstants>
         <_ZLinkGrpcBenchFrameworkProjects>;WithGrpcBench.Client;WithGrpcBench.ZLinkServer;</_ZLinkGrpcBenchFrameworkProjects>
     </PropertyGroup>
 
@@ -16,4 +17,11 @@
     </ItemGroup>
 
     <Import Project="../../../languages/dotnet/props/ZLink.FrameworkReference.props" />
+
+    <!-- The benchmark selects L6/L7. Framework references use their existing
+         L5 build, which already grants these bench assemblies internal access. -->
+    <ItemGroup Condition="'$(ZLinkDotnetLadderLevel)' == 'L6' Or '$(ZLinkDotnetLadderLevel)' == 'L7'">
+        <ProjectReference Update="@(ZLinkFrameworkReference->'%(ProjectPath)')"
+                          AdditionalProperties="%(ProjectReference.AdditionalProperties);ZLinkDotnetLadderLevel=L5" />
+    </ItemGroup>
 </Project>

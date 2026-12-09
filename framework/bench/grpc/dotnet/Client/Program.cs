@@ -193,7 +193,7 @@ internal static class BenchTransport
             ),
 #if ZLINK_DOTNET_LADDER_L0 || ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5"
+                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5" or "L6"
                     || (Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
                         && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7") =>
                 new RawBenchTransport(options, frameworkTarget: true),
@@ -579,15 +579,15 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
         this.frameworkTarget = frameworkTarget;
         encodeEnvelopeHeaders =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L2" or "L3" or "L4" or "L5";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L2" or "L3" or "L4" or "L5" or "L6";
         encodeServiceWire =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L3" or "L4" or "L5";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L3" or "L4" or "L5" or "L6";
         encodeTypedPayload =
             frameworkTarget
-            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5";
+            && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L4" or "L5" or "L6";
 #if ZLINK_DOTNET_LADDER_L5
-        if (frameworkTarget && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") == "L5")
+        if (frameworkTarget && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is "L5" or "L6")
             submissionLane = new();
 #endif
         requestTimeout = options.Timeout;

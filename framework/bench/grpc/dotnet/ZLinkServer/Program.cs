@@ -14,6 +14,9 @@ using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Systems.Zlink.Framework.Runtime.Protocol;
+#if ZLINK_DOTNET_LADDER_L6
+using Zlink.Framework.Runtime.Handlers;
+#endif
 
 var endpoint = ArgValue(args, "--endpoint") ?? "tcp://127.0.0.1:5214";
 var metricsUrl = ArgValue(args, "--metrics-url") ?? "http://127.0.0.1:5215";
@@ -81,6 +84,9 @@ if (ladderLevel is not ("L0" or "L1" or "L2" or "L3" or "L4" or "L5_7"
 #if ZLINK_DOTNET_LADDER_L5
     or "L5"
 #endif
+#if ZLINK_DOTNET_LADDER_L6
+    or "L6"
+#endif
 ))
     throw new ArgumentOutOfRangeException(nameof(ladderLevel), ladderLevel, "Unknown ladder level.");
 if (ladderLevel == "L5_7")
@@ -145,8 +151,16 @@ else
         );
         using var queue = new ZLinkApplicationJobQueue(queueCapacity);
 #if ZLINK_DOTNET_LADDER_L5
-        var receiver = ladderLevel == "L5"
-            ? Task.Run(() => RunL5Owner(router, handler, metrics, queue, app.Lifetime.ApplicationStopping))
+#if ZLINK_DOTNET_LADDER_L6
+        var activation = ladderLevel == "L6" ? new LadderHandlerActivation(app.Services) : null;
+#endif
+        var receiver = ladderLevel is "L5" or "L6"
+            ? Task.Run(() => RunL5Owner(
+                router, handler, metrics, queue, app.Lifetime.ApplicationStopping
+#if ZLINK_DOTNET_LADDER_L6
+                , activation
+#endif
+            ))
             : Task.Run(() =>
 #else
         var receiver = Task.Run(() =>
@@ -410,6 +424,9 @@ static async Task RunL5Owner(
     BenchServerMetrics metrics,
     ZLinkApplicationJobQueue permits,
     CancellationToken stopping
+#if ZLINK_DOTNET_LADDER_L6
+    , LadderHandlerActivation? activation
+#endif
 )
 {
     var failures = new LadderDispatchFailures(metrics);
@@ -422,7 +439,12 @@ static async Task RunL5Owner(
         {
             using (record)
             {
-                await HandleServiceWire(record.Received, handler, record.Permit, null, true);
+                await HandleServiceWire(
+                    record.Received, handler, record.Permit, null, true
+#if ZLINK_DOTNET_LADDER_L6
+                    , activation
+#endif
+                );
             }
         },
         static record => record.Dispose()
@@ -484,6 +506,9 @@ static async Task HandleServiceWire(
     ZLinkApplicationJobQueueLease permit,
     ZLinkEnvelopeHeader? preparedReplyHeader,
     bool decodeTypedPayload
+#if ZLINK_DOTNET_LADDER_L6
+    , LadderHandlerActivation? activation = null
+#endif
 )
 {
     if (
@@ -516,6 +541,13 @@ static async Task HandleServiceWire(
         || envelopeHeader.ContentType != ZLinkEnvelopeCodec.DefaultContentType
     ))
         throw new InvalidOperationException("Typed JSON service payload was invalid.");
+#if ZLINK_DOTNET_LADDER_L6
+    await using var scope = activation?.ScopeFactory.CreateAsyncScope();
+    if (scope is { } dispatchScope)
+        handler = (L0BenchHandler)activation!.Catalog.Create(
+            dispatchScope.ServiceProvider, typeof(L0BenchHandler)
+        );
+#endif
     await permit.ReleaseForHandlerStartAsync();
     if (!isRequest)
     {
@@ -739,6 +771,21 @@ internal sealed class GameCommandHandler(BenchServerMetrics metrics)
         return ValueTask.CompletedTask;
     }
 }
+
+#if ZLINK_DOTNET_LADDER_L6
+internal sealed class LadderHandlerActivation
+{
+    internal LadderHandlerActivation(IServiceProvider services)
+    {
+        ScopeFactory = services.GetRequiredService<IServiceScopeFactory>();
+        ZLinkScopedHandlerInstanceOwner.Prepare(services, [typeof(L0BenchHandler)]);
+        Catalog = new(services);
+    }
+
+    internal IServiceScopeFactory ScopeFactory { get; }
+    internal ZLinkScopedHandlerInstanceOwner.DispatchCatalog Catalog { get; }
+}
+#endif
 
 #if ZLINK_DOTNET_LADDER_L5
 internal readonly record struct LadderDispatchRecord(
