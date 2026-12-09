@@ -19,8 +19,8 @@ internal sealed partial class SocketKernel
 
         GC.KeepAlive(context);
         GC.KeepAlive(_handle);
-        // Core returns NotSupported only for a route without an unreliable queue, and every
-        // STREAM route has one; false reports it to the caller as a failure, not a fallback.
+        // Core returns NotSupported only for a route without an unreliable queue (inproc; every
+        // network route has one); false reports it as a failure, not a fallback.
         if ((SubmitResult)rc == SubmitResult.NotSupported)
             return false;
         ZlinkException.ThrowSubmitIfError(rc);
