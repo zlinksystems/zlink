@@ -12400,6 +12400,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             targetNodeGeneration,
                             out var peer
                         );
+                        // A Node direct request names its RID itself, so a RID with no selected
+                        // route and no known endpoint is NotFound (Channel messaging Node direct).
+                        // Owner-resolved requests wait for the descriptor instead (Submit §5).
                         if (
                             operation is NodeDirectRequest<TReply>
                             && target != _routingId
