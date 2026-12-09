@@ -538,6 +538,13 @@ export async function scenario(
         reason: Reasons.actorUnavailable,
         retryAfterMs: 0
       });
+      const from = client.messages.length;
+      await client.connector.send(new TableViewRequest()).submit();
+      const pushedRejection = await client.wait<ActionRejected>(PacketNames.actionRejected, from);
+      assert.deepEqual(pushedRejection, {
+        reason: Reasons.actorUnavailable,
+        retryAfterMs: 0
+      });
       assert.deepEqual(await client.sessionInfo(), session);
       assert.equal(client.disconnects, 0);
     }

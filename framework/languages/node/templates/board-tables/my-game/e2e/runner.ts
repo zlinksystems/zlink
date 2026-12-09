@@ -427,6 +427,7 @@ async function runScenarios(
 ): Promise<boolean> {
   const { scenario } = await import('./client.mjs');
   let passed = 0;
+  // Keep persist last in Scenarios because it leaves a Table node stopped in the shared cluster.
   for (const name of selected) {
     scenarioStart(name, selected);
     try {
