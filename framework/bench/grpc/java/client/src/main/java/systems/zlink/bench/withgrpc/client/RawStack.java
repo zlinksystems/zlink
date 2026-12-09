@@ -6,6 +6,7 @@ import systems.zlink.bench.withgrpc.shared.BenchContract;
 import systems.zlink.bench.withgrpc.shared.BenchGameJson;
 import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
 import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
+import systems.zlink.bench.withgrpc.shared.BenchTypedPayload;
 import systems.zlink.bench.withgrpc.shared.RawWire;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -18,6 +19,7 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -166,12 +168,20 @@ public final class RawStack implements AutoCloseable {
     }
 
     public RawOperation requestWithServiceWireEnvelope(int kind, EnvelopeFactory envelopeFactory) {
+        return requestWithServiceWireEnvelope(kind, envelopeFactory, false);
+    }
+
+    public RawOperation requestWithTypedServiceWireEnvelope(int kind, EnvelopeFactory envelopeFactory) {
+        return requestWithServiceWireEnvelope(kind, envelopeFactory, true);
+    }
+
+    private RawOperation requestWithServiceWireEnvelope(
+            int kind, EnvelopeFactory envelopeFactory, boolean typed) {
         return new RawOperation() {
             @Override
             public RawSubmission submitRaw(int payloadSize, byte phase, long sequence) {
                 var operation = router.request(peer);
-                var body = ZLinkFrameworkMultipartView.owned(
-                    RawWire.encodeBenchPayloadMessage(payloadSize, runId, phase, sequence));
+                var body = serviceWireBody(typed, payloadSize, phase, sequence);
                 List<Message> envelope;
                 try {
                     envelope = envelopeFactory.encode(kind, body);
@@ -204,8 +214,22 @@ public final class RawStack implements AutoCloseable {
                                     if (decoded.size() != 2) {
                                         throw new IllegalArgumentException("invalid service reply payload");
                                     }
-                                    validateBody(decoded.getLast().dataBuffer(),
-                                            runId, phase, payloadSize, sequence, false);
+                                    if (typed) {
+                                        var header = ZLinkChannelEnvelope.decodeHeader(
+                                                decoded.getFirst().dataBuffer(), false);
+                                        if (header.kind() != ZLinkChannelEnvelope.KIND_RESPONSE
+                                                || !BenchContract.CHANNEL_NAME.equals(header.channelName())
+                                                || !"BenchPayload".equals(header.messageName())
+                                                || !BenchTypedPayload.CONTENT_TYPE.equals(header.contentType())) {
+                                            throw new IllegalArgumentException("invalid typed reply envelope");
+                                        }
+                                        var payload = BenchTypedPayload.decode(decoded.getLast().dataBuffer());
+                                        validateStamp(ByteBuffer.wrap(payload.body()),
+                                                runId, phase, payloadSize, sequence);
+                                    } else {
+                                        validateBody(decoded.getLast().dataBuffer(),
+                                                runId, phase, payloadSize, sequence, false);
+                                    }
                                 }
                             } finally {
                                 ZLinkFrameworkMultipartView.closeAll(parts);
@@ -227,7 +251,11 @@ public final class RawStack implements AutoCloseable {
     }
 
     public RawSendOperation sendWithServiceWireEnvelope(int kind, EnvelopeFactory envelopeFactory) {
-        return new ServiceWireEnvelopeSendOperation(kind, envelopeFactory);
+        return new ServiceWireEnvelopeSendOperation(kind, envelopeFactory, false);
+    }
+
+    public RawSendOperation sendWithTypedServiceWireEnvelope(int kind, EnvelopeFactory envelopeFactory) {
+        return new ServiceWireEnvelopeSendOperation(kind, envelopeFactory, true);
     }
 
     @FunctionalInterface
@@ -323,15 +351,17 @@ public final class RawStack implements AutoCloseable {
         private final int kind;
         private final EnvelopeFactory envelopeFactory;
 
-        private ServiceWireEnvelopeSendOperation(int kind, EnvelopeFactory envelopeFactory) {
+        private final boolean typed;
+
+        private ServiceWireEnvelopeSendOperation(int kind, EnvelopeFactory envelopeFactory, boolean typed) {
             this.kind = kind;
             this.envelopeFactory = envelopeFactory;
+            this.typed = typed;
         }
 
         @Override
         public PreparedSend prepareRaw(int payloadSize, byte phase, long sequence) {
-            var body = ZLinkFrameworkMultipartView.owned(
-                    RawWire.encodeBenchPayloadMessage(payloadSize, runId, phase, sequence));
+            var body = serviceWireBody(typed, payloadSize, phase, sequence);
             List<Message> envelope;
             try {
                 envelope = envelopeFactory.encode(kind, body);
@@ -353,6 +383,14 @@ public final class RawStack implements AutoCloseable {
                 ZLinkFrameworkMultipartView.closeAll(envelope);
             }
         }
+    }
+
+    private ZLinkFrameworkMultipartView serviceWireBody(
+            boolean typed, int payloadSize, byte phase, long sequence) {
+        return typed
+                ? new BenchTypedPayload(BenchMetricHeader.createPayload(payloadSize, runId, phase, sequence)).encode()
+                : ZLinkFrameworkMultipartView.owned(
+                        RawWire.encodeBenchPayloadMessage(payloadSize, runId, phase, sequence));
     }
 
     /** Raw operations expose admission separately from request completion. */
@@ -441,7 +479,11 @@ public final class RawStack implements AutoCloseable {
             }
             return;
         }
-        body = RawWire.decodeBenchPayloadBody(body);
+        validateStamp(RawWire.decodeBenchPayloadBody(body), runId, phase, payloadSize, sequence);
+    }
+
+    private static void validateStamp(
+            ByteBuffer body, int runId, byte phase, int payloadSize, long sequence) {
         BenchMetricHeader.Decoded decoded = BenchMetricHeader.decode(body);
         if (!BenchMetricHeader.isExpected(decoded, runId, phase, payloadSize, sequence)) {
             throw new IllegalStateException("raw reply header mismatch");

@@ -12,6 +12,7 @@ import systems.zlink.bench.withgrpc.shared.BenchContract;
 import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
 import systems.zlink.bench.withgrpc.shared.BenchServerMetrics;
 import systems.zlink.bench.withgrpc.shared.BenchStatsServer;
+import systems.zlink.bench.withgrpc.shared.BenchTypedPayload;
 import systems.zlink.bench.withgrpc.shared.MeasurementTiming;
 import systems.zlink.bench.withgrpc.shared.RawWire;
 import systems.zlink.contracts.core.Context;
@@ -26,6 +27,7 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
@@ -146,7 +148,8 @@ public class ZLinkFrameworkBenchServer {
     private static void pumpLadderL0(RouterSocket router, BenchServerMetrics metrics) {
         boolean permitsEnabled = System.getenv("ZLINK_BENCH_LADDER_L1") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L2") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L3") != null;
+                || System.getenv("ZLINK_BENCH_LADDER_L3") != null
+                || typedLadder();
         ZLinkApplicationJobQueue permits = permitsEnabled
                 ? new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED,
@@ -200,12 +203,21 @@ public class ZLinkFrameworkBenchServer {
         return System.getenv("ZLINK_BENCH_LADDER_L0") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L1") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L2") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L3") != null;
+                || System.getenv("ZLINK_BENCH_LADDER_L3") != null
+                || typedLadder();
+    }
+
+    private static boolean typedLadder() {
+        return System.getenv("ZLINK_BENCH_LADDER_L4") != null;
     }
 
     private static void handleLadderL0(Received received, BenchServerMetrics metrics) {
+        if (typedLadder()) {
+            handleLadderL3(received, metrics, true);
+            return;
+        }
         if (System.getenv("ZLINK_BENCH_LADDER_L3") != null) {
-            handleLadderL3(received, metrics);
+            handleLadderL3(received, metrics, false);
             return;
         }
         var parts = received.parts();
@@ -240,7 +252,8 @@ public class ZLinkFrameworkBenchServer {
         }
     }
 
-    private static void handleLadderL3(Received received, BenchServerMetrics metrics) {
+    private static void handleLadderL3(
+            Received received, BenchServerMetrics metrics, boolean typed) {
         var wireParts = received.parts();
         if (wireParts.size() != 2) {
             metrics.recordError();
@@ -279,8 +292,25 @@ public class ZLinkFrameworkBenchServer {
             if (header.kind() != expectedKind
                     || !BenchContract.CHANNEL_NAME.equals(header.channelName())
                     || !"BenchPayload".equals(header.messageName())
-                    || !"application/x-protobuf".equals(header.contentType())) {
+                    || !(typed ? BenchTypedPayload.CONTENT_TYPE : "application/x-protobuf")
+                            .equals(header.contentType())) {
                 metrics.recordError();
+                return;
+            }
+            if (typed) {
+                var payload = BenchTypedPayload.decode(parts.getLast().dataBuffer());
+                metrics.record(java.nio.ByteBuffer.wrap(payload.body()));
+                if (received.replyToken().isPresent()) {
+                    var response = ZLinkChannelEnvelope.encode(
+                            ZLinkChannelEnvelope.reply(header), payload.encode());
+                    try (Message framed = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(response);
+                            Message serviceHeader = Message.from(
+                                    SERVICE_WIRE.encodeReplyHeader(replyCorrelation, 0, 0))) {
+                        received.reply().message(serviceHeader).message(framed).submit();
+                    } finally {
+                        ZLinkFrameworkMultipartView.closeAll(response);
+                    }
+                }
                 return;
             }
             var body = RawWire.decodeBenchPayloadBody(parts.getLast().dataBuffer());

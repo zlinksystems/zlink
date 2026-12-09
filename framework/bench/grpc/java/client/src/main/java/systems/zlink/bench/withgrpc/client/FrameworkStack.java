@@ -15,6 +15,7 @@ import systems.zlink.bench.withgrpc.proto.BenchPayload;
 import systems.zlink.bench.withgrpc.shared.BenchContract;
 import systems.zlink.bench.withgrpc.shared.BenchGamePayload;
 import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
+import systems.zlink.bench.withgrpc.shared.BenchTypedPayload;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
@@ -38,6 +39,9 @@ public final class FrameworkStack implements AutoCloseable {
     private static final ZLinkChannelEnvelope.PreparedNames MESSAGE_NAMES =
             new ZLinkChannelEnvelope.PreparedNames(
                     null, "BenchPayload", "application/x-protobuf");
+
+    private static final ZLinkChannelEnvelope.PreparedNames TYPED_MESSAGE_NAMES =
+            new ZLinkChannelEnvelope.PreparedNames(null, "BenchPayload", BenchTypedPayload.CONTENT_TYPE);
 
     private final ConfigurableApplicationContext context;
     private final ZLinkRouteClient route;
@@ -181,6 +185,13 @@ public final class FrameworkStack implements AutoCloseable {
         if (ladderBinding == null) {
             throw new IllegalStateException("L0 operation requested outside ladder mode");
         }
+        if (typedLadder()) {
+            return send
+                    ? ladderBinding.sendWithTypedServiceWireEnvelope(
+                            ZLinkChannelEnvelope.KIND_COMMAND, FrameworkStack::typedEnvelopeParts)
+                    : ladderBinding.requestWithTypedServiceWireEnvelope(
+                            ZLinkChannelEnvelope.KIND_REQUEST, FrameworkStack::typedEnvelopeParts);
+        }
         if (System.getenv("ZLINK_BENCH_LADDER_L3") != null) {
             return send
                     ? ladderBinding.sendWithServiceWireEnvelope(
@@ -212,6 +223,16 @@ public final class FrameworkStack implements AutoCloseable {
                         null);
         return ZLinkChannelEnvelope.encode(
                 header, body, CHANNEL_NAMES, MESSAGE_NAMES, MESSAGE_NAMES);
+    }
+
+    private static java.util.List<systems.zlink.contracts.messaging.Message> typedEnvelopeParts(
+            int kind,
+            systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView body) {
+        var header = ZLinkChannelEnvelope.create(
+                kind, BenchContract.CHANNEL_NAME, "BenchPayload", BenchTypedPayload.CONTENT_TYPE,
+                null, java.util.Map.of(), null);
+        return ZLinkChannelEnvelope.encode(
+                header, body, CHANNEL_NAMES, TYPED_MESSAGE_NAMES, TYPED_MESSAGE_NAMES);
     }
 
     private BenchPayload payload(int payloadSize, byte phase, long sequence) {
@@ -246,11 +267,16 @@ public final class FrameworkStack implements AutoCloseable {
 
     public record PeerEndpoint(String value) {}
 
+    static boolean typedLadder() {
+        return System.getenv("ZLINK_BENCH_LADDER_L4") != null;
+    }
+
     static boolean ladderMode() {
         return System.getenv("ZLINK_BENCH_LADDER_L0") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L1") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L2") != null
-                || System.getenv("ZLINK_BENCH_LADDER_L3") != null;
+                || System.getenv("ZLINK_BENCH_LADDER_L3") != null
+                || typedLadder();
     }
 
     @EnableZLinkFramework

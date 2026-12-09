@@ -11,6 +11,7 @@ dependencies {
     api("com.google.protobuf:protobuf-java:4.30.2")
     api("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("systems.zlink:zlink-framework-json-internal:0.10.0")
+    compileOnly("systems.zlink:zlink-framework-core:0.10.0")
     api("io.grpc:grpc-protobuf:1.72.0")
     api("io.grpc:grpc-stub:1.72.0")
     compileOnly("org.apache.tomcat:annotations-api:6.0.53")
