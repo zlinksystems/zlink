@@ -8,7 +8,11 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startProxy } from "./hold-proxy.mjs";
-import { checkCoverage, fixturePath } from "./check-conformance-coverage.mjs";
+import {
+  checkCoverage,
+  fixturePath,
+  selectEtcdFixture,
+} from "./check-conformance-coverage.mjs";
 import {
   delay,
   portLocks,
@@ -113,7 +117,7 @@ test("native port locks remain owned until the owning run releases them", async 
 });
 
 test("coverage accepts all languages and rejects missing, skipped, failed, duplicate and unknown results", async () => {
-  const fixture = await readJson(fixturePath);
+  const fixture = selectEtcdFixture(await readJson(fixturePath));
   const good = fixture.languages.map((language) => ({
     language,
     cases: fixture.cases.map(({ id, level }) => ({
