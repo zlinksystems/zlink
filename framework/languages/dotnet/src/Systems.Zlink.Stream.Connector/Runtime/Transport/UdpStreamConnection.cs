@@ -141,7 +141,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         );
     }
 
-    public bool TrySubmitUnreliable(
+    public bool HasDatagramUnreliablePath => true;
+
+    public void SubmitDatagramUnreliable(
         ZlinkStreamOutboundFrame frame,
         byte channel,
         ZlinkStreamActor? actor,
@@ -184,8 +186,6 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
-
-        return true;
     }
 
     public ZlinkUdpReceiveDrops GetReceiveDrops()

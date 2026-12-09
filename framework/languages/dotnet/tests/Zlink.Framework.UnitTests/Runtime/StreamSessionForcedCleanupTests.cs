@@ -29,7 +29,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var socket = new TestStreamSocket { Udp = udp };
         var routingId = RoutingId.From("udp-peer");
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
-        var client = CreateSendContext(runtime, handlers, socket, routingId).Client;
+        var client = CreateSendContext(runtime, handlers, socket, routingId, UdpLocalAddr).Client;
 
         var first = client.Send(new UdpUpdate(1)).Unreliable(0);
         await first.Async();
@@ -58,7 +58,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         var udp = new FakeUdpStream { SubmitFailure = failure };
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
-        var client = CreateSendContext(runtime, handlers, socket, RoutingId.From("udp-peer")).Client;
+        var client = CreateSendContext(
+            runtime, handlers, socket, RoutingId.From("udp-peer"), UdpLocalAddr
+        ).Client;
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             client.Send(new UdpUpdate(4)).Unreliable(12).Async().AsTask()
@@ -71,29 +73,76 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Unreliable_send_falls_back_when_backend_reports_not_supported()
+    public async Task Unreliable_send_does_not_fall_back_when_backend_reports_not_supported()
     {
+        // #6860: Core accepts unreliable sends on every STREAM route, so the old
+        // "ENOTSUP -> reliable Send" lowering is gone and the failure reaches the caller.
         await using var provider = new ServiceCollection().BuildServiceProvider();
         var registration = new ZLinkFrameworkRegistration();
         var runtime = CreateRuntime(provider, registration);
         var udp = new FakeUdpStream { Supported = false };
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
-        var client = CreateSendContext(runtime, handlers, socket, RoutingId.From("reliable-peer"))
-            .Client;
+        var client = CreateSendContext(
+            runtime, handlers, socket, RoutingId.From("reliable-peer"), TcpLocalAddr
+        ).Client;
 
-        await client.Send(new UdpUpdate(9)).Unreliable(3).Async();
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.Send(new UdpUpdate(9)).Unreliable(3).Async().AsTask()
+        );
 
+        var submit = Assert.IsType<ZlinkSubmitException>(error.InnerException);
+        Assert.Equal(ZlinkSubmitException.ErrorCode.NotSupported, submit.Result);
         Assert.Equal(1, udp.SubmitCount);
-        var frame = Assert.Single(socket.SentFrames);
-        Assert.Equal(ZlinkStreamMessageKind.Send, DecodeStreamHeader(frame).Kind);
-        Assert.Equal(new UdpUpdate(9), ReadUpdate(frame));
+        Assert.Empty(socket.SentFrames);
+    }
 
-        static UdpUpdate ReadUpdate(byte[] frame)
-        {
-            Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out _, out var payload));
-            return DecodeUdpUpdate(payload);
-        }
+    [Theory]
+    [InlineData(TcpLocalAddr)]
+    [InlineData(null)]
+    public async Task Byte_stream_unreliable_send_uses_the_unreliable_kind_with_its_channel(
+        string? localAddr
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream { ExpectedKind = ZlinkStreamMessageKind.Unreliable };
+        var socket = new TestStreamSocket { Udp = udp };
+        var routingId = RoutingId.From("tcp-peer");
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, routingId, localAddr).Client;
+
+        await client.Send(new UdpUpdate(1)).Unreliable(0).Async();
+        await client.Send(new UdpUpdate(2)).Unreliable(255).Async();
+
+        Assert.Equal(
+            [(routingId, (byte)0, 1, (ushort)0, (ushort?)null),
+             (routingId, (byte)255, 2, (ushort)0, (ushort?)null)],
+            udp.Submissions
+        );
+        Assert.Equal([((byte)0, (ushort)0), ((byte)255, (ushort)0)], udp.HeaderFields);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Fact]
+    public async Task Byte_stream_unreliable_send_rejects_compression_before_core()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream { ExpectedKind = ZlinkStreamMessageKind.Unreliable };
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(
+            runtime, handlers, socket, RoutingId.From("tcp-peer"), TcpLocalAddr
+        ).Client;
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.Send(new UdpUpdate(5)).Compress().Unreliable(1).Async().AsTask()
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, error.Kind);
+        Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(socket.SentFrames);
     }
 
     [Fact]
@@ -273,7 +322,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
         var rid = RoutingId.From("udp-bound-peer");
-        var context = CreateSendContext(runtime, handlers, socket, rid);
+        var context = CreateSendContext(runtime, handlers, socket, rid, UdpLocalAddr);
         var actorRef = new ActorRef("udp-bound-actor", 1, "actors", RoutingId.From("actor-owner"));
         var sessionOwnerRid = RoutingId.From("session-owner");
         const ulong generation = ushort.MaxValue + 20UL;
@@ -606,18 +655,27 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
     }
 
+    private const string UdpLocalAddr = "udp://127.0.0.1:4000";
+    private const string TcpLocalAddr = "tcp://127.0.0.1:4000";
+
     private static ZLinkSessionContext CreateSendContext(
         ZLinkFrameworkRuntime runtime,
         ZLinkScopedHandlerInstanceOwner handlers,
         TestStreamSocket socket,
-        RoutingId rid
-    ) => new(
-        runtime,
-        new ZLinkManagedStream(socket, rid, runtime.Registration.Codecs),
-        new ZLinkSessionHandlerRegistry(handlers),
-        static () => ValueTask.CompletedTask,
-        static _ => ValueTask.CompletedTask
-    );
+        RoutingId rid,
+        string? localAddr = null
+    )
+    {
+        var stream = new ZLinkManagedStream(socket, rid, runtime.Registration.Codecs);
+        stream.UpdateAddresses(localAddr, localAddr is null ? null : "peer");
+        return new(
+            runtime,
+            stream,
+            new ZLinkSessionHandlerRegistry(handlers),
+            static () => ValueTask.CompletedTask,
+            static _ => ValueTask.CompletedTask
+        );
+    }
 
     private static ZLinkFrameworkRegistration UdpRegistration(
         string? fallback, out ZLinkConnectTokenVerificationOptions tokens
@@ -688,6 +746,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         public bool Supported { get; init; } = true;
         public ZlinkSubmitException? SubmitFailure { get; init; }
         public int SubmitCount { get; private set; }
+        public ZlinkStreamMessageKind ExpectedKind { get; init; } = ZlinkStreamMessageKind.Send;
+        public List<(byte Channel, ushort Generation)> HeaderFields { get; } = [];
 
         public bool TrySubmit(
             RoutingId rid, byte channel, ushort generation, ushort headerLength, ReadOnlySpan<byte> body
@@ -700,9 +760,10 @@ public sealed partial class StreamSessionForcedCleanupTests
                 throw failure;
 
             var header = ZLinkStreamProtocolDefaults.DecodeHeader(body[..headerLength].ToArray());
-            Assert.Equal(ZlinkStreamMessageKind.Send, header.Kind);
+            Assert.Equal(ExpectedKind, header.Kind);
             var update = DecodeUdpUpdate(body[headerLength..]);
             Submissions.Add((rid, channel, update.Update, generation, header.ActorSlot));
+            HeaderFields.Add((header.Channel, header.BindingGeneration));
             return true;
         }
     }

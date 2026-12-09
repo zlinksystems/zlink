@@ -595,7 +595,24 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
-            if (frame.Unreliable is not null && decoded.Kind != ZlinkStreamMessageKind.Send)
+            var unreliable = frame.Unreliable;
+            if (decoded.Kind == ZlinkStreamMessageKind.Unreliable)
+            {
+                // An Unreliable (kind 6) packet goes to the Send handlers with the same unreliable
+                // metadata a UDP packet carries in its Core prefix, so the binding generation check
+                // in the session dispatch applies to it (stream-connector spec §5.1, §5.6).
+                unreliable = new ZLinkStreamUnreliableMetadata(
+                    decoded.Channel,
+                    decoded.BindingGeneration
+                );
+                decoded = decoded with
+                {
+                    Kind = ZlinkStreamMessageKind.Send,
+                    Channel = 0,
+                    BindingGeneration = 0,
+                };
+            }
+            else if (unreliable is not null && decoded.Kind != ZlinkStreamMessageKind.Send)
             {
                 ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("invalid_kind");
                 return true;
@@ -697,7 +714,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         decoded,
                         frame.ApplicationJobAdmission,
                         authentication,
-                        frame.Unreliable
+                        unreliable
                     )
                     .ConfigureAwait(false);
                 if (admitted)
