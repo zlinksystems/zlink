@@ -35,7 +35,8 @@ test('multi paced policy matches the C target rate and shared epoch schedule', (
   assert.equal(MAX_BURST_PER_SENDER, 64);
   const schedule = new SharedSchedule(1_000_000_000n, 64);
   assert.equal(schedule.nextNs(), 1_000_000_000n);
-  schedule.accepted();
+  schedule.accepted(1_001_000_001n);
+  assert.equal(schedule.lateCount, 1);
   assert.equal(schedule.nextNs(), 1_015_625_000n);
   assert.equal(schedule.waitMs(1_014_625_001n, 2_000_000_000n), 0);
   assert.equal(schedule.waitMs(1_014_625_000n, 2_000_000_000n), 1);
@@ -329,9 +330,17 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
 });
 
 test('REQREP shares its paced schedule, polls blocked senders and counts timeouts',
+  { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2));
+
+test('REQREP bounds active and paced WebSocket turns by the C payload budget',
   { timeout: 2_000 }, async () => {
+    await checkReqRepTurns('ws', 32768, 1);
+    await checkReqRepTurns('wss', 65536, 1);
+  });
+
+async function checkReqRepTurns(transport, msgSize, turnLimit) {
     const zlink = require('@zlink-systems/zlink');
-    const options = { clients: 2, msgSize: 64, duration: 0.1, transport: 'tcp' };
+    const options = { clients: 2, msgSize, duration: 0.1, transport };
     const output = [];
     const pacedSends = [];
     const pacedWaits = [];
@@ -339,7 +348,8 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
     const admissions = [];
     const samples = [];
     let now = 1_000_000_000n;
-    let activePoll = true;
+    const activeSendsPerPoll = [];
+    let activeSends = [];
     let timedOutOnce = false;
     let socketIndex = 0;
     let firstUnpolledSend = 0;
@@ -348,6 +358,7 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
       const header = metrics.decodeMetricHeader(payload);
       const reply = () => [{ data: () => payload }];
       if (header.phase === PHASE_ACTIVE) {
+        activeSends.push(index);
         return { result: zlink.SubmitResult.Ok, reply: Promise.resolve(reply()) };
       }
       pacedSends.push([index, header.sentTsNs]);
@@ -411,16 +422,18 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
         pollEvents() {},
         waitForConnectionReady: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
-          if (activePoll) {
-            activePoll = false;
-            // Both already-ready active callbacks run before the clock advances.
-            queueMicrotask(() => { now += 100_000_000n; });
+          if (activeSendsPerPoll.length * turnLimit < options.clients) {
+            activeSendsPerPoll.push(activeSends);
+            activeSends = [];
+            if (activeSendsPerPoll.length * turnLimit >= options.clients) {
+              queueMicrotask(() => { now += 100_000_000n; });
+            }
             return;
           }
-          if (admissions.length === 0) return;
-          pacedWaits.push(waitMs);
           sendsPerPoll.push(pacedSends.slice(firstUnpolledSend).map(([index]) => index));
           firstUnpolledSend = pacedSends.length;
+          if (admissions.length < options.clients) return;
+          pacedWaits.push(waitMs);
           if (pacedWaits.length === 1) admissions[1]();
           if (pacedWaits.length === 10) {
             admissions[0]();
@@ -451,22 +464,32 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
       else process.env.PERF_PART_COUNT = oldPartCount;
     }
 
-    assert.equal(pacedWaits[0], 50, 'all blocked senders must wait on the completion poller');
-    assert.ok(sendsPerPoll.some((indices) => indices.length === options.clients));
+    assert.deepEqual(activeSendsPerPoll, turnLimit === 1 ? [[0], [1]] : [[0, 1]]);
+    assert.ok(sendsPerPoll.some((indices) => indices.length === turnLimit));
+    assert.ok(sendsPerPoll.every((indices) => indices.length <= turnLimit));
+    assert.equal(pacedWaits[0], 50,
+      'all blocked senders must wait on the completion poller');
     assert.ok(sendsPerPoll.every((indices) => new Set(indices).size === indices.length),
       'drain completions after at most one request per sender even when sends are overdue');
     assert.deepEqual(pacedSends.slice(0, 3).map(([index]) => index), [0, 1, 1]);
     const epoch = pacedSends[0][1];
-    assert.equal(pacedSends[1][1], epoch);
+    assert.equal(pacedSends[1][1], epoch + (turnLimit === 1 ? 1_000_000n : 0n));
     const periodNs = 62_500_000n;
-    assert.ok(pacedSends[2][1] >= epoch + periodNs && pacedSends[2][1] < epoch + periodNs + 1_000_000n);
+    // With a one-sender turn, visiting the still-blocked sender can cost one tick.
+    const clockToleranceNs = turnLimit === 1 ? 2_000_000n : 1_000_000n;
+    assert.ok(pacedSends[2][1] >= epoch + periodNs && pacedSends[2][1] < epoch + periodNs + clockToleranceNs);
     assert.ok(output.some((line) => line.startsWith('BENCH_DIAG,') && line.endsWith(',request_timeouts,1')));
     assert.ok(output.some((line) => line.startsWith('RESULT,') && line.includes(',latency_p99,')
       && !line.includes('invalid')));
-  });
+}
 
 test('DEALER_DEALER shares its receive window across phases and samples only paced frames',
-  { timeout: 2_000 }, async () => {
+  { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(false));
+
+test('DEALER_DEALER marks latency invalid when the paced drain times out',
+  { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(true));
+
+async function checkDealerDealerReceiveWindow(drainTimeout) {
     const { STOP_TOKEN_BYTES } = require('../../../dist-tools/perf/perf_stop_token');
     const output = [];
     const samples = [];
@@ -474,6 +497,7 @@ test('DEALER_DEALER shares its receive window across phases and samples only pac
     const frames = [];
     let now = 1_000_000_000n;
     let phase;
+    let pacedDrainPolls = 0;
     let close;
     const closed = new Promise((resolve) => { close = resolve; });
     const options = { clients: 2, msgSize: 64, duration: 1, transport: 'tcp', endpoint: 'tcp://test' };
@@ -530,7 +554,11 @@ test('DEALER_DEALER shares its receive window across phases and samples only pac
         measurementPayload: (parts) => parts[0],
         pollEvents() {},
         waitForConnectionReadyCount: async () => {},
-        waitPollerOne() { throw new Error('receiver polled after both stop tokens'); }
+        waitPollerOne(_poller, _events, waitMs) {
+          assert.ok(drainTimeout && phase === PHASE_LATENCY, 'unexpected receive poll');
+          pacedDrainPolls += 1;
+          now += BigInt(waitMs) * 1_000_000n;
+        }
       }
     };
     phase = PHASE_ACTIVE;
@@ -542,18 +570,31 @@ test('DEALER_DEALER shares its receive window across phases and samples only pac
           phase = PHASE_LATENCY;
           now = 3_000_000_000n;
           frames.push(active, frame(0, now - 7n), STOP_TOKEN_BYTES,
-            frame(PHASE_LATENCY, now + 1n), frame(PHASE_LATENCY, now - 9n), paced, STOP_TOKEN_BYTES, paced);
+            frame(PHASE_LATENCY, now + 1n), frame(PHASE_LATENCY, now - 9n), paced);
+          if (!drainTimeout) frames.push(STOP_TOKEN_BYTES, paced);
         }
       }
     });
     await closed;
     assert.ok(output.includes('PHASE_DRAINED,64,2'));
     assert.deepEqual(samples, [9, 500_000_000], 'sample the paced phase even with sequence zero');
-    assert.equal(frames.length, 1, 'both sender stop tokens end the window');
     assert.ok(output.includes('PHASE_COMPLETE,64,2'));
+    if (drainTimeout) {
+      assert.ok(pacedDrainPolls > 0);
+      const prefix = 'RESULT,current,DEALER_DEALER,tcp,64';
+      assert.deepEqual(output.filter((line) => line.startsWith(`${prefix},`)), [
+        `${prefix},throughput,2.000`,
+        `${prefix},bandwidth,0.000`,
+        `${prefix},latency,invalid:paced_drain_timeout`,
+        `${prefix},latency_p95,invalid:paced_drain_timeout`,
+        `${prefix},latency_p99,invalid:paced_drain_timeout`
+      ]);
+    } else {
+      assert.equal(frames.length, 1, 'both sender stop tokens end the window');
+    }
     for (const windowPhase of [PHASE_ACTIVE, PHASE_LATENCY]) {
       const headers = decoded.filter(([p]) => p === windowPhase).map(([, header]) => header);
       assert.ok(headers.length > 1);
       assert.ok(headers.every((header) => header === headers[0]), 'reuse one header per window');
     }
-  });
+}

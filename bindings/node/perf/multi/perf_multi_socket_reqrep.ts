@@ -10,6 +10,7 @@ const {
   createRunId,
   currentEpochNs,
   decodeMetricHeader,
+  HEADER_SIZE,
   sleepImmediate,
   stampPayload
 } = require('../common/perf_metrics');
@@ -46,6 +47,7 @@ const {
 // bindings/c/perf/common/perf_zlink_part_helpers.hpp
 // perf_measurement_part_count.
 const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
+const WEBSOCKET_PROGRESS_BYTES = 32 * 1024;
 
 function measurementPayload(parts) {
   const count = MEASUREMENT_PART_COUNT;
@@ -101,6 +103,12 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     let seq = 1n;
 
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
+    const websocketTransport = options.transport === 'ws' || options.transport === 'wss';
+    // Match C's payload budget between completion polls for WebSocket transports.
+    const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
+    const submitCount = websocketTransport
+      ? Math.min(sockets.length, Math.max(1, Math.floor(WEBSOCKET_PROGRESS_BYTES / payloadSize)))
+      : sockets.length;
     const pending = new Set();
     const blocked = new Map();
     const available = sockets.map(() => true);
@@ -169,7 +177,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
 
     while (currentEpochNs() < activeStopNs) {
       const sendStart = nextSocket;
-      for (let offset = 0; offset < sockets.length; offset += 1) {
+      for (let offset = 0; offset < submitCount; offset += 1) {
         const index = (sendStart + offset) % sockets.length;
         if (!available[index]) continue;
         const submission = submitRequest(index, PHASE_ACTIVE);
@@ -184,7 +192,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
           activeSends += 1;
         }
       }
-      nextSocket = (sendStart + 1) % sockets.length;
+      nextSocket = (sendStart + (websocketTransport ? submitCount : 1)) % sockets.length;
       if (requestFailure) throw requestFailure;
       // Match the C multi REQREP turn: after one bounded socket sweep, drain
       // the single completion-only poller once and let Promise continuations
@@ -228,9 +236,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const senders = new PacedSenders(schedule, pacedStopNs, sockets.length);
     const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
-      // As in the active sweep and C REQREP, give completions a turn after
-      // at most one request per sender, including when the schedule is late.
-      const submitted = senders.submitDue(submitRequest, 1);
+      // Use the same turn budget as in the active sweep, with one request per sender.
+      const submitted = senders.submitDue(submitRequest, 1, submitCount);
       const pacedWaitMs = senders.waitMs(submitted);
       waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();

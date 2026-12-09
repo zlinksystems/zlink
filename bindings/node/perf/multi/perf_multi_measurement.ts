@@ -84,7 +84,7 @@ class SharedSchedule {
       : Math.min(MAX_PACED_WAIT_MS, Number((untilNs - nowNs) / NS_PER_MS));
   }
 
-  accepted(nowNs: bigint = this.nextSendNs) {
+  accepted(nowNs: bigint) {
     if (nowNs - this.nextSendNs > NS_PER_MS) this.lateCount += 1;
     this.acceptedCount += 1;
     if (this.rate > 0) {
@@ -141,10 +141,10 @@ class PacedSenders {
     this.burst = 0;
   }
 
-  submitDue(submit, maxBurstPerSender = MAX_BURST_PER_SENDER) {
+  submitDue(submit, maxBurstPerSender = MAX_BURST_PER_SENDER, maxSendersPerTurn = this.senderCount) {
     this.checkFailure();
     let submitted = false;
-    for (let visited = 0; visited < this.senderCount;) {
+    for (let visited = 0; visited < maxSendersPerTurn;) {
       const now = this.nowNs();
       if (now >= this.stopNs || !this.schedule.due(now)) break;
       const index = this.nextSender;
