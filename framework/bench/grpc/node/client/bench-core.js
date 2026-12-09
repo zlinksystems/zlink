@@ -383,7 +383,9 @@ async function requestBackpressureStream(
         const started = metrics.begin(stream);
         let submission;
         try {
-          submission = transport.requestSubmission(stream, payload);
+          submission = transport.queuedSubmit
+            ? await transport.requestSubmission(stream, payload)
+            : transport.requestSubmission(stream, payload);
         } catch (error) {
           metrics.complete(started, false, error, stream);
         }

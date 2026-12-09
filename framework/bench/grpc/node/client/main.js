@@ -199,8 +199,13 @@ function createRawTransport(options) {
     && options.implementation === 'zlink-framework-node';
   const ladderL3 = process.env.ZLINK_LADDER_L3_CLIENT === '1'
     && options.implementation === 'zlink-framework-node';
-  const ladderL4 = process.env.ZLINK_LADDER_L4_CLIENT === '1'
+  const ladderL5 = process.env.ZLINK_LADDER_L5_CLIENT === '1'
     && options.implementation === 'zlink-framework-node';
+  const ladderL4 = (process.env.ZLINK_LADDER_L4_CLIENT === '1' || ladderL5)
+    && options.implementation === 'zlink-framework-node';
+  const ownerLane = ladderL5 ? new (require(
+    '../../../../languages/node/packages/framework/dist/runtime/execution/state-lane'
+  ).ZLinkStateLane)() : null;
   const ladderL3Enabled = ladderL3 || ladderL4;
   if (process.env.ZLINK_LADDER_L2R_CLIENT === '1'
       && options.implementation === 'zlink-framework-node') {
@@ -293,11 +298,22 @@ function createRawTransport(options) {
     const serviceRequest = ladderL3Enabled
       ? rawWire.encodeProductionServiceRequest(true, serviceCorrelation, [channelHeader, body])
       : null;
+    if (ownerLane !== null) {
+      if (typedParts !== null) body.close();
+      return ownerLane.run(() => requestSocket.socket.request(requestSocket.peer)
+        .message(serviceRequest.header).message(serviceRequest.frame)
+        .timeout(options.requestTimeoutMs).submit())
+        .then((submission) => observeRequest(submission, serviceCorrelation));
+    }
     const operation = requestSocket.socket.request(requestSocket.peer);
     if (ladderL3Enabled) operation.message(serviceRequest.header).message(serviceRequest.frame);
     else operation.message(channelHeader).message(body);
     const submission = operation.timeout(options.requestTimeoutMs).submit();
     if (typedParts !== null) body.close();
+    return observeRequest(submission, serviceCorrelation);
+  };
+
+  function observeRequest(submission, serviceCorrelation) {
     const reply = submission.reply.then((parts) => {
       let responseParts;
       try {
@@ -322,7 +338,7 @@ function createRawTransport(options) {
       }
     });
     return { result: submission.result, admitted: submission.admitted, reply };
-  };
+  }
 
   const submitSend = (stream, payload) => {
     const socket = sendSockets[stream % sendSockets.length];
@@ -338,6 +354,10 @@ function createRawTransport(options) {
     if (ladderL3Enabled) {
       const serviceRequest = rawWire.encodeProductionServiceRequest(false, 0n, [channelHeader, body]);
       if (typedParts !== null) body.close();
+      if (ownerLane !== null) {
+        return ownerLane.run(() => socket.socket.send(socket.peer)
+          .message(serviceRequest.header).message(serviceRequest.frame).submit());
+      }
       return socket.socket.send(socket.peer)
         .message(serviceRequest.header)
         .message(serviceRequest.frame)
@@ -350,18 +370,20 @@ function createRawTransport(options) {
   return {
     createPayload,
     request: async (_stream, payload) => {
-      return awaitCompletion(requestCompletionPump, submitRequest(payload).reply);
+      const submission = ownerLane === null ? submitRequest(payload) : await submitRequest(payload);
+      return awaitCompletion(requestCompletionPump, submission.reply);
     },
     requestSubmission: (_stream, payload) => submitRequest(payload),
+    queuedSubmit: ladderL5,
     requestCompletionPump,
     awaitSendCompletion: (promise) => awaitCompletion(sendCompletionPump, promise),
     send: async (stream, payload) => {
-      const submission = submitSend(stream, payload);
+      const submission = ownerLane === null ? submitSend(stream, payload) : await submitSend(stream, payload);
       if (submission.result === zlink.SubmitResult.Backpressured) {
         await awaitCompletion(sendCompletionPump, submission.admitted);
       }
     },
-    sendSubmission: (stream, payload) => submitSend(stream, payload),
+    sendSubmission: ladderL5 ? undefined : (stream, payload) => submitSend(stream, payload),
     backpressuredResult: zlink.SubmitResult.Backpressured,
     validateReply: jsonBody
       ? (reply, run, phase, size, sequence) =>
@@ -375,6 +397,7 @@ function createRawTransport(options) {
           )
       : undefined,
     close: async () => {
+      if (ownerLane !== null) await ownerLane.dispose();
       requestCompletionPump?.close();
       sendCompletionPump?.close();
       if (requestSocket !== null) requestSocket.close();

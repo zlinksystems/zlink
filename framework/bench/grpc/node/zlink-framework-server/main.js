@@ -22,12 +22,13 @@ const ladderL5ToL7 = process.env.ZLINK_LADDER_L5_7_SERVER === '1';
 const l0Server = process.env.ZLINK_LADDER_L0_SERVER === '1' && !ladderL5ToL7 && !jsonBody;
 const lazyFramework = l0Server && process.env.ZLINK_LADDER_L0_LAZY_FRAMEWORK !== '0';
 const l0rServer = l0Server && process.env.ZLINK_LADDER_L0R === '1';
-const l1Permit = l0Server && process.env.ZLINK_LADDER_L1_PERMIT === '1';
+const l5Dispatch = l0Server && process.env.ZLINK_LADDER_L5_SERVER === '1';
+const l1Permit = l0Server && (process.env.ZLINK_LADDER_L1_PERMIT === '1' || l5Dispatch);
 const l2Envelope = l0Server && process.env.ZLINK_LADDER_L2_ENVELOPE === '1';
 const l2rEnvelope = l0Server && process.env.ZLINK_LADDER_L2R_ENVELOPE === '1';
 const l3ServiceWire = l0Server && process.env.ZLINK_LADDER_L3_SERVICE_WIRE === '1';
 const l3rServiceWire = l0Server && process.env.ZLINK_LADDER_L3R_SERVICE_WIRE === '1';
-const l4TypedPayload = l0Server && process.env.ZLINK_LADDER_L4_SERVER === '1';
+const l4TypedPayload = l0Server && (process.env.ZLINK_LADDER_L4_SERVER === '1' || l5Dispatch);
 const l3ServiceWireEnabled = l3ServiceWire || l4TypedPayload;
 let applicationJobQueue;
 let ApplicationJobQueue;
@@ -259,29 +260,33 @@ if (l0Server) {
     return handled;
   }
 
+  function dispatchPermittedRequest(targetReceived, permit) {
+    const decoded = decodeLadderParts(targetReceived);
+    const parts = decoded.parts;
+    try {
+      const channelHeader = l2Envelope || l3ServiceWireEnabled
+        ? rawWire.decodeProductionChannelHeader(parts)
+        : null;
+      const payload = l4TypedPayload
+        ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
+        : decodeBenchPayloadBody(parts[parts.length - 1].data());
+      if (payload === null) throw new Error('invalid benchmark payload');
+      if (targetReceived.replyToken !== null) {
+        permit.releaseBeforeHandler();
+        echoHandler.handleL0(payload);
+        submitLadderReply(targetReceived, decoded, payload, channelHeader);
+      } else {
+        permit.releaseBeforeHandler();
+        commandHandler.handleL0(payload);
+      }
+    } finally {
+      closeLadderParts(decoded);
+    }
+  }
+
   async function pumpRequestsWithPermits() {
     return pumpWithPermits(router, received, (permit) => {
-      const decoded = decodeLadderParts(received);
-      const parts = decoded.parts;
-      try {
-        const channelHeader = l2Envelope || l3ServiceWireEnabled
-          ? rawWire.decodeProductionChannelHeader(parts)
-          : null;
-        const payload = l4TypedPayload
-          ? rawWire.decodeProductionTypedPayload(parts[parts.length - 1].data(), channelHeader)
-          : decodeBenchPayloadBody(parts[parts.length - 1].data());
-        if (payload === null) throw new Error('invalid benchmark payload');
-        if (received.replyToken !== null) {
-          permit.releaseBeforeHandler();
-          echoHandler.handleL0(payload);
-          submitLadderReply(received, decoded, payload, channelHeader);
-        } else {
-          permit.releaseBeforeHandler();
-          commandHandler.handleL0(payload);
-        }
-      } finally {
-        closeLadderParts(decoded);
-      }
+      dispatchPermittedRequest(received, permit);
     }, 'request');
   }
 
@@ -333,14 +338,70 @@ if (l0Server) {
     else setTimeout(schedulePump, 1);
   }
 
+  function runOwnerDispatch() {
+    const runtime = '../../../../languages/node/packages/framework/dist/runtime';
+    const {
+      ZLinkChannelReceiveLoop,
+      ZLinkReceiveRoundRobinCoordinator,
+      createChannelApplicationDispatchQueue
+    } = require(runtime + '/channels/channel-receive-loops');
+    const {
+      ZLinkNodeBackendAdapterFactory
+    } = require(runtime + '/backend/node/node-backend-adapter-factory');
+    const { wrapSocket } = require(runtime + '/backend/node/node-socket-backend-adapter');
+    const {
+      currentApplicationJobPermit
+    } = require(runtime + '/application-jobs/application-job-queue-scope');
+    const adapter = new ZLinkNodeBackendAdapterFactory().createChannelAdapter();
+    const rotation = new ZLinkReceiveRoundRobinCoordinator();
+    const owner = createChannelApplicationDispatchQueue();
+    const report = (error) => {
+      metrics.recordError();
+      console.error(`ladder L5 dispatch failed: ${error.stack ?? error}`);
+    };
+    const sockets = (commandRouter === null ? [router] : [router, commandRouter])
+      .map((socket) => wrapSocket(socket, true));
+    const loops = sockets.map((socket) => new ZLinkChannelReceiveLoop(
+      'bench',
+      socket,
+      {
+        flowEnabled: () => false,
+        dispatch: (record) => dispatchPermittedRequest(record, currentApplicationJobPermit())
+      },
+      undefined,
+      undefined,
+      adapter.createReadablePoller(socket),
+      applicationJobQueue,
+      report,
+      rotation,
+      owner
+    ));
+    for (const loop of loops) void loop.run().catch(report);
+    process.on('SIGTERM', async () => {
+      try {
+        await Promise.all(loops.map((loop) => loop.stop()));
+      } catch (error) {
+        report(error);
+      } finally {
+        for (const socket of sockets) socket.close();
+        ctx.close();
+      }
+      process.exit(0);
+    });
+  }
+
   process.stderr.write(`[framework-server-l0] endpoint=${endpoint} stats=${metricsUrl}\n`);
-  process.on('SIGTERM', () => {
-    router.close();
-    if (commandRouter !== null) commandRouter.close();
-    ctx.close();
-    process.exit(0);
-  });
-  setImmediate(schedulePump);
+  if (l5Dispatch) {
+    runOwnerDispatch();
+  } else {
+    process.on('SIGTERM', () => {
+      router.close();
+      if (commandRouter !== null) commandRouter.close();
+      ctx.close();
+      process.exit(0);
+    });
+    setImmediate(schedulePump);
+  }
 } else {
 const packetName = jsonBody ? 'BenchGameMessage' : contract.PACKET_NAME;
 const requestHandler = jsonBody
