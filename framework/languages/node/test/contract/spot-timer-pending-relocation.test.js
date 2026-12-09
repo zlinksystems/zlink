@@ -337,6 +337,94 @@ test('the target rejects a pending tick that does not follow the completed curso
   }
 });
 
+for (const [scenario, failHandler] of [
+  ['failed', true],
+  ['cancelled', false]
+]) {
+  test(`${scenario} timer is terminal before the next Spot turn`, async (t) => {
+    const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+    const spotSerial = new ZLinkSpotSerialTurnExecutor(true, 'spot', { ownerTimeBudget: 0 });
+    const serialExecutor = new ZLinkSpotSerialExecutor(
+      spotSerial,
+      ZLinkUserSpotExecutionMode.SpotWide,
+      'spot'
+    );
+    const started = deferred();
+    const handler = deferred();
+    const failure = new Error('timer handler failed');
+    let dispatch;
+    const timers = new ZLinkSpotTimerRegistry(
+      undefined,
+      () => false,
+      undefined,
+      undefined,
+      (name, operation) => {
+        dispatch = serialExecutor.executeTimer(name, operation);
+        return dispatch;
+      },
+      (name) => serialExecutor.isTimerExecuting(name),
+      clock
+    );
+    class BlockingTimerHandler {
+      handle() {
+        started.resolve();
+        return handler.promise;
+      }
+    }
+    const timer = await timers.add(
+      'heartbeat',
+      PERIOD_MS,
+      { stopOnUnhandledException: failHandler },
+      BlockingTimerHandler,
+      spotSerial,
+      {}
+    );
+    const lane = timers.timers.get('heartbeat').timer.lane;
+    clock.fireNext();
+    await started.promise;
+    const requested = failHandler ? undefined : timer.cancel();
+    const pending = Symbol('pending');
+    const status = (terminal) => Promise.race([terminal, pending]);
+    if (requested !== undefined) {
+      // Let cancellation reach the timer's state lane while the callback is held.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(timer.isDisposed, true);
+      assert.equal(await status(requested), pending);
+    }
+
+    let nextTurnStarted = false;
+    const nextTurn = spotSerial.postBarrierTurn(async () => {
+      nextTurnStarted = true;
+      const disposed = timer.isDisposed;
+      const terminal = timer.cancel();
+      if (requested !== undefined) assert.equal(terminal, requested);
+      return { disposed, cancelCompleted: (await status(terminal)) !== pending };
+    });
+    assert.equal(nextTurnStarted, false, 'timer callback still owns the Spot turn');
+
+    // Keep the timer's completion work pending through the next microtask drain.
+    // A gate that only waits for the handler can start the barrier turn here.
+    const run = lane.run.bind(lane);
+    const release = deferred();
+    t.mock.method(lane, 'run', (work) => release.promise.then(() => run(work)));
+    try {
+      if (failHandler) handler.reject(failure);
+      else handler.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      release.resolve();
+    }
+
+    try {
+      assert.deepEqual(await nextTurn, { disposed: true, cancelCompleted: true });
+      if (failHandler) await assert.rejects(dispatch, (error) => error === failure);
+      else await dispatch;
+    } finally {
+      await timer.cancel();
+    }
+  });
+}
+
 /**
  * A Spot activation whose timer tick expires after the relocation seal: the
  * tick waits for execution-barrier admission when the source captures it.
