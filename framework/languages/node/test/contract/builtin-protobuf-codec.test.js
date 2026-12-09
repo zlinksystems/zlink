@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const test = require('node:test');
+const { logs, SeverityNumber } = require('@opentelemetry/api-logs');
+const { LoggerProvider } = require('@opentelemetry/sdk-logs');
+const esbuild = require('esbuild');
 const protobuf = require('protobufjs');
 const protobufCli = require.resolve('protobufjs-cli/bin/pbjs');
 const { createCodecRegistry } = require('../../packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');
@@ -111,7 +113,7 @@ test('Reflection Types from a second protobufjs installation are recognized stru
   assert.equal(decoded.text, 'second-copy');
 });
 
-test('pbjs classes with the four supported generation option sets use the built-in codec', (t) => {
+function createPbjsFixture(t) {
   const directory = fs.mkdtempSync(path.join(__dirname, '../../node_modules/.protobufjs-pbjs-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const schema = path.join(directory, 'probe.proto');
@@ -119,8 +121,17 @@ test('pbjs classes with the four supported generation option sets use the built-
     syntax = "proto3";
     package zlink.codec.generated;
     message Probe { string text = 1; uint32 number = 2; }
+    message GetStatusRequest {}
   `);
+  return (filename, options = []) => {
+    const output = path.join(directory, filename);
+    execFileSync(process.execPath, [protobufCli, '-t', 'static-module', '-w', 'commonjs', ...options, '-o', output, schema]);
+    return output;
+  };
+}
 
+test('pbjs classes with the four supported generation option sets use the built-in codec', (t) => {
+  const generate = createPbjsFixture(t);
   const optionSets = [
     [],
     ['--no-verify'],
@@ -128,8 +139,7 @@ test('pbjs classes with the four supported generation option sets use the built-
     ['--no-create']
   ];
   for (const [index, options] of optionSets.entries()) {
-    const output = path.join(directory, `probe-${index}.js`);
-    execFileSync(process.execPath, [protobufCli, '-t', 'static-module', '-w', 'commonjs', ...options, '-o', output, schema]);
+    const output = generate(`probe-${index}.js`, options);
     const generated = require(output).zlink.codec.generated.Probe;
     const value = typeof generated.create === 'function'
       ? generated.create({ text: `option-${index}`, number: index })
@@ -148,10 +158,47 @@ test('pbjs classes with the four supported generation option sets use the built-
   }
 });
 
+test('an empty pbjs static-module message selects Protobuf and emits zero wire bytes', (t) => {
+  const output = createPbjsFixture(t)('empty.js');
+  const { GetStatusRequest } = require(output).zlink.codec.generated;
+  const encoded = payloadCodec.encodeFrameworkPayload(new GetStatusRequest(), registry);
+
+  assert.equal(encoded.contentType, 'application/x-protobuf');
+  assert.deepEqual([...encoded.message.data()], []);
+});
+
+test('a bundled and minified pbjs static-module class uses the built-in codec', (t) => {
+  const output = createPbjsFixture(t)('unminified.js');
+  const minified = path.join(path.dirname(output), 'minified.js');
+  esbuild.buildSync({
+    entryPoints: [output],
+    outfile: minified,
+    bundle: true,
+    minify: true,
+    platform: 'node',
+    format: 'cjs'
+  });
+  const { Probe: MinifiedProbe, GetStatusRequest } = require(minified).zlink.codec.generated;
+  const encoded = payloadCodec.encodeFrameworkPayload(new MinifiedProbe({ text: 'hi', number: 7 }), registry);
+
+  assert.equal(encoded.contentType, 'application/x-protobuf');
+  assert.deepEqual([...encoded.message.data()], [0x0a, 0x02, 0x68, 0x69, 0x10, 0x07]);
+  const decoded = payloadCodec.decodeFrameworkPayloadMessage(encoded.message, registry, MinifiedProbe, encoded.contentType);
+  assert.ok(decoded instanceof MinifiedProbe);
+  assert.equal(decoded.text, 'hi');
+  assert.equal(decoded.number, 7);
+
+  const empty = payloadCodec.encodeFrameworkPayload(new GetStatusRequest(), registry);
+  assert.equal(empty.contentType, 'application/x-protobuf');
+  assert.deepEqual([...empty.message.data()], []);
+});
+
 test('ordinary classes with static encode and decode stay on the JSON fallback', () => {
+  const probedValues = [];
   class OrdinaryMessage {
-    static encode() {
-      throw new Error('codec selection must not call application encode');
+    static encode(value) {
+      probedValues.push(value);
+      throw new Error('ordinary encode cannot handle an empty instance');
     }
 
     static decode() {
@@ -167,4 +214,61 @@ test('ordinary classes with static encode and decode stay on the JSON fallback',
   const encoded = payloadCodec.encodeFrameworkPayload(value, registry);
   assert.equal(encoded.contentType, 'application/json');
   assert.equal(encoded.message.getString('utf8'), '{"text":"ordinary"}');
+  assert.equal(probedValues.length, 1);
+  assert.ok(probedValues[0] instanceof OrdinaryMessage);
+  assert.deepEqual(Object.keys(probedValues[0]), []);
+});
+
+test('a failed Writer probe warns once per class across repeated selections and registries', (t) => {
+  const warnings = [];
+  const provider = new LoggerProvider({ processors: [{
+    onEmit(record) { warnings.push(record); },
+    forceFlush() { return Promise.resolve(); },
+    shutdown() { return Promise.resolve(); }
+  }] });
+  logs.setGlobalLoggerProvider(provider);
+  t.after(async () => {
+    logs.disable();
+    await provider.shutdown();
+  });
+
+  let encodeCalls = 0;
+  function encode() {
+    encodeCalls += 1;
+    return { finish: () => new Uint8Array() };
+  }
+  function decode() {
+    assert.fail('codec selection must not call application decode');
+  }
+  class FirstDto {
+    static encode = encode;
+    static decode = decode;
+  }
+  class SecondDto {
+    static encode = encode;
+    static decode = decode;
+  }
+  const anotherRegistry = createCodecRegistry(undefined).registeredSerializers;
+  const fullRegistry = createCodecRegistry(undefined).registeredSerializers;
+  for (let index = 0; index < 1024; index++) {
+    assert.equal(payloadCodec.selectSerializer(undefined, fullRegistry, class {}), undefined);
+  }
+  for (const messageRegistry of [fullRegistry, fullRegistry, registry, registry, anotherRegistry]) {
+    for (const value of [new FirstDto(), new SecondDto()]) {
+      const encoded = payloadCodec.encodeFrameworkPayload(value, messageRegistry);
+      assert.equal(encoded.contentType, 'application/json');
+      assert.equal(encoded.message.getString('utf8'), '{}');
+    }
+  }
+
+  assert.equal(encodeCalls, 2);
+  assert.deepEqual(warnings.map(record => [
+    record.instrumentationScope.name,
+    record.eventName,
+    record.severityNumber,
+    record.attributes.declared_type
+  ]), [
+    ['@zlink-systems/framework', 'zlink.runtime.codec.protobuf_detection_failed', SeverityNumber.WARN, 'FirstDto'],
+    ['@zlink-systems/framework', 'zlink.runtime.codec.protobuf_detection_failed', SeverityNumber.WARN, 'SecondDto']
+  ]);
 });

@@ -1,7 +1,9 @@
+import { logs, SeverityNumber } from '@opentelemetry/api-logs';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { ZLinkEncodedPayload } from '../../contracts/Common/ZLinkEncodedPayload';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkMessageSerializer } from '../../contracts/Codecs/ZLinkMessageSerializer';
+import { TELEMETRY_INSTRUMENTATION_NAME } from '../diagnostics/message-flow-record';
 
 type ProtobufMessageConstructor = Function & {
   $type?: ProtobufReflectionTypeLike;
@@ -15,6 +17,12 @@ type ProtobufReflectionTypeLike = {
   encode?: unknown;
   decode?: unknown;
 };
+
+const logger = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
+// The registry's bounded selection cache stores the selected codec. Keep the
+// probe result weakly by constructor so encoding, decoding, and other registry
+// instances reuse it even for types beyond the selection cache's limit.
+const staticProtobufTypes = new WeakMap<Function, boolean | 'probing'>();
 
 export const FRAMEWORK_PROTOBUF_CONTENT_TYPE = ZlinkStreamContentType.Protobuf;
 
@@ -82,28 +90,55 @@ function isGeneratedConstructor(
     typeof prototype === 'object' &&
     Object.prototype.hasOwnProperty.call(prototype, '$type') &&
     (prototype as { $type?: unknown }).$type === generatedType;
-  return (
+  if (typeof candidate.encode !== 'function' || typeof candidate.decode !== 'function') return false;
+  const ownsCodecMethods =
     Object.prototype.hasOwnProperty.call(value, 'encode') &&
-    Object.prototype.hasOwnProperty.call(value, 'decode') &&
-    typeof candidate.encode === 'function' &&
-    typeof candidate.decode === 'function' &&
-    (linkedReflectionType || (expectedType === undefined && hasProtobufWriterEncodeShape(candidate.encode)))
-  );
+    Object.prototype.hasOwnProperty.call(value, 'decode');
+  if (linkedReflectionType) return ownsCodecMethods;
+  if (expectedType !== undefined) return false;
+  return probeStaticProtobufType(value, ownsCodecMethods ? candidate.encode : undefined, prototype);
 }
 
-function hasProtobufWriterEncodeShape(encode: Function): boolean {
-  const cached = protobufWriterEncodeShapes.get(encode);
-  if (cached !== undefined) return cached;
-  // pbjs static-module output has no $type marker. Inspect its generated
-  // function without invoking application code or allocating a Writer.
-  const source = Function.prototype.toString.call(encode);
-  const matches = (
-    /\b\$?\w*Writer\.create\s*\(/.test(source) &&
-    /\bwriter\.(?:uint32|fork|raw)\s*\(/.test(source) &&
-    /\breturn\s+writer\s*;/.test(source)
-  );
-  protobufWriterEncodeShapes.set(encode, matches);
+function probeStaticProtobufType(
+  constructor: Function,
+  encode: ProtobufMessageConstructor['encode'] | undefined,
+  prototype: unknown
+): boolean {
+  const cached = staticProtobufTypes.get(constructor);
+  if (cached === true || cached === false) return cached;
+  if (cached === 'probing') {
+    throw new TypeError('Protobuf Writer detection cannot re-enter for the same class.');
+  }
+
+  let matches = false;
+  let reason = 'invalid_writer';
+  staticProtobufTypes.set(constructor, 'probing');
+  try {
+    if (encode !== undefined && prototype !== null && typeof prototype === 'object') {
+      const writer: unknown = encode.call(constructor, Object.create(prototype));
+      if (writer !== null && typeof writer === 'object') {
+        const candidate = writer as Record<string, unknown>;
+        matches =
+          typeof candidate.finish === 'function' &&
+          typeof candidate.uint32 === 'function' &&
+          typeof candidate.fork === 'function' &&
+          typeof candidate.ldelim === 'function';
+      }
+    } else {
+      reason = 'unsupported_class';
+    }
+  } catch {
+    reason = 'encode_probe_threw';
+  }
+  staticProtobufTypes.set(constructor, matches);
+  if (!matches) {
+    logger.emit({
+      eventName: 'zlink.runtime.codec.protobuf_detection_failed',
+      severityNumber: SeverityNumber.WARN,
+      severityText: 'WARN',
+      body: 'The built-in Protobuf codec did not recognize a class with static encode and decode methods.',
+      attributes: { declared_type: constructor.name, reason }
+    });
+  }
   return matches;
 }
-
-const protobufWriterEncodeShapes = new WeakMap<Function, boolean>();
