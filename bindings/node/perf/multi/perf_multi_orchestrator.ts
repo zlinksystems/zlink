@@ -651,11 +651,8 @@ function resolveMultiTimeoutSeconds(args) {
     const drainBudget = args.pattern === 'PUBSUB' ? 2 * MULTI_DRAIN_LIMIT_SECONDS : 0;
     return Math.max(45, Math.floor(duration * 3) + 2 * latencyDuration + 20) + drainBudget;
   }
-  const pacedBudget = args.pattern === 'DEALER_DEALER' || args.pattern.endsWith('_SENDSEND')
-      || isSocketReqRepPattern(args.pattern)
-    ? Number(SETTLE_NS) / 1e9
-      + pacedLatencySeconds(duration, args.latencyDuration) + MULTI_DRAIN_LIMIT_SECONDS
-    : 0;
+  const pacedBudget = Number(SETTLE_NS) / 1e9
+    + pacedLatencySeconds(duration, args.latencyDuration) + MULTI_DRAIN_LIMIT_SECONDS;
   if ((args.transport === 'tls' || args.transport === 'wss') && msgSize >= 131072) {
     return Math.max(90, Math.floor(duration * 6) + 30) + pacedBudget;
   }

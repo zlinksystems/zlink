@@ -27,6 +27,7 @@ const {
   PHASE_WARMUP,
   MULTI_DRAIN_LIMIT_SECONDS,
   SharedSchedule,
+  pacedLatencySeconds,
   targetRate
 } = require('./perf_multi_measurement');
 const TOPIC = 'bench';
@@ -131,8 +132,7 @@ async function main() {
       });
       if (activeReceived === null) return;
 
-      const latencySeconds = Math.max(1,
-        Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+      const latencySeconds = pacedLatencySeconds(options.duration);
       const rate = targetRate(activeReceived, options.duration);
       if (rate <= 0) throw new Error('PUBSUB active receiver count is zero');
       const schedule = new SharedSchedule(monotonicNs(), rate);

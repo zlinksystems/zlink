@@ -27,6 +27,7 @@ const {
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
 const {
   MULTI_DRAIN_LIMIT_NS,
+  MAX_PACED_WAIT_MS,
   PacedSenders,
   PHASE_ACTIVE,
   SETTLE_NS,
@@ -212,7 +213,7 @@ async function main() {
       }
       while (pendingStops > 0 && !stopFailure
              && (deadlineNs === null || currentEpochNs() < deadlineNs)) {
-        waitPollerOne(poller, pollEventsBuffer, 50);
+        waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
         await sleepImmediate();
       }
       if (stopFailure) throw stopFailure;
@@ -254,7 +255,7 @@ async function main() {
     }
     while (senders.blockedCount > 0 && currentEpochNs() < drainStopNs) {
       senders.checkFailure();
-      waitPollerOne(poller, pollEventsBuffer, 50);
+      waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
       await sleepImmediate();
     }
     senders.checkFailure();

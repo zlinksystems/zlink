@@ -26,6 +26,7 @@ const {
 } = require('./perf_multi_runtime');
 const {
   MULTI_DRAIN_LIMIT_NS,
+  MAX_PACED_WAIT_MS,
   PacedSenders,
   PHASE_ACTIVE,
   SETTLE_NS,
@@ -188,7 +189,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       // run. A fully backpressured sweep may wait for the Core signal; a sweep
       // that submitted work only probes readiness.
       const waitMs = blocked.size === sockets.length
-        ? pollTimeoutUntil(activeStopNs, 50)
+        ? pollTimeoutUntil(activeStopNs, MAX_PACED_WAIT_MS)
         : 0;
       waitPollerOne(completionPoller, completionEvents, waitMs);
       await sleepImmediate();
@@ -200,7 +201,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       waitPollerOne(
         completionPoller,
         completionEvents,
-        pollTimeoutUntil(drainStopNs, 50)
+        pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
       );
       await sleepImmediate();
     }
@@ -232,7 +233,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     while ((pending.size > 0 || senders.blockedCount > 0)
            && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
       senders.checkFailure();
-      waitPollerOne(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, 50));
+      waitPollerOne(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, MAX_PACED_WAIT_MS));
       await sleepImmediate();
     }
     senders.checkFailure();

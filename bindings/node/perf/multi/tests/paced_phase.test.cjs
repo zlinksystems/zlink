@@ -13,7 +13,8 @@ const {
   MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
   PHASE_LATENCY,
-  latencySampleNs
+  latencySampleNs,
+  summarizePacedMetrics
 } = require('../../../dist-tools/perf/multi/perf_multi_measurement');
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
@@ -55,7 +56,28 @@ test('routed echo samples latency only from the paced phase', () => {
     sampleStartNs, sampleStopNs), null);
 });
 
-test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', async () => {
+test('paced drain timeout preserves throughput and bandwidth and invalidates latency', () => {
+  const pattern = 'DEALER_ROUTER_REQREP';
+  const options = { transport: 'tcp', msgSize: 64, duration: 2 };
+  const result = { latenciesNs: [1_000_000, 2_000_000], latencyMeanNs: 1_500_000 };
+  const activeReceived = 800;
+  const completed = summarizePacedMetrics(pattern, options, result, activeReceived, true);
+  const timedOut = summarizePacedMetrics(pattern, options, result, activeReceived, false);
+  const prefix = `RESULT,current,${pattern},tcp,64`;
+
+  assert.deepEqual(completed.slice(0, 2), [
+    `${prefix},throughput,400.000`,
+    `${prefix},bandwidth,0.051`
+  ]);
+  assert.deepEqual(timedOut, [
+    ...completed.slice(0, 2),
+    `${prefix},latency,invalid:paced_drain_timeout`,
+    `${prefix},latency_p95,invalid:paced_drain_timeout`,
+    `${prefix},latency_p99,invalid:paced_drain_timeout`
+  ]);
+});
+
+test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_000 }, async () => {
   const { STOP_TOKEN_BYTES } = require('../../../dist-tools/perf/perf_stop_token');
   const commands = new EventEmitter();
   commands.close = () => {};
@@ -155,8 +177,7 @@ test('SENDSEND batches due sends and advances past a backpressured sender', asyn
   const payloads = sockets.map(() => createPayload(64));
   const replyDrain = {
     pending: 0,
-    submitted() { this.pending += 1; },
-    admissionRejected() { this.pending -= 1; }
+    submitted() { this.pending += 1; }
   };
   await runRoutedPacedRounds({
     sockets,

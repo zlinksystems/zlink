@@ -21,6 +21,7 @@ const {
   PHASE_LATENCY,
   PHASE_WARMUP,
   MULTI_DRAIN_LIMIT_NS,
+  MAX_PACED_WAIT_MS,
   PacedSenders,
   SETTLE_NS,
   SharedSchedule,
@@ -253,7 +254,7 @@ async function runRoutedSendSendRounds({
     const remainingNs = BigInt(sendDrainStopNs) - BigInt(nowNs());
     if (remainingNs <= 0n) break;
     const remainingMs = Math.max(1, Number(remainingNs / 1_000_000n));
-    const waitMs = blocked.size === 0 ? remainingMs : Math.min(50, remainingMs);
+    const waitMs = blocked.size === 0 ? remainingMs : Math.min(MAX_PACED_WAIT_MS, remainingMs);
     await drainReplies(waitMs);
     await yieldTurn();
   }
@@ -307,7 +308,7 @@ async function runRoutedPacedRounds({
 
   while ((replyDrain.pending > 0 || senders.blockedCount > 0) && nowNs() < drainStopNs) {
     senders.checkFailure();
-    await drainReplies(50, null, drainStopNs);
+    await drainReplies(MAX_PACED_WAIT_MS, null, drainStopNs);
     await sleepImmediate();
   }
   senders.checkFailure();

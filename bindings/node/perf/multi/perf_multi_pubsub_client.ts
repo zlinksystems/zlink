@@ -17,6 +17,7 @@ const {
   PHASE_LATENCY,
   PHASE_WARMUP,
   MULTI_DRAIN_LIMIT_SECONDS,
+  pacedLatencySeconds,
   scheduledCount,
   targetRate
 } = require('./perf_multi_measurement');
@@ -171,8 +172,7 @@ async function main() {
         if (activeReceived <= 0) throw new Error('PUBSUB active receiver count is zero');
         console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
 
-        const latencySeconds = Math.max(1,
-          Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+        const latencySeconds = pacedLatencySeconds(options.duration);
         const target = targetRate(activeReceived, options.duration);
         const tracker = new CatchUpTracker(target);
         const pacedCounts = new Array(subs.length).fill(0);

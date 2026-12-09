@@ -205,6 +205,7 @@ function scheduledCount(rate, epochNs, nowNs) {
 module.exports = {
   CatchUpTracker,
   MAX_BURST_PER_SENDER,
+  MAX_PACED_WAIT_MS,
   PacedSenders,
   PHASE_ACTIVE,
   PHASE_LATENCY,
