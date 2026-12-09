@@ -109,6 +109,13 @@ class ladder_driver_t final : public driver_t
         for (int i = 0; i < count; ++i)
             _encoders.emplace_back (std::make_unique<ladder::encoder_t> (_level));
     }
+    template <typename Work> auto submit_on_owner (Work &&work)
+    {
+        if (_level == 5)
+            return _owner->ablation_submit_on_owner (std::forward<Work> (work));
+        return std::forward<Work> (work) ();
+    }
+
     void submit (std::shared_ptr<stream_t> stream, int index, uint64_t seq) override
     {
         if (_level == 0) {
@@ -117,7 +124,9 @@ class ladder_driver_t final : public driver_t
         }
         auto parts = _encoders[index]->encode (stream->size, stream->run_id, stream->phase, seq, _command);
         if (_command) {
-            auto submission = _socket->send (_target).message (parts[0]).message (parts[1]).async ();
+            auto submission = submit_on_owner ([&] {
+                return _socket->send (_target).message (parts[0]).message (parts[1]).async ();
+            });
             observe_binding (std::move (submission.admitted),
               [stream, seq] { stream->finish (0, nullptr, seq); stream->admit (); },
               [stream, seq] (const auto &error) {
@@ -125,8 +134,10 @@ class ladder_driver_t final : public driver_t
               });
         } else {
             const auto timeout = std::chrono::milliseconds (_options.request_timeout_ms);
-            auto submission = _socket->request (_target).message (parts[0]).message (parts[1])
-              .timeout (timeout).async ();
+            auto submission = submit_on_owner ([&] {
+                return _socket->request (_target).message (parts[0]).message (parts[1])
+                  .timeout (timeout).async ();
+            });
             const auto level = _level;
             observe_binding (std::move (submission.reply),
               [stream, seq, level] (const auto &reply) {

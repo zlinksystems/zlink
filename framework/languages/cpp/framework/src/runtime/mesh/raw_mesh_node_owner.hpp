@@ -159,6 +159,10 @@ class raw_mesh_node_owner_t
                            void *state);
     zlink::router_socket_t &ablation_socket () noexcept;
     zlink::poller_t &ablation_poller () noexcept;
+    template <typename Work> auto ablation_submit_on_owner (Work &&work)
+    {
+        return _lane.run_sync_result (std::forward<Work> (work));
+    }
 #endif
     void close ();
     bool started () const noexcept;

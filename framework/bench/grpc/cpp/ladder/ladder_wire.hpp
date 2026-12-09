@@ -4,6 +4,8 @@
 #include <zlink/codecs/protobuf.hpp>
 #include "ablation_ladder.hpp"
 #include "runtime/dispatch/application_job_queue_capacity.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -220,7 +222,7 @@ inline void verify_wire ()
             messaging::envelope_codec_t{}.decode_header (bytes, false).value ();
         }
     };
-    for (int level : {-1, 0, 1, 2, 3, 4}) {
+    for (int level : {-1, 0, 1, 2, 3, 4, 5}) {
         for (size_t size : {1024, 4096}) {
             for (bool command : {true, false}) {
                 encoder_t encoder (level);
@@ -339,20 +341,22 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
     received.reply ().message (service_header).message (service_body).submit ();
 }
 
-template <typename Metrics>
-void dispatch_typed (zlink::received_t &received, Metrics &metrics)
+template <typename Metrics, typename Reply, typename Enter>
+void dispatch_typed (std::span<const zlink::message_t> parts, bool is_request,
+                     Metrics &metrics, Reply reply, Enter enter)
 {
-    const auto views = application_views (received.parts ());
+    const auto views = application_views (parts);
     if (views.size () != 2)
         throw std::runtime_error ("ladder application must have two parts");
     const auto request = messaging::envelope_codec_t{}.decode_header (views[0], false).value ();
     const auto payload = decode_typed (request, views[1]);
+    enter ();
     metrics.record (payload.body.data (), payload.body.size ());
-    if (!received.reply_token ())
+    if (!is_request)
         return;
 
     const auto correlation = protocol::decode_node_request_header (
-      protocol::message_bytes (received.parts ()[0]));
+      protocol::message_bytes (parts[0]));
     fw::detail::channel_reply_writer_t writer;
     auto header = writer.create_reply_header (messaging::message_kind_t::response, "bench", request);
     const auto &codec = typed_serializer ();
@@ -361,7 +365,7 @@ void dispatch_typed (zlink::received_t &received, Metrics &metrics)
     auto service_header = protocol::encode_reply_header_message (correlation, 0, 0);
     auto service_body = protocol::encode_application_payload_message (
       std::move (envelope).take_application_payload ());
-    received.reply ().message (service_header).message (service_body).submit ();
+    reply (service_header, service_body);
 }
 
 template <typename Dispatch>
@@ -399,6 +403,143 @@ void receive_with_permit (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
 }
 
 template <typename Metrics>
+void receive_with_dispatch (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
+                            Metrics &metrics, const std::atomic<bool> &stop)
+{
+    namespace mesh = fw::runtime::mesh;
+    namespace limits = fw::runtime::dispatch_limits;
+    using mesh::service_mailbox_domain_t;
+    auto &mailbox = owner.mailbox ();
+    auto &socket = owner.ablation_socket ();
+    const auto owner_key = mesh::service_mailbox_t::application_owner (fw::runtime::host::owner_kind_t::node);
+    auto queue = std::make_shared<fw::runtime::application_job_queue_t> (
+      fw::runtime::resolve_application_job_queue_configuration (
+        fw::application_job_queue_profile_t::balanced, std::nullopt,
+        fw::runtime::detect_application_job_queue_processor_limits ()));
+    fw::runtime::application_supply_slot_t supply (std::move (queue), [&owner] {
+        owner.wake_activity_waiter ();
+    });
+    fw::runtime::offload_executor_t workers (
+      2, 1 + std::max<std::size_t> (2, fw::runtime::available_processor_count ()),
+      std::chrono::milliseconds (100), "ladder-app");
+    mailbox.bind_application_dispatch ({}, [&] (const std::string &key) {
+        if (!workers.try_submit_internal ([&, key] {
+            if (!mailbox.begin_application_drain (key))
+                return;
+            const auto deadline = std::chrono::steady_clock::now () + limits::owner_time_budget;
+            do {
+                std::optional<mesh::service_mailbox_record_t> record;
+                auto claim = mailbox.try_claim_owner (
+                  service_mailbox_domain_t::application, key, 1, limits::receive_batch_bytes,
+                  [&] (const auto &claimed) {
+                      record.emplace (std::move (*claimed->records.front ()));
+                  });
+                if (!claim)
+                    break;
+                try {
+                    dispatch_typed (record->parts (), record->reply_token ().has_value (), metrics,
+                      [&] (auto &header, auto &body) {
+                          socket.reply (*record->routing_id (), *record->reply_token ())
+                            .message (header).message (body).submit ();
+                      },
+                      [&] { record->application_permit->release_for_handler_entry (); });
+                } catch (const std::exception &error) {
+                    std::fprintf (stderr, "ladder application worker: %s\n", error.what ());
+                    metrics.record_error ();
+                }
+                mailbox.release (*claim);
+            } while (std::chrono::steady_clock::now () < deadline);
+            mailbox.end_application_drain (key);
+        }))
+            throw std::runtime_error ("ladder application worker admission closed");
+    });
+
+    struct receive_role_t final : fw::runtime::offload_executor_t::role_t
+    {
+        receive_role_t (mesh::raw_mesh_node_owner_t &owner,
+                         fw::runtime::application_supply_slot_t &supply,
+                         const std::string &owner_key, const std::atomic<bool> &stop) :
+            owner (owner), supply (supply), owner_key (owner_key), stop (stop)
+        {
+        }
+
+        bool run () override
+        {
+            if (stop.load ()) {
+                finished.set_value ();
+                return false;
+            }
+
+            auto &mailbox = owner.mailbox ();
+            try {
+                supply.ensure_waiter (limits::receive_batch_messages);
+                auto budget = supply.take_budget ();
+                const auto ready = owner.ablation_wait (std::chrono::milliseconds (50), budget.has_value ());
+                if (!budget || !ready || (static_cast<short> (*ready)
+                                          & static_cast<short> (zlink::poll_event_flag_t::pollin)) == 0)
+                    return true;
+
+                mailbox.begin_application_receive_turn ();
+                auto &socket = owner.ablation_socket ();
+                const auto deadline = std::chrono::steady_clock::now () + limits::receive_batch_time;
+                std::size_t bytes = 0;
+                while (*budget && !stop.load ()) {
+                    zlink::received_t received;
+                    if (socket.recv (received, zlink::recv_flags_t::dontwait) != 0)
+                        break;
+                    auto permit = budget->take ();
+                    if (handle_control (socket, received, owner.startup_descriptor ()))
+                        continue;
+                    for (const auto &part : received.parts ())
+                        bytes += part.size ();
+                    auto record = mesh::service_mailbox_record_t::from_received (
+                      owner_key, service_mailbox_domain_t::application, std::move (received));
+                    if (!record.application_kind ())
+                        throw std::runtime_error ("invalid ladder application record kind");
+                    record.application_permit.emplace (std::move (permit));
+                    auto &admission = *record.application_permit;
+                    if (!mailbox.try_enqueue (std::move (record), [&] { admission.mark_queued (); }))
+                        throw std::runtime_error ("ladder application mailbox closed");
+                    if (bytes >= limits::receive_batch_bytes || std::chrono::steady_clock::now () >= deadline)
+                        break;
+                }
+                ready_batch = mailbox.take_application_receive_turn ();
+                return true;
+            } catch (...) {
+                mailbox.end_application_receive_turn ();
+                finished.set_exception (std::current_exception ());
+                return false;
+            }
+        }
+
+        bool publish () override
+        {
+            if (!ready_batch)
+                return false;
+            mesh::service_mailbox_t::notify_application_ready (ready_batch);
+            ready_batch.reset ();
+            return true;
+        }
+
+        mesh::raw_mesh_node_owner_t &owner;
+        fw::runtime::application_supply_slot_t &supply;
+        const std::string &owner_key;
+        const std::atomic<bool> &stop;
+        mesh::service_mailbox_t::application_ready_batch_t ready_batch;
+        std::promise<void> finished;
+    };
+
+    auto role = std::make_shared<receive_role_t> (owner, supply, owner_key, stop);
+    auto finished = role->finished.get_future ();
+    if (!workers.start_role (std::move (role)))
+        throw std::runtime_error ("ladder receive role could not start");
+    finished.wait ();
+    workers.drain ();
+    mailbox.bind_application_dispatch ({}, {});
+    finished.get ();
+}
+
+template <typename Metrics>
 int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bool> &stop,
                    int level, bool raw_mesh)
 {
@@ -431,14 +572,21 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
     fw::runtime::mesh::raw_mesh_node_owner_t owner (
       owner_options (zlink::routing_id_t::from ("bench-server"), endpoint));
     const bool restore_permit = level == 1;
-    owner.ablation_start (restore_permit);
+    owner.ablation_start (restore_permit || level == 5);
+    if (level == 5) {
+        receive_with_dispatch (owner, metrics, stop);
+        return 0;
+    }
     std::fprintf (stderr, "#4350 target L%d: real raw_mesh_node_owner_t; fixed handler\n", level);
     fixed_handler_t<Metrics> handler{metrics, level};
     auto dispatch = [&] (zlink::received_t &received, auto before_handler) {
         if (handle_control (owner.ablation_socket (), received, owner.startup_descriptor ()))
             return;
         if (level >= 4) {
-            dispatch_typed (received, metrics);
+            dispatch_typed (received.parts (), received.reply_token ().has_value (), metrics,
+              [&] (auto &header, auto &body) {
+                  received.reply ().message (header).message (body).submit ();
+              }, before_handler);
             return;
         }
         auto payload = handler.decode (received);

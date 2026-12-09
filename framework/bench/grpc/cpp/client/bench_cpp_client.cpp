@@ -918,7 +918,7 @@ class source_t
                 const bool command = _options.pattern == "send-saturation";
 #if defined(ZLINK_CPP_ABLATION_LADDER)
                 if (((_options.implementation == "zlink-framework-cpp"
-                                  && fw::detail::ablation::level () <= 4)
+                                  && fw::detail::ablation::level () <= 5)
                                  || _options.ladder_raw_mesh))
                     _driver = std::make_unique<ladder_driver_t> (_options, window, command,
                       _options.ladder_raw_mesh ? -1 : fw::detail::ablation::level ());
