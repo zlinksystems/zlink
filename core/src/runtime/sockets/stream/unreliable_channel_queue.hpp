@@ -9,10 +9,10 @@
 // commits only the prefix the packet builder accepted, so the rest stays
 // replaceable. The receive side drops stale sequences (RFC 1982).
 //
-// UDP includes it directly; its packet budget InlinePayloadBytes stays in
-// core/udp/server/message.hpp. This
-// header must not depend on any UDP-only include so non-UDP STREAM transports
-// can use the same queue.
+// UDP includes it directly. This header owns the unreliable size limits
+// (InlinePayloadBytes, MaxUnreliableBodyBytes) for every route, and must not
+// depend on any UDP-only include so non-UDP STREAM transports can use the
+// same queue and see the same limits.
 
 #include <algorithm>
 #include <cstddef>
@@ -227,5 +227,12 @@ private:
     ChannelMetrics metrics_;
     uint8_t next_send_channel_ = 0;
 };
+
+// One inline UDP payload: leaves room for message, connection and reliable
+// headers in a 1200-byte packet. UDP sends a larger reliable payload as a block.
+static constexpr size_t InlinePayloadBytes = 900;
+// Largest zlink_stream_send_unreliable body on every route: one inline payload
+// minus the unreliable prefix, so a body that fits one transport fits all.
+static constexpr size_t MaxUnreliableBodyBytes = InlinePayloadBytes - ChannelLayer::PrefixBytes;
 }
 }
