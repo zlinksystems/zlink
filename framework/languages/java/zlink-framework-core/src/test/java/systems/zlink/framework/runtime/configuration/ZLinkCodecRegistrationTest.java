@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
+import com.google.protobuf.StringValue;
 
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -20,6 +21,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 final class ZLinkCodecRegistrationTest {
+    @Test
+    void protobufMessageLiteIsBuiltInWithoutExtensionRegistration() {
+        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+        ZLinkMessageSerializer serializer = registration.serializerWithFallback(new MarkerSerializer());
+
+        assertEquals("application/x-protobuf", registration.contentTypeFor(StringValue.class));
+        assertEquals("application/json", registration.contentTypeFor(Probe.class));
+        StringValue original = StringValue.of("built-in");
+        StringValue decoded = serializer.deserialize(serializer.serialize(original), StringValue.class);
+        assertEquals(original, decoded);
+    }
+
     @Test
     void registersSingleCustomSerializerAndRoundTripsPayload() {
         ZLinkCodecRegistration registration = new ZLinkCodecRegistration();

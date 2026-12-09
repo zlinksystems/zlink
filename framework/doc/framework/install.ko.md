@@ -121,7 +121,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
     | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-stream-connector` | 서버가 STREAM client도 될 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
 
@@ -154,7 +154,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
     | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | 기본 JSON codec 대신 사용할 때 |
+    | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
     | `zlink-http-client-kotlin` | HTTP client를 coroutine으로 호출할 때 |
 
