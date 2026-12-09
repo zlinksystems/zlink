@@ -45,7 +45,7 @@ import {
 import { streamMetadataMap } from '../actors/bound-session-wire';
 import { decodeRoutingId, normalizeRoutingId, routingIdsEqual } from '../routing-id';
 import { encodeSessionDisconnected } from '../actors/session-disconnected-wire';
-import { ZLinkSubmitStatus } from '../messaging/submission-result';
+import { requireOneWayCompletion } from '../messaging/submission-result';
 import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkDetachedTaskRunner } from '../spots/spot-actor-join-dispatch';
 import type { ZLinkBoundSessionResponseTarget } from '../streams';
@@ -635,26 +635,20 @@ export class ZLinkActorPacketRelay {
       spotId: remoteTarget.spotId,
       spotKind: remoteTarget.spotKind ?? ZLinkSpotKind.User
     };
-    if (
-      (frameHeader.kind === ZLinkStreamMessageKind.Send || frameHeader.requestSeq === undefined) &&
-      remoteAddress.spotKind === ZLinkSpotKind.Entry &&
-      this.options.routeTransport.submit !== undefined
-    ) {
-      const result = await this.options.routeTransport.submit(
-        remoteAddress.routerChannelId,
-        String(remoteAddress.targetNodeRid),
-        ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-        request
-      );
-      if (result.status !== ZLinkSubmitStatus.Submitted) {
-        throw new Error(`Actor '${actor.actorId}' remote node relay was not admitted.`);
-      }
-      return true;
-    }
     if (frameHeader.kind === ZLinkStreamMessageKind.Send || frameHeader.requestSeq === undefined) {
-      await this.options.routeTransport.sendToSpot(remoteAddress, request, {
-        packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-      });
+      const transport = this.options.routeTransport;
+      const result =
+        remoteAddress.spotKind === ZLinkSpotKind.Entry && transport.submit !== undefined
+          ? await transport.submit(
+              remoteAddress.routerChannelId,
+              String(remoteAddress.targetNodeRid),
+              ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
+              request
+            )
+          : await transport.sendToSpot(remoteAddress, request, {
+              packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
+            });
+      requireOneWayCompletion(result, `Actor '${actor.actorId}' remote packet relay`);
       return true;
     }
     let reply: {

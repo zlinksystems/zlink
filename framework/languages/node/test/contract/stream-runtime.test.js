@@ -8155,6 +8155,7 @@ test('runtime host relays bound remote actor send through route channel without 
       packetName: options.packetName,
       request
     });
+    return { status: ZLinkSubmitStatus.Submitted };
   };
 
   const context = host.streamBindingRuntime.createSessionContext(stream);
