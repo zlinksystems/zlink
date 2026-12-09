@@ -5,12 +5,17 @@ interface ZLinkDeadlineTimer {
   unref(): void;
 }
 
-/** Schedules a one-shot delay without shortening it to Node's timer range. */
+/**
+ * Schedules a one-shot delay without shortening it to Node's timer range.
+ * A non-finite delay (Infinity, NaN) never fires.
+ */
 export function scheduleDeadline(callback: () => void, delayMs: number): ZLinkDeadlineTimer {
+  if (!Number.isFinite(delayMs)) return { cancel: () => undefined, unref: () => undefined };
+
   let timer: ReturnType<typeof setTimeout>;
   let referenced = true;
 
-  if (Number.isFinite(delayMs) && delayMs > NODE_MAX_TIMER_DELAY_MS) {
+  if (delayMs > NODE_MAX_TIMER_DELAY_MS) {
     const deadline = performance.now() + delayMs;
     const scheduleSegment = (remainingMs: number): void => {
       timer = setTimeout(() => {

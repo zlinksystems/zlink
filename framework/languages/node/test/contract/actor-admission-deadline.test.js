@@ -123,3 +123,17 @@ test('routed admission replays the result until its full retention deadline', as
   await submit();
   assert.equal(onActorJoin.mock.callCount(), 2);
 });
+
+test('scheduleDeadline never fires for a non-finite delay', (t) => {
+  mockNodeTimers(t);
+  const { scheduleDeadline } = require('../../packages/framework/dist/runtime/execution/deadline-timer');
+  for (const delayMs of [Infinity, NaN]) {
+    const callback = t.mock.fn();
+    const timer = scheduleDeadline(callback, delayMs);
+    timer.unref();
+    t.mock.timers.tick(MAX_TIMER_DELAY_MS);
+    t.mock.timers.tick(MAX_TIMER_DELAY_MS);
+    timer.cancel();
+    assert.equal(callback.mock.callCount(), 0, String(delayMs));
+  }
+});
