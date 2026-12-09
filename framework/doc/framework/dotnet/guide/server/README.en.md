@@ -145,7 +145,7 @@ An on-premises chat server can run the session, play, and API roles in one ASP.N
 The STREAM session accepts connections, and the Object Server hosts conversation Spots and device Actors.
 ASP.NET Core serves HTTP endpoints from the same host.
 See [Concepts §10.7](03-concepts.en.md#107-role-split--start-small-stay-scalable) for scaling roles in separate processes.
-The session, Spots, Actor, and factory in this registration are application types.
+The session, Spots, Actor, and factory in this registration are application types. `ConversationSpot` is the conversation Spot and `DeviceActor` is the device Actor.
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
@@ -203,8 +203,10 @@ Awaiting a send's `Async()` confirms admission. Use a request and reply when the
 Send the acknowledgment (ack) that confirms a chat message was saved after its transaction commits.
 Use the same message ID on retry. Enforce uniqueness in the application database and return the stored result for an already committed ID.
 
-- **Commit within the turn.** The conversation Spot awaits the transaction that writes one message and replies after commit.
-  The next turn on that Spot waits, so use this pattern when the conversation can tolerate that latency to preserve processing order.
+- **Commit within the turn.** The conversation Spot waits for the transaction that writes one message to commit, then replies.
+  Waiting for a database response inside a Spot turn stops the Spot meanwhile ([Concepts](03-concepts.en.md) §10.1).
+  For a SpotWide User Spot or Instance Spot, release the gate with `Yield` while waiting, re-check state after resuming, and then reply.
+  Other messages for the same Spot can run during the yield.
 - **Write outside the turn (write-behind).** The Spot passes an immutable copy of the data to an application writer and ends its turn.
   If the application replies on receipt, the reply indicates that the write is pending.
   The writer commits in conversation order. After commit it sends a separate notification confirming persistence.

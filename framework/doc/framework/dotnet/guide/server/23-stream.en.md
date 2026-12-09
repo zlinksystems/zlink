@@ -92,6 +92,10 @@ request is answered with reply; pushing to a client that is waiting for none use
 --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/PingHandler.cs:session-handler"
 ```
 
+Every exception a handler throws reaches the client as `InternalFailure` with the exception message.
+Send a business rejection (for example, the user is not a conversation member) as a result field in the typed reply payload instead of throwing.
+The client reads that result field ([Error handling](../stream-connector/07-error-handling.en.md) §3).
+
 ### 3.3 Registration
 
 A stream node opens a port and takes one session type. It is a registration of its own, separate from a mesh node.
