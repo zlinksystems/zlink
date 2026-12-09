@@ -61,6 +61,17 @@ internal sealed class PostgresqlStore : IAsyncDisposable
         lock (lifetime) ObjectDisposedException.ThrowIf(disposal is not null, this);
     }
     internal static IOException Failure() => new("PostgreSQL Store failure.");
+    internal static IOException PrimaryFailure(NpgsqlConnection connection)
+    {
+        Discard(connection);
+        return Failure();
+    }
+    internal static void Discard(NpgsqlConnection connection) => NpgsqlConnection.ClearPool(connection);
+    internal static async Task CheckPrimary(NpgsqlConnection connection, CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand("SELECT " + PrimaryPredicate, connection);
+        if (await command.ExecuteScalarAsync(token) is not true) throw PrimaryFailure(connection);
+    }
     internal static string Version(long value) => "p1:" + value.ToString(CultureInfo.InvariantCulture);
     internal static DateTimeOffset Time(long value) => value is >= 0 and <= MaxTime
         ? DateTimeOffset.FromUnixTimeMilliseconds(value) : throw Failure();
@@ -84,12 +95,6 @@ internal sealed class PostgresqlStore : IAsyncDisposable
         RunOperation(cancellationToken, async token =>
         {
             await using var connection = await Source.OpenConnectionAsync(token);
-            await using (var check = new NpgsqlCommand("SELECT pg_is_in_recovery(), current_setting('transaction_read_only')", connection))
-            await using (var reader = await check.ExecuteReaderAsync(token))
-            {
-                if (!await reader.ReadAsync(token) || reader.GetBoolean(0) || reader.GetString(1) != "off")
-                    throw Failure();
-            }
             return await work(connection, token);
         });
 
@@ -127,12 +132,13 @@ internal sealed class PostgresqlStore : IAsyncDisposable
     internal string Records => Schema + ".zlink_location_record";
     internal string Blobs => Schema + ".zlink_relocation_blob";
     internal string Versions => Schema + ".zlink_location_version";
-    internal async Task<long> Now(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token, bool share = false)
+    internal const string PrimaryPredicate = "NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'";
+    internal async Task<long> Now(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token, bool share = false, bool checkPrimary = false)
     {
         await using var command = Command(connection, transaction,
-            $"SELECT now_ms FROM {Clock} WHERE namespace=@p0" + (share ? " FOR SHARE" : ""), Namespace);
+            $"SELECT now_ms FROM {Clock} WHERE namespace=@p0" + (checkPrimary ? $" AND {PrimaryPredicate}" : "") + (share ? " FOR SHARE" : ""), Namespace);
         var value = await command.ExecuteScalarAsync(token);
-        return value is long now ? (Time(now), now).Item2 : throw Failure();
+        return value is long now ? (Time(now), now).Item2 : throw (checkPrimary ? PrimaryFailure(connection) : Failure());
     }
     public ValueTask DisposeAsync()
     {

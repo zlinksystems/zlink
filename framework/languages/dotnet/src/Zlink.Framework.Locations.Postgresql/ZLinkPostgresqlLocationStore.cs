@@ -26,10 +26,10 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
         return new(store.Run(cancellationToken, async (connection, token) =>
         {
             await using var command = store.Command(connection, null,
-                $"SELECT c.now_ms,r.value,r.version,r.expires_ms FROM {store.Clock} c LEFT JOIN {store.Records} r ON r.namespace=c.namespace AND r.key=@p1 WHERE c.namespace=@p0",
+                $"SELECT c.now_ms,r.value,r.version,r.expires_ms FROM {store.Clock} c LEFT JOIN {store.Records} r ON r.namespace=c.namespace AND r.key=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}",
                 store.Namespace, bytes);
             await using var reader = await command.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token)) throw Failure();
+            if (!await reader.ReadAsync(token)) throw PrimaryFailure(connection);
             var now = reader.GetInt64(0);
             var storeNow = Time(now);
             var expires = reader.IsDBNull(3) ? (DateTimeOffset?)null : Time(reader.GetInt64(3));
@@ -90,6 +90,7 @@ public sealed partial class ZLinkPostgresqlLocationStore : IZLinkLocationStore, 
 
     private async Task<ZLinkStoreWriteResult> Write(NpgsqlConnection connection, ZLinkStoreWriteRequest request, CancellationToken token)
     {
+        await CheckPrimary(connection, token);
         var keys = request.Conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition)
             .Concat(request.Mutations.Select(ZLinkStoreBatchKeys.ForMutation)).Distinct().ToArray();
         var locks = LockNumbers(keys);
