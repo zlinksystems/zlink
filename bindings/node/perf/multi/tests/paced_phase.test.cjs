@@ -200,6 +200,57 @@ test('SENDSEND batches due sends and advances past a backpressured sender', asyn
   assert.deepEqual(events.slice(0, 3), [0, 1, 1]);
 });
 
+test('SENDSEND polls once after send progress and sleeps while admission is blocked', async () => {
+  const { SubmitResult } = require('@zlink-systems/zlink');
+  const { runRoutedPacedRounds } = require('../../../dist-tools/perf/multi/perf_multi_routed_sendsend');
+  const epoch = 1_000_000_000n;
+  const nsPerMs = 1_000_000n;
+  const admissionAt = epoch + 1_500n * nsPerMs;
+  const waits = [];
+  let now = epoch + 10n * nsPerMs;
+  let submitted = 0;
+  let admit;
+  const admitted = new Promise((resolve) => { admit = resolve; });
+  const payload = metrics.createPayload(64);
+  const socket = {
+    send: () => ({
+      message() { return this; },
+      submit() {
+        return ++submitted === 1
+          ? { result: SubmitResult.Ok }
+          : { result: SubmitResult.Backpressured, admitted };
+      }
+    })
+  };
+  const replyDrain = { pending: 0, submitted() { this.pending += 1; } };
+  const drained = await runRoutedPacedRounds({
+    sockets: [socket],
+    payloads: [payload],
+    measurementRecords: [[payload]],
+    routerClient: false,
+    msgSize: 64,
+    runId: 1,
+    schedule: new SharedSchedule(epoch, 1000),
+    latencyDurationNs: 1_000n * nsPerMs,
+    replyDrain,
+    nowNs: () => now,
+    async drainReplies(waitMs) {
+      waits.push(waitMs);
+      now += BigInt(waitMs || 1) * nsPerMs;
+      if (now >= admissionAt) {
+        now = admissionAt;
+        replyDrain.pending = 0;
+        admit();
+      }
+    }
+  });
+  assert.equal(drained, true);
+  assert.equal(submitted, 2);
+  assert.equal(waits[0], 0, 'service replies once after a successful submission');
+  assert.ok(waits.length < 40, 'a stalled sender must not spin');
+  assert.ok(waits.slice(1).every((waitMs) => waitMs > 0));
+});
+
 test('SENDSEND submits due sends in the receive turn after 64 paced replies', async () => {
   const options = { clients: 1, msgSize: 64, duration: 0.01, transport: 'tcp' };
   const replies = [];
@@ -284,12 +335,14 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
     const output = [];
     const pacedSends = [];
     const pacedWaits = [];
+    const sendsPerPoll = [];
     const admissions = [];
     const samples = [];
     let now = 1_000_000_000n;
     let activePoll = true;
     let timedOutOnce = false;
     let socketIndex = 0;
+    let firstUnpolledSend = 0;
 
     function submit(index, payload) {
       const header = metrics.decodeMetricHeader(payload);
@@ -366,8 +419,14 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
           }
           if (admissions.length === 0) return;
           pacedWaits.push(waitMs);
+          sendsPerPoll.push(pacedSends.slice(firstUnpolledSend).map(([index]) => index));
+          firstUnpolledSend = pacedSends.length;
           if (pacedWaits.length === 1) admissions[1]();
-          if (pacedWaits.length === 10) admissions[0]();
+          if (pacedWaits.length === 10) {
+            admissions[0]();
+            // Make several sends due on each socket before the next sweep.
+            now += 150_000_000n;
+          }
           now += BigInt(waitMs) * 1_000_000n;
         }
       }
@@ -393,6 +452,9 @@ test('REQREP shares its paced schedule, polls blocked senders and counts timeout
     }
 
     assert.equal(pacedWaits[0], 50, 'all blocked senders must wait on the completion poller');
+    assert.ok(sendsPerPoll.some((indices) => indices.length === options.clients));
+    assert.ok(sendsPerPoll.every((indices) => new Set(indices).size === indices.length),
+      'drain completions after at most one request per sender even when sends are overdue');
     assert.deepEqual(pacedSends.slice(0, 3).map(([index]) => index), [0, 1, 1]);
     const epoch = pacedSends[0][1];
     assert.equal(pacedSends[1][1], epoch);

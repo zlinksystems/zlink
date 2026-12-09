@@ -228,7 +228,9 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const senders = new PacedSenders(schedule, pacedStopNs, sockets.length);
     const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
-      const submitted = senders.submitDue(submitRequest);
+      // As in the active sweep and C REQREP, give completions a turn after
+      // at most one request per sender, including when the schedule is late.
+      const submitted = senders.submitDue(submitRequest, 1);
       const pacedWaitMs = senders.waitMs(submitted);
       waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();

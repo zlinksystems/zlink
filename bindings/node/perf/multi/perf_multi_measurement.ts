@@ -126,12 +126,14 @@ class PacedSenders {
   }
 
   waitMs(submitted: boolean) {
+    // Service completions and replies immediately after making send progress.
+    if (submitted) return 0;
     const now = this.nowNs();
     if (this.blockedCount === this.senderCount) {
       // A due send cannot make progress until the poller reports completion.
       return pollTimeoutUntil(this.stopNs, MAX_PACED_WAIT_MS, now);
     }
-    return submitted ? 0 : this.schedule.waitMs(now, this.stopNs);
+    return this.schedule.waitMs(now, this.stopNs);
   }
 
   private advanceSender() {
@@ -139,7 +141,7 @@ class PacedSenders {
     this.burst = 0;
   }
 
-  submitDue(submit) {
+  submitDue(submit, maxBurstPerSender = MAX_BURST_PER_SENDER) {
     this.checkFailure();
     let submitted = false;
     for (let visited = 0; visited < this.senderCount;) {
@@ -157,7 +159,7 @@ class PacedSenders {
       if (submission.result === SubmitResult.Ok) {
         this.schedule.accepted(now);
         submitted = true;
-        if (++this.burst === MAX_BURST_PER_SENDER) {
+        if (++this.burst === maxBurstPerSender) {
           this.advanceSender();
           visited += 1;
         }
