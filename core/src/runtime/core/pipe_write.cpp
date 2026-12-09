@@ -1418,6 +1418,20 @@ void zlink::pipe_t::rollback_unlocked (bool publish_peer_control_)
     }
 }
 
+void zlink::pipe_t::wake_peer_reader ()
+{
+    //  The peer does not exist anymore at this point.
+    if (_state == term_ack_sent)
+        return;
+    //  An engine parks only after its reliable read found the ypipe empty,
+    //  which leaves the session-side pipe inactive, so this command reaches
+    //  read_activated() and restart_output(). A reader that a reliable flush
+    //  already woke ignores it.
+    pipe_t *const peer = get_peer ();
+    if (peer)
+        send_activate_read (peer);
+}
+
 void zlink::pipe_t::flush_unlocked (pipe_write_observer_fn observer_, void *observer_userdata_)
 {
     //  The peer does not exist anymore at this point.
