@@ -131,6 +131,9 @@ STREAM frame의 앞쪽 2바이트는 `header_size`다.
 - `actor_slot`은 이 packet의 서버 쪽 상대가 그 session에 bind된 Actor일 때 그 binding의
   [Actor slot](#56-bound-actor)이다. 값 `0`은 쓰지 않는다.
 - **모든 multi-byte 정수는 network byte order**다.
+- **`Unreliable`(kind 6) header는 `flags` 바로 뒤에 고정 필드 3바이트를 둔다** — `channel u8`(0-255, 송신 쪽이 지정한
+  채널)과 `binding_generation u16`(§5.6)이다. 그 뒤 배치는 `Send`와 같다. `binding_generation`은 `has actor slot`이 서면
+  그 slot의 현재 세대(1-65535), 서지 않으면 0이다.
 
 application code는 이 header를 직접 만들거나 수정하지 않는다. connector runtime이 소유한다.
 
@@ -144,6 +147,9 @@ application code는 이 header를 직접 만들거나 수정하지 않는다. co
 | has correlation id | `0x08` | correlation id 필드가 있다 |
 | has flow id | `0x10` | `flow_id`·`flow_origin` 필드가 있다 |
 | has actor slot | `0x20` | `actor_slot` 필드가 있다 |
+
+`Unreliable` packet에는 `has request seq`와 `payload compressed`를 세우지 않는다. 한 건이 890 bytes(§4.7) 안이라 압축
+이득이 없고, 응답이 없다.
 
 `Control` packet에는 `has flow id`를 세우지 않는다
 ([flow-correlation §3](../server/06-observability/04-flow-correlation.ko.md#3-형식과-소유권)).
@@ -183,6 +189,8 @@ metadata는 trace id·locale·tenant id처럼 **작은 값만** 싣는다.
 - 알 수 없는 `kind`·`codec`·flag bit
 - `has request seq`·`has metadata`·`has actor slot` flag와 실제 필드 존재 여부의 불일치
 - `Response` 또는 `Error`의 `name_len`이 `0`이 아닌 경우
+- `Unreliable`에 `has request seq` 또는 `payload compressed`가 선 경우, `has actor slot`이 섰는데 `binding_generation`이
+  0이거나 서지 않았는데 0이 아닌 경우
 
 ### 4.6 control frame
 
@@ -291,10 +299,11 @@ connector는 메시지 한 건의 크기에 한도를 두지 않는다. 송신�
 client→server 메시지는 server가 받지 않고 그 연결을 끊는다([STREAM session](../server/04-session/01-stream-session.ko.md)).
 connector는 이를 연결 종료로 관찰한다.
 
-예외는 transport가 정한 물리 한도뿐이다. UDP 연결([§3.1](#31-endpoint-scheme--transport))에서 신뢰 메시지 한 건은 최대
-64 KiB(65536 bytes, 연결 계층 블록 크기)이고, 비신뢰 메시지는 header와 payload를 합쳐 890 bytes(zlink
-`core/doc/spec/core/socket/08-stream.ko.md` §4.1)이다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로 실패하고 연결은
-유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
+예외는 transport가 정한 물리 한도뿐이다. 비신뢰 메시지는 모든 연결에서 header와 payload를 합쳐 890 bytes(zlink
+`core/doc/spec/core/socket/08-stream.ko.md` §4.1)이며 Core가 경로와 관계없이 한 곳에서 검사한다. TCP·TLS·WS 연결의
+`Unreliable` header는 `Send`보다 3바이트 길므로 같은 payload가 UDP보다 3바이트 적게 들어간다. UDP 연결([§3.1](#31-endpoint-scheme--transport))에서
+신뢰 메시지 한 건은 최대 64 KiB(65536 bytes, 연결 계층 블록 크기)다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로
+실패하고 연결은 유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
 
 wire 형식의 길이 필드(§4.1의 header 길이 2 byte, payload 길이 4 byte)와 언어의 배열 최대 크기도 물리 한도다. 이를 넘는 송신은
 같은 `ValidationFailed`로 실패하고, 이를 넘는 길이를 선언한 수신 frame은 `FrameDecodeFailed`이다. 이 판정은 언어마다 frame
@@ -327,6 +336,11 @@ codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않�
 | Response | 3 | request의 성공 응답 |
 | Error | 4 | request의 실패 응답, 또는 request와 무관한 stream 오류 |
 | Control | 5 | connector 내부 control frame(§4.6) |
+| Unreliable | 6 | 채널마다 가장 최근 1건만 남는 단방향 packet. TCP·TLS·WS·IPC 연결에서 쓴다. UDP 연결의 비신뢰 송신은 Core 비신뢰 prefix가 채널과 세대를 나르고 framework header는 `Send`다 |
+
+비신뢰 송신은 연결 경로가 UDP면 Core 비신뢰 경로로, TCP·TLS·WS·IPC면 `Unreliable` packet으로 Core 연결별 비신뢰 큐에
+넣는다. 어느 경로든 Core가 채널마다 가장 최근 1건만 남긴다. 상대 버전을 확인하는 협상은 없으며, client와 server는 같은
+버전으로 배포한다(대표님 2026-12-09 23:32). `Unreliable`을 모르는 옛 상대는 그 packet을 decode error로 처리한다.
 
 ### 5.2 request correlation
 
@@ -415,7 +429,7 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
   유지한다. 이미 열린 slot의 bound, 다른 열린 slot이 이미 쓰는 `actor_id`의 bound, 표에 없는
   slot의 unbound와 표에 없는 `actor_slot`을 실은 packet은 모두 `FrameDecodeFailed`이며 §9에 따라
   연결을 끝낸다.
-- **binding 세대**(UDP 비신뢰 경로용): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
+- **binding 세대**(비신뢰 경로용 — UDP는 Core prefix의 `bind_gen`, TCP·TLS·WS·IPC는 `Unreliable` header의 `binding_generation`): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
   Framework의 bind 경로 한 곳이다. 한 session 안에서 slot이 처음 bind되면 1이고, 같은 slot이 unbound 뒤
   다시 bind될 때마다 1 늘며 65535 다음은 1이다(0은 쓰지 않는다). 세대 0은 "Actor slot이 없는 packet"을 뜻한다.
   [Session과 Actor binding §4](../server/04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)이 한 물리 session 안에서 끝난 binding의 slot을 다시 쓰지 않으므로(Actor slot 행), 0.36.0에서 세대는 늘 1이다. 재bind·순환 규칙은 slot 재사용을 허용할 때를 위해 둔다(PM 판정 2026-12-08 13:14).
@@ -423,7 +437,8 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
   `$zlink.actor.bound`와 `$zlink.actor.generation` 사이에 도착한 그 slot의 비신뢰 packet은 세대를 아직 받지 않은 경우라 버리고 센다. 세대는 크기 비교 없이
   **지금 값과 같은지만** 본다. 지금 세대와 다른 비신뢰 packet, 세대를 아직 받지 않은 slot의 비신뢰 packet,
   표에 없는 slot의 비신뢰 packet은 **연결을 끊지 않고 버리고 지표로 센다**(신뢰 경로의 `FrameDecodeFailed`와 다르다).
-  이 판정은 수신 쪽 한 곳(connector는 수신 dispatcher, 서버는 Framework 수신 경로)에서 한다. 세대를 모르는
+  비신뢰 큐는 신뢰 큐를 앞지를 수 있어 비신뢰 packet이 `$zlink.actor.unbound`나 재bind 뒤에 도착할 수 있으므로 TCP 계열에도
+  같은 판정을 쓴다. 이 판정은 수신 쪽 한 곳(connector는 수신 dispatcher, 서버는 Framework 수신 경로)에서 한다. 세대를 모르는
   옛 connector는 Actor slot 비신뢰 Send를 쓸 수 없다(`ValidationFailed`).
 - **수신 message는 `actor_id`를 노출한다.** `has actor slot`이 선 frame은 표에서 찾은 `actor_id`를
   싣고, 서지 않은 frame은 비어 있다.
@@ -899,7 +914,7 @@ Unity WebGL UPM package는 새 wire runtime을 만들지 않는다. npm package 
 | typed request/reply | correlation과 매칭 규칙이 §5.2를 따른다 |
 | error 응답 | `Error` payload가 §5.3의 JSON object이고, `request_seq` 유무에 따라 pending 실패와 stream 오류로 달라진다 |
 | pending request 정리 | timeout·close·disconnect에서 pending이 모두 실패하고 제거된다(§5.2). Transport write 실패는 연결을 끝내고 종료 사유를 `TransportError`로 남기며, 실패한 write의 operation은 `SendFailed`, 다른 진행 중 operation은 `Disconnected`로 끝난다(§9) |
-| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. UDP transport 한도(신뢰 64 KiB·비신뢰 890 B)만 **transport write 전에** `ValidationFailed`(§4.7) |
+| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. transport 한도(UDP 신뢰 64 KiB, 모든 경로 비신뢰 890 B)만 **transport write 전에** `ValidationFailed`(§4.7) |
 | metadata | 한도·중복·빈 key 검증(§4.4) |
 | packet name | UTF-8 길이 제한(§4.2), `$zlink.` prefix 예약(§4.6), 언어별 exact interface의 기본 이름·override 규칙 |
 | codec | connector option 주입, codec 번호 공유와 browser/server dependency 분리(§5.4) |
