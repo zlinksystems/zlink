@@ -17,6 +17,7 @@ import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -42,6 +43,7 @@ public final class RawStack implements AutoCloseable {
     private final int runId;
     private final Duration timeout;
     private final boolean json;
+    private ZLinkStateLane submitOwner;
 
     private RawStack(
             RouterSocket router,
@@ -180,7 +182,6 @@ public final class RawStack implements AutoCloseable {
         return new RawOperation() {
             @Override
             public RawSubmission submitRaw(int payloadSize, byte phase, long sequence) {
-                var operation = router.request(peer);
                 var body = serviceWireBody(typed, payloadSize, phase, sequence);
                 List<Message> envelope;
                 try {
@@ -193,8 +194,11 @@ public final class RawStack implements AutoCloseable {
                 try (Message serviceHeader = Message.from(SERVICE_WIRE.encodeChannelRequestHeader(
                             correlation, BenchContract.CHANNEL_NAME, 0));
                         Message framed = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(envelope)) {
-                    var submission = operation.message(serviceHeader).message(framed)
-                            .timeout(timeout).submit();
+                    var submission = submitOwner == null
+                            ? router.request(peer).message(serviceHeader).message(framed)
+                                    .timeout(timeout).submit()
+                            : submitOwner.awaitResult(() -> router.request(peer)
+                                    .message(serviceHeader).message(framed).timeout(timeout).submit());
                     var admitted = submission.result() == SubmitResult.BACKPRESSURED
                         ? submission.admitted().toCompletableFuture()
                         : java.util.concurrent.CompletableFuture.<Void>completedFuture(null);
@@ -296,11 +300,9 @@ public final class RawStack implements AutoCloseable {
         /** Submits prepared messages and closes them after the binding snapshots them. */
         public RawSubmission submitRaw(PreparedSend prepared) {
             try {
-                var send = router.send(peer).message(prepared.submitParts.getFirst());
-                for (int index = 1; index < prepared.submitParts.size(); index++) {
-                    send = send.message(prepared.submitParts.get(index));
-                }
-                var submission = send.submit();
+                var submission = submitOwner == null
+                        ? submitPreparedSend(prepared)
+                        : submitOwner.awaitResult(() -> submitPreparedSend(prepared));
                 var admitted =
                         submission.result() == SubmitResult.BACKPRESSURED
                                 ? submission.admitted().toCompletableFuture()
@@ -321,6 +323,18 @@ public final class RawStack implements AutoCloseable {
         public RawSubmission submitRaw(int payloadSize, byte phase, long sequence) {
             return submitRaw(prepareRaw(payloadSize, phase, sequence));
         }
+    }
+
+    private systems.zlink.contracts.messaging.SendSubmission submitPreparedSend(PreparedSend prepared) {
+        var send = router.send(peer).message(prepared.submitParts.getFirst());
+        for (int index = 1; index < prepared.submitParts.size(); index++) {
+            send = send.message(prepared.submitParts.get(index));
+        }
+        return send.submit();
+    }
+
+    void enableOwnerSubmit() {
+        submitOwner = new ZLinkStateLane();
     }
 
     private final class FrameworkEnvelopeSendOperation extends RawSendOperation {
@@ -492,6 +506,7 @@ public final class RawStack implements AutoCloseable {
 
     @Override
     public void close() {
+        if (submitOwner != null) submitOwner.closeAsync().toCompletableFuture().join();
         completionPoller.close();
         router.close();
     }

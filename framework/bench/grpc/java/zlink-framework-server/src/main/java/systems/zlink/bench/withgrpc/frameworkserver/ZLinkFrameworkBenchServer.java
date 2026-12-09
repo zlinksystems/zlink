@@ -25,7 +25,10 @@ import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.runtime.channels.BenchApplicationDispatch;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -128,7 +131,10 @@ public class ZLinkFrameworkBenchServer {
                             + "\"shape\":\"binding receive and protobuf reply\","
                             + "\"endpoint\":\"" + endpoint + "\"}");
             Thread owner = new Thread(
-                    () -> pumpLadderL0(router, metrics), "bench-framework-ladder-owner");
+                    () -> {
+                        if (ownerLadder()) pumpLadderL5(router, metrics);
+                        else pumpLadderL0(router, metrics);
+                    }, "bench-framework-ladder-owner");
             owner.setDaemon(true);
             try {
                 owner.start();
@@ -199,6 +205,55 @@ public class ZLinkFrameworkBenchServer {
         }
     }
 
+    private static void pumpLadderL5(RouterSocket router, BenchServerMetrics metrics) {
+        try (var dispatch = new BenchApplicationDispatch();
+                var permits = new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED, OptionalLong.empty(),
+                        ZLinkApplicationJobQueue.productionProcessorCandidates(dispatch.executor()))) {
+            while (true) {
+                var budget = new ZLinkReceiveBatchBudget();
+                while (budget.canReceiveNext()) {
+                    var received = new Received();
+                    ZLinkApplicationJobQueue.Permit permit = null;
+                    boolean queued = false;
+                    try {
+                        permit = permits.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+                        var flags = budget.messageCount() == 0 ? RecvFlags.NONE : RecvFlags.DONT_WAIT;
+                        if (!router.recv(received, flags)) break;
+                        budget.record(ZLinkReceiveBatchBudget.bytesOf(received.parts()));
+                        dispatch.submit(permit, received,
+                                () -> handleLadderL3(received, metrics, true,
+                                        ZLinkApplicationJobContext::beforeFirstApplicationInstruction),
+                                error -> {
+                                    metrics.recordError();
+                                    System.err.println("L5 worker failed: " + error);
+                                });
+                        queued = true;
+                    } catch (ZlinkRecvException failure) {
+                        if (failure.getResult() == RecvResult.TERMINATED) return;
+                        if (failure.getResult() == RecvResult.NO_DATA) break;
+                        throw failure;
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    } finally {
+                        if (!queued) {
+                            if (permit != null) permit.abandonReservation();
+                            received.close();
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException failure) {
+            metrics.recordError();
+            System.err.println("L5 receive failed: " + failure);
+        }
+    }
+
+    private static boolean ownerLadder() {
+        return System.getenv("ZLINK_BENCH_LADDER_L5") != null;
+    }
+
     private static boolean ladderMode() {
         return System.getenv("ZLINK_BENCH_LADDER_L0") != null
                 || System.getenv("ZLINK_BENCH_LADDER_L1") != null
@@ -208,7 +263,7 @@ public class ZLinkFrameworkBenchServer {
     }
 
     private static boolean typedLadder() {
-        return System.getenv("ZLINK_BENCH_LADDER_L4") != null;
+        return System.getenv("ZLINK_BENCH_LADDER_L4") != null || ownerLadder();
     }
 
     private static void handleLadderL0(Received received, BenchServerMetrics metrics) {
@@ -254,6 +309,11 @@ public class ZLinkFrameworkBenchServer {
 
     private static void handleLadderL3(
             Received received, BenchServerMetrics metrics, boolean typed) {
+        handleLadderL3(received, metrics, typed, null);
+    }
+
+    private static void handleLadderL3(
+            Received received, BenchServerMetrics metrics, boolean typed, Runnable beforeHandler) {
         var wireParts = received.parts();
         if (wireParts.size() != 2) {
             metrics.recordError();
@@ -299,6 +359,7 @@ public class ZLinkFrameworkBenchServer {
             }
             if (typed) {
                 var payload = BenchTypedPayload.decode(parts.getLast().dataBuffer());
+                if (beforeHandler != null) beforeHandler.run();
                 metrics.record(java.nio.ByteBuffer.wrap(payload.body()));
                 if (received.replyToken().isPresent()) {
                     var response = ZLinkChannelEnvelope.encode(

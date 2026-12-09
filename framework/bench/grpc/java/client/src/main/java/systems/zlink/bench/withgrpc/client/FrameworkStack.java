@@ -78,6 +78,9 @@ public final class FrameworkStack implements AutoCloseable {
                         "bench-source-" + ProcessHandle.current().pid(),
                         BenchContract.SERVER_ROUTING_ID,
                         options.targetEndpoint);
+                if (ownerLadder()) {
+                    binding.enableOwnerSubmit();
+                }
                 return new FrameworkStack(null, null, bindingContext, binding,
                         options.runId, Duration.ofMillis(options.requestTimeoutMs), false);
             } catch (RuntimeException | Error failure) {
@@ -267,8 +270,12 @@ public final class FrameworkStack implements AutoCloseable {
 
     public record PeerEndpoint(String value) {}
 
+    static boolean ownerLadder() {
+        return System.getenv("ZLINK_BENCH_LADDER_L5") != null;
+    }
+
     static boolean typedLadder() {
-        return System.getenv("ZLINK_BENCH_LADDER_L4") != null;
+        return System.getenv("ZLINK_BENCH_LADDER_L4") != null || ownerLadder();
     }
 
     static boolean ladderMode() {

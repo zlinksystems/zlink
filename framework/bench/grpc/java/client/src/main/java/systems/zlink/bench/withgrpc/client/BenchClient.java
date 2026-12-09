@@ -204,6 +204,8 @@ public final class BenchClient {
         values.put("logicalStreamRuntime", streamImplementation(options));
         values.put("ladderProfile", !FrameworkStack.ladderMode()
             ? "main benchmark path"
+            : FrameworkStack.ownerLadder()
+                ? "L5 adds owner-lane submit and owner-queue worker dispatch"
             : FrameworkStack.typedLadder()
                 ? "L4 adds the default typed JSON payload codec"
             : System.getenv("ZLINK_BENCH_LADDER_L3") != null
