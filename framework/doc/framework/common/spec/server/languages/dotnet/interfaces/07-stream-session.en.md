@@ -177,6 +177,15 @@ are the .NET callback and call surface. [Session–Actor binding](../../../04-se
 defines replacement, relay completion, disconnect, and relocation route updates.
 `IZLinkSessionActor.Ref` has type `ActorRef`.
 
+**`IZLinkSessionContext.Client.Send(...)` may be called outside callbacks and from several threads at once.** An
+application may keep the context it received in a callback and send from another execution context such as a
+background service. Each call is submitted and completed independently (the concurrent-submit rule of
+[Submit and completion §2](../../../01-execution/01-submit-and-completion.en.md)), and arrival order isn't guaranteed
+between calls submitted concurrently from different threads or between calls inside and outside callbacks. When order
+matters, submit the next call from one execution context after the previous call's `Async()` finishes. A send after
+the session closes fails with `ShuttingDown`. A reply can be created only inside the callback that dispatched its
+request.
+
 **Framework creates one DI scope per STREAM session and disposes it when that session ends.** The session handler
 and session packet handlers are created once from this scope on first use and reused until the session ends, so a
 scoped service injected into a handler (for example an Entity Framework `DbContext`) is the same instance for as long
