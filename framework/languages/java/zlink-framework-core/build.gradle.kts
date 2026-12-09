@@ -31,10 +31,6 @@ tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Xlint:-module")
 }
 
-tasks.named<JavaCompile>("compileJava") {
-    options.compilerArgs.add("--add-reads=systems.zlink.framework=com.google.protobuf")
-}
-
 // The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
 // verification works without ZLINK_UDP_NATIVE_DIR. Release builds pass the built libraries with
 // -Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir and -Pzlink.requireUdpIssuer=true;
@@ -260,13 +256,8 @@ dependencies {
     api("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.lz4:lz4-java:1.8.0")
     implementation("org.slf4j:slf4j-api:2.0.16")
-    compileOnly("com.google.protobuf:protobuf-java:4.30.2")
+    api("com.google.protobuf:protobuf-java:4.30.2")
     testImplementation("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-val protobufShaded by configurations.creating
-dependencies {
-    protobufShaded("com.google.protobuf:protobuf-java:4.30.2")
 }
 
 shadow {
@@ -274,10 +265,9 @@ shadow {
 }
 
 tasks.shadowJar {
-    configurations = listOf(protobufShaded)
+    configurations = emptyList()
     excludes.remove("module-info.class")
     archiveClassifier.set("")
-    relocate("com.google.protobuf", "systems.zlink.framework.internal.shaded.protobuf")
 }
 
 listOf("apiElements", "runtimeElements").forEach { variantName ->

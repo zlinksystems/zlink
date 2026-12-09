@@ -124,7 +124,7 @@ need them.
     | Optional artifact | When to add |
     |---|---|
     | `zlink-framework-locations-redis` | Using a Redis location store |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | In place of the default JSON codec |
+    | `zlink-framework-codec-msgpack` | To use MessagePack payloads on the server |
     | `zlink-stream-connector` | When the server is also a STREAM client |
     | `zlink-framework-testkit` | Starting the runtime inside tests |
 
@@ -157,7 +157,7 @@ need them.
     | Optional artifact | When to add |
     |---|---|
     | `zlink-framework-locations-redis` | Using a Redis location store |
-    | `zlink-framework-codec-protobuf` · `zlink-framework-codec-msgpack` | In place of the default JSON codec |
+    | `zlink-framework-codec-msgpack` | To use MessagePack payloads on the server |
     | `zlink-framework-testkit` | Starting the runtime inside tests |
     | `zlink-http-client-kotlin` | Calling the HTTP client from coroutines |
 

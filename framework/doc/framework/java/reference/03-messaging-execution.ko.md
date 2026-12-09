@@ -163,9 +163,9 @@ implementation("systems.zlink:zlink-framework-codec-msgpack")
 
 **완료 결과.** 반환값 없이 동기로 등록된다. Host 시작 전에만 호출한다.
 
-**선택 기준.** JSON이 아닌 content type(MessagePack, Protobuf 등)을 사용할 때 사용한다. 공식
-`ZLinkMessagePackCodec.defaultCodec()`/`ZLinkProtobufCodec.defaultCodec()` 외에 `ZLinkCodecExtension`을
-직접 구현해 custom serializer를 등록할 수도 있다.
+**선택 기준.** Protobuf 생성 타입은 core가 자동으로 Protobuf를 선택하므로 등록하지 않는다.
+MessagePack 또는 custom serializer를 추가할 때 `ZLinkCodecExtension`을 등록한다. STREAM connector의
+Protobuf codec은 connector 옵션으로 지정한다.
 
 STREAM 연결의 wire codec은 별도 계약(`ZLinkStreamCompressionBuilder`, topology-discovery
 category의 "기타 host-wide 옵션" 항목)이다. 이 항목은 business payload serializer만 다룬다.

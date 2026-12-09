@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.PreparedNames;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,6 +39,14 @@ public final class ZLinkCodecRegistration
     private final Map<Class<?>, SendSelection> sendTypeCache = new ConcurrentHashMap<>();
     private final Object sendTypeCacheGate = new Object();
     private volatile boolean frozen;
+
+    public ZLinkCodecRegistration() {
+        addSerializer(
+                "application/x-protobuf",
+                ZLinkProtobufMessageSerializer.INSTANCE,
+                ZLinkProtobufMessageSerializer::canSerialize);
+        addStreamCodec("application/x-protobuf", ZLinkStreamCodec.PROTOBUF);
+    }
 
     @Override
     public synchronized void use(ZLinkCodecExtension extension) {

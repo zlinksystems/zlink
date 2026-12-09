@@ -463,7 +463,7 @@ gRPC 라이브러리이고, 이 bench는 그 원인을 분리하지 않는다.
 |------|--------------------------|----------------|-------------|----------------|
 | `dotnet` | ASP.NET Core gRPC | `framework/languages/dotnet/src/Zlink.Framework` | `bindings/dotnet` | `Zlink.Framework` |
 | `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | `packages/framework-codec-protobuf` |
-| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | `zlink-framework-codec-protobuf` |
+| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | built-in Protobuf |
 | `kotlin` | grpc-kotlin coroutine stub | `zlink-framework-kotlin` | `bindings/kotlin` | Java와 같은 codec을 사용 |
 | `cpp` | Framework vcpkg manifest의 `bench` feature에서 받는 `grpc++`와 `grpc_cpp_plugin` | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework_codec_protobuf` |
 
@@ -489,7 +489,7 @@ C++는 Framework vcpkg manifest의 `bench` feature에서 gRPC와 protobuf를 받
 
 | 언어 | raw 요청·응답 직렬화 / 수신 역직렬화 | gRPC | framework |
 |---|---|---|---|
-| Java | 매번 생성한 `BenchPayload`의 `toByteArray` / `parseFrom` | 같은 generated 타입을 grpc-java가 직렬화·역직렬화 | 같은 generated 타입을 `ZLinkProtobufCodec`이 직렬화·역직렬화 |
+| Java | 매번 생성한 `BenchPayload`의 `toByteArray` / `parseFrom` | 같은 generated 타입을 grpc-java가 직렬화·역직렬화 | core 내장 Protobuf codec이 같은 generated 타입을 직렬화·역직렬화 |
 | .NET | 매번 생성한 `BenchPayload`의 `WriteTo` / `Parser.ParseFrom` | 같은 generated 타입을 Google.Protobuf 기반 gRPC가 직렬화·역직렬화 | 같은 generated 타입을 protobuf codec이 직렬화·역직렬화 |
 | C++ | 매번 생성한 `BenchPayload`의 protobuf 직렬화 / `ParseFromArray` | 같은 generated 타입을 libgrpc++가 직렬화·역직렬화 | 같은 generated 타입을 protobuf codec이 직렬화·역직렬화 |
 | Node | 매번 생성한 `BenchPayload` DTO를 기존 proto-loader serializer / deserializer로 처리 | 같은 proto-loader의 protobuf serializer / deserializer 사용 | 같은 proto-loader serializer / deserializer를 schema envelope codec에 연결 |
