@@ -137,6 +137,8 @@ peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된
 
 ### 4.1 UDP endpoint와 비신뢰 송신
 
+> **실험 기능 — 지원하지 않음(2026-12-09 결정).** 이 절의 `udp://` 전송은 연결 계층으로 yojimbo/netcode를 쓰는 실험 구현이다. 리스너 하나가 받는 연결 수(아래 연결 수 상한)와 처리량이 node 하나의 목표(TCP와 같은 1만 연결)에 크게 못 미쳐 운영 용도로 지원하지 않는다. 다음 버전에서 QUIC 기반 전송(서버 msquic, client ngtcp2)으로 바뀌며 이 절의 option·wire는 호환되지 않게 바뀔 수 있다.
+
 STREAM은 `udp://host:port`에도 bind한다. UDP 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
 UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하면 endpoint side effect 없이
 `ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰과 연결 계층의 규칙은 Framework UDP 전송 스펙(zlink-docs

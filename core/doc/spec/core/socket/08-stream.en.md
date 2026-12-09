@@ -144,6 +144,8 @@ for the complete result mapping.
 
 ### 4.1 UDP endpoint and unreliable send
 
+> **Experimental — not supported (decided 2026-12-09).** The `udp://` transport in this section is an experimental implementation on the yojimbo/netcode connection layer. Its per-listener connection count (connection limit below) and throughput fall far short of the per-node target (10,000 connections, as for TCP), so it is not supported for production use. The next version replaces it with a QUIC-based transport (msquic on the server, ngtcp2 on clients); the options and wire format in this section may change incompatibly.
+
 STREAM also binds `udp://host:port`. One UDP connection is one STREAM connection with one routing ID.
 UDP is used only in the PACKET receive mode. Binding `udp://` in RAW mode fails with `ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`
 without endpoint side effects. The connect token and connection layer rules belong to the Framework UDP transport spec (zlink-docs
