@@ -16,8 +16,8 @@ messaging matters** out of several cooperating processes. It goes straight into
 A single on-premises node that uses Spots and Actors still requires a Location Store.
 A single-node deployment can use the official Redis provider.
 For automatic Location Store failover, use the production configuration of the official etcd provider.
-The .NET in-memory store is for internal tests.
-A PostgreSQL provider is planned in [#6837](https://github.com/zlink-systems/zlink/issues/6837).
+There is no in-memory Location Store that an application can register (the .NET in-memory store is internal and for tests). Use Redis in development as well.
+A PostgreSQL provider is planned for 0.36.1 ([#6837](https://github.com/zlink-systems/zlink/issues/6837)).
 See the registration examples in [Store setup](25-location.en.md#store-setup) and [Single-process chat server](#single-process-chat).
 
 ```csharp
@@ -218,6 +218,7 @@ Keep database waits out of active gameplay as described in §10.1 of [Concepts](
 
 If an agent CLI needs job state to outlast the connection, call `GetOrCreate(...).Async()` with a stable ID for the authenticated agent or job.
 After a successful create or lookup, pass the result’s `ActorRef` to `BindOrGetAsync` to bind the current session.
+Joining a conversation Spot is scheduled only from that Actor's handler with `Context.JoinSpot(...).Defer()` ([Interface catalog](13-interface-catalog.en.md)). A session callback or an HTTP request cannot join a Spot directly, so after creating the Actor, send it a message that asks it to join.
 On reconnect, repeat the procedure with the same ID.
 When the job ends, have the application's lifecycle owner call `DestroyAsync` with the corresponding `ActorRef`.
 
