@@ -47,7 +47,7 @@ Packages to add when you need them:
 | Package | When to add it |
 | --- | --- |
 | `@zlink-systems/framework-locations-redis` | When using the Redis location store for auto-connect ([Location](guide/server/25-location.en.md)) |
-| `@zlink-systems/framework-codec-protobuf` · `-codec-msgpack` | To use instead of the default JSON codec ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
+| `@zlink-systems/framework-codec-msgpack` | When using MessagePack ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
 | `@zlink-systems/stream-connector` | When building an external client (a game client, mobile) ([STREAM](guide/server/23-stream.en.md)) |
 | `@zlink-systems/http-client` | When the server calls out over HTTP ([HTTP Client guide](guide/http-client/README.en.md)) |
 

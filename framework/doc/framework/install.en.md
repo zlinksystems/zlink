@@ -183,7 +183,7 @@ need them.
     | Optional package | When to add |
     |---|---|
     | `@zlink-systems/framework-locations-redis` | Using a Redis location store |
-    | `@zlink-systems/framework-codec-protobuf` · `@zlink-systems/framework-codec-msgpack` | In place of the default JSON codec |
+    | `@zlink-systems/framework-codec-msgpack` | In place of the default JSON codec |
     | `@zlink-systems/stream-connector` | When the server is also a STREAM client |
 
     A server that does not use NestJS, Express for instance, installs

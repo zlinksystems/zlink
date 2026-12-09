@@ -190,16 +190,20 @@ npm ls --all >/dev/null
 cp "$GENERATED_SERVER" generated-framework-json-schemas.cjs
 cat > index.cjs <<'JS'
 const { zlinkFramework } = require('@zlink-systems/nestjs');
-const { zlinkProtobufCodec } = require('@zlink-systems/framework-codec-protobuf/framework');
 const { zlinkMessagePackCodec } = require('@zlink-systems/framework-codec-msgpack/framework');
 const wire = require('@zlink-systems/stream-wire');
 
 const options = zlinkFramework().codecs()
-  .use(zlinkProtobufCodec())
   .use(zlinkMessagePackCodec())
   .build();
 if (options === undefined || wire.ZlinkStreamCodec.Protobuf !== 3) {
   throw new Error('CommonJS framework codec registration failed');
+}
+try {
+  require('@zlink-systems/framework-codec-protobuf/framework');
+  throw new Error('Protobuf package unexpectedly exposes a server entry point');
+} catch (error) {
+  if (error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
 }
 JS
 node index.cjs

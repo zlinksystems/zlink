@@ -503,8 +503,8 @@ production performance or superiority across every payload is made.
 | Language | gRPC library and server | Framework module | Raw binding | protobuf codec |
 |------|--------------------------|----------------|-------------|----------------|
 | `dotnet` | ASP.NET Core gRPC | `framework/languages/dotnet/src/Zlink.Framework` | `bindings/dotnet` | `Zlink.Framework` |
-| `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | `packages/framework-codec-protobuf` |
-| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | built-in Protobuf |
+| `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | Framework built-in codec |
+| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | Framework built-in codec |
 | `kotlin` | grpc-kotlin coroutine stub | `zlink-framework-kotlin` | `bindings/kotlin` | Uses the same codec as Java |
 | `cpp` | `grpc++` and `grpc_cpp_plugin` from the Framework vcpkg manifest's `bench` feature | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework_codec_protobuf` |
 

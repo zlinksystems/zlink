@@ -188,14 +188,7 @@ grow.
 
 ### 3.1 Registration
 
-A codec is enabled in the framework registration. Register none and the default codec is used.
-
-```typescript
---8<-- "framework/languages/node/samples/Bingo.Ts/Server/Api/bingo-api-module.ts:doc-codec-register"
-```
-
-A payload has to be a DTO the codec can serialize. When the root or an element type is abstract
-or an interface, it is a configuration error unless a codec is named explicitly.
+The built-in Protobuf codec is selected for generated message classes. Other payloads use JSON unless another registered serializer matches. Register other formats in the framework configuration.
 
 ### 3.2 When You Need Another Format
 
@@ -207,12 +200,6 @@ the Framework.
 **More than one match for a single payload type is a configuration error.** Keep exactly one
 fallback serializer that accepts every type with no type condition, and add as many
 type-conditioned serializers as you need as long as they do not overlap.
-
-### 3.3 When to Name One Explicitly
-
-Registering a codec explicitly is a choice you make only when you need it. Register the Protobuf
-codec and define DTOs in `.proto` when packet size and encoding cost have to come down, as in a
-real-time game. Everything else uses the default.
 
 ## 4. The Handler Kinds of Spots and Actors
 

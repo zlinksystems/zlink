@@ -66,7 +66,7 @@ test('codec registry normalization consumes the shared conformance fixture', () 
   });
   const registration = framework.createFrameworkRegistration(registrationOptions);
   capturedCodecs.addSerializer('application/x-late', fixtureSerializer('late'));
-  assert.deepEqual([...registration.messageSerializers.keys()], ['application/x-startup']);
+  assert.deepEqual([...registration.messageSerializers.keys()], ['application/x-protobuf', 'application/x-startup']);
 });
 
 test('codec selection consumes declared-type, priority, fallback, and cache fixture rules', () => {
