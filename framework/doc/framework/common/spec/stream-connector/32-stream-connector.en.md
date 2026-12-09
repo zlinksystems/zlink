@@ -402,17 +402,19 @@ The user API doesn't handle raw header bytes.
 | Response | 3 | A request's success response |
 | Error | 4 | A request's failure response, or a stream error unrelated to a request |
 | Control | 5 | A connector-internal control frame (§4.6) |
-| Unreliable | 6 | A one-way packet of which only the latest per channel is kept. Used on TCP, TLS, WS and IPC connections. On a UDP connection the Core unreliable prefix carries the channel and generation, and the framework header is `Send` |
+| Unreliable | 6 | A one-way packet of which only the latest per channel is kept. Used on TCP, TLS, WS, WSS and IPC connections. On a UDP connection the Core unreliable prefix carries the channel and generation, and the framework header is `Send` |
 
 An unreliable send goes through the Core unreliable path on a UDP connection,
 and as an `Unreliable` packet into Core's per-connection unreliable queue on a
-TCP, TLS, WS or IPC connection. Either way, Core keeps only the latest message
+TCP, TLS, WS, WSS or IPC connection. Either way, Core keeps only the latest message
 per channel. There is no negotiation of the peer's version; clients and
 servers are deployed at the same version (대표님 2026-12-09 23:32). An older
 peer that doesn't know `Unreliable` treats the packet as a decode error. An
 `Unreliable` kind received on a UDP connection is a decode error (UDP uses only
 `Send` plus the Core prefix). The path is chosen from the connection's
-transport; there is no send whose path is unknown. A connector implementation
+transport; there is no send whose path is unknown. An INPROC connection has
+no Core unreliable queue, so an unreliable send on it fails with
+`NotSupported` (it isn't turned into a reliable send). A connector implementation
 that doesn't use Core (TCP, TLS and WS implemented in managed code) keeps the
 same per-channel latest queue and 890-byte check itself, and a test pins its
 constant to the Core value.
@@ -523,8 +525,8 @@ identifier into the payload for that.
   slot missing from the table, and a packet carrying an `actor_slot` missing
   from the table are all `FrameDecodeFailed` and end the connection per §9.
 - **Binding generation** (for the unreliable path — the Core prefix `bind_gen`
-  on UDP, the `Unreliable` header `binding_generation` on TCP, TLS, WS and
-  IPC): every slot has a
+  on UDP, the `Unreliable` header `binding_generation` on TCP, TLS, WS, WSS
+  and IPC): every slot has a
   `binding_generation:u16`. It is set in one place, the server Framework's
   bind path. Within a session a slot's first bind gets 1, each later bind of
   the same slot after an unbind adds 1, and 65535 is followed by 1 (0 is never
