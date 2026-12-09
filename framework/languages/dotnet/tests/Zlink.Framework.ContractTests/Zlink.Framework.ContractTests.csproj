@@ -36,6 +36,8 @@
         <ProjectReference Include="../../src/Zlink.Framework.Codecs.Protobuf/Zlink.Framework.Codecs.Protobuf.csproj"/>
         <ProjectReference Include="../../src/Zlink.Framework.Locations.Redis/Zlink.Framework.Locations.Redis.csproj"/>
         <ProjectReference Include="../../src/Zlink.Framework.Locations.Etcd/Zlink.Framework.Locations.Etcd.csproj"/>
+        <ProjectReference Include="../../src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj"/>
+        <PackageReference Include="Xunit.SkippableFact"/>
         <ProjectReference Include="../../src/Zlink.Framework.Provider.Abstractions/Zlink.Framework.Provider.Abstractions.csproj"/>
         <ProjectReference Include="../../src/Zlink.HttpClient/Zlink.HttpClient.csproj"/>
         <ProjectReference Include="../../src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj"/>
@@ -55,6 +57,10 @@
         <Compile Include="Configuration/ObjectAndChannelRoleBuilderContracts.cs"/>
         <Compile Include="Configuration/RouteMeshRuntimeContracts.cs"/>
         <Compile Include="Coverage/ContractSurfaceCoverage.cs"/>
+        <Compile Include="Coverage/PostgresqlCreationContentionContracts.cs"/>
+        <Compile Include="../Common/LocationCreationContentionContract.cs" Link="Common/LocationCreationContentionContract.cs"/>
+        <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
+        <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="Coverage/SourceLayoutContracts.cs"/>
         <Compile Include="Locations/AuthorityStoreContracts.cs"/>
         <Compile Include="Locations/LocationContracts.cs"/>

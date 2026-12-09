@@ -1,0 +1,20 @@
+package Zlink.Framework.Locations.Postgresql
+entry LICENSE
+entry Zlink.Framework.Locations.Postgresql.nuspec
+entry [Content_Types].xml
+entry _rels/.rels
+entry lib/net8.0/Zlink.Framework.Locations.Postgresql.dll
+entry lib/net8.0/Zlink.Framework.Locations.Postgresql.xml
+entry package/services/metadata/core-properties/{CORE_PROPERTIES}.psmdcp
+xml-doc lib/net8.0/Zlink.Framework.Locations.Postgresql.xml
+metadata authors=Zlink.Framework.Locations.Postgresql
+metadata description=Official PostgreSQL Location and Relocation Store provider.
+metadata id=Zlink.Framework.Locations.Postgresql
+metadata license=LICENSE type=file
+metadata licenseUrl=https://aka.ms/deprecateLicenseUrl
+metadata projectUrl=https://github.com/zlink-systems/zlink
+metadata version={VERSION}
+metadata repository commit={COMMIT} type=git
+dependency-group targetFramework=net8.0
+dependency targetFramework=net8.0 exclude=Build,Analyzers id=Npgsql version=8.0.9
+dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink.Framework.Provider.Abstractions version=[{VERSION}]
