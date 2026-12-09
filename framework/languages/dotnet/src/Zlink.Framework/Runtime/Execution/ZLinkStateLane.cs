@@ -146,6 +146,15 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
     /// Runs a turn on the caller when the lane has no predecessor, without entering the async
     /// inline wrapper. Returns false when another turn owns the lane or queued work is ahead.
     /// </summary>
+    /// <remarks>
+    /// The ownership marker for this turn is thread-static, so it does not flow through
+    /// <see cref="ExecutionContext"/>. Any callback or continuation that runs inline on this thread
+    /// while <paramref name="work"/> runs (a <see cref="CancellationToken.Register(Action)"/> on an
+    /// already cancelled token, or a <see cref="TaskCompletionSource"/> completed without
+    /// <see cref="TaskCreationOptions.RunContinuationsAsynchronously"/>) observes this lane as owned.
+    /// <paramref name="work"/> must therefore be a lane state operation that does not run external
+    /// continuations inline; completion signals belong after the turn (spec 06 §5).
+    /// </remarks>
     internal bool TryRunSynchronously<TState, T>(Func<TState, T> work, TState state, out T result)
     {
         ArgumentNullException.ThrowIfNull(work);
