@@ -14,10 +14,9 @@ messaging matters** out of several cooperating processes. It goes straight into
 `ASP.NET Core`, so there is no separate runtime to move to.
 
 A single on-premises node that uses Spots and Actors still requires a Location Store.
-A single-node deployment can use the official Redis provider.
+The Framework reserves its built-in in-memory Location Store for internal tests.
+Use the official Redis provider for development and single-node on-premises deployments.
 For automatic Location Store failover, use the production configuration of the official etcd provider.
-There is no in-memory Location Store that an application can register (the .NET in-memory store is internal and for tests). Use Redis in development as well.
-A PostgreSQL provider is planned for 0.36.1 ([#6837](https://github.com/zlink-systems/zlink/issues/6837)).
 See the registration examples in [Store setup](25-location.en.md#store-setup) and [Single-process chat server](#single-process-chat).
 
 ```csharp
@@ -182,6 +181,9 @@ app.Run();
 
 Inject `IZLinkSpotClient` and `IZLinkActorClient` into an HTTP service or a `BackgroundService` in the same host.
 Once the Framework is ready, create a new call by target ID on the HTTP request or job's execution context and await `Async()`.
+For a server-created message, use `IZLinkActorClient.SendToActor` to submit it by Actor ID.
+To forward a client's STREAM request, call `RelayAsync(payload)` on the target binding during session dispatch.
+Relay preserves the original request correlation and session sequence, so the Actor's reply completes that client request.
 
 ```csharp
 public sealed class ChatNotifications(IZLinkSpotClient spots, IZLinkActorClient actors)
@@ -203,30 +205,84 @@ Awaiting a send's `Async()` confirms admission. Use a request and reply when the
 Send the acknowledgment (ack) that confirms a chat message was saved after its transaction commits.
 Use the same message ID on retry. Enforce uniqueness in the application database and return the stored result for an already committed ID.
 
-- **Commit within the turn.** The conversation Spot waits for the transaction that writes one message to commit, then replies.
-  Waiting for a database response inside a Spot turn stops the Spot meanwhile ([Concepts](03-concepts.en.md) §10.1).
-  For a SpotWide User Spot or Instance Spot, release the gate with `Yield` while waiting, re-check state after resuming, and then reply.
-  Other messages for the same Spot can run during the yield.
+- **Commit within the turn.** `IZLinkActorContext` has no `RunIoWorker` method, so await persistence in a handler registered on the conversation Spot with `AddActorPacket<THandler, TActor>()`.
+  In `HandleAsync(spot, actor, …)`, await the database commit with `spot.Context.RunIoWorker(...).Yield(...)` before replying.
+  `Yield()` is available in `SpotWide` User Spots and Instance Spots, and the example below registers a Spot-Actor handler on a `SpotWide` User Spot.
+  Awaiting `Async()` releases the thread but holds the current turn, so other turns on the same `SpotWide` Spot wait.
+  `Yield()` releases the shared gate so other Actors, Spot handlers, and timers can run, while the next message for the same Actor waits for the resumed handler to finish.
+  Before yielding, leave the state consistent and make an immutable copy of the values needed for the write.
+  On resumption, recheck shared Spot state or other Actors' state before using it.
+  A turn allows one call to `Yield()`.
 - **Write outside the turn (write-behind).** The Spot passes an immutable copy of the data to an application writer and ends its turn.
   If the application replies on receipt, the reply indicates that the write is pending.
   The writer commits in conversation order. After commit it sends a separate notification confirming persistence.
   A pending in-memory write can be lost when the process exits, so let the client resubmit the same ID if it receives no completion notification.
 
+In the following example, the application's `PrepareWrite` method checks permissions and creates immutable write input.
+The application's `CommitAsync` method commits the database transaction with that input and returns the stored result.
+`ApplyIfCurrent` checks the current state after resumption and updates the Spot only if the result still applies.
+
+```csharp
+public sealed partial class ConversationSpot
+{
+    public void Configure() =>
+        Context.Handlers.AddActorPacket<CommitChatMessageHandler, DeviceActor>();
+}
+
+public sealed class CommitChatMessageHandler(IChatMessageStore store)
+    : IZLinkSpotActorRequestHandler<ConversationSpot, DeviceActor, PostMessage, MessageSaved>
+{
+    public async ValueTask<MessageSaved> HandleAsync(
+        ConversationSpot spot,
+        DeviceActor actor,
+        IZLinkMessageContext context,
+        PostMessage request,
+        CancellationToken cancellationToken)
+    {
+        var write = spot.PrepareWrite(actor, request);
+        var saved = await spot.Context
+            .RunIoWorker(ct => store.CommitAsync(write, ct))
+            .Yield(cancellationToken);
+
+        spot.ApplyIfCurrent(write, saved);
+        return saved;
+    }
+}
+```
+
 Keep database waits out of active gameplay as described in §10.1 of [Concepts](03-concepts.en.md). Follow the rule against blocking in [§10.9](03-concepts.en.md#109-handlers-and-execution-order).
 
-### Short-lived clients and multiple devices
+### Short-lived clients and multiple devices {#chat-client-actors}
 
 If an agent CLI needs job state to outlast the connection, call `GetOrCreate(...).Async()` with a stable ID for the authenticated agent or job.
-After a successful create or lookup, pass the result’s `ActorRef` to `BindOrGetAsync` to bind the current session.
-Joining a conversation Spot is scheduled only from that Actor's handler with `Context.JoinSpot(...).Defer()` ([Interface catalog](13-interface-catalog.en.md)). A session callback or an HTTP request cannot join a Spot directly, so after creating the Actor, send it a message that asks it to join.
 On reconnect, repeat the procedure with the same ID.
-When the job ends, have the application's lifecycle owner call `DestroyAsync` with the corresponding `ActorRef`.
+
+- For `Created`, pass the returned `ActorRef` to `BindOrGetAsync` and send the Actor a join request if it needs to enter a conversation.
+- For `Existing`, bind in the same way and request a join only if the Actor is outside the target Spot.
+- For `Rejected`, creation was declined, so skip binding and the join request.
+
+Session callbacks and HTTP requests have no direct Spot join API, so send the Actor a message asking it to join.
+In the Actor handler, call `actor.Context.JoinSpot(...).Defer()` to schedule the join after the handler completes successfully.
+Read the join result in the Actor's `OnJoinCompletedAsync` callback.
+A repeat join to the current User Spot completes with `Accepted` and leaves Location Store records and membership unchanged without running Spot lifecycle callbacks.
+The Framework still resolves the target and queries the Location Store on a route cache miss.
+
+The public session API has no method to unbind an individual Actor.
+To clean up an Actor when a job ends or the Actor leaves a conversation, schedule its return with `JoinEntrySpot().Defer()` in the Actor handler.
+After `OnJoinCompletedAsync` reports `Accepted`, use `DestroyActorAsync(actor)` from the context of the Entry Spot that received the Actor.
+Calling `IZLinkActorManager.DestroyAsync` immediately after requesting the return can race with the move.
 
 When a user connects from multiple devices at once, assign an Actor to each user and device ID pair and bind that device's session.
 An Actor can bind to one session at a time, so committing a new binding invalidates the Actor's previous binding.
-Store shared chat history by conversation ID.
+A device session can bind multiple channel Actors, and devices can share history stored by conversation ID.
+See [chat connections in Stream Connector](../stream-connector/README.en.md#chat-connection-actors) for channel handles and the default Actor.
 
 ### Chat history after reconnect {#chat-history-after-reconnect}
+
+After a server restart, the Location Store can still contain records from the previous process.
+Even with an invalid owner lease, a creation request returns `Unavailable` until the conditional release of the old record commits.
+After release, a new `GetOrCreate` can create an Actor or User Spot, and a new message with Instance intent can start cold activation of an Instance Spot with a new `ObjectGeneration`.
+Rebuild Actor and Spot application state from committed data in the application database.
 
 After reconnecting, the client asks the application for records after the last contiguous sequence number `seq` it applied for each conversation.
 The application stores the sequence number in the same transaction as the message. It checks read permissions for the requested conversation after authentication and binding.

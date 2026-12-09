@@ -14,10 +14,9 @@ title: "가이드 홈 · C#/.NET"
 필요가 없다.
 
 설치형 단일 노드도 Spot·Actor를 사용하면 Location Store를 등록해야 한다.
-단일 노드에는 공식 Redis provider를 쓸 수 있다.
+기본 제공 in-memory Location Store는 내부 시험 전용이며 앱에서는 등록할 수 없다.
+개발 환경과 설치형 단일 노드에는 공식 Redis provider를 사용한다.
 Location Store의 자동 장애 전환이 필요하면 공식 etcd provider의 운영 구성을 사용한다.
-앱이 등록할 수 있는 in-memory Location Store는 없다(.NET의 in-memory Store는 internal 시험용이다). 개발 환경에서도 Redis를 사용한다.
-PostgreSQL provider는 0.36.1에서 제공할 예정이다([#6837](https://github.com/zlink-systems/zlink/issues/6837)).
 [Store 설정](25-location.ko.md#store-setup)과 [단일 프로세스 채팅 서버](#single-process-chat)에 등록 예가 있다.
 
 ```csharp
@@ -176,6 +175,9 @@ app.Run();
 
 같은 host에서 HTTP 서비스나 `BackgroundService`에 `IZLinkSpotClient`와 `IZLinkActorClient`를 주입한다.
 Framework가 준비된 뒤 HTTP 요청이나 배치의 실행 문맥에서 대상 ID로 새 호출을 만들고 `Async()`를 기다린다.
+서버가 만든 메시지는 `IZLinkActorClient.SendToActor`로 Actor ID를 지정해 제출한다.
+클라이언트의 STREAM 요청을 전달할 때는 session dispatch 중에 대상 binding의 `RelayAsync(payload)`를 호출한다.
+Relay는 원래 요청의 correlation과 session sequence를 보존하므로 Actor의 reply가 그 클라이언트 요청을 완료한다.
 
 ```csharp
 public sealed class ChatNotifications(IZLinkSpotClient spots, IZLinkActorClient actors)
@@ -197,30 +199,84 @@ Spot·Actor의 mutable 상태는 그 소유 turn에서만 변경한다.
 채팅에서 저장 완료를 뜻하는 확인 응답(ack)은 메시지 트랜잭션이 커밋된 뒤에 보낸다.
 재시도에는 같은 메시지 ID를 사용한다. 업무 DB에서 그 ID의 중복을 막고, 이미 커밋한 ID에는 기존 결과를 돌려준다.
 
-- **Turn 안에서 커밋**. 대화 Spot이 메시지 한 건을 쓰는 트랜잭션의 커밋을 기다린 뒤 응답한다.
-  Spot turn에서 DB 응답을 그대로 기다리면 그동안 Spot이 멈춘다([개념 가이드](03-concepts.ko.md) §10.1).
-  SpotWide User Spot·Instance Spot이면 `Yield`로 gate를 반납해 기다리고, 재개한 뒤 상태를 다시 확인하고 응답한다.
-  Yield 중에는 같은 Spot의 다른 메시지가 처리될 수 있다.
+- **Turn 안에서 커밋**. `IZLinkActorContext`에는 `RunIoWorker`가 없으므로 대화 Spot에 `AddActorPacket<THandler, TActor>()`로 등록한 handler에서 저장을 기다린다.
+  `HandleAsync(spot, actor, …)`에서 `spot.Context.RunIoWorker(...).Yield(...)`로 DB 커밋을 기다린 뒤 응답한다.
+  `Yield()`는 `SpotWide` User Spot과 Instance Spot에서 사용할 수 있고, 아래 Spot-Actor 예제는 `SpotWide` User Spot에 등록한다.
+  `Async()`로 기다리면 thread를 반납해도 현재 turn은 유지되므로 `SpotWide`에서는 같은 Spot의 다른 turn이 대기한다.
+  `Yield()`는 공유 gate를 반납하므로 다른 Actor, Spot handler와 timer가 진행할 수 있지만, 같은 Actor의 다음 메시지는 재개한 handler가 끝날 때까지 대기한다.
+  `Yield()` 전에 현재 turn의 상태를 일관되게 확정하고, 저장에 필요한 값을 불변 사본으로 만든다.
+  재개하면 Spot 공유 상태나 다른 Actor의 상태를 다시 확인한 뒤 사용한다.
+  한 turn에서 `Yield()`는 한 번만 호출할 수 있다.
 - **Turn 밖에서 저장(write-behind)**. Spot은 저장에 필요한 값의 불변 사본을 app의 저장 작업에 넘긴 뒤 turn을 끝낸다.
   접수에 응답한다면 저장 대기 중임을 응답에 표시한다.
   저장 작업은 대화별 기록 순서를 지켜 커밋한다. 커밋 뒤에는 별도의 저장 완료 통지를 보낸다.
   메모리에만 대기 중이던 쓰기는 프로세스 종료로 유실될 수 있으므로, 클라이언트는 완료 통지를 받지 못하면 같은 ID로 다시 제출할 수 있게 한다.
 
+다음 예제의 `PrepareWrite`는 권한을 확인하고 저장에 쓸 불변 입력을 만드는 앱 메서드다.
+`CommitAsync`는 그 입력으로 DB 트랜잭션을 커밋하고 저장 결과를 반환하는 앱 메서드다.
+`ApplyIfCurrent`는 재개 뒤 현재 상태를 확인하고, 여전히 적용할 수 있는 결과만 Spot 상태에 반영한다.
+
+```csharp
+public sealed partial class ConversationSpot
+{
+    public void Configure() =>
+        Context.Handlers.AddActorPacket<CommitChatMessageHandler, DeviceActor>();
+}
+
+public sealed class CommitChatMessageHandler(IChatMessageStore store)
+    : IZLinkSpotActorRequestHandler<ConversationSpot, DeviceActor, PostMessage, MessageSaved>
+{
+    public async ValueTask<MessageSaved> HandleAsync(
+        ConversationSpot spot,
+        DeviceActor actor,
+        IZLinkMessageContext context,
+        PostMessage request,
+        CancellationToken cancellationToken)
+    {
+        var write = spot.PrepareWrite(actor, request);
+        var saved = await spot.Context
+            .RunIoWorker(ct => store.CommitAsync(write, ct))
+            .Yield(cancellationToken);
+
+        spot.ApplyIfCurrent(write, saved);
+        return saved;
+    }
+}
+```
+
 [개념 가이드](03-concepts.ko.md) §10.1의 게임 진행 중 DB 대기 제한과 [§10.9](03-concepts.ko.md#109-핸들러와-실행-순서)의 블로킹 금지는 그대로 적용된다.
 
-### 단기 접속 클라이언트와 여러 기기
+### 단기 접속 클라이언트와 여러 기기 {#chat-client-actors}
 
 에이전트 CLI의 작업 상태가 접속보다 오래 필요하면, 인증한 에이전트나 작업의 안정적인 ID로 `GetOrCreate(...).Async()`를 호출한다.
-생성 또는 조회에 성공하면 결과의 `ActorRef`를 `BindOrGetAsync`에 전달해 현재 session을 bind한다.
-Actor를 대화 Spot에 넣는 join은 그 Actor의 handler에서 `Context.JoinSpot(...).Defer()`로만 예약한다([인터페이스 목록](13-interface-catalog.ko.md)). session callback이나 HTTP 요청에서 Spot에 직접 join할 수는 없으므로, Actor를 만든 뒤 그 Actor에 join을 요청하는 메시지를 보낸다.
 재접속 시 같은 ID로 이 절차를 다시 수행한다.
-작업이 끝나면 앱의 수명 관리자가 해당 `ActorRef`로 `DestroyAsync`를 호출한다.
+
+- `Created`이면 결과의 `ActorRef`를 `BindOrGetAsync`에 전달하고, 대화에 들어가야 하는 Actor에 join 요청을 보낸다.
+- `Existing`이면 같은 방식으로 bind하고, 목표 Spot에 아직 속하지 않은 경우에만 join을 요청한다.
+- `Rejected`이면 생성이 거절된 것이므로 bind와 join 요청을 생략한다.
+
+Session callback과 HTTP 요청에는 Spot에 직접 join하는 API가 없으므로 Actor에 join을 요청하는 메시지를 보낸다.
+Actor handler에서 `actor.Context.JoinSpot(...).Defer()`를 호출하면 Framework가 handler의 정상 종료 뒤에 join을 실행한다.
+Join 결과는 Actor의 `OnJoinCompletedAsync`에서 확인한다.
+이미 속한 User Spot으로 다시 join하면 `Accepted`로 끝나며 Location Store와 membership은 그대로 유지되고 Spot lifecycle callback은 실행되지 않는다.
+같은 Spot이어도 대상을 확인하며, 위치 cache에 대상이 없으면 Location Store 조회가 발생한다.
+
+공개 session API에는 개별 Actor를 unbind하는 메서드가 없다.
+작업이 끝났거나 대화에서 나간 Actor를 정리하려면 그 Actor의 handler에서 `JoinEntrySpot().Defer()`로 복귀를 예약한다.
+`OnJoinCompletedAsync`의 `Accepted`로 복귀를 확인한 뒤, 복귀한 Entry Spot의 context에서 `DestroyActorAsync(actor)`로 그 Actor를 정리한다.
+복귀를 요청한 직후 `IZLinkActorManager.DestroyAsync`를 호출하면 아직 진행 중인 이동과 경쟁할 수 있다.
 
 한 사용자가 여러 기기에서 동시에 접속하면, 사용자 ID와 기기 ID의 조합마다 Actor를 두고 해당 기기의 session을 bind한다.
 Actor 하나는 동시에 session 하나에만 bind되므로, 새 binding이 확정되면 같은 Actor의 이전 binding은 무효가 된다.
-여러 기기가 공유하는 기록은 대화 ID로 저장한다.
+같은 기기의 session에는 채널별 Actor를 여러 개 bind할 수 있으며, 여러 기기가 공유하는 기록은 대화 ID로 저장한다.
+채널별 handle과 기본 Actor는 [Stream Connector의 채팅 연결](../stream-connector/README.ko.md#chat-connection-actors)에서 설명한다.
 
 ### 재연결 뒤 대화 기록 복구 {#chat-history-after-reconnect}
+
+서버가 재시작해도 Location Store에 이전 process의 record가 남아 있을 수 있다.
+이전 owner lease가 무효여도 record의 조건부 해제가 확정되기 전에는 새 Actor나 Spot을 만들 수 없으며, 이 상태의 생성 요청은 `Unavailable`로 끝난다.
+해제 뒤에는 새 `GetOrCreate`로 Actor나 User Spot을 만들고, Instance Spot은 Instance intent를 지정한 새 메시지로 새 `ObjectGeneration`에서 cold activation을 시작할 수 있다.
+앱은 업무 DB에 커밋한 데이터로 Actor와 Spot의 앱 상태를 다시 구성한다.
 
 재연결한 클라이언트는 마지막으로 적용한 대화별 연속 순번 `seq` 이후의 기록을 앱에 요청한다.
 앱은 순번을 메시지와 같은 트랜잭션에 기록한다. 인증과 bind 뒤에는 요청한 대화의 조회 권한을 확인한다.
