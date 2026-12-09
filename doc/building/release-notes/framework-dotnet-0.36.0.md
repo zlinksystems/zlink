@@ -8,6 +8,7 @@ Framework 0.36.0 uses the .NET binding 1.30.1 and Core 1.30.0.
 
 - The linux-x64 and win-x64 UDP issuer files are included in the `Zlink` binding nupkg under `runtimes/<RID>/native/`. They are not duplicated in the `Zlink.Framework` nupkg. (#6601)
 - UDP (experimental, not supported): it moves to a QUIC-based transport in 0.37.0. For now one `udp://` listener accepts up to 64 concurrent connections, and the 65th is rejected at once (#6819).
+- When UDP is not available, the connection falls back to TLS and unreliable sends are delivered as ordinary sends. An unreliable message over 64 KiB then closes the connection (on UDP it is rejected with a send error). The .NET connector's UDP needs functions that the published Core 1.30.0 does not have, so in this version it always falls back to TLS.
 
 ## Defect Fixes
 
