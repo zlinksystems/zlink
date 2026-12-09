@@ -1,5 +1,6 @@
 using System.Text;
 using System.Diagnostics;
+using System.Text.Json;
 using Npgsql;
 using Xunit;
 using Zlink.Framework.LocationProvider;
@@ -443,6 +444,70 @@ public sealed class PostgresqlStoreTests
         Assert.Single(second.Items);
         Assert.Equal(new ZLinkStoreKey(prefix + "1202"), second.Items[0].Key);
         Assert.Equal(first.StoreNow, second.StoreNow);
+    }
+    [SkippableFact]
+    public async Task MeasureScanInLargeNamespace()
+    {
+        Skip.If(Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_SCAN_BENCHMARK_LOG") is null);
+        var path = Environment.GetEnvironmentVariable("ZLINK_POSTGRESQL_SCAN_BENCHMARK_LOG")!;
+        var root = "scanbench/" + Guid.NewGuid().ToString("N") + "/";
+        var prefix = root + "in/";
+        await using var connection = new NpgsqlConnection(Options().ConnectionString);
+        await connection.OpenAsync();
+        await using (var seed = new NpgsqlCommand("""
+            INSERT INTO zlink.zlink_location_record(namespace,key,value,version,expires_ms)
+            SELECT @namespace,convert_to(@prefix || 'in/' || lpad(n::text,6,'0'),'UTF8'),decode('31','hex'),
+                   nextval('zlink.zlink_location_version'),
+                   CASE WHEN n % 5 = 0 THEN (SELECT now_ms-1 FROM zlink.zlink_store_clock WHERE namespace=@namespace) ELSE NULL END
+              FROM generate_series(0,999) AS n
+            UNION ALL
+            SELECT @namespace,convert_to(@prefix || 'out/' || lpad(n::text,6,'0'),'UTF8'),decode('31','hex'),
+                   nextval('zlink.zlink_location_version'),NULL
+              FROM generate_series(0,98999) AS n
+            """, connection))
+        {
+            seed.Parameters.AddWithValue("namespace", Options().Namespace);
+            seed.Parameters.AddWithValue("prefix", root);
+            Assert.Equal(100000, await seed.ExecuteNonQueryAsync());
+        }
+        foreach (var (name, predicate) in new[]
+        {
+            ("before", "substring(key from 1 for @length)=@prefix AND key>@cursor ORDER BY key"),
+            ("after", "key>=@prefix AND key<@upper AND key>@cursor ORDER BY key LIMIT 101")
+        })
+        {
+            await using var plan = new NpgsqlCommand($"EXPLAIN (ANALYZE, FORMAT JSON) SELECT key,value,version,expires_ms FROM zlink.zlink_location_record WHERE namespace=@namespace AND {predicate}", connection);
+            plan.Parameters.AddWithValue("namespace", Options().Namespace);
+            plan.Parameters.AddWithValue("prefix", Encoding.UTF8.GetBytes(prefix));
+            plan.Parameters.AddWithValue("cursor", Array.Empty<byte>());
+            if (name == "before") plan.Parameters.AddWithValue("length", Encoding.UTF8.GetByteCount(prefix));
+            else plan.Parameters.AddWithValue("upper", Encoding.UTF8.GetBytes(root + "in0"));
+            using var json = JsonDocument.Parse((string)(await plan.ExecuteScalarAsync())!);
+            var rows = json.RootElement[0].GetProperty("Plan").GetProperty("Actual Rows").GetDouble();
+            await File.AppendAllTextAsync(path, $"explain={name} first_query_result_rows={rows}{Environment.NewLine}");
+        }
+        for (var sample = 1; sample <= 5; sample++)
+        {
+            await using var store = new ZLinkPostgresqlLocationStore(Options());
+            ZLinkStoreScanCursor? cursor = null;
+            var elapsed = Stopwatch.StartNew();
+            var pageTimes = new List<double>();
+            var keys = new List<string>();
+            do
+            {
+                var pageStart = Stopwatch.GetTimestamp();
+                var page = Assert.IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, cursor, 100))).Value;
+                pageTimes.Add(Stopwatch.GetElapsedTime(pageStart).TotalMilliseconds);
+                keys.AddRange(page.Items.Select(item => item.Key.Value));
+                cursor = page.NextCursor;
+            } while (cursor is not null);
+            elapsed.Stop();
+            Assert.Equal(800, keys.Count);
+            Assert.Equal(800, keys.Distinct().Count());
+            Assert.True(keys.SequenceEqual(keys.Order(StringComparer.Ordinal)));
+            await File.AppendAllTextAsync(path,
+                $"sample={sample} pages={pageTimes.Count} first_page_ms={pageTimes[0]:F3} page_ms={string.Join(',', pageTimes.Select(ms => ms.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)))} total_ms={elapsed.Elapsed.TotalMilliseconds:F3}{Environment.NewLine}");
+        }
     }
     [Fact]
     public async Task ExpiryBetweenConditionAndCommitRechecksVersion()
