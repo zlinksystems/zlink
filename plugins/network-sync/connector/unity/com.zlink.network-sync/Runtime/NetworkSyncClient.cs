@@ -606,7 +606,7 @@ namespace Zlink.NetworkSync
         private void DropSnapshot(Exception error, ulong now)
         {
             if (_snapshotWarnings.TryReport(unchecked((long)now), 1_000_000, out var rejected))
-                Trace.TraceWarning($"Network Sync snapshot payload decode failed ({rejected} rejected): {error.Message}");
+                SnapshotPayloadWarning.Report(rejected, error);
             SnapshotRejected?.Invoke(error);
         }
 
