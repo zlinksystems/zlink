@@ -94,6 +94,8 @@ test('whole-message SUB grows topic and part buffers while preserving queued rec
   const publisher = zlink.createXPubSocket(context);
   const subscriber = zlink.createXSubSocket(context);
   const received = new zlink.TopicMessage();
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(1);
   try {
     publisher.bind('inproc://whole-message-topic');
     subscriber.connect('inproc://whole-message-topic');
@@ -102,12 +104,20 @@ test('whole-message SUB grows topic and part buffers while preserving queued rec
     const event = new zlink.SubscriptionEvent();
     assert.equal(publisher.receiveSubscriptionEvent(event), true);
     assert.equal(event.subscribed, true);
-    for (const count of [65, 129, 3]) {
+    poller.add(subscriber, [zlink.PollEventFlag.PollIn], 0);
+    for (const [count, flags] of [
+      [65, zlink.RecvFlags.None],
+      [129, zlink.RecvFlags.DontWait],
+      [3, zlink.RecvFlags.None],
+    ]) {
       const expected = payloads(count);
       const topic = 'whole-message-' + 't'.repeat(300);
       withParts(publisher.publish(topic), expected).submit();
       publisher.publish('next-topic').message('next').submit();
-      assert.equal(subscriber.subscribe(received), true);
+      if (flags === zlink.RecvFlags.DontWait) {
+        assert.equal(poller.wait(events, 1_000), 1);
+      }
+      assert.equal(subscriber.subscribe(received, flags), true);
       assert.equal(received.topic, topic);
       assert.deepEqual(received.parts.map(part => part.data()), expected);
       const retained = received.parts.map(part => part.copy());
@@ -120,6 +130,6 @@ test('whole-message SUB grows topic and part buffers while preserving queued rec
       received.close();
     }
   } finally {
-    received.close(); subscriber.close(); publisher.close(); context.close();
+    events.close(); poller.close(); received.close(); subscriber.close(); publisher.close(); context.close();
   }
 });
