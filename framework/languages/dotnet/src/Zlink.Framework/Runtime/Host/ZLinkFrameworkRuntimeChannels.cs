@@ -444,14 +444,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             var outcome = ZLinkRuntimeMetrics.RequestCompleted;
             try
             {
-                RequireKnownRouteMeshTarget(
-                    await GetMeshNodeRuntimeAsync(routerChannelId).ConfigureAwait(false),
-                    routerChannelId,
-                    targetNodeRid,
-                    SpotRouteTarget,
-                    targetSpotId
-                );
-
                 return await _spotRouteRouter
                     .RequestAsync(
                         routerChannelId,
