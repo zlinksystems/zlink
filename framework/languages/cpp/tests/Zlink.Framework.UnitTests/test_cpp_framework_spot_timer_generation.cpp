@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <future>
+
 namespace
 {
 
@@ -193,6 +195,126 @@ TEST_F (SpotTimerGeneration, ReplacesItselfWithoutWaitingForItsOwnCallback)
     EXPECT_EQ (&first_cancel->result (), &second_cancel->result ());
     const auto later_cancel = first.cancel ();
     EXPECT_EQ (&first_cancel->result (), &later_cancel.result ());
+}
+
+class SpotTimerTerminal : public SpotTimerGeneration
+{
+  protected:
+    SpotTimerTerminal ()
+    {
+        using namespace fw::runtime;
+        state->serial_queue = std::make_shared<serial_execution_queue_t> (
+          scheduler, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+          serial_lane_policy_t::spot_wide ());
+    }
+
+    bool post_lifecycle_turn (std::function<void ()> work)
+    {
+        fw::runtime::serial_work_options_t options;
+        options.lane = fw::runtime::serial_work_lane_t::lifecycle;
+        return state->serial_queue->try_post ("inspect-timer-terminal", std::move (work),
+                                              std::move (options));
+    }
+};
+
+class timer_cleanup_resource_t final : public fw::detail::timer_resource_t
+{
+  public:
+    explicit timer_cleanup_resource_t (std::function<void ()> cleanup) :
+        _cleanup (std::move (cleanup))
+    {
+    }
+
+    fw::result_t<void> cancel () noexcept override
+    {
+        _cleanup ();
+        return fw::result_t<void>::success ();
+    }
+
+  private:
+    std::function<void ()> _cleanup;
+};
+
+TEST_F (SpotTimerTerminal, FailedTimerIsTerminalBeforeTheNextSpotTurn)
+{
+    fw::timer_options_t options;
+    options.stop_on_unhandled_exception = true;
+    auto timer = context.add_timer<old_handler_t> ("pulse", 24h, options);
+    const auto timer_state = state->timers.snapshot ().front ();
+    auto inspected = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto next_turn = inspected->task ();
+
+    spot->on_first_old_callback = [this, timer, inspected] {
+        EXPECT_TRUE (post_lifecycle_turn ([this, timer, inspected] () mutable {
+            EXPECT_TRUE (timer.is_disposed ());
+            // The first cancel can synchronously clean up a stale generation.
+            // Observe registry removal before calling it.
+            EXPECT_EQ (registered_timer_count (), 0u) << "cleanup at next Spot turn";
+            const auto terminal = timer.cancel ();
+            EXPECT_TRUE (terminal.await_ready ()) << "cancel at next Spot turn";
+            if (terminal.await_ready ())
+                EXPECT_TRUE (terminal.result ());
+            inspected->complete (fw::result_t<void>::success ());
+        }));
+        throw std::runtime_error ("timer handler failed");
+    };
+
+    post_tick (timer_state);
+    ASSERT_TRUE (scheduler.run_until (next_turn, 2s));
+    EXPECT_EQ (spot->old_calls, 1);
+    const auto failures = fw::detail::timer_runtime_t::from (context).failure_events (timer);
+    ASSERT_EQ (failures.size (), 1u);
+    EXPECT_TRUE (failures.front ().stopped);
+    EXPECT_EQ (failures.front ().message, "timer handler failed");
+}
+
+TEST_F (SpotTimerTerminal, CancelledTimerIsTerminalBeforeTheNextSpotTurn)
+{
+    auto timer = context.add_timer<old_handler_t> ("pulse", 24h);
+    const auto timer_state = state->timers.snapshot ().front ();
+    auto cleanup_entered = std::make_shared<std::promise<void>> ();
+    auto entered = cleanup_entered->get_future ();
+    std::promise<void> release_cleanup;
+    auto released = release_cleanup.get_future ().share ();
+    ASSERT_TRUE (timer_state->native_timer->cancel ());
+    timer_state->native_timer = std::make_unique<timer_cleanup_resource_t> (
+      [cleanup_entered, released] {
+          cleanup_entered->set_value ();
+          released.wait ();
+      });
+    auto inspected = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto next_turn = inspected->task ();
+    std::future<fw::task_t<void>> first_cancel;
+    fw::test::scope_exit_t unblock ([&] { release_cleanup.set_value (); });
+
+    spot->on_first_old_callback = [&] {
+        first_cancel = std::async (std::launch::async, [timer] () mutable { return timer.cancel (); });
+        ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
+        EXPECT_TRUE (timer.is_disposed ());
+        auto pending = std::make_shared<fw::task_t<void>> (timer.cancel ());
+        EXPECT_FALSE (pending->await_ready ()) << "timer callback is still active";
+        EXPECT_TRUE (post_lifecycle_turn ([timer, pending, inspected] () mutable {
+            EXPECT_TRUE (timer.is_disposed ());
+            EXPECT_TRUE (pending->await_ready ()) << "requested cancel at next Spot turn";
+            const auto terminal = timer.cancel ();
+            EXPECT_TRUE (terminal.await_ready ()) << "repeat cancel at next Spot turn";
+            if (terminal.await_ready ())
+                EXPECT_TRUE (terminal.result ());
+            inspected->complete (fw::result_t<void>::success ());
+        }));
+    };
+
+    post_tick (timer_state);
+    scheduler.run_all ();
+    EXPECT_FALSE (next_turn.await_ready ()) << "resource cleanup is still blocked";
+    unblock.run ();
+    ASSERT_TRUE (scheduler.run_until (next_turn, 2s));
+    ASSERT_TRUE (first_cancel.valid ());
+    const auto terminal = first_cancel.get ();
+    ASSERT_TRUE (terminal.await_ready ());
+    EXPECT_TRUE (terminal.result ());
+    EXPECT_EQ (spot->old_calls, 1);
+    EXPECT_TRUE (fw::detail::timer_runtime_t::from (context).failure_events (timer).empty ());
 }
 
 } // namespace
