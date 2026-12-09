@@ -28,6 +28,7 @@ const {
   targetRate,
   latencySampleNs,
   pacedLatencySeconds,
+  printDiagnostic,
   summarizePacedMetrics
 } = require('./perf_multi_measurement');
 const { parseMultiArgs } = require('./perf_multi_common');
@@ -301,7 +302,7 @@ async function runRoutedPacedRounds({
 
   while (nowNs() < phaseStopNs) {
     const submitted = submitDue();
-    const waitMs = submitted ? 0 : schedule.waitMs(nowNs(), phaseStopNs);
+    const waitMs = senders.waitMs(submitted);
     await drainReplies(waitMs, submitDue, drainStopNs);
     if (senders.blockedCount > 0) await sleepImmediate();
   }
@@ -433,7 +434,7 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       Math.max(1, Math.floor(options.duration)) * 3000);
     const sendDrainStopNs = activeStopNs + BigInt(Math.floor(sendDrainMs * 1_000_000));
 
-    await runRoutedSendSendRounds({
+    const active = await runRoutedSendSendRounds({
       sockets,
       payloads,
       measurementRecords,
@@ -449,7 +450,6 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     if (activeReceived <= 0) throw new Error('routed echo received no active replies');
     const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(currentEpochNs(), targetRate(activeReceived, options.duration));
-    const pacedTargetRate = schedule.rate;
     const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
     sampleStartNs = schedule.epochNs + SETTLE_NS;
     sampleStopNs = sampleStartNs + latencyDurationNs;
@@ -468,13 +468,10 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
 
     const result = await collector.finish();
     if (drained && latencyReceived === 0) throw new Error('routed echo received no paced latency replies');
-    console.log(
-      `BENCH_DIAG,${pattern},${options.msgSize}`
-      + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
-      + `,target_sender_rate,${pacedTargetRate.toPrecision(12)}`
-      + `,paced_received_rate,${(latencyReceived / latencySeconds).toPrecision(12)}`
-      + `,latency_samples,${result.accepted},paced_sends,${schedule.acceptedCount}`
-    );
+    printDiagnostic({
+      pattern, options, activeSends: Number(active.sent), activeReceived, schedule,
+      pacedReceived: latencyReceived, latencySeconds
+    });
     for (const metricLine of summarizePacedMetrics(pattern, options, result, activeReceived, drained)) {
       console.log(metricLine);
     }

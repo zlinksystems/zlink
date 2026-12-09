@@ -33,6 +33,7 @@ const {
   SETTLE_NS,
   SharedSchedule,
   pacedLatencySeconds,
+  printDiagnostic,
   targetRate
 } = require('./perf_multi_measurement');
 
@@ -170,15 +171,27 @@ async function main() {
     console.log(`CLIENT_READY,${options.msgSize}`);
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     const commands = [];
-    const waiters = [];
+    let inputClosed = false;
+    let pendingCommand = null;
     rl.on('line', (line) => {
-      const resolve = waiters.shift();
-      if (resolve) resolve(line);
-      else commands.push(line);
+      if (pendingCommand) {
+        pendingCommand.resolve(line);
+        pendingCommand = null;
+      } else {
+        commands.push(line);
+      }
     });
-    const nextCommand = () => commands.length > 0
-      ? Promise.resolve(commands.shift())
-      : new Promise((resolve) => waiters.push(resolve));
+    const closedError = () => new Error('runner closed stdin before DEALER_DEALER finished');
+    rl.on('close', () => {
+      inputClosed = true;
+      pendingCommand?.reject(closedError());
+      pendingCommand = null;
+    });
+    const nextCommand = async () => {
+      if (commands.length > 0) return commands.shift();
+      if (inputClosed) throw closedError();
+      return new Promise((resolve, reject) => { pendingCommand = { resolve, reject }; });
+    };
     while (true) {
       const line = await nextCommand();
       if (line === `START,${options.msgSize}`) break;
@@ -249,7 +262,7 @@ async function main() {
     };
     while (currentEpochNs() < pacedStopNs) {
       const submitted = senders.submitDue(submitPaced);
-      const waitMs = submitted ? 0 : schedule.waitMs(currentEpochNs(), pacedStopNs);
+      const waitMs = senders.waitMs(submitted);
       waitPollerOne(poller, pollEventsBuffer, waitMs);
       await sleepImmediate();
     }
@@ -262,13 +275,10 @@ async function main() {
     if (senders.blockedCount === 0) await sendStops(drainStopNs);
 
     const pacedReceived = await readPhaseCount('PHASE_COMPLETE');
-    console.log(
-      `BENCH_DIAG,DEALER_DEALER,${options.msgSize}`
-      + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
-      + `,target_sender_rate,${rate.toPrecision(12)}`
-      + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
-      + `,latency_samples,${pacedReceived},paced_sends,${schedule.acceptedCount}`
-    );
+    printDiagnostic({
+      pattern: 'DEALER_DEALER', options, activeSends: Number(activeSendResult.sent),
+      activeReceived, schedule, pacedReceived, latencySeconds
+    });
     console.log(`CLIENT_DONE,${options.msgSize}`);
   } finally {
     rl?.close();

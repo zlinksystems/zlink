@@ -276,3 +276,222 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
   assert.ok(sendsAtBoundary.length > 0);
   assert.deepEqual([...new Set(sendsAtBoundary)], [64]);
 });
+
+test('REQREP shares its paced schedule, polls blocked senders and counts timeouts',
+  { timeout: 2_000 }, async () => {
+    const zlink = require('@zlink-systems/zlink');
+    const options = { clients: 2, msgSize: 64, duration: 0.1, transport: 'tcp' };
+    const output = [];
+    const pacedSends = [];
+    const pacedWaits = [];
+    const admissions = [];
+    const samples = [];
+    let now = 1_000_000_000n;
+    let activePoll = true;
+    let timedOutOnce = false;
+    let socketIndex = 0;
+
+    function submit(index, payload) {
+      const header = metrics.decodeMetricHeader(payload);
+      const reply = () => [{ data: () => payload }];
+      if (header.phase === PHASE_ACTIVE) {
+        return { result: zlink.SubmitResult.Ok, reply: Promise.resolve(reply()) };
+      }
+      pacedSends.push([index, header.sentTsNs]);
+      if (pacedSends.length <= options.clients) {
+        let admit;
+        const admitted = new Promise((resolve) => { admit = resolve; });
+        admissions.push(admit);
+        return { result: zlink.SubmitResult.Backpressured, admitted, reply: admitted.then(reply) };
+      }
+      const timedOut = header.phase === PHASE_LATENCY && !timedOutOnce;
+      if (timedOut) timedOutOnce = true;
+      return {
+        result: zlink.SubmitResult.Ok,
+        reply: timedOut
+          ? Promise.reject(new zlink.RequestError(zlink.RequestResult.TimedOut))
+          : Promise.resolve(reply())
+      };
+    }
+
+    const mock = {
+      'node:readline': {
+        createInterface: () => ({ async *[Symbol.asyncIterator]() { yield 'STOP'; }, close() {} })
+      },
+      '@zlink-systems/zlink': {
+        ...zlink,
+        RoutingId: { from() {} },
+        createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
+        createDealerSocket() {
+          const index = socketIndex++;
+          return {
+            setRoutingId() {},
+            close() {},
+            request: () => ({
+              message(payload) { this.payload = payload; return this; },
+              timeout() { return this; },
+              submit() { return submit(index, this.payload); }
+            })
+          };
+        },
+        createPoller: () => ({ add() {}, close() {} }),
+        createPollEvents: () => ({ close() {} })
+      },
+      '../common/perf_metrics': {
+        ...metrics,
+        currentEpochNs: () => now,
+        stampPayload: (payload, header) =>
+          metrics.stampPayload(payload, { ...header, sentTsNs: header.sentTsNs ?? now }),
+        sleepImmediate: async () => { now += 1_000_000n; },
+        createMetricCollector: () => ({
+          recordLatencyNs: (sample) => samples.push(sample),
+          finish: async () => ({ accepted: samples.length, latenciesNs: samples, latencyMeanNs: 1 })
+        })
+      },
+      '../common/perf_tls': { configureTlsClient() {} },
+      './perf_multi_runtime': {
+        POLLCOMPLETION: 4,
+        appendMeasurement: (operation, payload) => operation.message(payload),
+        applyContextPolicy() {},
+        applySocketPolicy() {},
+        emitMultiSocketHwmDetail() {},
+        pollEvents() {},
+        waitForConnectionReady: async () => {},
+        waitPollerOne(_poller, _events, waitMs) {
+          if (activePoll) {
+            activePoll = false;
+            // Both already-ready active callbacks run before the clock advances.
+            queueMicrotask(() => { now += 100_000_000n; });
+            return;
+          }
+          if (admissions.length === 0) return;
+          pacedWaits.push(waitMs);
+          if (pacedWaits.length === 1) admissions[1]();
+          if (pacedWaits.length === 10) admissions[0]();
+          now += BigInt(waitMs) * 1_000_000n;
+        }
+      }
+    };
+
+    const logger = { log: (line) => output.push(line) };
+    mock['./perf_multi_measurement'] = loadRunner(
+      '../../../dist-tools/perf/multi/perf_multi_measurement', mock, 'module.exports', logger
+    );
+    const oldPartCount = process.env.PERF_PART_COUNT;
+    process.env.PERF_PART_COUNT = '1';
+    try {
+      await loadRunner(
+        '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+        `runSocketReqRepClient({
+          options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
+        })`,
+        logger
+      );
+    } finally {
+      if (oldPartCount === undefined) delete process.env.PERF_PART_COUNT;
+      else process.env.PERF_PART_COUNT = oldPartCount;
+    }
+
+    assert.equal(pacedWaits[0], 50, 'all blocked senders must wait on the completion poller');
+    assert.deepEqual(pacedSends.slice(0, 3).map(([index]) => index), [0, 1, 1]);
+    const epoch = pacedSends[0][1];
+    assert.equal(pacedSends[1][1], epoch);
+    const periodNs = 62_500_000n;
+    assert.ok(pacedSends[2][1] >= epoch + periodNs && pacedSends[2][1] < epoch + periodNs + 1_000_000n);
+    assert.ok(output.some((line) => line.startsWith('BENCH_DIAG,') && line.endsWith(',request_timeouts,1')));
+    assert.ok(output.some((line) => line.startsWith('RESULT,') && line.includes(',latency_p99,')
+      && !line.includes('invalid')));
+  });
+
+test('DEALER_DEALER shares its receive window across phases and samples only paced frames',
+  { timeout: 2_000 }, async () => {
+    const { STOP_TOKEN_BYTES } = require('../../../dist-tools/perf/perf_stop_token');
+    const output = [];
+    const samples = [];
+    const decoded = [];
+    const frames = [];
+    let now = 1_000_000_000n;
+    let phase;
+    let close;
+    const closed = new Promise((resolve) => { close = resolve; });
+    const options = { clients: 2, msgSize: 64, duration: 1, transport: 'tcp', endpoint: 'tcp://test' };
+    const frame = (phase, sentTsNs, seq = 1n) => {
+      const data = metrics.createPayload(64);
+      metrics.stampPayload(data, { phase, runId: 42, msgSize: 64, seq, sentTsNs });
+      return data;
+    };
+    const active = frame(PHASE_ACTIVE, now - 5n);
+    const paced = frame(PHASE_LATENCY, 2_500_000_000n, 0n);
+    frames.push(active, STOP_TOKEN_BYTES, active, STOP_TOKEN_BYTES);
+    const mock = {
+      'node:readline': {
+        createInterface: () => ({ async *[Symbol.asyncIterator]() { yield 'START,64'; }, close() {} })
+      },
+      '@zlink-systems/zlink': {
+        RecvFlags: { DontWait: 1 },
+        Received: class { close() {} },
+        createContext: () => ({ recalculateAutoHwm() {}, close }),
+        createDealerSocket: () => ({
+          bind() {},
+          recv(received) {
+            if (frames.length === 0) return false;
+            const data = frames.shift();
+            received.parts = [{ data: () => data }];
+            return true;
+          },
+          close() {}
+        }),
+        createPoller: () => ({ add() {}, close() {} }),
+        createPollEvents: () => ({ close() {} })
+      },
+      '../common/perf_metrics': {
+        ...metrics,
+        currentEpochNs: () => now,
+        createRunId: () => 42,
+        decodeMetricHeader(...args) {
+          const header = metrics.decodeMetricHeader(...args);
+          decoded.push([phase, header]);
+          return header;
+        },
+        createMetricCollector: () => ({
+          recordLatencyNs: (sample) => samples.push(sample),
+          finish: async () => ({ latenciesNs: samples, latencyMeanNs: 1 })
+        })
+      },
+      '../common/perf_tls': { configureTlsServer() {} },
+      './perf_multi_common': { parseMultiArgs: () => options },
+      './perf_multi_runtime': {
+        POLLIN: 1,
+        applyContextPolicy() {},
+        applySocketPolicy() {},
+        emitMultiSocketHwmDetail() {},
+        measurementPayload: (parts) => parts[0],
+        pollEvents() {},
+        waitForConnectionReadyCount: async () => {},
+        waitPollerOne() { throw new Error('receiver polled after both stop tokens'); }
+      }
+    };
+    phase = PHASE_ACTIVE;
+    loadRunner('../../../dist-tools/perf/multi/perf_multi_dealer_dealer_server', mock, 'undefined', {
+      error(error) { throw error; },
+      log(line) {
+        output.push(line);
+        if (line.startsWith('PHASE_DRAINED,')) {
+          phase = PHASE_LATENCY;
+          now = 3_000_000_000n;
+          frames.push(active, frame(0, now - 7n), STOP_TOKEN_BYTES,
+            frame(PHASE_LATENCY, now + 1n), frame(PHASE_LATENCY, now - 9n), paced, STOP_TOKEN_BYTES, paced);
+        }
+      }
+    });
+    await closed;
+    assert.ok(output.includes('PHASE_DRAINED,64,2'));
+    assert.deepEqual(samples, [9, 500_000_000], 'sample the paced phase even with sequence zero');
+    assert.equal(frames.length, 1, 'both sender stop tokens end the window');
+    assert.ok(output.includes('PHASE_COMPLETE,64,2'));
+    for (const windowPhase of [PHASE_ACTIVE, PHASE_LATENCY]) {
+      const headers = decoded.filter(([p]) => p === windowPhase).map(([, header]) => header);
+      assert.ok(headers.length > 1);
+      assert.ok(headers.every((header) => header === headers[0]), 'reuse one header per window');
+    }
+  });

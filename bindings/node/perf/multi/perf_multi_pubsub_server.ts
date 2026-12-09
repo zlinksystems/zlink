@@ -25,9 +25,10 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_NS,
   SharedSchedule,
   pacedLatencySeconds,
+  printDiagnostic,
   targetRate
 } = require('./perf_multi_measurement');
 const TOPIC = 'bench';
@@ -97,7 +98,7 @@ async function main() {
         clearTimeout(timer);
       }
     };
-    const drainWaitMs = MULTI_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
+    const drainWaitMs = Number(MULTI_DRAIN_LIMIT_NS) / 1e6 + resolveMultiConnectReadyTimeoutMs();
     while (true) {
       const line = await nextCommand();
       if (line === null) break;
@@ -118,6 +119,7 @@ async function main() {
         }
         seq += 1n;
       }
+      const activeSends = Number(seq - 1n);
       const activeMarker = createPayload(HEADER_SIZE);
       stampPayload(activeMarker, {
         phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
@@ -141,9 +143,10 @@ async function main() {
       const catchUpDeadlineNs = epochNs + latencyDurationNs;
       const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
       let pacedSeq = 1n;
+      let caughtUp = false;
       while (monotonicNs() < phaseDeadlineNs) {
         const nowNs = monotonicNs();
-        const caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
+        caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
         const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
         if (nowNs >= endNs) break;
         if (!schedule.due(nowNs)) {
@@ -163,7 +166,7 @@ async function main() {
         });
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
         pacedSeq += 1n;
-        schedule.accepted();
+        schedule.accepted(monotonicNs());
       }
       const latencyMarker = createPayload(HEADER_SIZE);
       stampPayload(latencyMarker, {
@@ -171,10 +174,17 @@ async function main() {
       });
       while (!trySocketPublish(pub, TOPIC, measurementParts(latencyMarker))) await sleepImmediate();
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
-      const completion = `PHASE_COMPLETE,${options.msgSize}`;
-      if (await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
-        (command) => command === completion || command.startsWith(`${completion},`) ? true : null
-      ) === null) return;
+      const pacedReceived = await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
+        (command) => {
+          const match = /^PHASE_COMPLETE,([0-9]+),([0-9]+)$/.exec(command);
+          return match && Number(match[1]) === options.msgSize ? Number(match[2]) : null;
+        }
+      );
+      if (pacedReceived === null) return;
+      printDiagnostic({
+        pattern: 'PUBSUB', options, activeSends, activeReceived, schedule, pacedReceived,
+        latencySeconds, catchUpSeconds: caughtUp ? Number(catchUpReceiptNs - epochNs) / 1e9 : -1
+      });
       activeDone = true;
     }
   } finally {

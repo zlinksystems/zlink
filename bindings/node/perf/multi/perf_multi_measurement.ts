@@ -7,10 +7,11 @@ const { currentEpochNs, summarizeMetrics } = require('../common/perf_metrics');
 
 const NS_PER_MS = 1_000_000n;
 const MAX_PACED_WAIT_MS = 50;
+// Poller wake-up on Windows has not been verified for a full receive deadline.
+const RECEIVE_POLL_LIMIT_MS = process.platform === 'win32' ? 50 : Infinity;
 const CATCH_UP_WINDOW_NS = 500_000_000n;
 // PERF_MULTI_TEST_POLICY.md §5.1: multi receive drain watchdog and burst size.
-const MULTI_DRAIN_LIMIT_SECONDS = 60;
-const MULTI_DRAIN_LIMIT_NS = BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
+const MULTI_DRAIN_LIMIT_NS = 60_000_000_000n;
 const MAX_BURST_PER_SENDER = 64;
 const SETTLE_NS = 500_000_000n;
 const PHASE_WARMUP = 0;
@@ -59,6 +60,7 @@ class SharedSchedule {
   readonly epochNs: bigint;
   readonly rate: number;
   acceptedCount: number;
+  lateCount = 0;
   private nextSendNs: bigint;
 
   constructor(epochNs, rate) {
@@ -82,7 +84,8 @@ class SharedSchedule {
       : Math.min(MAX_PACED_WAIT_MS, Number((untilNs - nowNs) / NS_PER_MS));
   }
 
-  accepted() {
+  accepted(nowNs: bigint = this.nextSendNs) {
+    if (nowNs - this.nextSendNs > NS_PER_MS) this.lateCount += 1;
     this.acceptedCount += 1;
     if (this.rate > 0) {
       this.nextSendNs = this.epochNs
@@ -122,6 +125,15 @@ class PacedSenders {
     if (this.failure) throw this.failure;
   }
 
+  waitMs(submitted: boolean) {
+    const now = this.nowNs();
+    if (this.blockedCount === this.senderCount) {
+      // A due send cannot make progress until the poller reports completion.
+      return pollTimeoutUntil(this.stopNs, MAX_PACED_WAIT_MS, now);
+    }
+    return submitted ? 0 : this.schedule.waitMs(now, this.stopNs);
+  }
+
   private advanceSender() {
     this.nextSender = (this.nextSender + 1) % this.senderCount;
     this.burst = 0;
@@ -143,7 +155,7 @@ class PacedSenders {
       const phase = now < this.sampleStartNs ? PHASE_WARMUP : PHASE_LATENCY;
       const submission = submit(index, phase, now);
       if (submission.result === SubmitResult.Ok) {
-        this.schedule.accepted();
+        this.schedule.accepted(now);
         submitted = true;
         if (++this.burst === MAX_BURST_PER_SENDER) {
           this.advanceSender();
@@ -153,7 +165,7 @@ class PacedSenders {
         this.pending.add(index);
         submission.admitted.then(
           () => {
-            this.schedule.accepted();
+            this.schedule.accepted(this.nowNs());
             this.pending.delete(index);
           },
           (error) => {
@@ -171,29 +183,48 @@ class PacedSenders {
   }
 }
 
+function pollTimeoutUntil(deadlineNs: bigint, maxWaitMs: number, nowNs = currentEpochNs()) {
+  const remainingNs = deadlineNs - nowNs;
+  return remainingNs <= 0n ? 0 : Math.min(maxWaitMs, Math.max(1, Number(remainingNs / NS_PER_MS)));
+}
+
+function printDiagnostic({
+  pattern, options, activeSends, activeReceived, schedule, pacedReceived, latencySeconds,
+  catchUpSeconds = -1, requestTimeouts = undefined
+}) {
+  const activeSeconds = options.duration;
+  console.log(
+    `BENCH_DIAG,${pattern},${options.msgSize}`
+    + `,active_sender_rate,${(activeSends / activeSeconds).toPrecision(12)}`
+    + `,target_sender_rate,${schedule.rate.toPrecision(12)}`
+    + `,latency_sends,${schedule.acceptedCount},late_sends_gt_1ms,${schedule.lateCount}`
+    + `,received_rate,${(activeReceived / activeSeconds).toPrecision(12)}`
+    + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
+    + `,caught_up,${catchUpSeconds >= 0 ? 'yes' : 'no'},catch_up_seconds,${catchUpSeconds}`
+    + (requestTimeouts === undefined ? '' : `,request_timeouts,${requestTimeouts}`)
+  );
+}
+
 function pacedLatencySeconds(activeSeconds, configured = process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) {
   return Math.max(1, Number(configured) || activeSeconds);
 }
 
-function summarizePacedMetrics(pattern, options, result, activeReceived, drained) {
+function summarizePacedMetrics(pattern, options, result, activeReceived, drained,
+  invalidReason = drained ? null : 'paced_drain_timeout') {
   const { transport, msgSize, duration } = options;
   const lines = summarizeMetrics(
-    pattern, transport, msgSize, drained ? result.latenciesNs : [], duration, 'current',
-    activeReceived, drained ? result.latencyMeanNs : 0, 'multi'
+    pattern, transport, msgSize, invalidReason === null ? result.latenciesNs : [], duration, 'current',
+    activeReceived, invalidReason === null ? result.latencyMeanNs : 0, 'multi'
   );
-  return drained ? lines : lines.map((line) => line.includes(',latency')
-    ? line.replace(/[^,]+$/, 'invalid:paced_drain_timeout')
+  return invalidReason === null ? lines : lines.map((line) => line.includes(',latency')
+    ? line.replace(/[^,]+$/, `invalid:${invalidReason}`)
     : line);
 }
 
-function isLatencySamplePhase(phase) {
-  return phase === PHASE_LATENCY;
-}
-
-function latencySampleNs(header, receivedAtNs: bigint, startNs: bigint, endNs: bigint) {
-  if (!header || !isLatencySamplePhase(header.phase)) return null;
+function latencySampleNs(header, receivedAtNs: bigint, startNs = 1n, endNs = null) {
+  if (!header || header.phase !== PHASE_LATENCY) return null;
   const sentNs: bigint = header.sentTsNs;
-  return sentNs >= startNs && sentNs < endNs && receivedAtNs >= sentNs
+  return sentNs >= startNs && (endNs === null || sentNs < endNs) && receivedAtNs >= sentNs
     ? receivedAtNs - sentNs
     : null;
 }
@@ -210,13 +241,14 @@ module.exports = {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_SECONDS,
   MULTI_DRAIN_LIMIT_NS,
   SETTLE_NS,
   SharedSchedule,
-  isLatencySamplePhase,
+  RECEIVE_POLL_LIMIT_MS,
   latencySampleNs,
   pacedLatencySeconds,
+  pollTimeoutUntil,
+  printDiagnostic,
   scheduledCount,
   summarizePacedMetrics,
   targetRate

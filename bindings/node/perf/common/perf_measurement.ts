@@ -60,21 +60,21 @@ function writeMetricHeaderTiming(buffer, seq, sentTsNs) {
   buffer.writeBigInt64LE(sentTsNs, 21);
 }
 
-function decodeMetricHeader(buffer) {
+function decodeMetricHeader(buffer, header = null) {
   if (!Buffer.isBuffer(buffer) || buffer.length < HEADER_SIZE) {
     return null;
   }
   if (buffer.readUInt32LE(0) !== METRIC_MAGIC) {
     return null;
   }
-  return {
-    magic: METRIC_MAGIC,
-    runId: buffer.readUInt32LE(4),
-    phase: buffer.readUInt8(8),
-    msgSize: buffer.readUInt32LE(9),
-    seq: buffer.readBigUInt64LE(13),
-    sentTsNs: buffer.readBigInt64LE(21)
-  };
+  const decoded = header ?? {};
+  decoded.magic = METRIC_MAGIC;
+  decoded.runId = buffer.readUInt32LE(4);
+  decoded.phase = buffer.readUInt8(8);
+  decoded.msgSize = buffer.readUInt32LE(9);
+  decoded.seq = buffer.readBigUInt64LE(13);
+  decoded.sentTsNs = buffer.readBigInt64LE(21);
+  return decoded;
 }
 
 // C parity: bindings/c/perf/single/common/perf_single_one_way.hpp

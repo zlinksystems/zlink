@@ -33,6 +33,8 @@ const {
   SharedSchedule,
   latencySampleNs,
   pacedLatencySeconds,
+  pollTimeoutUntil,
+  printDiagnostic,
   summarizePacedMetrics,
   targetRate
 } = require('./perf_multi_measurement');
@@ -54,13 +56,6 @@ function measurementPayload(parts) {
 
 function closeParts(parts) {
   for (const part of parts ?? []) part?.close?.();
-}
-
-function pollTimeoutUntil(deadlineNs, maxWaitMs) {
-  const remainingNs = BigInt(deadlineNs) - BigInt(currentEpochNs());
-  if (remainingNs <= 0n) return 0;
-  const remainingMs = Number(remainingNs / 1_000_000n);
-  return Math.min(maxWaitMs, Math.max(1, remainingMs));
 }
 
 async function runSocketReqRepClient({ options, pattern, routerClient, serverRoutingId }) {
@@ -111,6 +106,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const available = sockets.map(() => true);
     let nextSocket = 0;
     let requestFailure = null;
+    let requestTimeouts = 0;
+    let activeSends = 0;
     let activeReceived = 0;
     let pacedReceived = 0;
     let sampleStartNs = 0n;
@@ -139,7 +136,10 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
         }
       } catch (error) {
         if (error instanceof zlink.RequestError
-            && error.result === zlink.RequestResult.TimedOut) return;
+            && error.result === zlink.RequestResult.TimedOut) {
+          requestTimeouts += 1;
+          return;
+        }
         throw error;
       } finally {
         closeParts(parts);
@@ -176,10 +176,12 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
         if (submission.result === zlink.SubmitResult.Backpressured) {
           available[index] = false;
           const admission = submission.admitted.then(
-            () => { available[index] = true; },
+            () => { available[index] = true; activeSends += 1; },
             (error) => { requestFailure = error; }
           ).finally(() => blocked.delete(index));
           blocked.set(index, admission);
+        } else {
+          activeSends += 1;
         }
       }
       nextSocket = (sendStart + 1) % sockets.length;
@@ -213,7 +215,9 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       );
     }
 
-    if (activeReceived <= 0) throw new Error('request/reply received no active replies');
+    if (activeReceived <= 0) {
+      throw new Error(`request/reply received no active replies (request_timeouts=${requestTimeouts})`);
+    }
     const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(
       currentEpochNs(), targetRate(activeReceived, options.duration)
@@ -225,7 +229,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
       const submitted = senders.submitDue(submitRequest);
-      const pacedWaitMs = submitted ? 0 : schedule.waitMs(currentEpochNs(), pacedStopNs);
+      const pacedWaitMs = senders.waitMs(submitted);
       waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();
     }
@@ -241,14 +245,11 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const drained = pending.size === 0 && senders.blockedCount === 0;
 
     const latencyResult = await latencyCollector.finish();
+    printDiagnostic({
+      pattern, options, activeSends, activeReceived, schedule, pacedReceived, latencySeconds,
+      requestTimeouts
+    });
     if (drained && pacedReceived === 0) throw new Error('request/reply received no paced latency replies');
-    console.log(
-      `BENCH_DIAG,${pattern},${options.msgSize}`
-      + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
-      + `,target_sender_rate,${schedule.rate.toPrecision(12)}`
-      + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
-      + `,latency_samples,${latencyResult.accepted},paced_sends,${schedule.acceptedCount}`
-    );
     for (const line of summarizePacedMetrics(pattern, options, latencyResult, activeReceived, drained)) {
       console.log(line);
     }

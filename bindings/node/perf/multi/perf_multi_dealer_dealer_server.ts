@@ -28,10 +28,18 @@ const {
   MULTI_DRAIN_LIMIT_NS,
   PHASE_ACTIVE,
   PHASE_LATENCY,
+  RECEIVE_POLL_LIMIT_MS,
   SETTLE_NS,
+  latencySampleNs,
   pacedLatencySeconds,
+  pollTimeoutUntil,
   summarizePacedMetrics
 } = require('./perf_multi_measurement');
+
+const LARGE_MESSAGE_BYTES = 64 * 1024;
+const LARGE_ACTIVE_DRAIN_MIN_SECONDS = 10;
+const ACTIVE_DRAIN_MIN_SECONDS = 2;
+const LARGE_ACTIVE_DRAIN_DURATION_FACTOR = 2;
 
 // The stop token from each sender marks the end of its ordered stream for
 // either phase. The receive deadline bounds the count window and its drain.
@@ -41,13 +49,14 @@ function runReceiveWindow({
   const stopNs = currentEpochNs() + windowNs;
   const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
   const drainStopNs = stopNs + drainNs;
+  const header = {};
   let stopped = 0;
   while (true) {
     const hasFrame = server.recv(received, zlink.RecvFlags.DontWait);
     const now = currentEpochNs();
     if (now >= drainStopNs) return false;
     if (!hasFrame) {
-      const waitMs = Math.ceil(Number(drainStopNs - now) / 1_000_000);
+      const waitMs = pollTimeoutUntil(drainStopNs, RECEIVE_POLL_LIMIT_MS, now);
       waitPollerOne(poller, pollBuffer, waitMs);
       continue;
     }
@@ -59,9 +68,9 @@ function runReceiveWindow({
     }
     const data = measurementPayload(parts)?.data();
     if (!data || data.length !== payloadSize) continue;
-    const header = decodeMetricHeader(data);
-    if (header?.runId === runId && header.msgSize === options.msgSize && header.phase === phase) {
-      onFrame(header, now, stopNs);
+    const decoded = decodeMetricHeader(data, header);
+    if (decoded?.runId === runId && decoded.msgSize === options.msgSize && decoded.phase === phase) {
+      onFrame(decoded, now, stopNs);
     }
   }
 }
@@ -98,9 +107,9 @@ async function main() {
       await readyBarrier;
       const runId = createRunId();
       const window = { server, poller, pollBuffer, received, options, runId };
-      const activeDrainSeconds = options.msgSize >= 65536
-        ? Math.max(10, options.duration * 2)
-        : Math.max(2, options.duration);
+      const activeDrainSeconds = options.msgSize >= LARGE_MESSAGE_BYTES
+        ? Math.max(LARGE_ACTIVE_DRAIN_MIN_SECONDS, options.duration * LARGE_ACTIVE_DRAIN_DURATION_FACTOR)
+        : Math.max(ACTIVE_DRAIN_MIN_SECONDS, options.duration);
       let activeReceived = 0;
       let detailEmitted = false;
       const activeDrained = runReceiveWindow({
@@ -131,8 +140,11 @@ async function main() {
         windowNs: SETTLE_NS + BigInt(Math.floor(latencySeconds * 1_000_000_000)),
         drainNs: MULTI_DRAIN_LIMIT_NS,
         onFrame(header, now) {
-          if (header.seq === 0n || header.sentTsNs <= 0n || header.sentTsNs > now) return;
-          latencyCollector.recordLatencyNs(Number(now - header.sentTsNs));
+          // The sender stamps PHASE_LATENCY only inside its shared schedule's
+          // sample window. The receiver starts waiting before that epoch.
+          const sampleNs = latencySampleNs(header, now);
+          if (sampleNs === null) return;
+          latencyCollector.recordLatencyNs(Number(sampleNs));
           pacedReceived += 1;
         }
       });
