@@ -4,9 +4,7 @@ import {
   Received,
   RoutingId,
   StreamPacket,
-  type Message,
   type SendOperation,
-  type SendSubmission,
 } from '../../contracts';
 import { streamPacketState } from '../../contracts/messaging/stream_packet';
 import { RecvFlags, SocketType as NativeSocketType } from '../../contracts/sockets/socket_constants';
@@ -16,10 +14,8 @@ import { normalizeRoutingId } from '../core/routing_id';
 import { configCall, recvNativeError, submitNativeError } from '../errors/native_errors';
 import { getNativeHandle } from '../handles/native_handle';
 import { completionOwnerOf } from '../messaging/completion_owner';
-import {
-  materializeReceivedInto,
-  nativeReceivedRoutingId,
-} from '../messaging/message_materializer';
+import { materializeReceivedInto } from '../messaging/message_materializer';
+import type { ReceivedSendOperations } from '../messaging/received_operations';
 import { requireNative } from '../native/native';
 import { SocketBase } from './socket_base';
 import { RuntimeSendOperation } from './socket_operations';
@@ -29,6 +25,17 @@ const native = requireNative();
 
 export class StreamSocket extends SocketBase {
   readonly options: StreamSocketOptions;
+
+  private readonly receivedSendOperations: ReceivedSendOperations<Buffer | null> = {
+    send: (routingId, parts) => {
+      if (!routingId) throw new Error('missing routed send target');
+      completionOwnerOf(this).sendSync(parts, routingId);
+    },
+    sendManaged: (routingId, parts) => {
+      if (!routingId) throw new Error('missing routed send target');
+      return completionOwnerOf(this).submitSend(parts, routingId);
+    },
+  };
 
   constructor(ctx: Context) {
     super(ctx, NativeSocketType.STREAM);
@@ -53,16 +60,7 @@ export class StreamSocket extends SocketBase {
       throw recvNativeError(error, 'recv failed');
     }
     if (raw == null) return false;
-    const routingId = nativeReceivedRoutingId(raw);
-    const sendSync = (parts: readonly Message[]): void => {
-      if (!routingId) throw new Error('missing routed send target');
-      completionOwnerOf(this).sendSync(parts, routingId);
-    };
-    const sendManaged = (parts: readonly Message[]): SendSubmission => {
-      if (!routingId) throw new Error('missing routed send target');
-      return completionOwnerOf(this).submitSend(parts, routingId);
-    };
-    materializeReceivedInto(result, raw, sendSync, sendManaged);
+    materializeReceivedInto(result, raw, this.receivedSendOperations);
     return true;
   }
 

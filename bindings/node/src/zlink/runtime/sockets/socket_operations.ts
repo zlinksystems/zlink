@@ -48,6 +48,7 @@ import {
   RuntimeSendOperation,
 } from './socket_operation_builders';
 import { completionOwnerOf } from '../messaging/completion_owner';
+import type { OperationPayloadValue } from '../messaging/send_operation_base';
 export {
   PublishOperation,
   RuntimeReplyOperation,
@@ -184,9 +185,9 @@ export class RoutedMessageSocket extends ConnectableSocket {
   protected readonly replyOwner = {};
   private readonly receivedOperations = {
     replyOwner: this.replyOwner,
-    send: (routingId: Buffer, parts: readonly Message[]) =>
+    send: (routingId: Buffer, parts: OperationPayloadValue<Message>) =>
       completionOwnerOf(this).sendSync(parts, routingId),
-    sendManaged: (routingId: Buffer, parts: readonly Message[]) =>
+    sendManaged: (routingId: Buffer, parts: OperationPayloadValue<Message>) =>
       this.sendReceivedManaged(routingId, parts),
     reply: (routingId: Buffer, token: import('../../contracts').ReplyToken,
             parts: readonly Message[]) =>
@@ -208,7 +209,7 @@ export class RoutedMessageSocket extends ConnectableSocket {
   }
   protected sendReceivedManaged(
     _routingId: Buffer,
-    _parts: readonly Message[],
+    _parts: OperationPayloadValue<Message>,
   ): SendSubmission {
     throw submitErrorFromResult(
       SubmitResult.InvalidState,

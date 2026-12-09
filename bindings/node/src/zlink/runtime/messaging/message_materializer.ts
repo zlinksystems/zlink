@@ -8,7 +8,6 @@ import {
   TopicMessage,
   type MessageLike
 } from '../../contracts';
-import type { SendSubmission } from '../../contracts/messaging/operations';
 import { hasReadReceivePart } from '../../contracts/messaging/message';
 import { normalizeRoutingId, routingIdFromOwnedBuffer } from '../core/routing_id';
 import {
@@ -27,6 +26,7 @@ import {
 import {
   createReceivedReplyOperation,
   createReceivedSendOperation,
+  type ReceivedSendOperations,
 } from './received_operations';
 import {
   createTopicMessage,
@@ -72,10 +72,8 @@ function isNativeReceivedBufferParts(
   return Array.isArray(raw);
 }
 
-export interface RoutedReceiveOperations {
+export interface RoutedReceiveOperations extends ReceivedSendOperations<Buffer> {
   readonly replyOwner: object;
-  send(routingId: Buffer, parts: readonly Message[]): void;
-  sendManaged(routingId: Buffer, parts: readonly Message[]): SendSubmission;
   reply(routingId: Buffer, token: ReplyToken, parts: readonly MessageLike[]): void;
 }
 
@@ -110,10 +108,6 @@ function envelopeOf(raw: NativeReceivedRaw): NativeReceivedEnvelope | null {
       || candidate.replyToken !== undefined
     ? candidate
     : null;
-}
-
-export function nativeReceivedRoutingId(raw: NativeReceivedRaw): Buffer | null {
-  return envelopeOf(raw)?.routingId ?? null;
 }
 
 function wrapNativeRoutingId(routingId: Buffer | null | undefined): RoutingId | null {
@@ -192,24 +186,15 @@ function materializeTopicParts(raw: NativeTopicMessageEnvelope): Message[] {
 
 export function materializeReceived(
   raw: NativeReceivedRaw,
-  send?: (parts: readonly Message[]) => void,
-  sendManaged?: (parts: readonly Message[]) => SendSubmission
+  sendOperations?: ReceivedSendOperations<Buffer | null>
 ): Received {
-  const envelope = envelopeOf(raw);
+  const routingId = envelopeOf(raw)?.routingId ?? null;
   return createReceived(
     materializeReceivedParts(raw),
-    wrapNativeRoutingId(envelope?.routingId ?? null),
+    wrapNativeRoutingId(routingId),
     null,
     null,
-    send && sendManaged
-      ? {
-          beginSend() {
-            return createReceivedSendOperation(
-              (parts: readonly Message[]): void => send(parts),
-              (parts: readonly Message[]): SendSubmission => sendManaged(parts)
-            );
-          }
-        }
+    sendOperations ? { beginSend: () => createReceivedSendOperation(routingId, sendOperations) }
       : null
   );
 }
@@ -217,25 +202,16 @@ export function materializeReceived(
 export function materializeReceivedInto(
   target: Received,
   raw: NativeReceivedRaw,
-  send?: (parts: readonly Message[]) => void,
-  sendManaged?: (parts: readonly Message[]) => SendSubmission
+  sendOperations?: ReceivedSendOperations<Buffer | null>
 ): void {
-  const envelope = envelopeOf(raw);
+  const routingId = envelopeOf(raw)?.routingId ?? null;
   replaceReceived(
       target,
       materializeReceivedParts(raw),
-      wrapNativeRoutingId(envelope?.routingId ?? null),
+      wrapNativeRoutingId(routingId),
       null,
       null,
-      send && sendManaged
-        ? {
-            beginSend() {
-              return createReceivedSendOperation(
-                (parts: readonly Message[]): void => send(parts),
-                (parts: readonly Message[]): SendSubmission => sendManaged(parts)
-              );
-            }
-          }
+      sendOperations ? { beginSend: () => createReceivedSendOperation(routingId, sendOperations) }
         : null
     );
 }
@@ -260,10 +236,7 @@ export function materializeRoutedReceivedInto(
           const routingId = context!.routingId;
           const operations = context!.operations;
           if (routingId == null) throw new Error('missing routed send target');
-          return createReceivedSendOperation(
-            (parts) => operations.send(routingId, parts),
-            (parts) => operations.sendManaged(routingId, parts)
-          );
+          return createReceivedSendOperation(routingId, operations);
         }
       },
       replyContext: {
