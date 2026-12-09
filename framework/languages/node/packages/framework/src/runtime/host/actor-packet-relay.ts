@@ -489,9 +489,12 @@ export class ZLinkActorPacketRelay {
       payload: encodeRemoteActorSessionBinding({ sessionNodeRid, sessionRid })
     });
     if (options?.waitForAcknowledgement === false) {
-      await this.options.routeTransport.sendToSpot(withDefaultSpotKind(target), request, {
-        packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-      });
+      requireOneWayCompletion(
+        await this.options.routeTransport.sendToSpot(withDefaultSpotKind(target), request, {
+          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
+        }),
+        `Actor '${actor.actorId}' remote session binding confirmation`
+      );
       return;
     }
     const reply = await this.requestRemoteTarget<{
