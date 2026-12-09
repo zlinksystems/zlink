@@ -1,5 +1,5 @@
 {
   "name": "Zlink.NetworkSync",
   "rootNamespace": "Zlink.NetworkSync",
-  "noEngineReferences": true
+  "noEngineReferences": false
 }

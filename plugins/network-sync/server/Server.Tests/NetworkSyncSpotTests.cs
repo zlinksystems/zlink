@@ -1,10 +1,16 @@
+using Google.Protobuf;
+using Int32Value = Google.Protobuf.WellKnownTypes.Int32Value;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.NetworkSync.Simulation;
@@ -81,10 +87,222 @@ public sealed class NetworkSyncSpotTests
         Assert.Throws<ArgumentException>(() => Start(new GameSpot { Opts = new() { Codec = "text/plain" } }));
 
     [Theory]
-    [InlineData("application/x-protobuf")]
-    [InlineData("application/x-msgpack")]
-    public void FrameworkCodecsOtherThanJsonAreNotSupportedYet(string codec) =>
-        Assert.Throws<NotSupportedException>(() => Start(new GameSpot { Opts = new() { Codec = codec } }));
+    [InlineData("application/json")]
+    [InlineData("APPLICATION/X-MSGPACK")]
+    public void BuiltInCodecsAreAcceptedDuringConfiguration(string codec) =>
+        Start(new GameSpot { Opts = new() { Codec = codec } });
+
+    [Theory]
+    [InlineData("application/x-protobuf", new byte[] { 7 }, false)]
+    [InlineData("application/x-msgpack", null, false)]
+    [InlineData("application/x-msgpack", new byte[] { 0xc1 }, false)]
+    [InlineData("application/x-msgpack", new byte[] { 0xc1 }, true)]
+    public async Task InvalidBinaryInputIsDroppedAndTheNextInputIsApplied(string contentType, byte[]? badValue, bool action)
+    {
+        var logger = new CapturingLogger();
+        var spot = new GameSpot(logger: logger) { Opts = new() { Codec = "application/x-msgpack" } };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(1);
+        var actor = run.Actor("a");
+        var goodValue = JsonSerializer.SerializeToElement(new byte[] { 7 });
+        var bad = JsonSerializer.SerializeToElement(badValue);
+        var packet = new NetworkSyncInputV1<JsonElement, JsonElement>("match", 1, (ulong)(run.LatestTick + 1), 1,
+            null, action ? goodValue : bad, action ? [new ActionV1<JsonElement>(1, bad, null)] : [], contentType);
+
+        await HandleInput<GameBase, JsonElement, JsonElement>(spot, actor, WireJsonText(packet));
+        Assert.Contains("payload decode failed", Assert.Single(logger.Warnings));
+        run.Tick(1);
+        var player = Assert.Single(spot.Steps[^1].Players);
+        Assert.NotEqual(7, player.Input);
+        Assert.Empty(player.Actions);
+
+        var valid = packet with
+        {
+            Input = goodValue,
+            Actions = action ? [new ActionV1<JsonElement>(1, goodValue, null)] : [],
+            PayloadCodec = "application/x-msgpack",
+            TargetTick = (ulong)(run.LatestTick + 1),
+        };
+        await HandleInput<GameBase, JsonElement, JsonElement>(spot, actor, WireJsonText(valid));
+        run.Tick(1);
+        player = Assert.Single(spot.Steps[^1].Players);
+        Assert.Equal(7, player.Input);
+        if (action)
+            Assert.Equal(7, Assert.Single(player.Actions).Payload);
+        Assert.Single(logger.Warnings);
+    }
+
+    [Theory]
+    [InlineData("input-unknown-codec", typeof(InvalidDataException))]
+    [InlineData("input-uppercase-codec", typeof(InvalidDataException))]
+    [InlineData(null, typeof(InvalidProtocolBufferException))]
+    public async Task ProtobufHandlerDropsInvalidInputAndAppliesTheNextInput(string? fixture, Type errorType)
+    {
+        var logger = new CapturingLogger();
+        var spot = new ProtobufSpot(new Rig("match-1"), logger);
+        var run = Start(spot);
+        await run.Join("a");
+
+        if (fixture is not null)
+            run.Tick(42); // Both input fixtures target tick 43.
+        var invalid = fixture is { } name ? WireFixturesTests.Payload(name) : new JsonObject
+        {
+            ["match_id"] = "match-1",
+            ["epoch"] = "1",
+            ["target_tick"] = "1",
+            ["t1_us"] = "1",
+            ["last_snapshot_tick"] = null,
+            // A field key with a length-delimited value and no length.
+            ["input"] = "Cg==",
+            ["actions"] = new JsonArray(),
+            ["payload_codec"] = "application/x-protobuf",
+        }.ToJsonString();
+        var actor = run.Actor("a");
+        await HandleInput<ProtobufSpot, JsonElement, JsonElement>(spot, actor, invalid);
+        Assert.IsType(errorType, Assert.Single(logger.Exceptions.OfType<Exception>()));
+        run.Tick(1);
+        Assert.Null(spot.Input);
+
+        var valid = new NetworkSyncInputV1<byte[], byte[]>("match-1", 1, (ulong)(run.LatestTick + 1),
+            1, null, new Int32Value { Value = 7 }.ToByteArray(), [], "application/x-protobuf");
+        await HandleInput<ProtobufSpot, JsonElement, JsonElement>(spot, actor, WireJsonText(valid));
+        run.Tick(1);
+        Assert.Equal(7, spot.Input?.Value);
+        Assert.Single(logger.Exceptions.OfType<Exception>());
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(1_000_000L)]
+    [InlineData(9_000_000_000_000_000_000L)]
+    [InlineData(-9_000_000_000_000_000_000L)]
+    public async Task InputWarningsAreThrottledIndependentlyForEachRecipient(long start)
+    {
+        var logger = new CapturingLogger();
+        var spot = new GameSpot(logger: logger);
+        spot.Rig.Clock.SetTimestamp(start);
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        var a = run.Actor("a");
+        var b = run.Actor("b");
+        const string packet = """{"match_id":"match","epoch":"1","target_tick":"1","t1_us":"1","last_snapshot_tick":null,"input":7,"actions":null}""";
+
+        await HandleInput<GameBase, int, int>(spot, a, packet);
+        await HandleInput<GameBase, int, int>(spot, a, packet);
+        await HandleInput<GameBase, int, int>(spot, b, packet);
+        spot.Rig.Clock.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromTicks(1));
+        await HandleInput<GameBase, int, int>(spot, a, packet);
+        spot.Rig.Clock.Advance(TimeSpan.FromTicks(1));
+        await HandleInput<GameBase, int, int>(spot, a, packet);
+        await HandleInput<GameBase, int, int>(spot, a, packet);
+
+        Assert.Collection(logger.Warnings,
+            warning => Assert.Contains("Actor a (1 rejected)", warning),
+            warning => Assert.Contains("Actor b (1 rejected)", warning),
+            warning => Assert.Contains("Actor a (3 rejected)", warning));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task MissingOrNullActionsAreDroppedBeforeAcknowledging(bool binary, bool explicitNull)
+    {
+        var logger = new CapturingLogger();
+        var spot = new DeltaSpot(logger: logger)
+        {
+            State = 100_000,
+            Opts = new() { Codec = binary ? "application/x-msgpack" : "application/json", SnapshotRate = 30 },
+        };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(1);
+
+        var packet = new JsonObject
+        {
+            ["match_id"] = "match",
+            ["epoch"] = "1",
+            ["target_tick"] = "2",
+            ["t1_us"] = "1",
+            ["last_snapshot_tick"] = "1",
+            ["input"] = binary ? JsonValue.Create("Bw==") : JsonValue.Create(7),
+        };
+        if (binary)
+            packet["payload_codec"] = "application/x-msgpack";
+        if (explicitNull)
+            packet["actions"] = null;
+
+        ValueTask Deliver() => binary
+            ? HandleInput<GameBase, JsonElement, JsonElement>(spot, run.Actor("a"), packet.ToJsonString())
+            : HandleInput<GameBase, int, int>(spot, run.Actor("a"), packet.ToJsonString());
+
+        await Deliver();
+        Assert.Contains("payload decode failed", Assert.Single(logger.Warnings));
+        run.Tick(1);
+        Assert.Equal(NetworkSyncInputSource.Missing, Assert.Single(spot.Steps[^1].Players).Source);
+        if (binary)
+            Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(run.Sent("a")[^1]);
+        else
+            Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[^1]);
+
+        packet["actions"] = new JsonArray();
+        packet["target_tick"] = "3";
+        await Deliver();
+        run.Tick(1);
+        Assert.Equal(7, Assert.Single(spot.Steps[^1].Players).Input);
+        Assert.Single(logger.Warnings);
+    }
+
+    private static ValueTask HandleInput<TSpot, TInput, TAction>(TSpot spot, IZLinkActor actor, string json)
+        where TSpot : class, IZLinkSpot
+    {
+        var registry = (FakeProxy)(object)spot.Context.Handlers;
+        var type = registry.ActorPacketHandlers[NetworkSyncSession.InputPacket];
+        var handler = (IZLinkSpotActorSendHandler<TSpot, IZLinkActor, NetworkSyncInputV1<TInput, TAction>>)
+            Activator.CreateInstance(type, nonPublic: true)!;
+        var packet = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
+        return handler.HandleAsync(spot, actor, FakeProxy.Make<IZLinkMessageContext>(),
+            packet.FromJson<NetworkSyncInputV1<TInput, TAction>>(), default);
+    }
+
+    private static string WireJsonText<T>(T packet) => JsonSerializer.Serialize(packet, WireJson.Options);
+
+    [Fact]
+    public void NonProtobufGameTypeFailsConfiguration() =>
+        Assert.Throws<ArgumentException>(() => Start(new GameSpot { Opts = new() { Codec = "application/x-protobuf" } }));
+
+    [Fact]
+    public async Task SharedBinarySnapshotUsesTheSameEncodedStateForBothRecipients()
+    {
+        var spot = new GameSpot { State = 7, Opts = new() { Codec = "application/x-msgpack", SnapshotRate = 30 } };
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        run.Tick(1);
+
+        var first = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("a")));
+        var second = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("b")));
+        Assert.Same(first.State, second.State);
+        Assert.Equal(new byte[] { 7 }, first.State);
+    }
+
+    [Fact]
+    public async Task BinaryInterestSnapshotsEncodeEachRecipientsState()
+    {
+        var spot = new InterestSpot { Opts = new() { Codec = "application/x-msgpack", SnapshotRate = 30 } };
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        run.Tick(1);
+
+        var first = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("a")));
+        var second = Assert.IsType<NetworkSyncSnapshotV1<byte[]>>(Assert.Single(run.Sent("b")));
+        Assert.Equal(new byte[] { 1 }, first.State);
+        Assert.Equal(new byte[] { 2 }, second.State);
+    }
 
     [Fact]
     public async Task OptionsAreReadOnceDuringConfiguration()
@@ -613,13 +831,15 @@ public sealed class NetworkSyncSpotTests
     public void DeltaSizeComparisonUsesTheFrameworkJsonProfileAndMeasuresEachStateOnce()
     {
         var state = new CountedState();
-        var delta = new SnapshotDelta<CountedState, int>(new TinyDelta());
+        var codec = NetworkSyncPayloadCodec.Resolve(NetworkSyncOptions.JsonCodec);
+        var delta = new SnapshotDelta<CountedState, int>(new TinyDelta(), codec);
+        var captured = new SnapshotState<CountedState>(state, codec);
         var session = FakeProxy.Make<IZLinkBoundSession>();
         var anchor = new AnchorV1("m", 1, 2, 3, 4);
         for (var recipient = 0; recipient < 3; recipient++)
-            Assert.NotNull(delta.TrySend(session, new CountedState(), state, 1, anchor, null, null, false, null));
+            Assert.NotNull(delta.TrySend(session, new CountedState(), captured, 1, anchor, null, null, false, null));
         Assert.Equal(1, state.Reads);
-        delta.TrySend(session, new CountedState(), new CountedState(), 1, anchor, null, null, false, null);
+        delta.TrySend(session, new CountedState(), new SnapshotState<CountedState>(new(), codec), 1, anchor, null, null, false, null);
         Assert.Equal(1, state.Reads); // another instance does not touch the first
 
         // The profile in WireJson writes the same bytes as the Framework's own payload profile.
@@ -681,11 +901,11 @@ public sealed class NetworkSyncSpotTests
         void Deliver(IZLinkActor actor, object message);
     }
 
-    public sealed class Rig
+    public sealed class Rig(string matchId = "match")
     {
         public ManualTime Clock { get; } = new();
         public Dictionary<string, IZLinkBoundSession> Sessions { get; } = [];
-        public IZLinkSpotContext Context { get; } = FakeProxy.Make<IZLinkSpotContext>(("get_SpotId", "match"));
+        public IZLinkSpotContext Context { get; } = FakeProxy.Make<IZLinkSpotContext>(("get_SpotId", matchId));
 
         public IZLinkBoundSession SessionFor(IZLinkActor actor)
         {
@@ -738,8 +958,8 @@ public sealed class NetworkSyncSpotTests
     public record RecordedAction(ulong Id, int Payload, NetworkSyncActionValidation? Validation, bool RewoundOk,
         NetworkSyncRewindFrame<int> Frame = default);
 
-    public abstract class GameBase(Rig rig)
-        : NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>(rig.Context, NullLogger.Instance, rig.SessionFor, rig.Clock),
+    public abstract class GameBase(Rig rig, ILogger? logger = null)
+        : NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>(rig.Context, logger ?? NullLogger.Instance, rig.SessionFor, rig.Clock),
             IRigged
     {
         public int OptionsReads;
@@ -794,7 +1014,7 @@ public sealed class NetworkSyncSpotTests
         public override int Capture() => State;
     }
 
-    public sealed class GameSpot(Rig? rig = null) : GameBase(rig ?? new())
+    public sealed class GameSpot(Rig? rig = null, ILogger? logger = null) : GameBase(rig ?? new(), logger)
     {
         protected override void Configure() => Calls.Add("Configure");
         protected override ValueTask OnInitializeAsync(CancellationToken ct)
@@ -875,9 +1095,38 @@ public sealed class NetworkSyncSpotTests
         public override int Capture() => 0;
     }
 
+    private sealed class ProtobufSpot(Rig rig, ILogger logger)
+        : NetworkSyncSpot<ProtobufSpot, IZLinkActor, Int32Value, Int32Value, Int32Value>(
+            rig.Context, logger, rig.SessionFor, rig.Clock), IRigged
+    {
+        public Rig Rig => rig;
+        public long LastTick { get; private set; }
+        public Int32Value? Input { get; private set; }
+
+        protected override NetworkSyncOptions Options => new() { Codec = "APPLICATION/X-PROTOBUF" };
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId, ZLinkMessage request, CancellationToken ct) =>
+            ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public override Int32Value MissingInput(string actorId) => null!;
+        public override Int32Value Capture() => new() { Value = 7 };
+
+        public override void Step(in NetworkSyncStep<Int32Value, Int32Value> step)
+        {
+            LastTick = step.Tick;
+            Input = step.Players[0].Input;
+        }
+
+        public void RunTimer() => typeof(NetworkSyncSpot<ProtobufSpot, IZLinkActor, Int32Value, Int32Value, Int32Value>)
+            .GetMethod("OnTimer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(this, null);
+
+        public void Deliver(IZLinkActor actor, object message) => throw new NotSupportedException();
+    }
+
     private sealed class CapturingLogger : ILogger
     {
         public List<string> Warnings { get; } = [];
+        public List<Exception?> Exceptions { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -886,11 +1135,14 @@ public sealed class NetworkSyncSpotTests
             Func<TState, Exception?, string> formatter)
         {
             if (logLevel == LogLevel.Warning)
+            {
                 Warnings.Add(formatter(state, exception));
+                Exceptions.Add(exception);
+            }
         }
     }
 
-    public class DeltaSpot(Rig? rig = null) : GameBase(rig ?? new()), INetworkSyncDeltaEncoder<int, int>
+    public class DeltaSpot(Rig? rig = null, ILogger? logger = null) : GameBase(rig ?? new(), logger), INetworkSyncDeltaEncoder<int, int>
     {
         public int? DeltaOverride;
         public bool ThrowOnDiff;

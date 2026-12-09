@@ -93,7 +93,7 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.30.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.30.1" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.30.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
@@ -2615,6 +2615,57 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_wire_contract.cpp
     tests/support/actor_gateway_fixture.cpp)
   add_zlink_framework_test(
+    test_cpp_framework_stream_udp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_udp.cpp
+    "framework-unit;framework-contract;stream;stream-session"
+    contract)
+  target_link_libraries(test_cpp_framework_stream_udp PRIVATE zlink::stream_connector)
+  set(stream_reliable_transports tcp ws)
+  if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
+    list(APPEND stream_reliable_transports tls wss)
+  endif()
+  foreach(transport IN LISTS stream_reliable_transports)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_unreliable_over_${transport}
+      COMMAND test_cpp_framework_stream_udp ${transport}
+        "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}"
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+  endforeach()
+  if(TARGET zlink::udp_issuer AND ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
+    find_path(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR zlink_udp_client.h
+      HINTS "${ZLINK_CPP_CORE_PACKAGE_PREFIX}" "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}"
+      PATH_SUFFIXES include)
+    find_library(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY zlink_udp_client
+      HINTS "${ZLINK_CPP_CORE_PACKAGE_PREFIX}" "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}"
+      PATH_SUFFIXES lib)
+    if(ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY AND ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR)
+      add_executable(test_cpp_framework_udp_token_fallback
+        tests/Zlink.Framework.UnitTests/test_cpp_framework_udp_token_fallback.cpp)
+      zlink_framework_cpp_add_boost_headers(test_cpp_framework_udp_token_fallback)
+      target_include_directories(test_cpp_framework_udp_token_fallback PRIVATE
+        framework/src tests/support "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR}")
+      target_link_libraries(test_cpp_framework_udp_token_fallback PRIVATE
+        zlink::framework zlink::stream_connector zlink::udp_issuer
+        "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY}" opentelemetry-cpp::metrics OpenSSL::Crypto)
+      foreach(transport IN ITEMS tls wss)
+        foreach(scenario IN ITEMS udp-replay reliable-replay udp-after-close reliable-after-close)
+          string(REPLACE "-" "_" scenario_suffix "${scenario}")
+          zlink_framework_cpp_add_test(
+            NAME test_cpp_framework_udp_token_fallback_${transport}_${scenario_suffix}
+            COMMAND test_cpp_framework_udp_token_fallback "${transport}://127.0.0.1:0"
+              "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}" "${scenario}"
+            LABELS "framework-integration;framework-contract;stream;stream-session"
+            TIER contract
+            TIMEOUT 30)
+        endforeach()
+      endforeach()
+    else()
+      message(STATUS "UDP token fallback tests require the zlink_udp_client library and header")
+    endif()
+  endif()
+  add_zlink_framework_test(
     test_cpp_framework_bound_session_egress
     tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_egress.cpp
     "framework-unit;framework-regression;framework-actor;stream")
@@ -3857,7 +3908,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         TIER contract
         TIMEOUT 30)
     endforeach()
-    foreach(transport IN ITEMS tls websocket)
+    foreach(transport IN ITEMS tls websocket shared_record shared_record_committed)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_${transport}
         COMMAND test_cpp_framework_stream_connect_tokens ${transport}
@@ -4663,6 +4714,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_heartbeat_disabled.cpp
     "connector-unit;connector-contract;stream;liveness"
     contract)
+  add_zlink_connector_test(
+    test_cpp_stream_connector_websocket_endpoint
+    tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_websocket_endpoint.cpp
+    "connector-unit;connector-transport"
+    unit)
   add_zlink_connector_test(
     test_cpp_stream_connector
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_main.cpp

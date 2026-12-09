@@ -83,6 +83,9 @@ inline std::string lowercase_ascii (std::string_view value)
 
 inline bool is_authority_scheme (std::string_view scheme_lower) noexcept
 {
+    /* UDP carries a host:port authority too; the STREAM listener is its only user. */
+    if (scheme_lower == "udp")
+        return true;
     const auto scheme = parse_transport_scheme (scheme_lower);
     return scheme && *scheme != transport_scheme_t::ipc;
 }

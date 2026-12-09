@@ -184,5 +184,60 @@
     "packet": "NetworkSyncSnapshotV1",
     "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":50000},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
     "valid": false
+  },
+  {
+    "name": "input-protobuf",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"CgF4\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "valid": true
+  },
+  {
+    "name": "input-protobuf-invalid-base64",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"@=\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "valid": false
+  },
+  {
+    "name": "snapshot-msgpack",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":\"oXg=\",\"last_action_id\":\"2\",\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Late\"},\"payload_codec\":\"application/x-msgpack\"}",
+    "valid": true
+  },
+  {
+    "name": "snapshot-delta-msgpack",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"last_action_id\":\"2\",\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Late\"},\"payload_codec\":\"application/x-msgpack\",\"base_tick\":\"41\",\"delta\":\"oXg=\"}",
+    "valid": true
+  },
+  {
+    "name": "input-binary-codec-with-json-object",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "valid": false
+  },
+  {
+    "name": "input-unknown-codec",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-unknown\"}",
+    "valid": false
+  },
+  {
+    "name": "input-uppercase-codec",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"APPLICATION/X-PROTOBUF\"}",
+    "valid": false
+  },
+  {
+    "name": "input-null-codec-is-json",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":null}",
+    "canonical_payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}]}",
+    "valid": true
+  },
+  {
+    "name": "input-base64-nonzero-padding-bits",
+    "packet": "NetworkSyncInputV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bx==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "valid": true
   }
 ]

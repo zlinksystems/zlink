@@ -25,6 +25,8 @@ int actor_send_is_one_shot ();
 int stale_session_unbind_preserves_rebind ();
 int replaced_session_find_is_exact_and_disconnects_once ();
 int bound_actors_are_current_ordered_snapshot ();
+int failed_binding_notification_ends_the_binding ();
+int actor_generation_control_requires_slot_and_generation ();
 int bind_or_get_reuses_same_physical_session_generation ();
 int bind_or_get_completion_can_reenter_same_manager ();
 int bind_or_get_all_exit_paths_complete_within_deadline ();

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Zlink
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
+using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Zlink.NetworkSync.Tests;
 
@@ -9,10 +14,12 @@ public sealed class ClientApiTests : IDisposable
 {
     private readonly TestConnector _transport;
     private readonly NetworkSyncClient<int, int, JsonNode> _client;
+    private readonly ITestOutputHelper _output;
     private ulong _now;
 
-    public ClientApiTests()
+    public ClientApiTests(ITestOutputHelper output)
     {
+        _output = output;
         var (connector, transport) = TestConnector.Create();
         _transport = transport;
         _client = new(() => _now);
@@ -20,6 +27,297 @@ public sealed class ClientApiTests : IDisposable
     }
 
     public void Dispose() => _client.Dispose();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AttachRejectsUnregisteredOrMismatchedCodec(bool registered)
+    {
+        IZlinkStreamPayloadCodec codec = registered
+            ? new RegisteredCodec("application/x-msgpack")
+            : new UnregisteredCodec();
+        var (connector, transport) = TestConnector.Create(codec);
+        using var client = new NetworkSyncClient<int, int, int>();
+        Assert.Throws<ArgumentException>(() => client.Attach(connector, "match-1"));
+        Assert.Equal(0, transport.Subscriptions);
+    }
+
+    [Fact]
+    public void AttachRejectsNonProtobufGameTypesBeforeSubscribing()
+    {
+        var (connector, transport) = TestConnector.Create(new RegisteredCodec("application/x-protobuf"));
+        using var client = new NetworkSyncClient<int, int, int>();
+        var error = Assert.Throws<ArgumentException>(() => client.Attach(connector, "match-1"));
+        Assert.Contains("Google.Protobuf.IMessage", error.Message);
+        Assert.Equal(0, transport.Subscriptions);
+    }
+
+    [Theory]
+    [InlineData("application/x-protobuf", "Bw==", false)]
+    [InlineData("application/x-unknown", "Bw==", false)]
+    [InlineData("APPLICATION/X-MSGPACK", "Bw==", false)]
+    [InlineData("application/x-msgpack", null, false)]
+    [InlineData("application/x-msgpack", "/w==", false)]
+    [InlineData("application/x-msgpack", "@=", false)]
+    [InlineData("application/x-msgpack", null, true)]
+    public async Task InvalidBinarySnapshotIsDroppedAndTheNextSnapshotIsAccepted(
+        string contentType, string? gameValue, bool delta)
+    {
+        var (connector, transport) = TestConnector.Create(new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack));
+        using var client = new NetworkSyncClient<int, int, int>(() => _now);
+        client.Attach(connector, "match-1");
+        var errors = new List<Exception>();
+        client.SnapshotRejected += errors.Add;
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["anchor"]!["epoch"] = "2";
+        if (delta)
+        {
+            snapshot.AsObject().Remove("state");
+            snapshot["base_tick"] = "49";
+            snapshot["delta"] = gameValue;
+        }
+        else
+        {
+            snapshot["state"] = gameValue;
+        }
+        snapshot["payload_codec"] = contentType;
+
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        Assert.Single(errors);
+        Assert.Equal(ZlinkStreamConnectionState.Connected, transport.State);
+
+        snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["payload_codec"] = "application/x-msgpack";
+        snapshot["state"] = "Bw==";
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        Assert.Single(errors);
+        Assert.Equal(1, ((RegisteredCodec)connector.Options.PayloadCodec!).Decoded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidDeltaOmitsBaselineFromNextInput(bool binary)
+    {
+        var (connector, transport) = TestConnector.Create(binary
+            ? new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack)
+            : null);
+        using var client = new NetworkSyncClient<int, int, int>(() => _now);
+        client.WithDeltaDecoder(new IntDeltaDecoder());
+        client.Attach(connector, "match-1");
+        var missing = new List<ulong>();
+        var errors = new List<Exception>();
+        client.BaselineMissing += missing.Add;
+        client.SnapshotRejected += errors.Add;
+
+        await client.Advance(TimeSpan.Zero, 0);
+        _now = 1000;
+        var pong = Fixture("pong");
+        SetAnchor(pong, 42, null);
+        pong["probe_id"] = "0";
+        pong["t1_us"] = "0";
+        pong["hold_us"] = "5";
+        await transport.Receive(NetworkSyncPackets.Pong, pong.ToJsonString());
+
+        var snapshot = Fixture("snapshot-null");
+        if (binary)
+            snapshot["payload_codec"] = "application/x-msgpack";
+        snapshot["state"] = binary ? JsonValue.Create("Bw==") : JsonValue.Create(7);
+        SetAnchor(snapshot, 42, null);
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        SetAnchor(snapshot, 47, null);
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+
+        _now = 124_000;
+        await client.Advance(TimeSpan.Zero, 7);
+        var before = Assert.Single(Inputs());
+        Assert.Equal(47UL, ReadInput(before).LastSnapshotTick);
+
+        SetAnchor(snapshot, 50, null);
+        snapshot.AsObject().Remove("state");
+        snapshot["base_tick"] = "47";
+        snapshot["delta"] = binary ? "/w==" : "invalid integer";
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+
+        _now += 50_000;
+        await client.Advance(TimeSpan.FromMilliseconds(50), 7);
+        Assert.Null(ReadInput(Inputs().Skip(1).First()).LastSnapshotTick);
+        Assert.True(client.FullSnapshotRequired);
+        Assert.Equal(new[] { 47UL }, missing);
+        Assert.Single(errors);
+
+        IEnumerable<ZlinkStreamEncodedPayload> Inputs() =>
+            transport.Sent.Where(packet => packet.Name == NetworkSyncPackets.Input).Select(packet => packet.Payload);
+
+        static NetworkSyncInputV1<JsonElement, JsonElement> ReadInput(ZlinkStreamEncodedPayload payload) =>
+            payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>();
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("{}")]
+    public async Task MalformedSnapshotEnvelopeIsDroppedAndTheNextSnapshotIsAccepted(string json)
+    {
+        await PrepareAsync();
+        var errors = new List<Exception>();
+        _client.SnapshotRejected += errors.Add;
+
+        await _transport.Receive(NetworkSyncPackets.Snapshot, json);
+        Assert.Single(errors);
+        Assert.Equal(ZlinkStreamConnectionState.Connected, _transport.State);
+
+        await StateSnapshotAsync(50, """{"hp":10}""");
+        Assert.Equal(50UL, (await HoldingFrameAsync(50)).ToTick);
+    }
+
+    [Fact]
+    public void JsonSnapshotDeserializesStateInTheEnvelopeWithoutExtraAllocation()
+    {
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["state"] = new string('x', 1024);
+        var bytes = Encoding.UTF8.GetBytes(snapshot.ToJsonString());
+        var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, bytes);
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, MeasuredState>(() => 0);
+        client.Attach(connector, "match-1");
+
+        var message = new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(NetworkSyncPackets.Snapshot, default!, payload);
+        void Receive() => transport.Receive(message).GetAwaiter().GetResult();
+        void DeserializeEnvelope() => payload.FromJson<NetworkSyncSnapshotV1<MeasuredState>>();
+        var direct = MeasureAllocation(DeserializeEnvelope);
+        var received = MeasureAllocation(Receive);
+        var (reads, depth) = MeasuredStateConverter.LastMeasurement;
+
+        _output.WriteLine("Snapshot: {0} UTF-8 bytes; typed envelope: {1} B/snapshot; received: {2} B/snapshot; state reads: {3}; reader depth: {4}.",
+            bytes.Length, direct, received, reads, depth);
+        Assert.True(reads == 1 && depth == 1 && received == direct,
+            $"Expected one state read within the envelope and {direct} B/snapshot, got {reads} read(s) at depth {depth} and {received} B/snapshot.");
+
+        static long MeasureAllocation(Action read)
+        {
+            const int iterations = 256;
+            for (var i = 0; i < iterations; i++)
+                read();
+            MeasuredStateConverter.LastMeasurement = (0, -1);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < iterations; i++)
+                read();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var (reads, depth) = MeasuredStateConverter.LastMeasurement;
+            MeasuredStateConverter.LastMeasurement = (reads / iterations, depth);
+            return allocated / iterations;
+        }
+    }
+
+    [JsonConverter(typeof(MeasuredStateConverter))]
+    public sealed record MeasuredState(string Value);
+
+    public sealed class MeasuredStateConverter : JsonConverter<MeasuredState>
+    {
+        [ThreadStatic]
+        private static (int Reads, int Depth) _lastMeasurement;
+
+        public static (int Reads, int Depth) LastMeasurement
+        {
+            get => _lastMeasurement;
+            set => _lastMeasurement = value;
+        }
+
+        public override MeasuredState Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            LastMeasurement = (LastMeasurement.Reads + 1, reader.CurrentDepth);
+            return new(reader.GetString()!);
+        }
+
+        public override void Write(Utf8JsonWriter writer, MeasuredState value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value.Value);
+    }
+
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(9_000_000_000_000_000_000UL)]
+    [InlineData(9_223_372_036_852_275_807UL)]
+    [InlineData(18_000_000_000_000_000_000UL)]
+    public void WarningLimiterReportsFirstRejectionAndCountsTheSuppressedRejections(ulong start)
+    {
+        var warnings = new PayloadRejectionWarnings();
+        Assert.True(Report(0, out var first));
+        Assert.Equal(1, first);
+
+        Assert.False(Report(0, out _));
+        Assert.False(Report(4_999_999, out _));
+        Assert.True(Report(5_000_000, out var accumulated));
+        Assert.Equal(3, accumulated);
+
+        Assert.False(Report(5_000_000, out _));
+        Assert.True(Report(10_000_000, out var next));
+        Assert.Equal(2, next);
+
+        bool Report(ulong offset, out long count) =>
+            warnings.TryReport(unchecked((long)(start + offset)), 1_000_000, out count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingDeltaDecoderReportsTheSameRejectionForBothCodecs(bool binary)
+    {
+        var (connector, transport) = TestConnector.Create(binary
+            ? new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack)
+            : null);
+        using var client = new NetworkSyncClient<int, int, int>(() => _now);
+        client.Attach(connector, "match-1");
+        var errors = new List<Exception>();
+        var missing = new List<ulong>();
+        client.SnapshotRejected += errors.Add;
+        client.BaselineMissing += missing.Add;
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot.AsObject().Remove("state");
+        snapshot["base_tick"] = "49";
+        snapshot["delta"] = binary ? JsonValue.Create("@=") : JsonValue.Create(7);
+        if (binary)
+            snapshot["payload_codec"] = "application/x-msgpack";
+
+        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+
+        var error = Assert.IsType<InvalidOperationException>(Assert.Single(errors));
+        Assert.Equal("A snapshot delta requires a registered delta decoder.", error.Message);
+        Assert.Equal(49UL, Assert.Single(missing));
+        Assert.True(client.FullSnapshotRequired);
+        Assert.Equal(ZlinkStreamConnectionState.Connected, transport.State);
+    }
+
+    private sealed class IntDeltaDecoder : INetworkSyncDeltaDecoder<int, int>
+    {
+        public int Apply(int baseline, int delta) => baseline + delta;
+    }
+
+    private class UnregisteredCodec : IZlinkStreamPayloadCodec
+    {
+        public virtual ZlinkStreamEncodedPayload Encode<T>(T payload) => throw new NotSupportedException();
+        public int Decoded { get; private set; }
+        public T Decode<T>(ZlinkStreamEncodedPayload payload)
+        {
+            if (payload.Payload.Span is not [7])
+                throw new FormatException("Invalid test payload.");
+            Decoded++;
+            return (T)(object)7;
+        }
+    }
+
+    private sealed class RegisteredCodec(string contentType, ZlinkStreamCodec codec = ZlinkStreamCodec.Protobuf)
+        : UnregisteredCodec, IZlinkStreamCodecRegistration
+    {
+        public string ContentType => contentType;
+        public ZlinkStreamCodec Codec => codec;
+
+        public override ZlinkStreamEncodedPayload Encode<T>(T payload) =>
+            new(codec, new[] { (byte)(int)(object)payload! });
+    }
 
     [Fact]
     public async Task PublicConstructorTakesNoSnapshotInterval()
@@ -353,8 +651,11 @@ public sealed class ClientApiTests : IDisposable
         }
         else
             snapshot["anchor"]!["snapshot_us"] = null;
-        await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(async () =>
-            await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString()));
+        var errors = new List<Exception>();
+        _client.SnapshotRejected += errors.Add;
+        await _transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        Assert.IsAssignableFrom<JsonException>(Assert.Single(errors));
+        Assert.Equal(ZlinkStreamConnectionState.Connected, _transport.State);
     }
 
     [Fact]

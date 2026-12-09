@@ -12,6 +12,13 @@ namespace zlink
 
 class stream_socket_t;
 
+struct stream_udp_message_info_t
+{
+    uint32_t sequence;
+    uint16_t binding_generation;
+    uint8_t channel;
+};
+
 /// Reusable output storage for one STREAM packet.
 class stream_packet_t final
 {
@@ -28,6 +35,7 @@ class stream_packet_t final
     const std::optional<routing_id_t> &routing_id () const noexcept;
     message_t &header ();
     message_t &body ();
+    std::optional<stream_udp_message_info_t> udp_message_info () const;
     void close () noexcept;
 
   private:

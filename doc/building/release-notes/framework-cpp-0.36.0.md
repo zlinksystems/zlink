@@ -2,7 +2,7 @@
 
 # ZLink C++ Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the C++ binding 1.30.0 and Core 1.30.0.
+Framework 0.36.0 uses the C++ binding 1.30.1 and Core 1.30.0.
 
 ## Distribution
 
@@ -40,6 +40,7 @@ Framework 0.36.0 uses the C++ binding 1.30.0 and Core 1.30.0.
 ## Known Limitations
 
 - Stream client→server throughput: the Framework reaches 30.15% of the C++ binding (C++ session-echo-only measurement, 1 KiB messages, 100 connections). The Framework sends typed JSON messages while the binding sends raw bytes. (#1644)
+- When an Instance Spot is first created, the receiving node does not recheck placement, so if the first server chosen by the sender is already full, creation and the first message end with `unavailable`. Fixed in 0.37.0 (#6831).
 
 ## Install
 

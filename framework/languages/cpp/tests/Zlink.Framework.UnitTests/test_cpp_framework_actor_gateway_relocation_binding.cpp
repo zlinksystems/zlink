@@ -99,7 +99,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
 
     const auto staged_push =
       (*staged_source_sink) ("RelocationStagedPush", stream_codec_t::message_pack,
-                             zlink::message_t::from ("staged"))
+                             zlink::message_t::from ("staged"), std::nullopt)
         .result ();
     if (!staged_push || sends->load (std::memory_order_acquire) != 1
         || *sent_node != "target-node") {
@@ -150,7 +150,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
         return 9;
     const auto stale_binding_push =
       (*staged_source_sink) ("StaleBindingPush", stream_codec_t::message_pack,
-                             zlink::message_t::from ("stale"))
+                             zlink::message_t::from ("stale"), std::nullopt)
         .result ();
     test::acknowledge_delivery ();
     if (stale_binding_push || !saw_stale_target->load (std::memory_order_acquire))

@@ -106,6 +106,27 @@ void stream_host_service_t::listener_t::run_core_liveness (
     schedule_core_liveness (current);
 }
 
+/* The one place a Core submit failure becomes a Framework failure. Called from the handler of the
+ * failed submit, so the Core result stays attached as the cause (std::rethrow_if_nested yields the
+ * zlink::submit_error_t with its result and errno). UDP adds two boundary conditions: a session
+ * that is not connected and a body over the datagram limit (Core INVALID_ARGUMENT with EMSGSIZE). */
+[[noreturn]] static void
+throw_core_submit_failure (const zlink::submit_error_t &error, bool udp, bool admitted)
+{
+    if (udp && error.result () == zlink::submit_result_t::not_connected) {
+        std::throw_with_nested (detail_make_boundary_exception (
+          detail::boundary_error_t::disconnected, "STREAM session is disconnected"));
+    }
+    if (udp && error.result () == zlink::submit_result_t::invalid_argument
+        && error.internal_errno () == EMSGSIZE) {
+        std::throw_with_nested (detail_make_boundary_exception (
+          detail::boundary_error_t::message_size, "STREAM unreliable body exceeds the UDP limit"));
+    }
+    throw runtime::messaging::map_submit_result_exception (
+      admitted ? runtime::messaging::map_submit_completion_result (error.result ()) : error.result (),
+      error.what ());
+}
+
 /* Coroutine invariant (session-reconnect-and-coroutine-lifetime doc):
  * parameters are taken by value. Callers pass stack locals and
  * temporaries (send_core_error_frame's error_header/payload) that die
@@ -132,9 +153,10 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                                                               ? encoded.error ()->what ()
                                                               : "STREAM frame encode failed");
     }
-    auto frame = zlink::message_t::from (std::move (encoded.value ()));
-    const auto frame_bytes = frame.size ();
+    auto &encoded_frame = encoded.value ();
+    const auto frame_bytes = encoded_frame.size ();
 
+    const bool udp = header.unreliable && stream_host_detail::stream_uses_udp (_endpoint);
     std::optional<zlink::async_result_t<void>> pending;
     try {
         {
@@ -143,6 +165,15 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Core STREAM socket is stopped");
             }
+            if (udp) {
+                using codec = detail::stream_runtime_t;
+                if (_core_socket->send_unreliable (
+                      rid, header.unreliable->channel, header.unreliable->binding_generation,
+                      codec::frame_header_length (encoded_frame),
+                      std::span<const std::uint8_t> (encoded_frame).subspan (codec::frame_prefix_size)))
+                    co_return;
+            }
+            auto frame = zlink::message_t::from (std::move (encoded_frame));
             auto submission = _core_socket->send (rid).message (std::move (frame)).async ();
             pending = detail::backend::take_submission_admission (submission);
         }
@@ -162,10 +193,7 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
         }
     }
     catch (const zlink::submit_error_t &error) {
-        throw runtime::messaging::map_submit_result_exception (
-          pending ? runtime::messaging::map_submit_completion_result (error.result ())
-                  : error.result (),
-          error.what ());
+        throw_core_submit_failure (error, udp, pending.has_value ());
     }
     trace_stream_host ("core-write", _stream, header,
                        "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
@@ -264,9 +292,17 @@ void stream_host_service_t::listener_t::run_core_stream ()
         _core_socket->options ().max_message_size (
           zlink::byte_size_t::bytes (_stream.max_message_size > 0 ? _stream.max_message_size : -1));
         _core_socket->options ().recv_mode (zlink::stream_recv_mode_t::packet);
+        if (stream_host_detail::stream_uses_udp (_endpoint)) {
+            const auto &options = _stream.authentication.connect_token_verification;
+            _core_socket->options ().udp_server_settings (
+              std::span<const std::uint8_t, 32> (options.key.data (), options.key.size ()),
+              options.previous_key ? std::span<const std::uint8_t> (*options.previous_key)
+                                   : std::span<const std::uint8_t>{},
+              *options.protocol_id, options.spot_address);
+        }
         _core_monitor = std::make_unique<zlink::socket_monitor_t> (_core_socket->monitor_open (
           zlink::monitor_event::disconnected | zlink::monitor_event::connection_ready));
-        _core_socket->bind (_stream.bind_endpoint);
+        _core_socket->bind (_endpoint);
         _bound_endpoint = _core_socket->options ().last_endpoint ();
         const bool started = start_ingress ();
         mark_started ();
@@ -484,6 +520,12 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
     auto stream = _runtime.open_session (_stream.name, {}, _connect_token_verification);
+    if (stream_host_detail::stream_uses_udp (_endpoint)) {
+        _runtime.attach_udp_transport (stream, [listener = weak_from_this ()] {
+            if (const auto owner = listener.lock ())
+                owner->record_unreliable_drop ("stale_binding");
+        });
+    }
     _runtime.mark_connection_open (stream);
     _runtime.set_session_identity (
       stream, rid,
@@ -949,9 +991,23 @@ bool stream_host_service_t::listener_t::process_core_packet (
     const auto rid = *packet.routing_id ();
     auto header_bytes = packet.header ().to_bytes ();
     auto decoded = _runtime.decode_header (header_bytes);
+    const auto udp = stream_host_detail::stream_uses_udp (_endpoint)
+      ? packet.udp_message_info () : std::nullopt;
     if (!decoded) {
-        disconnect_core_peer (rid, "protocol_error");
+        if (!udp)
+            disconnect_core_peer (rid, "protocol_error");
         return false;
+    }
+    if (udp) {
+        // An unreliable packet is untrusted: only a plain Send may reach a handler, never a packet
+        // the host consumes itself (authentication, admission queue).
+        if (decoded.value ().kind () != stream_message_kind_t::send
+            || _ingress.reserved_packet_name (decoded.value ().packet_name ())) {
+            record_unreliable_drop ("invalid_kind");
+            return false;
+        }
+        decoded.value ().unreliable = detail::stream_unreliable_t{
+          udp->channel, udp->binding_generation};
     }
 
     return dispatch_core_packet (rid, std::move (packet.body ()), std::move (decoded.value ()),

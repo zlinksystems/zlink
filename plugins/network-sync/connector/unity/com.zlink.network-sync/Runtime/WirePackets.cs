@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
+using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync
 {
@@ -21,7 +23,12 @@ namespace Zlink.NetworkSync
         Rejected,
     }
 
-    internal sealed class NetworkSyncInputV1<TInput, TAction>
+    internal interface INetworkSyncInputPacket
+    {
+        ZlinkStreamEncodedPayload EncodeAt(string matchId, ulong epoch, ulong targetTick, ulong sentAt, ulong? lastSnapshotTick);
+    }
+
+    internal sealed class NetworkSyncInputV1<TInput, TAction> : INetworkSyncInputPacket
     {
         [JsonRequired, JsonPropertyName("match_id")]
         public string MatchId { get; set; } = null!;
@@ -43,6 +50,20 @@ namespace Zlink.NetworkSync
 
         [JsonRequired, JsonPropertyName("actions")]
         public NetworkSyncAction<TAction>[] Actions { get; set; } = null!;
+
+        [JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? PayloadCodec { get; set; }
+
+        public ZlinkStreamEncodedPayload EncodeAt(string matchId, ulong epoch, ulong targetTick, ulong sentAt,
+            ulong? lastSnapshotTick)
+        {
+            MatchId = matchId;
+            Epoch = epoch;
+            TargetTick = targetTick;
+            T1Us = sentAt;
+            LastSnapshotTick = lastSnapshotTick;
+            return this.ToJson();
+        }
     }
 
     internal sealed class NetworkSyncPingV1
@@ -114,6 +135,29 @@ namespace Zlink.NetworkSync
 
         [JsonRequired, JsonPropertyName("input_feedback")]
         public InputFeedback? InputFeedback { get; set; }
+
+        [JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? PayloadCodec { get; set; }
+
+        public NetworkSyncSnapshotV1<TDecoded> DecodeState<TDecoded>(Func<TState, TDecoded> decode)
+        {
+            var snapshot = new NetworkSyncSnapshotV1<TDecoded>
+            {
+                Anchor = Anchor,
+                LastActionId = LastActionId,
+                LastAppliedInputTick = LastAppliedInputTick,
+                UsedFallbackInput = UsedFallbackInput,
+                InputFeedback = InputFeedback,
+            };
+            if (HasState)
+                snapshot.State = decode(State!);
+            else
+            {
+                snapshot.BaseTick = BaseTick;
+                snapshot.Delta = Delta;
+            }
+            return snapshot;
+        }
 
         public void OnDeserialized()
         {
