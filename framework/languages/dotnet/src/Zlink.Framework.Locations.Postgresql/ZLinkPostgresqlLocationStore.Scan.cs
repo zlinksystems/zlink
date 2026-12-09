@@ -75,11 +75,7 @@ public sealed partial class ZLinkPostgresqlLocationStore
                 var connection = await store.Source.OpenConnectionAsync(token);
                 try
                 {
-                    await using (var check = store.Command(connection, null, "SELECT pg_is_in_recovery(),current_setting('transaction_read_only')"))
-                    await using (var reader = await check.ExecuteReaderAsync(token))
-                    {
-                        if (!await reader.ReadAsync(token) || reader.GetBoolean(0) || reader.GetString(1) != "off") throw Failure();
-                    }
+                    await CheckPrimary(connection, token);
                     var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
                     await using (var readOnly = store.Command(connection, transaction, "SET TRANSACTION READ ONLY"))
                         await readOnly.ExecuteNonQueryAsync(token);

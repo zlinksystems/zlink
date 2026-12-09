@@ -27,7 +27,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         {
             token.ThrowIfCancellationRequested();
             await using var transaction = await connection.BeginTransactionAsync(token);
-            var now = await store.Now(connection, transaction, token);
+            var now = await store.Now(connection, transaction, token, checkPrimary: true);
             var expires = Expiry(now, retention);
             await using (var insert = store.Command(connection, transaction,
                 $"INSERT INTO {store.Blobs}(namespace,reference,payload,expires_ms) VALUES(@p0,@p1,@p2,@p3) ON CONFLICT DO NOTHING",
@@ -83,9 +83,9 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         {
             await using var transaction = await connection.BeginTransactionAsync(token);
             await using var command = store.Command(connection, transaction,
-                $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Clock} c LEFT JOIN {store.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0", store.Namespace, key);
+                $"SELECT c.now_ms,b.payload,b.expires_ms FROM {store.Clock} c LEFT JOIN {store.Blobs} b ON b.namespace=c.namespace AND b.reference=@p1 WHERE c.namespace=@p0 AND {PrimaryPredicate}", store.Namespace, key);
             await using var reader = await command.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token)) throw Failure();
+            if (!await reader.ReadAsync(token)) throw PrimaryFailure(connection);
             var now = reader.GetInt64(0); var storeNow = Time(now);
             var expiry = reader.IsDBNull(2) ? (DateTimeOffset?)null : Time(reader.GetInt64(2));
             if (reader.IsDBNull(1) || expiry is null || expiry <= storeNow)
@@ -109,7 +109,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         {
             token.ThrowIfCancellationRequested();
             await using var transaction = await connection.BeginTransactionAsync(token);
-            var now = await store.Now(connection, transaction, token);
+            var now = await store.Now(connection, transaction, token, checkPrimary: true);
             long? original = null;
             await using (var query = store.Command(connection, transaction,
                 $"SELECT expires_ms FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1 FOR UPDATE", store.Namespace, key))
@@ -137,7 +137,7 @@ public sealed class ZLinkPostgresqlRelocationStore : IZLinkRelocationStore, IAsy
         return new(store.Run(cancellationToken, async (connection, token) =>
         {
             await using var transaction = await connection.BeginTransactionAsync(token);
-            _ = await store.Now(connection, transaction, token);
+            _ = await store.Now(connection, transaction, token, checkPrimary: true);
             await using var command = store.Command(connection, transaction,
                 $"DELETE FROM {store.Blobs} WHERE namespace=@p0 AND reference=@p1", store.Namespace, key);
             await command.ExecuteNonQueryAsync(token);
