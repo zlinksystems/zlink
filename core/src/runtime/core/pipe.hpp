@@ -562,10 +562,12 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Checks whether the pipe is full before a publish record starts.
     pipe_message_admission_t check_publish_record_hwm ();
 
-#ifdef ZLINK_HAVE_UDP
     // Initialized by session_base before the socket-side pipe is published.
-    std::shared_ptr<class udp_stream_peer_t> udp_stream_peer;
-#endif
+    // STREAM routes only: the connection's zlink_stream_send_unreliable queue.
+    std::shared_ptr<class stream_unreliable_outbox_t> unreliable_outbox;
+    // Sends activate_read to the session-side reader once. Called from the
+    // socket owner turn after an unreliable submit found the engine parked.
+    void wake_peer_reader ();
     void set_endpoint_pair (endpoint_uri_pair_t endpoint_pair_);
     const endpoint_uri_pair_t &get_endpoint_pair () const;
     void set_transport_connection_id (uint64_t connection_id_);

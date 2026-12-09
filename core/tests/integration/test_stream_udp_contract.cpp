@@ -170,11 +170,13 @@ void test_disabled_udp_bind ()
     test_context_socket_close_zero_linger (stream);
 }
 
+//  #6860: without UDP the call still serves tcp/tls/ws/wss/ipc STREAM routes,
+//  so an absent or NULL route reports NOT_CONNECTED as it does with UDP.
 void test_disabled_udp_send ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
-    assert_submit (ZLINK_SUBMIT_NOT_SUPPORTED, ENOTSUP, stream);
-    assert_submit (ZLINK_SUBMIT_NOT_SUPPORTED, ENOTSUP, stream, NULL, 0, NULL, 0);
+    assert_submit (ZLINK_SUBMIT_NOT_CONNECTED, ENOTCONN, stream);
+    assert_submit (ZLINK_SUBMIT_NOT_CONNECTED, ENOTCONN, stream, NULL, 0, NULL, 0);
     test_context_socket_close_zero_linger (stream);
 }
 
