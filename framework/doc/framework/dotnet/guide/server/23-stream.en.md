@@ -69,24 +69,9 @@ A session stands for one connection. Connect, disconnect, error and packet arriv
 callbacks, and the callbacks for one connection run in order.
 
 **Call `Context.Handlers.TryHandleAsync` from `OnDispatchAsync` to run registered packet handlers.**
-The example shows the session’s `Configure` and `OnDispatchAsync` methods.
 
 ```csharp
-public void Configure()
-{
-    Context.Handlers.AddHandler<PingHandler>(nameof(Ping));
-}
-
-public async ValueTask OnDispatchAsync(
-    ZLinkSessionDispatchContext dispatch,
-    ZLinkMessage payload,
-    CancellationToken cancellationToken)
-{
-    if (await Context.Handlers.TryHandleAsync(dispatch, payload, cancellationToken))
-        return;
-
-    throw new InvalidOperationException("Unhandled stream packet.");
-}
+--8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
 ```
 
 **The packet-arrival callback is the gate.** Registering handlers is not enough on its own; nothing
