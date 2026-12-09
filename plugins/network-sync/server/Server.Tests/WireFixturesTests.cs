@@ -8,19 +8,30 @@ namespace Zlink.NetworkSync.Server.Tests;
 
 public sealed class WireFixturesTests
 {
+    private static JsonDocument ReadFixtures() =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures.json")));
+
+    internal static string Payload(string name)
+    {
+        using var doc = ReadFixtures();
+        return doc.RootElement.EnumerateArray().Single(row => row.GetProperty("name").GetString() == name)
+            .GetProperty("payload").GetString()!;
+    }
+
     public static IEnumerable<object?[]> Fixtures()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "fixtures.json");
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        using var doc = ReadFixtures();
         foreach (var fixture in doc.RootElement.EnumerateArray())
         {
             var name = fixture.GetProperty("name").GetString()!;
             var packet = fixture.GetProperty("packet").GetString()!;
+            // The configured input handler checks the codec in ProtobufHandlerDropsInvalidInputAndAppliesTheNextInput.
             // The Framework resolves packet names before decoding, and the server never receives Pong.
             // The server only sends snapshots: the state/delta exclusivity and snapshot_us range rules are enforced
             // by protocol/validate.py, not by the server's DTOs.
             if (name is "name-mismatch" or "zero-tick-interval" or "snapshot-delta-missing-base-tick"
-                or "snapshot-state-and-delta" or "snapshot-without-state-or-delta" or "snapshot-us-zero")
+                or "snapshot-state-and-delta" or "snapshot-without-state-or-delta" or "snapshot-us-zero"
+                or "input-unknown-codec" or "input-uppercase-codec")
                 continue;
             yield return [name, packet, fixture.GetProperty("payload").GetString()!, fixture.GetProperty("valid").GetBoolean(),
                 fixture.TryGetProperty("canonical_payload", out var canonical) ? canonical.GetString() : null];
@@ -49,9 +60,6 @@ public sealed class WireFixturesTests
         using var document = JsonDocument.Parse(json);
         var fields = document.RootElement;
         var binary = fields.TryGetProperty("payload_codec", out var codec) && codec.ValueKind != JsonValueKind.Null;
-        if (binary && (codec.ValueKind != JsonValueKind.String ||
-            NetworkSyncBinaryCodec.CodecForContentType(codec.GetString()) is null))
-            throw new JsonException("Unknown payload_codec.");
         var delta = fields.TryGetProperty("delta", out _);
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return packet switch
@@ -72,7 +80,7 @@ public sealed class WireFixturesTests
     {
         var input = payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>();
         NetworkSyncBinaryCodec.ReadBytes(input.Input);
-        foreach (var action in input.Actions)
+        foreach (var action in input.Actions!)
             NetworkSyncBinaryCodec.ReadBytes(action.Payload);
         return input.ToJson();
     }

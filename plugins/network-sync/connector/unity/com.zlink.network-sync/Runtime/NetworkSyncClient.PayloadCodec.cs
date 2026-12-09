@@ -18,7 +18,16 @@ namespace Zlink.NetworkSync
 
             public abstract T Decode<T>(JsonElement element);
 
-            public abstract Func<TState, TState>? ReadDelta(JsonElement delta, PrepareDelta? prepare);
+            public Func<TState, TState>? ReadDelta(JsonElement delta, PrepareDelta? prepare)
+            {
+                if (prepare is not null)
+                    return prepare(this, delta);
+                if (WireContentType is not null)
+                    NetworkSyncBinaryCodec.ReadBytes(delta);
+                return null;
+            }
+
+            public virtual void ValidateGameType(Type type, string parameterName) { }
 
             public abstract INetworkSyncInputPacket PrepareInput(TInput input,
                 NetworkSyncAction<TAction>[] actions, out long? encodedSize);
@@ -41,9 +50,6 @@ namespace Zlink.NetworkSync
             public override T Decode<T>(JsonElement element) =>
                 element.Deserialize<T>(ZlinkStreamJsonCodec.SerializerOptions)!;
 
-            public override Func<TState, TState>? ReadDelta(JsonElement delta, PrepareDelta? prepare) =>
-                prepare is null ? null : baseline => prepare(this, delta)(baseline);
-
             public override INetworkSyncInputPacket PrepareInput(TInput input,
                 NetworkSyncAction<TAction>[] actions, out long? encodedSize)
             {
@@ -62,14 +68,8 @@ namespace Zlink.NetworkSync
 
             public override T Decode<T>(JsonElement element) => _codec.Decode<T>(element);
 
-            public override Func<TState, TState>? ReadDelta(JsonElement delta, PrepareDelta? prepare)
-            {
-                if (prepare is not null)
-                    return prepare(this, delta);
-                // Validate the wire value even when the game has no delta decoder.
-                NetworkSyncBinaryCodec.ReadBytes(delta);
-                return null;
-            }
+            public override void ValidateGameType(Type type, string parameterName) =>
+                _codec.ValidateGameType(type, parameterName);
 
             public override INetworkSyncInputPacket PrepareInput(TInput input,
                 NetworkSyncAction<TAction>[] actions, out long? encodedSize)

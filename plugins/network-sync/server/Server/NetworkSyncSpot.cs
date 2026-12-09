@@ -105,6 +105,9 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     {
         var options = Options ?? throw new ArgumentNullException(nameof(Options));
         _payloadCodec = options.Validate(_clock.TimestampFrequency);
+        _payloadCodec.ValidateGameType(typeof(TInput));
+        _payloadCodec.ValidateGameType(typeof(TAction));
+        _payloadCodec.ValidateGameType(typeof(TState));
         if (_payloadCodec is NetworkSyncPayloadCodec.Binary)
             Context.Handlers.AddActorPacket<BinaryInputHandler, TActor>(NetworkSyncSession.InputPacket);
         else
@@ -179,6 +182,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         if (arguments[0] != typeof(TState))
             throw new InvalidOperationException(
                 $"{GetType().Name} implements INetworkSyncDeltaEncoder<{arguments[0].Name}, ...> but its state type is {typeof(TState).Name}.");
+        _payloadCodec.ValidateGameType(arguments[1]);
         return (ISnapshotDelta<TState>)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>)
             .GetMethod(nameof(NewDelta), BindingFlags.NonPublic | BindingFlags.Instance)!
             .MakeGenericMethod(arguments[1]).Invoke(this, null)!;
@@ -304,12 +308,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             recipient.Rewind.ObserveInput(message, currentEpoch, arrivedAt);
         }
         var arrivalTick = _match.LatestTick.Tick;
-        var convertedActions = message.Actions.Length == 0
+        var wireActions = message.Actions!;
+        var convertedActions = wireActions.Length == 0
             ? Array.Empty<SimulationAction<TAction>>()
-            : new SimulationAction<TAction>[message.Actions.Length];
+            : new SimulationAction<TAction>[wireActions.Length];
         for (var i = 0; i < convertedActions.Length; i++)
         {
-            var action = message.Actions[i];
+            var action = wireActions[i];
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
             {
@@ -382,6 +387,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
         public override long TimestampFrequency => clock.TimestampFrequency;
 
+        public double MonotonicSeconds => (double)clock.GetTimestamp() / TimestampFrequency;
+
         public override long GetTimestamp() => Sample = clock.GetTimestamp();
     }
 
@@ -410,6 +417,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     {
         if (message.PayloadCodec != _payloadCodec.WireContentType)
             return DropInput(actor, new InvalidDataException("The input payload codec does not match the match codec."));
+        if (message.Actions is null)
+            return DropInput(actor, new JsonException("Input actions must be a JSON array."));
 
         NetworkSyncInputV1<TInput, TAction> input;
         try
@@ -427,7 +436,11 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     private ValueTask DropInput(TActor actor, Exception error)
     {
-        _logger.LogWarning(error, "Network Sync input payload decode failed for Actor {ActorId}.", actor.Context.ActorId);
+        var actorId = actor.Context.ActorId;
+        if (_recipients.TryGetValue(actorId, out var recipient) &&
+            recipient.ShouldReportInputRejection(_clock.MonotonicSeconds, out var rejected))
+            _logger.LogWarning(error, "Network Sync input payload decode failed for Actor {ActorId} ({RejectedPackets} rejected).",
+                actorId, rejected);
         return ValueTask.CompletedTask;
     }
 
@@ -446,7 +459,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             {
                 var codec = (NetworkSyncPayloadCodec.Binary)payloadCodec;
                 var input = codec.Decode<TInput>(encoded.Input);
-                var actions = Array.ConvertAll(encoded.Actions,
+                var actions = Array.ConvertAll(encoded.Actions!,
                     action => new ActionV1<TAction>(action.Id, codec.Decode<TAction>(action.Payload), action.View));
                 return new(encoded.MatchId, encoded.Epoch, encoded.TargetTick, encoded.T1Us,
                     encoded.LastSnapshotTick, input, actions);

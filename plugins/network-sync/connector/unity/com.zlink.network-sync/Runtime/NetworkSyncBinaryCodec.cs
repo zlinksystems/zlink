@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
+using System;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 
@@ -22,6 +23,20 @@ namespace Zlink.NetworkSync
 
         public T Decode<T>(JsonElement element) =>
             _codec.Decode<T>(new ZlinkStreamEncodedPayload(_registration.Codec, ReadBytes(element)));
+
+        public void ValidateGameType(Type type, string parameterName)
+        {
+            if (_registration.Codec != ZlinkStreamCodec.Protobuf)
+                return;
+
+            // The Unity package can run without a reference to Google.Protobuf.
+            var message = Array.Exists(type.GetInterfaces(), contract =>
+                contract.FullName == "Google.Protobuf.IMessage" &&
+                contract.Assembly.GetName().Name == "Google.Protobuf");
+            if (!message)
+                throw new ArgumentException($"Protobuf game payload type '{type}' must implement Google.Protobuf.IMessage.",
+                    parameterName);
+        }
 
         public static byte[] ReadBytes(JsonElement element)
         {

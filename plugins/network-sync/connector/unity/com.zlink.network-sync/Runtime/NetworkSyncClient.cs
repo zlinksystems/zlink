@@ -88,7 +88,7 @@ namespace Zlink.NetworkSync
         private ulong? _announcedSnapshotUs;
         private decimal _tickWaitUs;
         private readonly List<PendingAction> _pendingActions = new();
-        private PrepareDelta? _prepareDelta;
+        private (Type Type, PrepareDelta Prepare)? _deltaDecoder;
         private readonly MatchClock _clock = new();
         private NetworkSyncPrediction<TInput, TAction, TState>? _prediction;
         private INetworkSyncPredictor<TInput, TAction, TState>? _predictionCallbacks;
@@ -100,6 +100,7 @@ namespace Zlink.NetworkSync
 
         private IZlinkStreamConnector? _connector;
         private PayloadCodec _payloadCodec = PayloadCodec.Json;
+        private PayloadRejectionWarnings _snapshotWarnings;
         private IDisposable? _connectionStateHandler;
         private IDisposable? _pongHandler;
         private IDisposable? _snapshotHandler;
@@ -157,12 +158,14 @@ namespace Zlink.NetworkSync
         {
             if (_disposed) throw new ObjectDisposedException(GetType().Name);
             if (decoder is null) throw new ArgumentNullException(nameof(decoder));
-            if (_prepareDelta is not null) throw new InvalidOperationException("A delta decoder is already registered.");
-            _prepareDelta = (codec, element) =>
+            if (_deltaDecoder is not null) throw new InvalidOperationException("A delta decoder is already registered.");
+            _payloadCodec.ValidateGameType(typeof(TDelta), nameof(decoder));
+            PrepareDelta prepare = (codec, element) =>
             {
                 var delta = codec.Decode<TDelta>(element);
                 return baseline => decoder.Apply(baseline, delta);
             };
+            _deltaDecoder = (typeof(TDelta), prepare);
             return this;
         }
 
@@ -181,6 +184,11 @@ namespace Zlink.NetworkSync
                 throw new ArgumentException("Use Manual dispatch.", nameof(connector));
 
             var payloadCodec = PayloadCodec.Resolve(connector.Options.PayloadCodec);
+            payloadCodec.ValidateGameType(typeof(TInput), nameof(connector));
+            payloadCodec.ValidateGameType(typeof(TAction), nameof(connector));
+            payloadCodec.ValidateGameType(typeof(TState), nameof(connector));
+            if (_deltaDecoder is { } delta)
+                payloadCodec.ValidateGameType(delta.Type, nameof(connector));
 
             _connectionStateHandler = connector.OnConnectionStateChanged(OnConnectionStateChanged);
             try
@@ -502,7 +510,7 @@ namespace Zlink.NetworkSync
             _connector = null;
             _payloadCodec = PayloadCodec.Json;
             _predictionCallbacks = null;
-            _prepareDelta = null;
+            _deltaDecoder = null;
             _pendingActions.Clear();
             _prediction = null;
             _matchId = null;
@@ -533,37 +541,47 @@ namespace Zlink.NetworkSync
         )
         {
             if (change.Current == ZlinkStreamConnectionState.Connected &&
-                (change.Previous is ZlinkStreamConnectionState.Reconnecting or ZlinkStreamConnectionState.Disconnected) &&
-                _epoch is not null)
-                ResetTimeline(_clock.TickUs);
+                change.Previous is ZlinkStreamConnectionState.Reconnecting or ZlinkStreamConnectionState.Disconnected)
+            {
+                _snapshotWarnings = default;
+                if (_epoch is not null)
+                    ResetTimeline(_clock.TickUs);
+            }
             return default;
         }
 
         private ValueTask OnSnapshot(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            var encoded = message.Payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>();
-            if (encoded is null || !Matches(encoded.Anchor))
-                return default;
-            if (encoded.PayloadCodec != _payloadCodec.WireContentType)
-                return DropSnapshot(new InvalidDataException("The snapshot payload codec does not match the connector payload codec."));
-
             NetworkSyncSnapshotV1<TState> snapshot;
             Func<TState, TState>? applyDelta;
+            ulong? decodingBaseTick = null;
             try
             {
+                var encoded = message.Payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>();
+                if (encoded?.Anchor is null)
+                    throw new JsonException("A snapshot must be a JSON object with an anchor.");
+                if (!Matches(encoded.Anchor))
+                    return default;
+                if (encoded.PayloadCodec != _payloadCodec.WireContentType)
+                    throw new InvalidDataException("The snapshot payload codec does not match the connector payload codec.");
+
+                decodingBaseTick = encoded.BaseTick;
                 snapshot = encoded.DecodeState(_payloadCodec.Decode<TState>);
-                applyDelta = encoded.HasDelta ? _payloadCodec.ReadDelta(encoded.Delta, _prepareDelta) : null;
+                applyDelta = encoded.HasDelta ? _payloadCodec.ReadDelta(encoded.Delta, _deltaDecoder?.Prepare) : null;
             }
             catch (Exception error)
             {
-                return DropSnapshot(error);
+                if (decodingBaseTick is { } baseTick)
+                    RequireFullSnapshot(baseTick);
+                DropSnapshot(error, now);
+                return default;
             }
 
             EnterEpoch(snapshot.Anchor);
             AdoptAnchor(snapshot.Anchor);
             var fullState = snapshot.HasState;
-            var usable = fullState || TryApplyDelta(snapshot, applyDelta);
+            var usable = fullState || TryApplyDelta(snapshot, applyDelta, now);
             if (fullState)
                 FullSnapshotRequired = false;
             if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
@@ -591,12 +609,11 @@ namespace Zlink.NetworkSync
             return default;
         }
 
-        private ValueTask DropSnapshot(Exception error)
+        private void DropSnapshot(Exception error, ulong now)
         {
-            var message = $"Network Sync snapshot payload decode failed: {error.Message}";
-            Trace.TraceWarning(message);
+            if (_snapshotWarnings.TryReport(now / 1_000_000d, out var rejected))
+                Trace.TraceWarning($"Network Sync snapshot payload decode failed ({rejected} rejected): {error.Message}");
             SnapshotRejected?.Invoke(error);
-            return default;
         }
 
         // The server is ahead of the IDs handed out so far (for example after a reconnect). Actions never sent
@@ -615,7 +632,7 @@ namespace Zlink.NetworkSync
         }
 
         // Applies the delta to the retained baseline. Without one, the input acknowledgement is omitted so the server sends full state.
-        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot, Func<TState, TState>? applyDelta)
+        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot, Func<TState, TState>? applyDelta, ulong now)
         {
             var baseTick = snapshot.BaseTick!.Value;
             NetworkSyncSnapshotV1<TState>? baseline = null;
@@ -625,8 +642,7 @@ namespace Zlink.NetworkSync
 
             if (baseline is null || applyDelta is null)
             {
-                FullSnapshotRequired = true;
-                BaselineMissing?.Invoke(baseTick);
+                RequireFullSnapshot(baseTick);
                 return false;
             }
 
@@ -636,14 +652,17 @@ namespace Zlink.NetworkSync
             }
             catch (Exception error)
             {
-                // A delta the decoder or the DTO cannot handle is dropped like one without a baseline. The error
-                // is reported, not swallowed, but it must not travel into the game's dispatch.
-                FullSnapshotRequired = true;
-                BaselineMissing?.Invoke(baseTick);
-                SnapshotRejected?.Invoke(error);
+                RequireFullSnapshot(baseTick);
+                DropSnapshot(error, now);
                 return false;
             }
             return true;
+        }
+
+        private void RequireFullSnapshot(ulong baseTick)
+        {
+            FullSnapshotRequired = true;
+            BaselineMissing?.Invoke(baseTick);
         }
 
         private bool Matches(MatchTimelineAnchor anchor) =>

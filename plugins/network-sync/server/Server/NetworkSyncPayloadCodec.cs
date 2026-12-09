@@ -13,6 +13,8 @@ internal abstract class NetworkSyncPayloadCodec
 
     public abstract ISnapshotPayload Prepare<T>(T value);
 
+    public virtual void ValidateGameType(Type type) { }
+
     public static NetworkSyncPayloadCodec Resolve(string? contentType)
     {
         if (string.Equals(contentType, NetworkSyncOptions.JsonCodec, StringComparison.OrdinalIgnoreCase))
@@ -44,6 +46,8 @@ internal abstract class NetworkSyncPayloadCodec
         private readonly NetworkSyncBinaryCodec _codec = new(codec, (IZlinkStreamCodecRegistration)codec);
 
         public override string WireContentType => _codec.ContentType;
+
+        public override void ValidateGameType(Type type) => _codec.ValidateGameType(type, nameof(NetworkSyncOptions.Codec));
 
         public T Decode<T>(JsonElement value) => _codec.Decode<T>(value);
 

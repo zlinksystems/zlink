@@ -13,7 +13,8 @@ internal sealed record NetworkSyncInputV1<TInput, TAction>(
     [property: JsonPropertyName("t1_us")] ulong T1Us,
     [property: JsonPropertyName("last_snapshot_tick")] ulong? LastSnapshotTick,
     TInput Input,
-    ActionV1<TAction>[] Actions,
+    // The input handler rejects both a missing array and an explicit null before accepting the packet.
+    ActionV1<TAction>[]? Actions = null,
     [property: JsonPropertyName("payload_codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? PayloadCodec = null);
 

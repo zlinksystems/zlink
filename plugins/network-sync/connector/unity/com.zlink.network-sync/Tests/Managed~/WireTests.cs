@@ -15,8 +15,8 @@ public sealed class WireTests
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures.json")));
         foreach (var row in document.RootElement.EnumerateArray())
         {
-            // The connector sends View values; strict rejection of server input is covered by the server fixture test.
-            if (row.GetProperty("name").GetString() == "numeric-fraction-q16")
+            // The server input handler owns rejection for these input fixtures.
+            if (row.GetProperty("name").GetString() is "numeric-fraction-q16" or "input-unknown-codec" or "input-uppercase-codec")
                 continue;
             yield return new object?[]
             {
@@ -51,9 +51,6 @@ public sealed class WireTests
     {
         using var document = JsonDocument.Parse(json);
         var binary = document.RootElement.TryGetProperty("payload_codec", out var codec) && codec.ValueKind != JsonValueKind.Null;
-        if (binary && (codec.ValueKind != JsonValueKind.String ||
-            NetworkSyncBinaryCodec.CodecForContentType(codec.GetString()) is null))
-            throw new JsonException("Unknown payload_codec.");
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return packet switch
         {

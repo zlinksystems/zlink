@@ -20,11 +20,15 @@ internal sealed class SnapshotRecipient<TState>(
     private readonly long _retainTicks = Math.Min(retainTicks, MaximumRetainedTicks);
     private long _sentEpoch = long.MinValue;
     private long? _ackedTick;
+    private PayloadRejectionWarnings _inputWarnings;
 
     public ulong? LastAppliedInputTick { get; private set; }
     public bool UsedFallbackInput { get; private set; }
     public InputSample? Feedback { get; set; }
     public RewindValidator Rewind { get; } = rewind;
+
+    public bool ShouldReportInputRejection(double nowSeconds, out long rejected) =>
+        _inputWarnings.TryReport(nowSeconds, out rejected);
 
     public void RecordAppliedInput(long? tick, bool usedFallback)
     {
@@ -47,6 +51,7 @@ internal sealed class SnapshotRecipient<TState>(
     public void Rebind(IZLinkBoundSession session)
     {
         _session = session;
+        _inputWarnings = default;
         ClearBaseline();
     }
 
