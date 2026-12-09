@@ -358,7 +358,8 @@ Node direct와 channel operation은 target selection과 submit을 한 호출로 
 
 <a id="channel-selection-result"></a>
 Channel client는 ChannelName을 process-local route index에서 찾아 RouteMesh MeshNode 또는 ClientServer
-client 하나를 선택한다. 선택 결과는 이 절이 정한다.
+client 하나를 선택한다. 선택 결과는 이 절이 정한다. RID를 직접 지정하는 Node direct request는 이 선택을 거치지 않으며
+[Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)의 「연결 준비 전 request」를 따른다.
 
 - Index에 없는 이름은 `NotFound`로 끝내고 다른 MeshNode나 ClientServer client를 검색하거나 relay하지 않는다.
 - RouteMesh 송신 경로는 기다리지 않는다. [ready target](02-glossary.ko.md#ready-target) snapshot 자체가 없으면
