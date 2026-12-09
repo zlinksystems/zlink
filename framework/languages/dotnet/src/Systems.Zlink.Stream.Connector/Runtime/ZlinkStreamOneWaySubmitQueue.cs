@@ -226,7 +226,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
             lock (_unreliableGate)
             {
                 _accepting = false;
-                Array.Clear(_unreliable);
+                Array.Clear(_unreliable, 0, _unreliable.Length);
                 _unreliableCount = 0;
                 _unreliableReady.TrySetResult(true);
             }
