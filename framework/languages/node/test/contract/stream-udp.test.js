@@ -361,36 +361,42 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
   assert.deepEqual(frames[1][1], Buffer.from([1, 0, 1, 0, 1]));
 });
 
-test('cross-node bound session unreliable modifier sends the regular relay payload', async () => {
-  const relayed = [];
-  const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {},
-    targetProvider: () => ({
-      actorRef: {
-        actorId: 'actor', meshName: 'mesh', nodeRid: 'actor-node',
-        objectGeneration: 1n, bindingGeneration: 1n
+for (const routerProjection of [true, false]) {
+  test(`cross-node bound session preserves the unreliable channel (router projection=${routerProjection})`, async () => {
+    const native = [];
+    const node = {};
+    const session = new ZLinkNativeFallbackBoundSession({
+      runtime: {
+        async sendNativeBoundSession(...args) {
+          native.push(args);
+          return { status: ZLinkSubmitStatus.Submitted };
+        }
       },
-      remoteTarget: {
-        sessionNodeRid: 'session-node', routerChannelId: 'router',
-        targetNodeRid: 'session-node', spotId: 'entry'
-      }
-    }),
-    routedTransport: {
-      async submit(...args) {
-        relayed.push(args);
-        return { status: ZLinkSubmitStatus.Submitted };
-      }
-    },
-    actorId: 'actor',
-    remoteActorPacketTargetProvider: () => undefined,
-    localActorProvider: () => false,
-    flowCreationEnabled: () => false
+      targetProvider: () => ({
+        actorRef: {
+          actorId: 'actor', meshName: 'mesh', nodeRid: 'actor-node',
+          objectGeneration: 1n, bindingGeneration: 1n
+        },
+        sessionNodeRid: 'session-node',
+        remoteTarget: routerProjection ? {
+          sessionNodeRid: 'session-node', routerChannelId: 'router',
+          targetNodeRid: 'session-node', spotId: 'entry'
+        } : undefined
+      }),
+      nativeActorNodeProvider: () => node,
+      actorId: 'actor',
+      localActorProvider: () => true,
+      flowCreationEnabled: () => false
+    });
+    await session.send({ position: 1 }).packetName('Snapshot').submit();
+    await session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit();
+    assert.equal(native.length, 2);
+    assert.equal(native[0][0], node);
+    assert.equal(native[0][1].bindingGeneration, 1n);
+    assert.equal(native[0].at(-1), undefined);
+    assert.deepEqual(native[1], [...native[0].slice(0, -1), 0]);
   });
-  await session.send({ position: 1 }).packetName('Snapshot').submit();
-  await session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit();
-  assert.equal(relayed.length, 2);
-  assert.deepEqual(relayed[0], relayed[1]);
-});
+}
 
 test('UDP dispatch rejects stale and unknown generations and uses the same handler for both paths', async () => {
   const handled = [];

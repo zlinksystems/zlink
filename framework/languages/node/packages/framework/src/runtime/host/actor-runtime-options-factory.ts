@@ -241,6 +241,7 @@ export class ZLinkActorRuntimeOptionsFactory {
             const binding = state?.boundSession;
             return {
               remoteTarget: state?.remoteBoundSessionTargetFor(binding),
+              sessionNodeRid: binding?.sessionNodeRid,
               actorRef:
                 actorRef === undefined || objectGeneration === undefined
                   ? undefined
