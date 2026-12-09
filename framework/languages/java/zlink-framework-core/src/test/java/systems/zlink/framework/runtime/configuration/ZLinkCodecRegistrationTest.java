@@ -14,6 +14,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -21,6 +22,23 @@ import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 final class ZLinkCodecRegistrationTest {
+    @Test
+    void protobufSerializerReportsCompleteTypeNameForRejectedValues() {
+        IllegalArgumentException nullFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkProtobufMessageSerializer.INSTANCE.serialize(null));
+        IllegalArgumentException objectFailure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ZLinkProtobufMessageSerializer.INSTANCE.serialize(new Object()));
+
+        assertEquals("Protobuf codec cannot serialize value of type null", nullFailure.getMessage());
+        assertEquals(
+                "Protobuf codec cannot serialize value of type java.lang.Object",
+                objectFailure.getMessage());
+    }
+
     @Test
     void protobufMessageLiteIsBuiltInWithoutExtensionRegistration() {
         ZLinkCodecRegistration registration = new ZLinkCodecRegistration();

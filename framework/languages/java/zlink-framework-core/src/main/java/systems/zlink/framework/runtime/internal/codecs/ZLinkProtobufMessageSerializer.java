@@ -54,7 +54,11 @@ public final class ZLinkProtobufMessageSerializer
         }
         throw new IllegalArgumentException(
                 "Protobuf codec cannot serialize value of type "
-                        + value == null ? "null" : value.getClass().getName());
+                        + valueTypeName(value));
+    }
+
+    private static String valueTypeName(Object value) {
+        return value == null ? "null" : value.getClass().getName();
     }
 
     public static boolean canSerialize(Class<?> type) {
