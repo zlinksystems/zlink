@@ -488,6 +488,7 @@ napi_value create_recv_message_value (napi_env env,
 napi_value create_router_recv_message_value (napi_env env,
                                              const zlink_routing_id_t &routing_id,
                                              uint64_t reply_token,
+                                             uint64_t route_generation,
                                              zlink_msg_t *parts,
                                              size_t part_count,
                                              napi_value allocator,
@@ -502,54 +503,73 @@ napi_value create_router_recv_message_value (napi_env env,
       && std::none_of (parts, parts + part_count, [managed_part_limit] (const zlink_msg_t &part) {
           return zlink_msg_size (&part) >= managed_part_limit;
       });
-    napi_value obj;
-    if (prefers_managed && !use_managed_parts && part_count > 1) {
-        // A reader that asked for managed storage but holds a large part keeps
-        // the unchanged multipart receive shape.
+    // A reader that asked for managed storage but holds a large part keeps
+    // the unchanged multipart receive shape.
+    const bool uses_snapshot_parts =
+      prefers_managed && !use_managed_parts && part_count > 1;
+    napi_value obj = NULL;
+    napi_property_descriptor properties[4];
+    size_t property_count = 0;
+
+    if (uses_snapshot_parts) {
         obj = create_recv_message_value (
           env, routing_id, parts, part_count, allocator, routing_id_storage);
-        if (!obj)
-            return NULL;
-        if (reply_token != 0) {
-            napi_value value;
-            napi_create_bigint_uint64 (env, reply_token, &value);
-            napi_set_named_property (env, obj, "replyToken", value);
-        }
-        return obj;
-    }
-    if (use_managed_parts) {
+    } else if (use_managed_parts) {
         // Terminal readers own JS Buffers for the whole record. Materialize
         // every part before returning so payload access and close stay on the
         // JS side regardless of multipart width.
         obj = create_received_message_buffers (env, parts, part_count, allocator);
-        if (!obj)
-            return NULL;
-    } else if (part_count == 1) {
-        napi_create_object (env, &obj);
-        napi_value native_message = move_message_to_native_frame_value (env, &parts[0]);
-        if (!native_message)
-            return NULL;
-        napi_set_named_property (env, obj, "nativeMessage", native_message);
     } else {
-        napi_create_object (env, &obj);
-        napi_value frames;
-        napi_create_array_with_length (env, part_count, &frames);
-        for (size_t i = 0; i < part_count; ++i) {
-            napi_value frame = move_message_to_native_frame_value (env, &parts[i]);
-            if (!frame)
+        napi_value payload;
+        const char *payload_name;
+        if (part_count == 1) {
+            payload = move_message_to_native_frame_value (env, &parts[0]);
+            if (!payload)
                 return NULL;
-            napi_set_element (env, frames, static_cast<uint32_t> (i), frame);
+            payload_name = "nativeMessage";
+        } else {
+            if (napi_create_array_with_length (env, part_count, &payload) != napi_ok)
+                return NULL;
+            for (size_t i = 0; i < part_count; ++i) {
+                napi_value frame = move_message_to_native_frame_value (env, &parts[i]);
+                if (!frame
+                    || napi_set_element (env, payload, static_cast<uint32_t> (i), frame)
+                         != napi_ok)
+                    return NULL;
+            }
+            payload_name = "nativeFrames";
         }
-        napi_set_named_property (env, obj, "nativeFrames", frames);
+        if (napi_create_object (env, &obj) != napi_ok)
+            return NULL;
+        properties[property_count++] =
+          {payload_name, NULL, NULL, NULL, NULL, payload, napi_default_jsproperty, NULL};
     }
-    napi_value rid = create_routing_id_value_reusing (
-      env, routing_id, routing_id_storage);
-    napi_set_named_property (env, obj, "routingId", rid);
+    if (!obj)
+        return NULL;
+    if (!uses_snapshot_parts) {
+        napi_value rid = create_routing_id_value_reusing (
+          env, routing_id, routing_id_storage);
+        if (!rid)
+            return NULL;
+        properties[property_count++] =
+          {"routingId", NULL, NULL, NULL, NULL, rid, napi_default_jsproperty, NULL};
+    }
     if (reply_token != 0) {
         napi_value value;
-        napi_create_bigint_uint64 (env, reply_token, &value);
-        napi_set_named_property (env, obj, "replyToken", value);
+        if (napi_create_bigint_uint64 (env, reply_token, &value) != napi_ok)
+            return NULL;
+        properties[property_count++] =
+          {"replyToken", NULL, NULL, NULL, NULL, value, napi_default_jsproperty, NULL};
     }
+    napi_value generation;
+    if (napi_create_bigint_uint64 (env, route_generation, &generation) != napi_ok)
+        return NULL;
+    properties[property_count++] =
+      {"routeGeneration", NULL, NULL, NULL, NULL, generation, napi_default_jsproperty, NULL};
+    // One define call owns the envelope's root fields; defining (not assigning)
+    // also keeps inherited setters out of the receive path.
+    if (napi_define_properties (env, obj, property_count, properties) != napi_ok)
+        return NULL;
     return obj;
 }
 
@@ -577,14 +597,11 @@ int router_recv_message_value (napi_env env,
     const uint64_t route_generation = zlink_router_recv_route_generation (router);
     copy_routing_id (&peer_rid, peer_rid_ptr);
     *out = create_router_recv_message_value (
-      env, peer_rid, reply_token, parts.data (), parts.size (),
+      env, peer_rid, reply_token, route_generation, parts.data (), parts.size (),
       allocator, managed_part_limit, routing_id_storage);
     parts.close ();
     if (!*out)
         return ZLINK_RECV_INTERNAL_ERROR;
-    napi_value generation;
-    napi_create_bigint_uint64 (env, route_generation, &generation);
-    napi_set_named_property (env, *out, "routeGeneration", generation);
     return ZLINK_RECV_OK;
 }
 
