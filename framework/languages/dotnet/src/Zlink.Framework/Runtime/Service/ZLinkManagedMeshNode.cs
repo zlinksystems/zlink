@@ -196,6 +196,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RoutingId,
         ZLinkServiceWireCodec.BoundSessionReplacedRecord
     >? _boundSessionReplacedNotificationHandler;
+    private Func<
+        RoutingId,
+        ServiceWireCodec.BoundSessionSend36,
+        byte[],
+        ValueTask
+    >? _boundSessionSendHandler;
     private IInstanceSpotActivationTarget? _instanceSpotActivationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
     private volatile ICanonicalRelocationTarget? _canonicalRelocationTarget;
@@ -1532,6 +1538,137 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (peer is null || !peer.Admitted)
             return false;
         return TryScheduleRoutedSend(peer.PhysicalRoutingId, [encoded]);
+    }
+
+    internal void SetBoundSessionSendHandler(
+        Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask> handler
+    )
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        RunState(() =>
+        {
+            ThrowIfDisposed();
+            if (
+                _boundSessionSendHandler is not null
+                && !ReferenceEquals(_boundSessionSendHandler, handler)
+            )
+                throw new InvalidOperationException(
+                    "A bound-session send handler is already registered."
+                );
+            _boundSessionSendHandler = handler;
+        });
+    }
+
+    // 04-session/02-session-actor-binding §6: the push is boundSessionSend(36)
+    // with the generated head frame and one framework multipart payload frame.
+    private static IReadOnlyList<ReadOnlyMemory<byte>> CreateBoundSessionSendWire(
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame
+    ) =>
+        [
+            ServiceWireCodec.EncodeBoundSessionSend36Header(
+                record,
+                ServiceWireCodec.DecodeContext.Empty
+            ),
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                new ReadOnlyMemory<byte>[] { frame }
+            ),
+        ];
+
+    internal SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame
+    )
+    {
+        var wire = CreateBoundSessionSendWire(record, frame);
+        var peer = RunState(() => _peersByRid.GetValueOrDefault(sessionNodeRid));
+        if (peer is not { Admitted: true })
+            return SubmitResult.NotConnected;
+        return SubmitRoutedApplicationSend(peer, wire);
+    }
+
+    internal async ValueTask SendBoundSessionDirectAsync(
+        RoutingId sessionNodeRid,
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    )
+    {
+        var peer = RequireDirectPeer(sessionNodeRid);
+        await SendDirectWireAsync(
+                peer.PhysicalRoutingId,
+                CreateBoundSessionSendWire(record, frame),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: sessionNodeRid);
+    }
+
+    // 04-session/02-session-actor-binding §6/§8.1: ingress only decodes and
+    // orders the record; the Session owner's binding lane decides admission.
+    private bool ProcessBoundSessionSend(RoutingId sourceRid, byte[] head, Received received)
+    {
+        ServiceWireCodec.BoundSessionSend36 record;
+        try
+        {
+            record = ServiceWireCodec.DecodeBoundSessionSend36Header(
+                head,
+                ServiceWireCodec.DecodeContext.Empty
+            );
+        }
+        catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException)
+        {
+            RejectProtocolRecord(received, sourceRid);
+            return false;
+        }
+        if (
+            received.MessageType == ReceivedMessageType.Request
+            || received.Parts.Count != 2
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
+                received.Parts[1],
+                out var payloadParts
+            )
+        )
+        {
+            RejectProtocolRecord(received, sourceRid);
+            return false;
+        }
+        byte[] frame;
+        try
+        {
+            var total = 0;
+            foreach (var part in payloadParts)
+                total += part.Size;
+            frame = new byte[total];
+            var offset = 0;
+            foreach (var part in payloadParts)
+            {
+                part.AsReadOnlySpan().CopyTo(frame.AsSpan(offset));
+                offset += part.Size;
+            }
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(payloadParts);
+        }
+        var handler = RunState(() => _boundSessionSendHandler);
+        if (handler is null)
+            return false;
+        // The routed scheduler is the ordered one-way ingress lane: pushes from
+        // one node reach the Session owner's binding lane in ingress order.
+        RunRoutedOperation(async () =>
+        {
+            try
+            {
+                await handler(sourceRid, record, frame).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (_logicalMulticastDispatchErrors is { } reporter)
+            {
+                reporter.ReportRuntimeTaskException(nameof(ProcessBoundSessionSend), failure);
+            }
+        });
+        return false;
     }
 
     public void SetInstanceSpotActivationTarget(IInstanceSpotActivationTarget target)
@@ -7606,6 +7743,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     break;
                 return ProcessStateful(sourceRid, sourceGeneration, stateful, ref ownership);
             }
+            case ServiceWireConstants.Command.BoundSessionSend:
+                return ProcessBoundSessionSend(sourceRid, head.ToArray(), received);
             case ServiceWireConstants.Command.ActorJoin:
             {
                 if (
@@ -7942,11 +8081,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         // The receive loop submits to the existing ordered scheduler before
         // a Node mailbox can publish a second claim for this source.
-        // Push has no application turn on this node. Actor relays transfer
-        // the inbound permit to their existing Actor admission path.
-        var pushPermit = ZLinkRemoteSessionPushProtocol.IsPush(header)
-            ? ownership.TakeAdmission()
-            : null;
+        // Actor relays transfer the inbound permit to their existing Actor
+        // admission path.
         var relay = new ZLinkBackendRouteReceived(
             [],
             sourceRid,
@@ -7962,12 +8098,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (
             !RunRoutedOperation(() =>
             {
-                pushPermit?.Dispose();
                 return dispatch(relay, header, _stop?.Token ?? CancellationToken.None).AsTask();
             })
         )
         {
-            pushPermit?.Dispose();
             relay.Dispose();
         }
         return true;
