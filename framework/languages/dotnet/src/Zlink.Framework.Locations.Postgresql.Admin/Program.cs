@@ -149,7 +149,7 @@ try
             }
             catch (MissingClock) { Console.Error.WriteLine("Store clock is missing."); return 3; }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { break; }
-            catch (Exception e) when (e is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException) {
+            catch (Exception e) when (e is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException or System.Net.Sockets.SocketException) {
                 if (shutdown.IsCancellationRequested) break;
                 Console.Error.WriteLine("PostgreSQL Store operation failed.");
                 try { await Task.Delay(TimeSpan.FromSeconds(1), shutdown.Token); } catch (OperationCanceledException) { break; } }
@@ -198,7 +198,7 @@ try
     }
 }
 catch (MissingClock) { Console.Error.WriteLine("Store clock is missing."); return 3; }
-catch (Exception e) when (e is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
+catch (Exception e) when (e is NpgsqlException or IOException or TimeoutException or OperationCanceledException or InvalidOperationException or System.Net.Sockets.SocketException)
 { Console.Error.WriteLine("PostgreSQL Store operation failed."); return 4; }
 
 internal sealed record Config

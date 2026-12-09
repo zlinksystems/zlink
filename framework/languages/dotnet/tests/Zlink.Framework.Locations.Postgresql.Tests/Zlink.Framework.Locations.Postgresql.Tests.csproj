@@ -11,7 +11,14 @@
     <PackageReference Include="Xunit.SkippableFact" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/Zlink.Framework.Locations.Postgresql/Zlink.Framework.Locations.Postgresql.csproj" />
+    <ProjectReference Include="../../src/Zlink.Framework.Locations.Postgresql.Admin/Zlink.Framework.Locations.Postgresql.Admin.csproj" ReferenceOutputAssembly="false" />
     <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs" />
     <Compile Include="../Common/ProviderSpiContract.cs" Link="Common/ProviderSpiContract.cs" />
   </ItemGroup>
+  <Target Name="CopyPostgresqlAdminToolForProcessTests" AfterTargets="Build">
+    <ItemGroup>
+      <PostgresqlAdminToolFiles Include="../../src/Zlink.Framework.Locations.Postgresql.Admin/bin/$(Configuration)/$(TargetFramework)/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PostgresqlAdminToolFiles)" DestinationFolder="$(OutDir)admin-tool" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
