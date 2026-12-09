@@ -19,6 +19,7 @@ import type {
   SendSubmission,
 } from '../../contracts/messaging/operations';
 import { normalizeOperationPayload } from '../buffers/message_conversion';
+import { consumeAcceptedSendMessage } from './message_snapshot';
 import { createError } from '../errors/error_mapping';
 import { withRuntimeErrorMessage } from '../errors/error_state';
 import { constants } from 'node:os';
@@ -100,12 +101,15 @@ function requestError(result: number, message: string): RequestError {
   return withRuntimeErrorMessage(new RequestError(result as RequestResult), message);
 }
 
-export function consumeSubmittedMessages(payload: OperationPayloadValue<MessageLike>): void {
+export function consumeSubmittedMessages(
+  payload: OperationPayloadValue<MessageLike>,
+  consume = consumeSubmittedMessage
+): void {
   if (payload instanceof Message) {
-    consumeSubmittedMessage(payload);
+    consume(payload);
   } else if (Array.isArray(payload)) {
     for (const part of payload) {
-      if (part instanceof Message) consumeSubmittedMessage(part);
+      if (part instanceof Message) consume(part);
     }
   }
 }
@@ -308,11 +312,7 @@ export class CompletionOwner {
     }
 
     if (result.result === SubmitResult.Ok) {
-      try {
-        consumeSubmittedMessages(payload);
-      } catch (error) {
-        throw error;
-      }
+      consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
       if (result.completionId !== 0n) {
         throw submitError(
           SubmitResult.InternalError,
@@ -494,7 +494,7 @@ export class CompletionOwner {
     if (result.result !== SubmitResult.Ok) {
       throw submitError(result.result, result.nativeErrno, 'send failed');
     }
-    consumeSubmittedMessages(payload);
+    consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
     if (result.completionId !== 0n) {
       throw submitError(
         SubmitResult.InternalError,

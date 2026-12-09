@@ -4,6 +4,7 @@ import {
   Message,
   acquireMessageWrapper,
   canShareNativeMessage,
+  consumeSubmittedMessage,
   isMessageOpen
 } from '../../contracts/messaging/message';
 import { SubmitResult } from '../../contracts/errors/errors';
@@ -69,4 +70,11 @@ export function messageToNativeValue(message: Message): unknown {
     return state._nativeMessage;
   }
   return messageToSnapshot(message);
+}
+
+// The addon releases the native handle before returning an accepted SEND.
+export function consumeAcceptedSendMessage(message: Message): void {
+  const state = message as unknown as { _nativeMessage?: unknown };
+  state._nativeMessage = undefined;
+  consumeSubmittedMessage(message);
 }
