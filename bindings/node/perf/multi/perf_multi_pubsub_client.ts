@@ -16,7 +16,7 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  PUBSUB_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_SECONDS,
   scheduledCount,
   targetRate
 } = require('./perf_multi_pubsub_measurement');
@@ -32,7 +32,7 @@ const {
   measurementPayload,
   waitForConnectionReady
 } = require('./perf_multi_runtime');
-const DRAIN_LIMIT_NS = BigInt(PUBSUB_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
+const DRAIN_LIMIT_NS = BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
 const monotonicNs = () => process.hrtime.bigint();
 
 function yieldToEventLoop() {

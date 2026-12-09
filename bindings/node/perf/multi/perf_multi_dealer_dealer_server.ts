@@ -8,8 +8,8 @@ const {
   createMetricCollector,
   createRunId,
   currentEpochNs,
+  decodeMetricHeader,
   HEADER_SIZE,
-  integerEnv,
   summarizeMetrics
 } = require('../common/perf_metrics');
 const { configureTlsServer } = require('../common/perf_tls');
@@ -25,6 +25,12 @@ const {
   waitForConnectionReadyCount
 } = require('./perf_multi_runtime');
 const { isStopToken } = require('../perf_stop_token');
+const {
+  MULTI_DRAIN_LIMIT_SECONDS,
+  SETTLE_NS,
+  isLatencySamplePhase,
+  targetRate
+} = require('./perf_multi_pubsub_measurement');
 
 // Read once per process: the runner fixes PERF_PART_COUNT before launching
 // this process, and this is on the per-message recv path. A per-message
@@ -57,7 +63,6 @@ async function main() {
   const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
   let pollBuffer = null;
   let rl = null;
-  let collector = null;
 
   try {
     applySocketPolicy(server, { transport: options.transport });
@@ -82,22 +87,11 @@ async function main() {
       const activeStartNs = currentEpochNs();
       const activeStopNs = activeStartNs
         + BigInt(Math.floor(options.duration * 1_000_000_000));
-      collector = createMetricCollector({
-        suite: 'multi',
-        runId: createRunId(1),
-        msgSize: options.msgSize,
-        activeStartNs,
-        exactLatencyMean: true,
-        latencySampleCap: integerEnv('PERF_MULTI_LATENCY_SAMPLE_CAP', 65536),
-      });
+      let activeReceived = 0;
 
-      // C run_receive_window (~240-297): poller wait with `-1` (signal-
-      // driven), drain DONTWAIT, count active samples while within the
-      // measure deadline (the collector enforces the recvTs<=activeStop
-      // anchor — perf_measurement.ts ~280), exit once the deadline has
-      // elapsed after a drain. Per-socket stop tokens only wake the `-1`
-      // wait; the duration deadline bounds the phase (C line 299 ignores
-      // the stop count).
+      // C receive window: drain DONTWAIT and count active frames only before
+      // the duration deadline. Stop tokens wake the poller but do not define
+      // the throughput boundary.
       const received = new zlink.Received();
       let autoHwmDetailEmitted = false;
       while (currentEpochNs() < activeStopNs) {
@@ -121,7 +115,11 @@ async function main() {
             continue;
           }
           if (receivedBytes === payloadSize) {
-            collector.recordPayload(data, currentEpochNs());
+            const header = decodeMetricHeader(data);
+            if (header && header.runId === 1 && header.phase === 1
+                && header.msgSize === options.msgSize && currentEpochNs() < activeStopNs) {
+              activeReceived += 1;
+            }
             // PERF_MULTI_TEST_POLICY § 1.6: the Core monitor snapshot falls
             // back to the raw ZLINK_OPT_SNDHWM/RCVHWM default (4,096,000)
             // while the socket still has no attached application pipe
@@ -167,16 +165,77 @@ async function main() {
         }
       }
 
-      const result = await collector.finish();
+      if (activeReceived === 0) throw new Error('multi dealer-dealer received no active messages');
+      console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
+      const latencySeconds = Math.max(1,
+        Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+      const latencyStartNs = currentEpochNs();
+      const latencyStopNs = latencyStartNs + SETTLE_NS
+        + BigInt(Math.floor(latencySeconds * 1_000_000_000));
+      const latencyCollector = createMetricCollector({
+        suite: 'multi',
+        runId: 1,
+        msgSize: options.msgSize,
+        roundTrip: false
+      });
+      const pacedStorage = new zlink.Received();
+      let pacedReceived = 0;
+      const recordPaced = (data, receivedAtNs) => {
+        const header = data && decodeMetricHeader(data);
+        if (!header || header.runId !== 1 || header.msgSize !== options.msgSize
+            || !isLatencySamplePhase(header.phase) || header.seq === 0n
+            || header.sentTsNs <= 0n || header.sentTsNs > receivedAtNs) return;
+        latencyCollector.recordLatencyNs(Number(receivedAtNs - header.sentTsNs));
+        pacedReceived += 1;
+      };
+      while (currentEpochNs() < latencyStopNs) {
+        const ready = waitPollerOne(poller, pollBuffer, 50);
+        if (!ready || !pollEventHas(ready, POLLIN)) continue;
+        while (server.recv(pacedStorage, zlink.RecvFlags.DontWait)) {
+          const data = pacedStorage.parts[0]?.data();
+          recordPaced(data, currentEpochNs());
+        }
+      }
+      const pacedDrainStopNs = latencyStopNs
+        + BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
+      const pacedIdleNs = 50_000_000n;
+      let pacedIdleDeadlineNs = currentEpochNs() + pacedIdleNs;
+      while (currentEpochNs() < pacedDrainStopNs
+             && currentEpochNs() < pacedIdleDeadlineNs) {
+        let drained = false;
+        while (server.recv(pacedStorage, zlink.RecvFlags.DontWait)) {
+          drained = true;
+          recordPaced(pacedStorage.parts[0]?.data(), currentEpochNs());
+        }
+        if (drained) {
+          pacedIdleDeadlineNs = currentEpochNs() + pacedIdleNs;
+          continue;
+        }
+        const ready = waitPollerOne(poller, pollBuffer, 50);
+        if (ready && pollEventHas(ready, POLLIN)) {
+          pacedIdleDeadlineNs = currentEpochNs() + pacedIdleNs;
+        }
+      }
+      const latencyResult = await latencyCollector.finish();
+      const target = targetRate(activeReceived, options.duration);
+      console.log(
+        `BENCH_DIAG,DEALER_DEALER,${options.msgSize}`
+        + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
+        + `,target_sender_rate,${target.toPrecision(12)}`
+        + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
+        + `,latency_samples,${pacedReceived}`
+      );
+      console.log(`PHASE_COMPLETE,${options.msgSize},${pacedReceived}`);
+
       for (const resultLine of summarizeMetrics(
         'DEALER_DEALER',
         options.transport,
         options.msgSize,
-        result.latenciesNs,
+        latencyResult.latenciesNs,
         options.duration,
         'current',
-        result.accepted,
-        result.latencyMeanNs,
+        activeReceived,
+        latencyResult.latencyMeanNs,
         'multi'
       )) {
         console.log(resultLine);

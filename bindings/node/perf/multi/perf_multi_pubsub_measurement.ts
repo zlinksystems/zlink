@@ -3,9 +3,10 @@
 'use strict';
 
 const CATCH_UP_WINDOW_NS = 500_000_000n;
-// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog and burst size.
-const PUBSUB_DRAIN_LIMIT_SECONDS = 60;
+// PERF_MULTI_TEST_POLICY.md §5.1: multi receive drain watchdog and burst size.
+const MULTI_DRAIN_LIMIT_SECONDS = 60;
 const MAX_BURST_PER_SENDER = 64;
+const SETTLE_NS = 500_000_000n;
 const PHASE_WARMUP = 0;
 const PHASE_ACTIVE = 1;
 const PHASE_LATENCY = 3;
@@ -48,6 +49,47 @@ function targetRate(activeReceived, activeSeconds) {
   return activeSeconds > 0 ? activeReceived / activeSeconds * 0.8 : 0;
 }
 
+class SharedSchedule {
+  epochNs: bigint;
+  rate: number;
+  acceptedCount: number;
+
+  constructor(epochNs, rate) {
+    this.epochNs = BigInt(epochNs);
+    this.rate = Number(rate);
+    this.acceptedCount = 0;
+  }
+
+  nextNs() {
+    return this.epochNs + (this.rate > 0
+      ? BigInt(Math.floor(this.acceptedCount * 1_000_000_000 / this.rate))
+      : 0n);
+  }
+
+  due(nowNs) {
+    return this.rate > 0 && BigInt(nowNs) >= this.nextNs();
+  }
+
+  accepted() {
+    this.acceptedCount += 1;
+  }
+}
+
+function isLatencySamplePhase(phase) {
+  return phase === PHASE_LATENCY;
+}
+
+function latencySampleNs(header, receivedAtNs, epochNs, durationNs) {
+  if (!header || !isLatencySamplePhase(header.phase)) return null;
+  const sentNs = BigInt(header.sentTsNs);
+  const observedNs = BigInt(receivedAtNs);
+  const startNs = BigInt(epochNs) + SETTLE_NS;
+  const endNs = startNs + BigInt(durationNs);
+  return sentNs >= startNs && sentNs < endNs && observedNs >= sentNs
+    ? observedNs - sentNs
+    : null;
+}
+
 function scheduledCount(rate, epochNs, nowNs) {
   return nowNs > epochNs ? Math.trunc(rate * Number(nowNs - epochNs) / 1e9) : 0;
 }
@@ -58,7 +100,11 @@ module.exports = {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  PUBSUB_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_SECONDS,
+  SETTLE_NS,
+  SharedSchedule,
+  isLatencySamplePhase,
+  latencySampleNs,
   scheduledCount,
   targetRate
 };

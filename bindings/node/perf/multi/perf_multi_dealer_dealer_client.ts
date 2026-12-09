@@ -24,6 +24,14 @@ const {
   waitPollerOne
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
+const {
+  MAX_BURST_PER_SENDER,
+  PHASE_LATENCY,
+  PHASE_WARMUP,
+  SETTLE_NS,
+  SharedSchedule,
+  targetRate
+} = require('./perf_multi_pubsub_measurement');
 
 // DEALER_DEALER client == SENDER (one DEALER socket per client).
 //
@@ -158,39 +166,122 @@ async function main() {
 
     console.log(`CLIENT_READY,${options.msgSize}`);
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (line === `START,${options.msgSize}`) {
-        break;
-      }
-      if (line === 'STOP' || line === 'QUIT') {
-        return;
-      }
+    const commands = [];
+    const waiters = [];
+    rl.on('line', (line) => {
+      const resolve = waiters.shift();
+      if (resolve) resolve(line);
+      else commands.push(line);
+    });
+    const nextCommand = () => commands.length > 0
+      ? Promise.resolve(commands.shift())
+      : new Promise((resolve) => waiters.push(resolve));
+    while (true) {
+      const line = await nextCommand();
+      if (line === `START,${options.msgSize}`) break;
+      if (line === 'STOP' || line === 'QUIT') return;
     }
 
     const payloads = dealers.map(() => createPayload(options.msgSize));
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1_000_000_000));
-    await runDealerDealerSendRounds({
+    const activeSendResult = await runDealerDealerSendRounds({
       dealers,
       payloads,
       msgSize: options.msgSize,
       activeStopNs,
       drainCompletions: (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs)
     });
-    const stopAdmissions = dealers.map((dealer) => sendRouted(dealer, [STOP_TOKEN_BYTES]))
+    const sendStops = async () => {
+      const stopAdmissions = dealers.map((dealer) => sendRouted(dealer, [STOP_TOKEN_BYTES]))
       .filter((submission) => submission.result === zlink.SubmitResult.Backpressured)
       .map((submission) => submission.admitted);
-    let pendingStops = stopAdmissions.length;
-    let stopFailure = null;
-    const stopDrain = Promise.all(stopAdmissions.map((admission) => admission.then(
-      () => { pendingStops -= 1; },
-      (error) => { stopFailure ??= error; pendingStops -= 1; }
-    )));
-    while (pendingStops > 0 && !stopFailure) {
-      waitPollerOne(poller, pollEventsBuffer, 50);
+      let pendingStops = stopAdmissions.length;
+      let stopFailure = null;
+      const stopDrain = Promise.all(stopAdmissions.map((admission) => admission.then(
+        () => { pendingStops -= 1; },
+        (error) => { stopFailure ??= error; pendingStops -= 1; }
+      )));
+      while (pendingStops > 0 && !stopFailure) {
+        waitPollerOne(poller, pollEventsBuffer, 50);
+        await sleepImmediate();
+      }
+      if (!stopFailure) await stopDrain;
+      if (stopFailure) throw stopFailure;
+    };
+    await sendStops();
+    const pacedLine = await nextCommand();
+    const pacedMatch = /^PHASE_PACED,([0-9]+),([0-9]+)$/.exec(pacedLine);
+    if (!pacedMatch || Number(pacedMatch[1]) !== options.msgSize) {
+      throw new Error(`unexpected paced phase control: ${pacedLine}`);
+    }
+    const activeReceived = Number(pacedMatch[2]);
+    const rate = targetRate(activeReceived, options.duration);
+    if (!(rate > 0)) throw new Error('DEALER_DEALER active receiver count is zero');
+    const schedule = new SharedSchedule(currentEpochNs(), rate);
+    const pacedStopNs = schedule.epochNs + SETTLE_NS
+      + BigInt(Math.floor(options.duration * 1_000_000_000));
+    let pacedSent = 0;
+    let pacedSeq = activeSendResult.sent + 1n;
+    let nextSocket = 0;
+    let progress = 0;
+    while (currentEpochNs() < pacedStopNs) {
+      const nowNs = currentEpochNs();
+      if (schedule.due(nowNs)) {
+        let admitted = false;
+        for (let offset = 0; offset < dealers.length; offset += 1) {
+          const index = (nextSocket + offset) % dealers.length;
+          const phase = nowNs < schedule.epochNs + SETTLE_NS ? PHASE_WARMUP : PHASE_LATENCY;
+          const payload = payloads[index];
+          stampPayload(payload, {
+            phase, runId: 1, msgSize: options.msgSize, seq: pacedSeq
+          });
+          const submission = sendRouted(dealers[index], measurementParts(payload));
+          if (submission.result === zlink.SubmitResult.Ok) {
+            schedule.accepted();
+            pacedSent += 1;
+            pacedSeq += 1n;
+            nextSocket = (index + 1) % dealers.length;
+            admitted = true;
+            break;
+          }
+          if (submission.result === zlink.SubmitResult.Backpressured) {
+            let settled = false;
+            let admissionError = null;
+            const admission = submission.admitted.then(
+              () => { settled = true; },
+              (error) => { settled = true; admissionError = error; }
+            );
+            while (!settled) {
+              waitPollerOne(poller, pollEventsBuffer, 50);
+              await sleepImmediate();
+            }
+            await admission;
+            if (admissionError) throw admissionError;
+            schedule.accepted();
+            pacedSent += 1;
+            pacedSeq += 1n;
+            nextSocket = (index + 1) % dealers.length;
+            admitted = true;
+            break;
+          }
+        }
+        if (admitted && ++progress === MAX_BURST_PER_SENDER) {
+          progress = 0;
+          waitPollerOne(poller, pollEventsBuffer, 0);
+          await sleepImmediate();
+        }
+        continue;
+      }
+      const waitMs = Math.floor(Number(schedule.nextNs() - nowNs) / 1_000_000);
+      waitPollerOne(poller, pollEventsBuffer, Math.max(0, Math.min(50, waitMs)));
       await sleepImmediate();
     }
-    if (!stopFailure) await stopDrain;
-    if (stopFailure) throw stopFailure;
+    await sendStops();
+    console.log(
+      `BENCH_DIAG,DEALER_DEALER,${options.msgSize}`
+      + `,target_sender_rate,${rate.toPrecision(12)}`
+      + `,paced_sends,${pacedSent}`
+    );
     console.log(`CLIENT_DONE,${options.msgSize}`);
   } finally {
     rl?.close();

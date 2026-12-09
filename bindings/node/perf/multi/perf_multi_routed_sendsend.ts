@@ -16,6 +16,17 @@ const {
   summarizeMetrics
 } = require('../common/perf_metrics');
 const { configureTlsClient, configureTlsServer } = require('../common/perf_tls');
+const {
+  MAX_BURST_PER_SENDER,
+  PHASE_ACTIVE,
+  PHASE_LATENCY,
+  PHASE_WARMUP,
+  MULTI_DRAIN_LIMIT_SECONDS,
+  SETTLE_NS,
+  SharedSchedule,
+  targetRate,
+  latencySampleNs
+} = require('./perf_multi_pubsub_measurement');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {
   POLLIN,
@@ -40,7 +51,7 @@ const {
 const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
 
 const SERVER_ROUTING_ID = zlink.RoutingId.from(Buffer.from('SERVER', 'ascii'));
-const ASYNC_PROGRESS_BATCH = 64;
+const ASYNC_PROGRESS_BATCH = MAX_BURST_PER_SENDER;
 const RELAY_TEARDOWN_RESERVE_MS = 2000;
 
 function positiveEnvMs(names, fallback) {
@@ -256,6 +267,66 @@ async function runRoutedSendSendRounds({
   return { sent: seq - 1n };
 }
 
+async function runRoutedPacedRounds({
+  sockets,
+  payloads,
+  measurementRecords,
+  routerClient,
+  msgSize,
+  runId,
+  schedule,
+  latencyDurationNs,
+  replyDrain,
+  drainReplies,
+  nowNs = currentEpochNs
+}) {
+  const phaseStopNs = schedule.epochNs + SETTLE_NS + BigInt(latencyDurationNs);
+  const pacedDrainStopNs = phaseStopNs
+    + BigInt(MULTI_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
+  let nextSocket = 0;
+  let seq = 1n;
+  while (nowNs() < phaseStopNs) {
+    const now = nowNs();
+    if (schedule.due(now)) {
+      const index = nextSocket;
+      const phase = now < schedule.epochNs + SETTLE_NS ? PHASE_WARMUP : PHASE_LATENCY;
+      stampPayload(payloads[index], { phase, runId, msgSize, seq });
+      const submission = sendPayload(sockets[index], routerClient, measurementRecords[index]);
+      replyDrain.submitted();
+      if (submission.result === zlink.SubmitResult.Backpressured) {
+        let settled = false;
+        let admissionError = null;
+        const admission = submission.admitted.then(
+          () => { settled = true; },
+          (error) => { settled = true; admissionError = error; }
+        );
+        while (!settled) {
+          await drainReplies(0);
+          await sleepImmediate();
+        }
+        await admission;
+        if (admissionError) throw admissionError;
+      }
+      else if (submission.result !== zlink.SubmitResult.Ok) {
+        replyDrain.admissionRejected();
+        throw new Error(`paced echo send rejected: ${submission.result}`);
+      }
+      schedule.accepted();
+      seq += 1n;
+      nextSocket = (index + 1) % sockets.length;
+      await drainReplies(0);
+      continue;
+    }
+    const remainingMs = Math.floor(Number(schedule.nextNs() - now) / 1_000_000);
+    await drainReplies(Math.min(50, Math.max(0, remainingMs)));
+  }
+
+  while (replyDrain.pending > 0 && nowNs() < pacedDrainStopNs) {
+    await drainReplies(50);
+  }
+  if (replyDrain.pending > 0) throw new Error('paced echo reply drain timed out');
+}
+
 function trackPendingReplyTask(pendingTasks, task, reportFailure) {
   pendingTasks.add(task);
   task.catch(reportFailure)
@@ -320,6 +391,10 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       roundTrip: true
     });
     const replyDrain = new EchoReplyDrain();
+    let activeReceived = 0;
+    let latencyReceived = 0;
+    let pacedEpochNs = 0n;
+    let latencyDurationNs = 0n;
     let repliesSinceYield = 0;
     const drainReadyReplies = async (timeoutMs = 0) => {
       const readyCount = poller.wait(pollBuffer, timeoutMs);
@@ -337,14 +412,23 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
             const data = payload.data();
             const header = decodeMetricHeader(data);
             if (!header || data.length !== options.msgSize
-                || header.runId !== runId || header.phase !== 1
+                || header.runId !== runId
+                || ![PHASE_ACTIVE, PHASE_WARMUP, PHASE_LATENCY].includes(header.phase)
                 || header.msgSize !== options.msgSize) {
               continue;
             }
             const receivedAtNs = currentEpochNs();
             replyDrain.received();
-            if (receivedAtNs >= activeStopNs) continue;
-            collector.recordPayload(data, receivedAtNs);
+            if (header.phase === PHASE_ACTIVE && receivedAtNs < activeStopNs) {
+              activeReceived += 1;
+            } else if (pacedEpochNs > 0n) {
+              const sampleNs = latencySampleNs(
+                header, receivedAtNs, pacedEpochNs, latencyDurationNs
+              );
+              if (sampleNs === null) continue;
+              collector.recordLatencyNs(Number(sampleNs));
+              latencyReceived += 1;
+            }
             repliesSinceYield += 1;
             if (repliesSinceYield === ASYNC_PROGRESS_BATCH) {
               repliesSinceYield = 0;
@@ -377,7 +461,35 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       drainReplies: drainReadyReplies
     });
 
+    if (activeReceived <= 0) throw new Error('routed echo received no active replies');
+    const latencySeconds = Math.max(1,
+      Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+    const schedule = new SharedSchedule(currentEpochNs(), targetRate(activeReceived, options.duration));
+    const pacedTargetRate = schedule.rate;
+    pacedEpochNs = schedule.epochNs;
+    latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    await runRoutedPacedRounds({
+      sockets,
+      payloads,
+      measurementRecords,
+      routerClient,
+      msgSize: options.msgSize,
+      runId,
+      schedule,
+      latencyDurationNs,
+      replyDrain,
+      drainReplies: drainReadyReplies
+    });
+
     const result = await collector.finish();
+    if (latencyReceived === 0) throw new Error('routed echo received no paced latency replies');
+    console.log(
+      `BENCH_DIAG,${pattern},${options.msgSize}`
+      + `,active_received_rate,${(activeReceived / options.duration).toPrecision(12)}`
+      + `,target_sender_rate,${pacedTargetRate.toPrecision(12)}`
+      + `,paced_received_rate,${(latencyReceived / latencySeconds).toPrecision(12)}`
+      + `,latency_samples,${result.accepted}`
+    );
     for (const metricLine of summarizeMetrics(
       pattern,
       options.transport,
@@ -385,7 +497,7 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       result.latenciesNs,
       options.duration,
       'current',
-      result.accepted,
+      activeReceived,
       result.latencyMeanNs,
       'multi'
     )) {
@@ -526,6 +638,7 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
 module.exports = {
   resolveRoutedPattern,
   runRoutedSendSendRounds,
+  runRoutedPacedRounds,
   runRoutedSendSendClient,
   runRoutedSendSendServer,
   relayShutdownDrainMs,

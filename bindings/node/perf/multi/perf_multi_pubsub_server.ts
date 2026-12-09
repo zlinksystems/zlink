@@ -25,7 +25,8 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  PUBSUB_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_SECONDS,
+  SharedSchedule,
   targetRate
 } = require('./perf_multi_pubsub_measurement');
 const TOPIC = 'bench';
@@ -95,7 +96,7 @@ async function main() {
         clearTimeout(timer);
       }
     };
-    const drainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
+    const drainWaitMs = MULTI_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
     while (true) {
       const line = await nextCommand();
       if (line === null) break;
@@ -134,18 +135,18 @@ async function main() {
         Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
       const rate = targetRate(activeReceived, options.duration);
       if (rate <= 0) throw new Error('PUBSUB active receiver count is zero');
-      const epochNs = monotonicNs();
+      const schedule = new SharedSchedule(monotonicNs(), rate);
+      const epochNs = schedule.epochNs;
       const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
       const catchUpDeadlineNs = epochNs + latencyDurationNs;
       const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
-      let accepted = 0;
       let pacedSeq = 1n;
       while (monotonicNs() < phaseDeadlineNs) {
         const nowNs = monotonicNs();
         const caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
         const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
         if (nowNs >= endNs) break;
-        const nextNs = epochNs + BigInt(Math.floor(accepted * 1_000_000_000 / rate));
+        const nextNs = schedule.nextNs();
         if (nowNs < nextNs) {
           const waitMs = Math.floor(Number(nextNs - nowNs) / 1_000_000);
           if (waitMs > 0) {
@@ -163,7 +164,7 @@ async function main() {
         });
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
         pacedSeq += 1n;
-        accepted += 1;
+        schedule.accepted();
       }
       const latencyMarker = createPayload(HEADER_SIZE);
       stampPayload(latencyMarker, {

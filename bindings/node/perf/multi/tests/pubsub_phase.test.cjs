@@ -13,7 +13,7 @@ const {
   stampPayload
 } = require('../../../dist-tools/perf/common/perf_metrics');
 const measurement = require('../../../dist-tools/perf/multi/perf_multi_pubsub_measurement');
-const { CatchUpTracker, PUBSUB_DRAIN_LIMIT_SECONDS } = measurement;
+const { CatchUpTracker, MULTI_DRAIN_LIMIT_SECONDS } = measurement;
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
 test('PUBSUB catch-up accepts a stable receiver rate over the full window', () => {
@@ -176,7 +176,7 @@ async function runPubsubClient(scenario) {
     },
     '@zlink-systems/zlink': zlink,
     './perf_multi_runtime': runtime,
-    './perf_multi_pubsub_measurement': { ...measurement, PUBSUB_DRAIN_LIMIT_SECONDS: 1 }
+    './perf_multi_pubsub_measurement': { ...measurement, MULTI_DRAIN_LIMIT_SECONDS: 1 }
   };
   await runInNewContext(
     readFileSync(clientPath, 'utf8'),
@@ -278,7 +278,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
   const serverRequire = createRequire(serverPath);
   const durationSeconds = 1;
   const connectReadyTimeoutMs = 10_000;
-  const activeDrainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + connectReadyTimeoutMs;
+  const activeDrainWaitMs = MULTI_DRAIN_LIMIT_SECONDS * 1000 + connectReadyTimeoutMs;
   const pacedDrainWaitMs = activeDrainWaitMs + durationSeconds * 1000;
   for (const replyToActive of [false, true]) {
     const control = new EventEmitter();

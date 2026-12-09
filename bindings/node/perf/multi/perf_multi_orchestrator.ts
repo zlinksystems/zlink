@@ -14,7 +14,7 @@ const {
   resolveMultiStreamClientCount
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
-const { PUBSUB_DRAIN_LIMIT_SECONDS } = require('./perf_multi_pubsub_measurement');
+const { MULTI_DRAIN_LIMIT_SECONDS } = require('./perf_multi_pubsub_measurement');
 const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 
 type ManagedProcess = ChildProcessWithoutNullStreams;
@@ -145,7 +145,7 @@ function isControlLine(line) {
 }
 
 function forwardMultiPhase(line, source, args, server, client) {
-  if (args.pattern !== 'PUBSUB') return false;
+  if (args.pattern !== 'PUBSUB' && args.pattern !== 'DEALER_DEALER') return false;
   const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE|PHASE_CATCHUP),([0-9]+)(?:,([0-9]+))?$/.exec(line);
   if (!match || Number(match[2]) !== args.msgSize) return false;
   const [, token, , count] = match;
@@ -154,7 +154,13 @@ function forwardMultiPhase(line, source, args, server, client) {
   if (token === 'PHASE_CATCHUP' && count !== undefined) return false;
   if (token === 'PHASE_DONE' && count !== '1' && count !== '3') return false;
   if (token === 'PHASE_DONE' && source !== 'server') return false;
-  if (token !== 'PHASE_DONE' && source !== 'client') return false;
+  if (token === 'PHASE_COMPLETE' && args.pattern === 'DEALER_DEALER'
+      && source !== 'server') return false;
+  if (token === 'PHASE_DRAINED'
+      && source !== (args.pattern === 'DEALER_DEALER' ? 'server' : 'client')) return false;
+  if (token !== 'PHASE_DONE' && token !== 'PHASE_DRAINED'
+      && !(token === 'PHASE_COMPLETE' && args.pattern === 'DEALER_DEALER')
+      && source !== 'client') return false;
   const target = source === 'server' ? client : server;
   if (!target?.stdin || target.stdin.destroyed) return false;
   const forwarded = token === 'PHASE_DRAINED' ? 'PHASE_PACED' : token;
@@ -638,7 +644,7 @@ function resolveMultiTimeoutSeconds(args) {
   const msgSize = Math.max(Number(args.msgSize) || 0, 64);
   if (args.pattern === 'STREAM' || args.pattern === 'PUBSUB') {
     const latencyDuration = Number(args.latencyDuration ?? duration);
-    const drainBudget = args.pattern === 'PUBSUB' ? 2 * PUBSUB_DRAIN_LIMIT_SECONDS : 0;
+    const drainBudget = args.pattern === 'PUBSUB' ? 2 * MULTI_DRAIN_LIMIT_SECONDS : 0;
     return Math.max(45, Math.floor(duration * 3) + 2 * latencyDuration + 20) + drainBudget;
   }
   if ((args.transport === 'tls' || args.transport === 'wss') && msgSize >= 131072) {
