@@ -1,4 +1,5 @@
 using System.Reflection;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.AspNetCore;
 
 namespace Zlink.Framework.UnitTests;
@@ -112,6 +113,11 @@ public sealed class ScaffoldSmokeTests
             .Where(path =>
                 !Path.GetRelativePath(sourceRoot, path)
                     .StartsWith($"Contracts{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                && !string.Equals(
+                    Path.GetRelativePath(sourceRoot, path),
+                    Path.Combine("Runtime", "Codecs", "ZLinkProtobufCodec.cs"),
+                    StringComparison.Ordinal
+                )
             )
             .Select(path => Path.GetRelativePath(sourceRoot, path))
             .Order(StringComparer.Ordinal)
@@ -140,7 +146,7 @@ public sealed class ScaffoldSmokeTests
     {
         var violations = typeof(IZLinkActor)
             .Assembly.GetExportedTypes()
-            .Where(static type => type != typeof(ActorRef))
+            .Where(static type => type != typeof(ActorRef) && type != typeof(ZLinkProtobufCodec))
             .Where(static type =>
                 type.Namespace is null
                 || (
@@ -156,6 +162,8 @@ public sealed class ScaffoldSmokeTests
             .ToArray();
 
         Assert.Empty(violations);
+        Assert.Equal("Zlink.Framework.Codecs.ZLinkProtobufCodec", typeof(ZLinkProtobufCodec).FullName);
+        Assert.Same(typeof(IZLinkActor).Assembly, typeof(ZLinkProtobufCodec).Assembly);
         Assert.Same(typeof(IZLinkActor).Assembly, typeof(ActorRef).Assembly);
         Assert.Equal("Systems.Zlink.ActorRef", typeof(ActorRef).FullName);
     }

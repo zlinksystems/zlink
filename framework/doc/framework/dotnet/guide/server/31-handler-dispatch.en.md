@@ -204,15 +204,15 @@ serializer and register it under a content type. A serializer is responsible onl
 between business objects and bytes; deciding the packet name and selecting the codec stay with
 the Framework.
 
-**More than one match for a single payload type is a configuration error.** Keep exactly one
-fallback serializer that accepts every type with no type condition, and add as many
-type-conditioned serializers as you need as long as they do not overlap.
+The built-in Protobuf codec matches generated `Google.Protobuf.IMessage` types. Additional
+codec registrations are evaluated after the built-ins; when more than one codec matches the declared
+payload type, the last registered match wins. A payload type with no matching codec uses JSON.
 
 ### 3.3 When to Name One Explicitly
 
-Registering a codec explicitly is a choice you make only when you need it. Register the Protobuf
-codec and define DTOs in `.proto` when packet size and encoding cost have to come down, as in a
-real-time game. Everything else uses the default.
+Generated `Google.Protobuf.IMessage` DTOs defined in `.proto` use the built-in Protobuf codec
+without registration. Other payload types use JSON unless you register another codec, such as
+MessagePack, for them.
 
 ## 4. The Handler Kinds of Spots and Actors
 
