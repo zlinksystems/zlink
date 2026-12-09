@@ -633,6 +633,12 @@ constructor를 선언 type으로 사용한다. 호출 지점의 base class와 in
 전달한다. TypeScript interface에는 runtime constructor가 없으므로, interface 계약을 나타내려면
 그 interface와 호환되는 application-defined class의 constructor token을 명시한다.
 
+Node.js는 다음 중 하나인 생성자를 protobufjs 생성 message class로 본다: 서로 연결된 protobufjs Reflection Type과
+생성자(`ctor`·`$type`), 또는 자기 static `encode`·`decode`를 가지고, 생성자를 호출하지 않고 만든 빈 instance로 한 번
+실행한 `encode`가 `finish`·`uint32`·`fork`·`ldelim`을 모두 가진 Writer를 돌려주는 생성자. 판정은 생성자마다 한 번만
+하고 결과를 저장한다. 판정이 실패하거나 예외가 나면 JSON을 선택하고, static `encode`·`decode`가 있는데 실패한
+생성자는 타입마다 한 번 경고를 남긴다.
+
 C++는 `codec_registration_context_t::add_serializer<TPayload>(...)`의 compile-time `TPayload`를
 declared payload descriptor로 사용한다. 실제 instance의 runtime type으로 다시 고르지 않는다.
 
