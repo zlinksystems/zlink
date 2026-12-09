@@ -152,8 +152,8 @@ internal sealed partial class SocketKernel
         catch
         {
             for (var i = 0; i < adoptedCount && i < receivedParts.Length; i++)
-                receivedParts[i].Dispose();
-            singlePart?.Dispose();
+                receivedParts[i].DisposeNativeOwned();
+            singlePart?.DisposeNativeOwned();
             throw;
         }
         finally

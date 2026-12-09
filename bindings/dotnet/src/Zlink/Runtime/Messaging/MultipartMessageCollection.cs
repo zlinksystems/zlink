@@ -29,7 +29,7 @@ internal sealed class MultipartMessageCollection : IReadOnlyList<Message>, IDisp
         _messages = null;
 
         for (var i = 0; i < _count; i++)
-            messages[i].Dispose();
+            messages[i].DisposeNativeOwned();
         ReturnStorage(messages);
     }
 

@@ -15,7 +15,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         // HOT PATH: TopicMessage owns a received native frame until disposal.
         // A returned wrapper has no live native handle, so the thread-local
         // pool can reuse its managed identity without weakening that ownership.
-        return RentFromPool();
+        var result = RentFromPool();
+        result._poolState = PoolState.Held;
+        return result;
     }
 
     // Pool-aware adoption used by the routed single-part receive fast path,
@@ -23,10 +25,20 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     internal static Message AdoptNativeFromPool(ref ZlinkMsg source)
     {
         var result = RentFromPool();
+        result._poolState = PoolState.Held;
         result.NativeMsg = source;
         result.IsValid = true;
         result._knownSize = -1;
         source = default;
+        return result;
+    }
+
+    // Adopts a native frame for an owning envelope (STREAM packet); the
+    // envelope's cleanup, not a public Dispose, returns the wrapper to the pool.
+    internal static Message MoveFromNativeForOwner(ref ZlinkMsg source)
+    {
+        var result = MoveFromNative(ref source);
+        result._poolState = PoolState.Held;
         return result;
     }
 

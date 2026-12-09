@@ -26,6 +26,9 @@ public sealed unsafe partial class Message
     {
         Owned,
         Rented,
+        // Rented for a received frame and still referenced by its owning
+        // envelope. Only the owner's cleanup may return it to the pool.
+        Held,
         Returned
     }
 
