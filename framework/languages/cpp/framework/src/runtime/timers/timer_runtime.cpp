@@ -73,14 +73,8 @@ void complete_cancel_if_ready (const std::shared_ptr<detail::timer_state_t> &sta
     }
 }
 
-} // namespace
-
-task_t<void> timer_t::cancel ()
+task_t<void> cancel_timer (std::shared_ptr<detail::timer_state_t> state)
 {
-    if (!_state)
-        return task_t<void> (result_t<void>::success ());
-
-    const auto state = _state;
     std::shared_ptr<task_completion_source_t<void>> completion;
     timer_callback_admission_t pending_admission;
     std::unique_ptr<detail::timer_resource_t> resource;
@@ -88,6 +82,7 @@ task_t<void> timer_t::cancel ()
     {
         std::lock_guard lock (state->mutex);
         if (!state->cancel_completion) {
+            state->cancel_completion = std::make_shared<task_completion_source_t<void>> ();
             state->disposed.store (true, std::memory_order_release);
             if (state->pending_fire) {
                 auto pending = std::static_pointer_cast<timer_callback_admission_t> (
@@ -97,7 +92,6 @@ task_t<void> timer_t::cancel ()
                 state->pending_fire.reset ();
             }
             state->pending_fire_count = 0;
-            state->cancel_completion = std::make_shared<task_completion_source_t<void>> ();
             resource = std::move (state->native_timer);
             owns_cleanup = true;
         }
@@ -107,6 +101,7 @@ task_t<void> timer_t::cancel ()
     auto task = completion->task ();
     if (owns_cleanup) {
         auto cleanup_result = resource ? resource->cancel () : result_t<void>::success ();
+        resource.reset ();
         {
             std::lock_guard lock (state->mutex);
             state->cleanup_result = std::move (cleanup_result);
@@ -114,6 +109,33 @@ task_t<void> timer_t::cancel ()
         complete_cancel_if_ready (state);
     }
     return task;
+}
+
+// Keep the handler error primary when the same dispatch also failed to clean up.
+void rethrow_timer_cleanup_failure (const std::exception_ptr &handler_failure,
+                                    const std::exception_ptr &cleanup_failure)
+{
+    if (handler_failure) {
+        try {
+            std::rethrow_exception (handler_failure);
+        }
+        catch (const framework_exception_t &handler_error) {
+            try {
+                std::rethrow_exception (cleanup_failure);
+            }
+            catch (...) {
+                std::throw_with_nested (handler_error);
+            }
+        }
+    }
+    std::rethrow_exception (cleanup_failure);
+}
+
+} // namespace
+
+task_t<void> timer_t::cancel ()
+{
+    return _state ? cancel_timer (_state) : task_t<void> (result_t<void>::success ());
 }
 
 timer_t spot_context_t::add_timer_erased (
@@ -311,11 +333,37 @@ void timer_runtime_t::post_fire_count (
         auto runtime = timer_runtime_t (context);
         auto task = runtime.dispatch_fire_count_async (
           timer, {}, std::optional<const void *>{admission.get ()});
-        detail::observe_task_completion (task, [complete, admission = std::move (admission)] (
-                                                 const result_t<timer_tick_t> &) mutable {
-            admission.reset ();
-            complete ([] {});
-        });
+        detail::observe_task_terminal (
+          task, [state, complete = std::move (complete), admission = std::move (admission)] (
+                  const result_t<timer_tick_t> &dispatch) mutable {
+              auto finish = [complete = std::move (complete), admission = std::move (admission),
+                             handler_failure = dispatch.exception ()] (
+                              const result_t<void> &cleanup) mutable {
+                  admission.reset ();
+                  if (cleanup) {
+                      complete ([] {});
+                      return;
+                  }
+                  complete ([handler_failure, cleanup_failure = cleanup.exception ()] {
+                      rethrow_timer_cleanup_failure (handler_failure, cleanup_failure);
+                  });
+              };
+
+              std::shared_ptr<task_completion_source_t<void>> cancellation;
+              if (state->disposed.load (std::memory_order_acquire)) {
+                  std::lock_guard lock (state->mutex);
+                  cancellation = state->cancel_completion;
+              }
+              if (!cancellation) {
+                  finish (result_t<void>::success ());
+                  return;
+              }
+
+              // Dispatch has cleared running. Native cleanup can finish independently
+              // of this turn, even when another caller owns it.
+              auto terminal = cancellation->task ();
+              detail::observe_task_terminal (terminal, std::move (finish));
+          });
     };
     const auto queue_name = "spot-timer:" + state->name;
     const bool posted = admitted
@@ -383,9 +431,9 @@ bool try_start_tick (timer_state_t &state, const timer_tick_t &tick)
 
 void record_timer_failure (const std::shared_ptr<spot_context_state_t> &context,
                            const std::shared_ptr<timer_state_t> &state,
-                           bool stopped,
                            std::string message)
 {
+    const auto stopped = state->options.stop_on_unhandled_exception;
     timer_failure_event_t failure{state->name, state->handler_type, state->delivery_index, stopped,
                                   std::move (message)};
     append_observation (state->failure_events, failure);
@@ -394,6 +442,8 @@ void record_timer_failure (const std::shared_ptr<spot_context_state_t> &context,
           .publish_timer_failure (context->node->snapshot.name, context->spot_id,
                                   std::move (failure));
     }
+    if (stopped)
+        (void) cancel_timer (state);
 }
 
 } // namespace
@@ -454,21 +504,13 @@ timer_runtime_t::dispatch_fire_count (timer_t &timer,
                                                        "SPOT timer is disposed");
     }
     catch (const std::exception &error) {
-        const auto stopped = state->options.stop_on_unhandled_exception;
-        record_timer_failure (_context, state, stopped, error.what ());
-        if (stopped) {
-            state->disposed = true;
-        }
+        record_timer_failure (_context, state, error.what ());
         reset_running ();
         return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                 error.what ());
     }
     catch (...) {
-        const auto stopped = state->options.stop_on_unhandled_exception;
-        record_timer_failure (_context, state, stopped, "unknown timer handler failure");
-        if (stopped) {
-            state->disposed = true;
-        }
+        record_timer_failure (_context, state, "unknown timer handler failure");
         reset_running ();
         return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                 "unknown timer handler failure");
@@ -592,30 +634,18 @@ task_t<timer_tick_t> timer_runtime_t::dispatch_fire_count_async (
                                                           "SPOT timer is disposed");
     }
     catch (const framework_exception_t &error) {
-        const auto stopped = state->options.stop_on_unhandled_exception;
-        record_timer_failure (context, state, stopped, error.what ());
-        if (stopped) {
-            state->disposed = true;
-        }
+        record_timer_failure (context, state, error.what ());
         reset_running ();
         co_return detail::result_access_t::failure<timer_tick_t> (error);
     }
     catch (const std::exception &error) {
-        const auto stopped = state->options.stop_on_unhandled_exception;
-        record_timer_failure (context, state, stopped, error.what ());
-        if (stopped) {
-            state->disposed = true;
-        }
+        record_timer_failure (context, state, error.what ());
         reset_running ();
         co_return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                    error.what ());
     }
     catch (...) {
-        const auto stopped = state->options.stop_on_unhandled_exception;
-        record_timer_failure (context, state, stopped, "unknown timer handler failure");
-        if (stopped) {
-            state->disposed = true;
-        }
+        record_timer_failure (context, state, "unknown timer handler failure");
         reset_running ();
         co_return result_t<timer_tick_t>::failure (framework_error_kind_t::internal_failure,
                                                    "unknown timer handler failure");
