@@ -38,7 +38,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
     private readonly UnreliableItem?[] _unreliable = new UnreliableItem?[byte.MaxValue + 1];
     private int _unreliableCount;
     private int _nextUnreliableChannel;
-    private TaskCompletionSource _unreliableReady = new(
+    private TaskCompletionSource<bool> _unreliableReady = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
@@ -111,7 +111,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
             if (_unreliable[channel] is null)
                 _unreliableCount++;
             _unreliable[channel] = item;
-            _unreliableReady.TrySetResult();
+            _unreliableReady.TrySetResult(true);
         }
     }
 
@@ -145,7 +145,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
             if (_unreliableCount > 0)
                 return Task.CompletedTask;
             if (_unreliableReady.Task.IsCompleted)
-                _unreliableReady = new TaskCompletionSource(
+                _unreliableReady = new TaskCompletionSource<bool>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
             return _unreliableReady.Task;
@@ -228,7 +228,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
                 _accepting = false;
                 Array.Clear(_unreliable);
                 _unreliableCount = 0;
-                _unreliableReady.TrySetResult();
+                _unreliableReady.TrySetResult(true);
             }
             _queue.Writer.TryComplete();
         }
