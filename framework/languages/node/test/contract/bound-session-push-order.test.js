@@ -19,7 +19,10 @@ const {
   decodeStreamFrame,
   decodeStreamHeader,
   encodeActorBoundFrame,
-  encodeActorUnboundFrame
+  encodeActorUnboundFrame,
+  encodeStreamFrame,
+  ZLinkStreamCodec,
+  ZLinkStreamMessageKind
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
   ZLinkSubmitStatus
@@ -27,7 +30,6 @@ const {
 
 const operations = {
   submit: (service) => service.submitLocalBoundSession('actor', {}, 'push', new Map()),
-  send: (service) => service.sendLocalBoundSession('actor', {}, 'push', new Map()),
   response: (service) =>
     service.sendLocalBoundSessionResponse('actor', 'push', 1n, {}, new Map(), false),
   error: (service) =>
@@ -161,3 +163,29 @@ for (const [name, send] of Object.entries(operations)) {
     assert.equal(closed, true);
   });
 }
+
+test('in-turn unreliable STREAM send allocates no continuation and never falls back to a reliable submit', () => {
+  const submitted = [];
+  const unreliable = [];
+  let accept = true;
+  const stream = new ZLinkManagedStream({
+    sendUnreliable: (...args) => { unreliable.push(args); return accept; },
+    submit: (...args) => { submitted.push(args); return Promise.resolve(); }
+  }, 'session');
+  stream.updateAddresses('tcp://127.0.0.1:1', 'peer');
+  const frame = {
+    header: {
+      kind: ZLinkStreamMessageKind.Send, codec: ZLinkStreamCodec.Json, flags: 0,
+      name: 'Push', metadata: new Map()
+    },
+    payload: Buffer.from('{}')
+  };
+  const slot = { actorSlot: 1, context: { udpBindingGenerationForSlot: () => 9 } };
+  // Accepted by Core: synchronous, no Promise, no reliable submit.
+  assert.equal(stream.submitBoundSessionInTurn(frame, 7, slot), undefined);
+  assert.equal(unreliable.length, 1);
+  // Core NotSupported (INPROC) is terminal.
+  accept = false;
+  assert.throws(() => stream.submitBoundSessionInTurn(frame, 7, slot));
+  assert.equal(submitted.length, 0);
+});

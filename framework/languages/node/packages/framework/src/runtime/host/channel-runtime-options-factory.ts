@@ -2,13 +2,8 @@ import {
   ZLINK_REMOTE_ACTOR_JOIN_PACKET,
   ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
+  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
 } from '../actors';
-import {
-  ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException
-} from '../framework-errors-internal';
 import type { ZLinkChannelRuntimeManagerOptions } from '../channels';
 import type { ZLinkMonitoringBackendAdapter } from '../backend';
 import type { DefaultZLinkSpotManager } from '../spots';
@@ -61,26 +56,6 @@ export class ZLinkChannelRuntimeOptionsFactory {
 
   private internalRouteSendHandlers(): ZLinkChannelRuntimeManagerOptions['internalRouteSendHandlers'] {
     return new Map([
-      [
-        ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
-        {
-          handle: async (payload) => {
-            const { ok } =
-              await this.options.boundSessionRelay.boundSessions.receiveRemoteBoundSessionSend(
-                payload
-              );
-            if (!ok) {
-              // A rejected relocation-fenced outbound must not read as a
-              // completed flow: surface it so the dispatch pipeline records
-              // an error terminal instead of silently dropping the notify.
-              throw createInternalFrameworkException(
-                ZLinkFrameworkInternalErrorKind.RelocationFailed,
-                `Bound-session send for '${ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET}' was rejected by the Session binding registry.`
-              );
-            }
-          }
-        }
-      ],
       [
         ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
         {

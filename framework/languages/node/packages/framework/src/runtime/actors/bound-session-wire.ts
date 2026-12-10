@@ -1,4 +1,3 @@
-import { FLOW_ORIGIN_VALUES } from '../diagnostics/flow-context';
 export const ZLINK_REMOTE_BOUND_SESSION_FENCE_NACK_CODE = 'zlink.bound_session.fence';
 
 /**
@@ -40,41 +39,8 @@ export function encodeRemoteBoundSessionNack(error: unknown): Record<string, unk
   };
 }
 
-export const ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET = '__zlink.actor.bound_session.send';
 export const ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET = '__zlink.actor.bound_session.response';
 export const ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET = '__zlink.actor.bound_session.error';
-
-export function encodeRemoteBoundSessionSendPayload(input: {
-  readonly actorId: string;
-  readonly actorMeshName?: string;
-  readonly actorNodeRid?: string;
-  readonly actorNodeRidHex?: string;
-  readonly actorGeneration?: string;
-  readonly actorOwnershipGeneration?: string;
-  readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata: ReadonlyMap<string, string>;
-  readonly flowId?: string;
-  readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
-  readonly actorPacketTarget?: unknown;
-}): Record<string, unknown> {
-  return {
-    packetName: ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
-    ...input,
-    metadata: Object.fromEntries(input.metadata),
-    // Spec 27 §3: the wire representation of flow_origin is lowercase
-    // (`inbound|timer|application|lifecycle`); the capitalized value is the
-    // internal TypeScript union only.
-    flowOrigin: encodeWireFlowOrigin(input.flowOrigin)
-  };
-}
-
-function encodeWireFlowOrigin(
-  origin: import('../../contracts').ZLinkFlowOrigin | undefined
-): string | undefined {
-  return origin === undefined ? undefined : FLOW_ORIGIN_VALUES[origin];
-}
 
 export function encodeRemoteBoundSessionResponsePayload(input: {
   readonly actorId: string;
@@ -111,66 +77,6 @@ export function encodeRemoteBoundSessionErrorPayload(input: {
         : input.error,
     metadata: Object.fromEntries(input.metadata)
   };
-}
-
-export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
-  readonly actorId: string;
-  readonly actorMeshName?: string;
-  readonly actorNodeRid?: string;
-  readonly actorNodeRidHex?: string;
-  readonly actorGeneration?: string;
-  readonly actorOwnershipGeneration?: string;
-  readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata?: Record<string, string>;
-  readonly flowId?: string;
-  readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
-  readonly actorPacketTarget?: unknown;
-} {
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET ||
-    typeof (payload as { actorId?: unknown }).actorId !== 'string'
-  ) {
-    throw new Error('Remote bound session send payload is invalid.');
-  }
-  return {
-    actorId: (payload as { actorId: string }).actorId,
-    actorMeshName: optionalString(payload, 'actorMeshName'),
-    actorNodeRid: optionalString(payload, 'actorNodeRid'),
-    actorNodeRidHex: optionalString(payload, 'actorNodeRidHex'),
-    actorGeneration: optionalString(payload, 'actorGeneration'),
-    actorOwnershipGeneration: optionalString(payload, 'actorOwnershipGeneration'),
-    relocationSealId: optionalString(payload, 'relocationSealId'),
-    message: (payload as { message?: unknown }).message,
-    boundPacketName: optionalString(payload, 'boundPacketName'),
-    metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
-    flowId: optionalString(payload, 'flowId'),
-    flowOrigin: optionalFlowOrigin(payload),
-    actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
-  };
-}
-
-function optionalFlowOrigin(
-  payload: object
-): import('../../contracts').ZLinkFlowOrigin | undefined {
-  // Spec 27 §3 wire spelling (lowercase). This relay JSON is a Node<->Node
-  // internal wire deployed atomically with this repository, so the decoder
-  // accepts only the spec spelling.
-  switch ((payload as { flowOrigin?: unknown }).flowOrigin) {
-    case 'inbound':
-      return 'Inbound';
-    case 'timer':
-      return 'Timer';
-    case 'application':
-      return 'Application';
-    case 'lifecycle':
-      return 'Lifecycle';
-    default:
-      return undefined;
-  }
 }
 
 export function decodeRemoteBoundSessionResponsePayload(payload: unknown): {
@@ -263,9 +169,4 @@ function metadataRecordOf(rawMetadata: unknown): Record<string, string> {
     }
   }
   return metadata;
-}
-
-function optionalString(value: object, key: string): string | undefined {
-  const field = (value as Record<string, unknown>)[key];
-  return typeof field === 'string' ? field : undefined;
 }

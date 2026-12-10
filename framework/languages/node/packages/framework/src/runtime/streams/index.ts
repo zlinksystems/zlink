@@ -401,7 +401,8 @@ export class ZLinkStreamRuntimeManager {
           node.nativeSessionServices.push(service);
           const bindingOwner = actorSessionBindingRuntimeOwner(this.options.bindingRuntime);
           registerServiceSessionBindingIngressPort(service, {
-            actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid)
+            actorSlot: bindingOwner.actorSlot,
+            submitUnreliableInTurn: bindingOwner.submitUnreliableInTurn
           });
           nativeSessionRoutes.set(meshName, {
             service,
@@ -648,6 +649,8 @@ export class ZLinkStreamBindingRuntime {
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
       actorSlot: async (actorId, sessionRid) =>
         (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
+      submitUnreliableInTurn: (actorId, sessionRid, frame, channel) =>
+        this.boundSessions.submitRemoteUnreliableInTurn(actorId, sessionRid, frame, channel),
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),
@@ -825,15 +828,6 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
-  async sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean> {
-    return await this.boundSessions.sendLocalBoundSession(actorId, message, packetName, metadata);
-  }
-
   async sendLocalBoundSessionResponse(
     actorId: string,
     packetName: string,
@@ -874,7 +868,8 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.sendNativeBoundSession(
       node,
@@ -882,7 +877,8 @@ export class ZLinkStreamBindingRuntime {
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 

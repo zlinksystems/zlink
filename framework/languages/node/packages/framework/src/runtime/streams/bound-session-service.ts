@@ -3,7 +3,8 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
-import type { ActorRef } from '../../contracts';
+import type { ActorRef, RoutingId } from '../../contracts';
+import { decodeBoundSessionFrame } from '../foundation/service-session-binding-ingress-port';
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
 import { throwIfAborted } from '../abort';
@@ -136,16 +137,11 @@ export class ZLinkBoundSessionService {
       return { status: ZLinkSubmitStatus.TargetNotFound };
     }
     if (unreliableChannel !== undefined) {
-      const frame = this.frameMessages.createJsonSendFrame(
-        resolvePacketName(message, packetName),
-        metadata,
-        message
-      );
+      const frame = this.frameMessages.createJsonSendFrame(resolvePacketName(message, packetName), metadata, message);
       const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
         throwIfAborted(signal);
         const { stream } = current.context;
-        const submit = (payload: typeof frame) =>
-          stream.submitUnreliableFrame(payload, unreliableChannel, current);
+        const submit = (payload: typeof frame) => stream.submitUnreliableFrame(payload, unreliableChannel, current);
         return (stream.captureBoundActorSubmission?.(actorId, submit) ?? submit)(frame);
       });
       return result ?? { status: ZLinkSubmitStatus.TargetNotFound };
@@ -172,27 +168,14 @@ export class ZLinkBoundSessionService {
     }
   }
 
-  async sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
+  async submitRemoteUnreliableInTurn(
+    actorId: string, sessionRid: RoutingId, payload: Uint8Array, channel: number
   ): Promise<boolean> {
-    const route = await this.routes.route(actorId);
-    if (route === undefined) {
-      return false;
-    }
-    return await this.writeLocalBoundSessionFrame(
-      actorId,
-      route,
-      ZLinkStreamMessageKind.Send,
-      resolvePacketName(message, packetName),
-      metadata,
-      false,
-      undefined,
-      message,
-      'send'
-    );
+    const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
+    if (route?.actorSlot === undefined) return false;
+    const { stream } = route.context;
+    const frame = decodeBoundSessionFrame(payload);
+    return stream.submitBoundSessionInTurn(frame, channel, route) !== false;
   }
 
   async sendLocalBoundSessionResponse(
@@ -250,7 +233,8 @@ export class ZLinkBoundSessionService {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     throwIfAborted(signal);
     return await this.submitNativeBoundSessionPayload(
@@ -262,7 +246,8 @@ export class ZLinkBoundSessionService {
       false,
       undefined,
       message,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 
@@ -462,7 +447,8 @@ export class ZLinkBoundSessionService {
     compressPayload: boolean,
     requestSeq: bigint | undefined,
     payload: unknown,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     const frame = this.frameMessages.createJsonFrameMessage(
       kind,
@@ -473,7 +459,7 @@ export class ZLinkBoundSessionService {
       payload
     );
     try {
-      return await this.submitNativeBoundSessionFrame(node, actorRef, frame, signal);
+      return await this.submitNativeBoundSessionFrame(node, actorRef, frame, signal, unreliableChannel);
     } finally {
       frame.close();
     }
@@ -483,7 +469,8 @@ export class ZLinkBoundSessionService {
     node: ZLinkBackendActorSessionNode,
     actorRef: ActorRef,
     frame: Message,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     const backendActorRef = toBoundSessionSendActorRef(actorRef);
     throwIfAborted(signal);
@@ -491,7 +478,8 @@ export class ZLinkBoundSessionService {
       backendActorRef,
       requireBoundSessionGeneration(actorRef),
       [frame],
-      ZLINK_SEND_DONT_WAIT
+      ZLINK_SEND_DONT_WAIT,
+      unreliableChannel
     );
   }
 

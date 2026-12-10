@@ -16,12 +16,10 @@ import {
   actorSessionBindingRuntimeOwnerIfRegistered
 } from '../streams/actor-session-binding-runtime-owner';
 import { ZLinkSubmitStatus } from '../messaging/submission-result';
-import type { DefaultZLinkBoundSession } from '../streams/session-context';
 import type { ZLinkActorResponseOptions } from '../spots/spot-actor-packet-dispatch';
 import {
   decodeRemoteBoundSessionErrorPayload,
   decodeRemoteBoundSessionResponsePayload,
-  decodeRemoteBoundSessionSendPayload,
   encodeRemoteBoundSessionErrorPayload,
   encodeRemoteBoundSessionResponsePayload,
   ZLinkRemoteBoundSessionFenceError
@@ -53,7 +51,6 @@ export interface ZLinkRemoteBoundSessionRelayOptions {
   readonly meshRouters: MeshRouterResolver;
   readonly actorSessionNode?: (actorId: string) => ZLinkBackendActorSessionNode | undefined;
   readonly destroyedActorRefs: ReadonlyMap<string, ActorRef>;
-  readonly boundSessionFactory: (actorId: string) => DefaultZLinkBoundSession;
   readonly updateRemoteActorPacketTarget: (actorId: string, value: unknown) => Promise<void>;
   readonly actorPacketTargetForState: (actorId: string) => ZLinkRemoteActorPacketTarget | undefined;
   readonly reportOwnershipRefreshError?: (actorId: string, error: unknown) => void;
@@ -67,74 +64,13 @@ interface ActiveServiceWireSessionRelocation {
   terminal?: boolean;
 }
 
-type RemoteBoundSessionSend = ReturnType<typeof decodeRemoteBoundSessionSendPayload>;
-
 export class ZLinkRemoteBoundSessionRelay {
-  private readonly actorOwnershipGenerations = new Map<string, bigint>();
   private readonly activeServiceWireRelocations = new Map<
     string,
     ActiveServiceWireSessionRelocation
   >();
 
   constructor(private readonly options: ZLinkRemoteBoundSessionRelayOptions) {}
-
-  async receiveRoutedBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
-    actorRef?: ActorRef,
-    actorPacketTarget?: unknown
-  ): Promise<void> {
-    const ownershipGeneration = (
-      actorRef as (ActorRef & { ownershipGeneration?: bigint }) | undefined
-    )?.ownershipGeneration;
-    const currentGeneration = this.actorOwnershipGenerations.get(actorId);
-    if (
-      currentGeneration !== undefined &&
-      (ownershipGeneration === undefined || ownershipGeneration < currentGeneration)
-    )
-      return;
-    if (ownershipGeneration !== undefined) {
-      this.actorOwnershipGenerations.set(actorId, ownershipGeneration);
-    }
-    await this.options.updateRemoteActorPacketTarget(actorId, actorPacketTarget);
-    if (
-      ownershipGeneration !== undefined &&
-      this.actorOwnershipGenerations.get(actorId) !== ownershipGeneration
-    )
-      return;
-    if (actorRef !== undefined) {
-      await this.options.streamBindingRuntime().rebindActor(actorRef);
-    }
-    if (
-      ownershipGeneration !== undefined &&
-      this.actorOwnershipGenerations.get(actorId) !== ownershipGeneration
-    )
-      return;
-    const sent = await this.options
-      .streamBindingRuntime()
-      .sendLocalBoundSession(actorId, message, packetName, metadata);
-    if (sent) {
-      return;
-    }
-    if (
-      ownershipGeneration !== undefined &&
-      this.actorOwnershipGenerations.get(actorId) !== ownershipGeneration
-    )
-      return;
-    if (this.options.actorManager()?.getState(actorId)?.remoteBoundSessionTarget === undefined) {
-      return;
-    }
-    const call = this.options.boundSessionFactory(actorId).send(message);
-    if (packetName !== undefined) {
-      call.packetName(packetName);
-    }
-    for (const [key, value] of metadata) {
-      call.metadata(key, value);
-    }
-    await call.submit();
-  }
 
   async receiveRoutedBoundSessionResponse(
     actorId: string,
@@ -169,37 +105,6 @@ export class ZLinkRemoteBoundSessionRelay {
     await this.options
       .streamBindingRuntime()
       .sendLocalBoundSessionError(actorId, packetName, requestSeq, error, metadata);
-  }
-
-  async receiveRemoteBoundSessionSend(payload: unknown): Promise<{ readonly ok: boolean }> {
-    const send = decodeRemoteBoundSessionSendPayload(payload);
-    await this.options.updateRemoteActorPacketTarget(send.actorId, send.actorPacketTarget);
-    return { ok: await this.deliverRemoteBoundSessionSend(send) };
-  }
-
-  private async deliverRemoteBoundSessionSend(send: RemoteBoundSessionSend): Promise<boolean> {
-    const metadata = new Map(Object.entries(send.metadata ?? {}));
-    if (
-      await this.options
-        .streamBindingRuntime()
-        .sendLocalBoundSession(send.actorId, send.message, send.boundPacketName, metadata)
-    ) {
-      return true;
-    }
-    if (
-      this.options.actorManager()?.getState(send.actorId)?.remoteBoundSessionTarget === undefined
-    ) {
-      return false;
-    }
-    const call = this.options.boundSessionFactory(send.actorId).send(send.message);
-    if (send.boundPacketName !== undefined) {
-      call.packetName(send.boundPacketName);
-    }
-    for (const [key, value] of metadata) {
-      call.metadata(key, value);
-    }
-    await call.submit();
-    return true;
   }
 
   async receiveRemoteBoundSessionResponse(payload: unknown): Promise<{ readonly ok: boolean }> {
@@ -409,16 +314,6 @@ export class ZLinkRemoteBoundSessionRelay {
       await runtime.commitActorRoute(targetActorRef, undefined, {
         releaseSeal: { sealId: key }
       });
-      const currentGeneration = this.actorOwnershipGenerations.get(value.actor.actorId);
-      if (
-        currentGeneration === undefined ||
-        currentGeneration < committedRoute.targetAuthorityOwnerGeneration
-      ) {
-        this.actorOwnershipGenerations.set(
-          value.actor.actorId,
-          committedRoute.targetAuthorityOwnerGeneration
-        );
-      }
     }
   }
 
@@ -446,7 +341,6 @@ export class ZLinkRemoteBoundSessionRelay {
   }
 
   clearOwnership(actorId: string): void {
-    this.actorOwnershipGenerations.delete(actorId);
     actorSessionBindingRuntimeOwnerIfRegistered(
       this.options.streamBindingRuntime()
     )?.clearRelocation(actorId, new Error(`Actor '${actorId}' ownership state was cleared.`));

@@ -1,27 +1,15 @@
 import type { ZLinkBackendReceived as BackendReceived } from '../backend/runtime-values';
-import type { ActorRef } from '../../contracts';
 import type { ZLinkChannelEnvelopeCodecRegistry } from '../channels/channel-envelope';
 import {
   decodeRemoteBoundSessionError,
-  decodeRemoteBoundSessionResponse,
-  decodeRemoteBoundSessionSend
+  decodeRemoteBoundSessionResponse
 } from './spot-remote-route-codec';
-import { hasReplyToken, submitRoutePayloadReply, submitRouteReply } from './spot-route-replies';
+import { hasReplyToken, submitRouteReply } from './spot-route-replies';
 import type { ZLinkActorResponseOptions } from './spot-actor-packet-dispatch';
-import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
 import type { ZLinkDispatchErrorReporter } from '../channels';
 
 interface ZLinkSpotRoutedBoundSessionDispatchOptions {
   readonly channelCodecs: () => ZLinkChannelEnvelopeCodecRegistry | undefined;
-  readonly routedBoundSessionReceiver?: (
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
-    actorRef?: ActorRef,
-    actorPacketTarget?: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>;
   readonly routedBoundSessionResponseReceiver?: (
     actorId: string,
     packetName: string,
@@ -47,35 +35,6 @@ export class ZLinkSpotRoutedBoundSessionDispatch {
   constructor(private readonly options: ZLinkSpotRoutedBoundSessionDispatchOptions) {}
 
   async dispatch(received: BackendReceived): Promise<boolean> {
-    const boundSessionSend = decodeRemoteBoundSessionSend(
-      received.parts,
-      this.options.channelCodecs(),
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
-    if (boundSessionSend !== undefined) {
-      await runWithFlow(
-        createInboundFlow(
-          boundSessionSend.flowId ?? boundSessionSend.envelope?.header.flowId,
-          boundSessionSend.flowOrigin ?? boundSessionSend.envelope?.header.flowOrigin,
-          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-          undefined
-        ),
-        () =>
-          this.options.routedBoundSessionReceiver?.(
-            boundSessionSend.actorId,
-            boundSessionSend.message,
-            boundSessionSend.packetName,
-            boundSessionSend.metadata,
-            boundSessionSend.actorRef,
-            boundSessionSend.actorPacketTarget
-          )
-      );
-      if (hasReplyToken(received.replyToken)) {
-        submitRoutePayloadReply(received, boundSessionSend.envelope, { ok: true });
-      }
-      return true;
-    }
-
     const boundSessionResponse = decodeRemoteBoundSessionResponse(
       received.parts,
       this.options.channelCodecs(),

@@ -372,10 +372,21 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
   assert.deepEqual(frames[1][1], Buffer.from([1, 0, 1, 0, 1]));
 });
 
-test('cross-node bound session unreliable modifier sends the regular relay payload', async () => {
-  const relayed = [];
+test('cross-node bound session bypasses the stale local route and preserves its channel', async () => {
+  const native = [];
+  const node = {};
+  let localSubmissions = 0;
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {},
+    runtime: {
+      async submitLocalBoundSession() {
+        localSubmissions++;
+        return { status: ZLinkSubmitStatus.Submitted };
+      },
+      async sendNativeBoundSession(...args) {
+        native.push(args);
+        return { status: ZLinkSubmitStatus.Submitted };
+      }
+    },
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor', meshName: 'mesh', nodeRid: 'actor-node',
@@ -386,23 +397,20 @@ test('cross-node bound session unreliable modifier sends the regular relay paylo
         targetNodeRid: 'session-node', spotId: 'entry'
       }
     }),
-    routedTransport: {
-      async submit(...args) {
-        relayed.push(args);
-        return { status: ZLinkSubmitStatus.Submitted };
-      }
-    },
+    nativeActorNodeProvider: () => node,
     actorId: 'actor',
-    remoteActorPacketTargetProvider: () => undefined,
-    localActorProvider: () => false,
+    localActorProvider: () => true,
     flowCreationEnabled: () => false
   });
   await session.send({ position: 1 }).packetName('Snapshot').submit();
   await session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit();
-  assert.equal(relayed.length, 2);
-  assert.deepEqual(relayed[0], relayed[1]);
+  assert.equal(localSubmissions, 0);
+  assert.equal(native.length, 2);
+  assert.equal(native[0][0], node);
+  assert.equal(native[0][1].bindingGeneration, 1n);
+  assert.equal(native[0].at(-1), undefined);
+  assert.deepEqual(native[1], [...native[0].slice(0, -1), 0]);
 });
-
 test('UDP dispatch rejects stale and unknown generations and uses the same handler for both paths', async () => {
   const handled = [];
   const drops = [];
@@ -540,7 +548,7 @@ test('bound session without local egress rejects unreliable Send instead of usin
   assert.equal(relayed[0][2].bindingToken, 'current');
 });
 
-test('same-node bound session without local egress lowers unreliable Send to native Send', async () => {
+test('same-node bound session without local egress fails an unreliable Send; it is never a native Send', async () => {
   const native = [];
   let localStatus = ZLinkSubmitStatus.TargetNotFound;
   const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
@@ -564,12 +572,71 @@ test('same-node bound session without local egress lowers unreliable Send to nat
   });
   const send = () => session.send({ position: 1 }).packetName('Snapshot');
   await send().submit();
-  await send().unreliable(0).submit();
-  assert.equal(native.length, 2);
-  assert.deepEqual(native[1], native[0]);
+  assert.equal(native.length, 1);
+  native.length = 0;
+  const unreliableSend = send().unreliable(0);
+  const traced = [];
+  const traceSubmitted = unreliableSend.traceSubmitted.bind(unreliableSend);
+  unreliableSend.traceSubmitted = (result, packetName) => {
+    traced.push([result, packetName]);
+    traceSubmitted(result, packetName);
+  };
+  const error = await unreliableSend.submit().catch((cause) => cause);
+  assert.equal(native.length, 0);
+  assert.match(error?.message ?? '', /target was not found/);
+  assert.deepEqual(traced, [[{ status: ZLinkSubmitStatus.TargetNotFound }, 'Snapshot']]);
   localStatus = ZLinkSubmitStatus.Submitted;
   await send().unreliable(0).submit();
-  assert.equal(native.length, 2);
+  assert.equal(native.length, 0);
+});
+
+test('a missing local route and no projected remote Session result in zero native Sends', async () => {
+  const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
+  const channels = [];
+  const session = new ZLinkNativeFallbackBoundSession({
+    runtime: {
+      async submitLocalBoundSession(_actorId, _message, _name, _metadata, _signal, channel) {
+        assert.equal(channel, 0);
+        return { status: ZLinkSubmitStatus.TargetNotFound };
+      },
+      async sendNativeBoundSession(...args) {
+        channels.push(args[6]);
+        return { status: ZLinkSubmitStatus.Submitted };
+      }
+    },
+    targetProvider: () => ({ actorRef }),
+    nativeActorNodeProvider: () => ({}),
+    localActorProvider: () => false,
+    actorId: 'actor',
+    flowCreationEnabled: () => false
+  });
+  const error = await session.send({ position: 1 }).packetName('Snapshot')
+    .unreliable(0).submit().catch((cause) => cause);
+  assert.deepEqual(channels, []);
+  assert.match(error?.message ?? '', /target was not found/);
+});
+
+test('a packet-only Spot hint preserves the unreliable channel on the local route', async () => {
+  const channels = [];
+  const session = new ZLinkNativeFallbackBoundSession({
+    runtime: {
+      async submitLocalBoundSession(_actorId, _message, _name, _metadata, _signal, channel) {
+        channels.push(channel);
+        return { status: ZLinkSubmitStatus.Submitted };
+      },
+      async sendNativeBoundSession() { assert.fail('expected local submission'); }
+    },
+    targetProvider: () => ({
+      actorRef: { actorId: 'actor', nodeRid: 'node', bindingGeneration: 1n },
+      remoteTarget: { routerChannelId: 'router', targetNodeRid: 'spot-node', spotId: 'spot' }
+    }),
+    nativeActorNodeProvider: () => ({}),
+    localActorProvider: () => true,
+    actorId: 'actor',
+    flowCreationEnabled: () => false
+  });
+  await session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit();
+  assert.deepEqual(channels, [0]);
 });
 
 test('BindingEnd retires a slot even if generation announcement and its cleanup fail', async () => {
