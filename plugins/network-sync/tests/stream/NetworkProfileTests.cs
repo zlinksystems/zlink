@@ -44,7 +44,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task SlowRecipientCoalescesAndRecoversAcrossResync()
+    public async Task SlowRecipientDropsBusyOpportunitiesAndRecoversAcrossResync()
     {
         var match = new VirtualMatch(20, NetworkProfile.All[0]);
         await match.StartAsync();
@@ -75,8 +75,10 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         Assert.True(fastClient.TryGetInterpolation(out var uninterrupted) && !uninterrupted.IsHolding);
 
         await match.TickAsync(675_000);
-        await match.AdvanceAsync(700_000);
-        Assert.Equal(new[] { 6UL, 7UL, 13UL }, slow.Snapshots.TakeLast(3).Select(s => s.Anchor.Tick));
+        Assert.Equal(7, slow.SnapshotsSubmitted);
+        await match.TickAsync(match.TickDeadline(14));
+        await match.AdvanceAsync(725_000);
+        Assert.Equal(new[] { 6UL, 7UL, 14UL }, slow.Snapshots.TakeLast(3).Select(s => s.Anchor.Tick));
         Assert.True(slowClient.TryGetInterpolation(out var recovered) && !recovered.IsHolding);
 
         // Repeat a future input before its deadline and verify its action changes state once.

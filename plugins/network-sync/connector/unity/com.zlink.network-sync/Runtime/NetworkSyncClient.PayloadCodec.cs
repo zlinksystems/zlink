@@ -7,38 +7,15 @@ using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync
 {
-    public sealed partial class NetworkSyncClient<TInput, TAction, TState>
+    public sealed partial class NetworkSyncClient<TInput, TAction, TObject>
     {
-        private delegate Func<TState, TState> PrepareDelta(PayloadCodec codec, JsonElement element);
-
         private abstract class PayloadCodec
         {
             public static readonly PayloadCodec Json = new JsonPayloadCodec();
 
             public abstract string? WireContentType { get; }
 
-            public abstract T Decode<T>(JsonElement element);
-
-            public abstract NetworkSyncSnapshotV1<TState>? ReadSnapshot(
-                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client);
-
-            protected NetworkSyncSnapshotV1<TWireState>? ReadEnvelope<TWireState>(
-                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client)
-            {
-                var snapshot = payload.FromJson<NetworkSyncSnapshotV1<TWireState>>();
-                if (snapshot?.Anchor is null)
-                    throw new JsonException("A snapshot must be a JSON object with an anchor.");
-                if (!client.Matches(snapshot.Anchor))
-                    return null;
-                if (snapshot.PayloadCodec != WireContentType)
-                    throw new InvalidDataException("The snapshot payload codec does not match the connector payload codec.");
-                return snapshot;
-            }
-
-            public Func<TState, TState> ReadDelta(JsonElement delta, PrepareDelta? prepare) =>
-                prepare is null
-                    ? throw new InvalidOperationException("A snapshot delta requires a registered delta decoder.")
-                    : prepare(this, delta);
+            public abstract T DecodeObject<T>(byte[] bytes);
 
             public virtual void ValidateGameType(Type type, string parameterName) { }
 
@@ -60,12 +37,8 @@ namespace Zlink.NetworkSync
         {
             public override string? WireContentType => null;
 
-            public override NetworkSyncSnapshotV1<TState>? ReadSnapshot(
-                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client) =>
-                ReadEnvelope<TState>(payload, client);
-
-            public override T Decode<T>(JsonElement element) =>
-                element.Deserialize<T>(ZlinkStreamJsonCodec.SerializerOptions)!;
+            public override T DecodeObject<T>(byte[] bytes) =>
+                JsonSerializer.Deserialize<T>(bytes, ZlinkStreamJsonCodec.SerializerOptions)!;
 
             public override INetworkSyncInputPacket PrepareInput(TInput input,
                 NetworkSyncAction<TAction>[] actions, out long? encodedSize)
@@ -83,11 +56,11 @@ namespace Zlink.NetworkSync
 
             public override string WireContentType => _codec.ContentType;
 
-            public override NetworkSyncSnapshotV1<TState>? ReadSnapshot(
-                ZlinkStreamEncodedPayload payload, NetworkSyncClient<TInput, TAction, TState> client) =>
-                ReadEnvelope<JsonElement>(payload, client)?.DecodeState(_codec.Decode<TState>);
-
-            public override T Decode<T>(JsonElement element) => _codec.Decode<T>(element);
+            public override T DecodeObject<T>(byte[] bytes)
+            {
+                var value = _codec.Decode<T>((ReadOnlyMemory<byte>)bytes);
+                return value is null ? throw new InvalidDataException("A binary object value cannot be null.") : value;
+            }
 
             public override void ValidateGameType(Type type, string parameterName) =>
                 _codec.ValidateGameType(type, parameterName);

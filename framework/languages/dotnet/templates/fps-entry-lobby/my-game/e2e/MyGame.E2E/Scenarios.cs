@@ -58,8 +58,12 @@ internal static class Scenarios
     {
         if (scenario == "network-sync")
         {
+#if NETWORK_SYNC_WIRE_TEST
             await NetworkSyncScenario.PlayAsync(endpoint, run.Outcome, ct);
             return;
+#else
+            throw new InvalidOperationException("The network-sync scenario requires the network-sync protocol source.");
+#endif
         }
         if (scenario == "matchmaking")
         {

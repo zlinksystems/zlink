@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json.Serialization;
+using System.Text.Json;
+using Zlink.NetworkSync.Wire;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -74,10 +76,18 @@ public sealed class SpotRelayTests
             pongs.Writer.TryWrite(message.Payload);
             return ValueTask.CompletedTask;
         });
-        var snapshots = Channel.CreateUnbounded<NetworkSyncSnapshotV1>();
-        client.On<NetworkSyncSnapshotV1>((message, _) =>
+        var snapshots = Channel.CreateUnbounded<ReceivedSnapshot>();
+        client.On(ObjectWire.PacketName, (ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _) =>
         {
-            snapshots.Writer.TryWrite(message.Payload);
+            var packet = ObjectWire.Decode(message.Payload.Payload);
+            var feedback = packet.Feedback;
+            var input = feedback?.Input;
+            snapshots.Writer.TryWrite(new ReceivedSnapshot(
+                new Anchor(packet.MatchId, packet.Epoch, packet.Tick, packet.TickUs, packet.SinceTickUs),
+                JsonSerializer.Deserialize<int>(packet.Records.Single().Value),
+                feedback?.LastActionId, feedback?.LastAppliedInputTick, feedback?.UsedFallbackInput ?? false,
+                input is null ? null : new Feedback(input.TargetTick, input.T1Us, input.HoldUs,
+                    input.ArrivalMarginUs, ((Zlink.NetworkSync.Simulation.WireInputDisposition)input.Disposition).ToString())));
             return ValueTask.CompletedTask;
         });
 
@@ -107,7 +117,7 @@ public sealed class SpotRelayTests
     }
 
     private static async Task CheckLateInputAsync(
-        IZlinkStreamConnector client, ChannelReader<NetworkSyncSnapshotV1> snapshots,
+        IZlinkStreamConnector client, ChannelReader<ReceivedSnapshot> snapshots,
         ChannelReader<NetworkSyncPongV1> pongs, MatchFixture fixture,
         NetworkSyncActionValidationStatus expectedValidation, CancellationToken ct)
     {
@@ -122,7 +132,7 @@ public sealed class SpotRelayTests
 
         await client.Send(new InputBarrier(true)).Async(ct);
         await fixture.TurnHeld.Task.WaitAsync(ct);
-        await client.Send(new NetworkSyncInputV1(Match, 1, 1, 123, null, 0, [])).Async(ct);
+        await client.Send(new NetworkSyncInputV1(Match, 1, 1, 123, 0, [])).Async(ct);
         await fixture.InputAtSession.Task.WaitAsync(ct);
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
         fixture.ReleaseTurn.SetResult();
@@ -132,7 +142,7 @@ public sealed class SpotRelayTests
 
         // Wait for the snapshot that carries this input's feedback. Wakeup timing decides
         // which ticks get a snapshot (a late wakeup runs up to four ticks), so no tick is fixed.
-        NetworkSyncSnapshotV1 snapshot;
+        ReceivedSnapshot snapshot;
         var receivedSnapshotTicks = new List<ulong>();
         do
         {
@@ -167,7 +177,7 @@ public sealed class SpotRelayTests
         var toTick = validView ? priorSnapshotTicks[1] : 2;
         var actionTargetTick = validView ? snapshot.Anchor.Tick + 1 : 8;
         var fractionQ16 = validView ? ushort.MaxValue : (ushort)32768;
-        await client.Send(new NetworkSyncInputV1(Match, 1, actionTargetTick, 456, snapshot.Anchor.Tick, 7,
+        await client.Send(new NetworkSyncInputV1(Match, 1, actionTargetTick, 456, 7,
             [new TestAction(0, 1, new TestView(fromTick, toTick, fractionQ16)),
              new TestAction(1, 2, new TestView(fromTick, toTick, fractionQ16)),
              new TestAction(2, 2, new TestView(fromTick, toTick, fractionQ16))])).Async(ct);
@@ -205,7 +215,7 @@ public sealed class SpotRelayTests
     }
 
     private static async Task CheckDelayedAdmissionAsync(
-        IZlinkStreamConnector client, ChannelReader<NetworkSyncSnapshotV1> snapshots,
+        IZlinkStreamConnector client, ChannelReader<ReceivedSnapshot> snapshots,
         MatchFixture fixture, CancellationToken ct)
     {
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -227,9 +237,11 @@ public sealed class SpotRelayTests
         }
 
         fixture.ReleaseAdmission.SetResult();
+        await fixture.AdmissionCompleted.Task.WaitAsync(ct);
+        fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
         var next = await snapshots.ReadAsync(ct);
-        Assert.Equal(9UL, next.Anchor.Tick);
-        Assert.Equal(new[] { 3UL, 9UL }, fixture.Submissions.ToArray());
+        Assert.Equal(12UL, next.Anchor.Tick);
+        Assert.Equal(new[] { 3UL, 12UL }, fixture.Submissions.ToArray());
     }
 
     private static async Task<Node> StartAsync(
@@ -240,6 +252,7 @@ public sealed class SpotRelayTests
         services.AddSingleton(fixture);
         services.AddZLinkFramework(options =>
         {
+            options.Codecs.Use(new NetworkSyncWireCodec());
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddLocationStore(new ZLinkRedisLocationStore(redis =>
@@ -322,6 +335,7 @@ public sealed class SpotRelayTests
         public TaskCompletionSource Joined { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int DisconnectCount;
+        public TaskCompletionSource AdmissionCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseAdmission { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource TurnHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseTurn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -360,22 +374,28 @@ public sealed class SpotRelayTests
         public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message)
         {
             var call = session.Send(message);
-            if (message is not global::Zlink.NetworkSync.Server.NetworkSyncSnapshotV1<int> snapshot)
+            if (message is not global::Zlink.NetworkSync.Server.NetworkSyncObjectsV2 snapshot)
                 return call;
 
-            fixture.Submissions.Enqueue(snapshot.Anchor.Tick);
+            fixture.Submissions.Enqueue(snapshot.Packet.Tick);
             if (_heldFirst)
                 return call;
 
             _heldFirst = true;
-            return new HoldingCall(call, fixture.ReleaseAdmission.Task);
+            return new HoldingCall(call, fixture);
         }
 
         public ValueTask DisconnectAsync(CancellationToken ct = default) => session.DisconnectAsync(ct);
     }
 
-    private sealed class HoldingCall(IZLinkBoundSessionSendCall call, Task hold) : IZLinkBoundSessionSendCall
+    private sealed class HoldingCall(IZLinkBoundSessionSendCall call, MatchFixture fixture) : IZLinkBoundSessionSendCall
     {
+        public IZLinkBoundSessionSendCall Unreliable(byte channel)
+        {
+            call.Unreliable(channel);
+            return this;
+        }
+
         public IZLinkBoundSessionSendCall Metadata(string key, string value)
         {
             call.Metadata(key, value);
@@ -391,7 +411,8 @@ public sealed class SpotRelayTests
         public async ValueTask Async()
         {
             await call.Async();
-            await hold;
+            await fixture.ReleaseAdmission.Task;
+            fixture.AdmissionCompleted.SetResult();
         }
     }
 
@@ -506,7 +527,7 @@ public sealed class SpotRelayTests
             Fixture.Steps.Writer.TryWrite(step.Tick);
         }
 
-        public override int Capture() => _state;
+        public override void CaptureObjects(NetworkSyncObjectWriter<int> writer) => writer.Put(new(0), _state);
 
         public sealed class BarrierHandler : IZLinkSpotActorSendHandler<Room, Player, InputBarrier>
         {
@@ -541,11 +562,10 @@ public sealed class SpotRelayTests
         ulong Epoch,
         [property: JsonPropertyName("target_tick")] ulong TargetTick,
         [property: JsonPropertyName("t1_us")] ulong T1Us,
-        [property: JsonPropertyName("last_snapshot_tick")] ulong? LastSnapshotTick,
         int Input,
         TestAction[] Actions);
 
-    public sealed record NetworkSyncSnapshotV1(
+    public sealed record ReceivedSnapshot(
         Anchor Anchor, int State,
         [property: JsonPropertyName("last_action_id")] ulong? LastActionId,
         [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,

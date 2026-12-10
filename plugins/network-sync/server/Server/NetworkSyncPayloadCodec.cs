@@ -1,17 +1,15 @@
-using System.Buffers.Text;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs.Protobuf;
-using Zlink.Framework.Contracts.Streams;
 
 namespace Zlink.NetworkSync.Server;
 
 internal abstract class NetworkSyncPayloadCodec
 {
-    public abstract string? WireContentType { get; }
+    public abstract string WireContentType { get; }
 
-    public abstract ISnapshotPayload Prepare<T>(T value);
+    public abstract byte[] Encode<T>(T value);
 
     public virtual void ValidateGameType(Type type) { }
 
@@ -37,8 +35,8 @@ internal abstract class NetworkSyncPayloadCodec
 
     private sealed class JsonPayloadCodec : NetworkSyncPayloadCodec
     {
-        public override string? WireContentType => null;
-        public override ISnapshotPayload Prepare<T>(T value) => new SnapshotPayload<T>(value, null);
+        public override string WireContentType => NetworkSyncOptions.JsonCodec;
+        public override byte[] Encode<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options);
     }
 
     internal sealed class Binary(IZlinkStreamPayloadCodec codec) : NetworkSyncPayloadCodec
@@ -51,45 +49,6 @@ internal abstract class NetworkSyncPayloadCodec
 
         public T Decode<T>(JsonElement value) => _codec.Decode<T>(value);
 
-        public override ISnapshotPayload Prepare<T>(T value)
-        {
-            var bytes = _codec.Encode(value);
-            return new SnapshotPayload<byte[]>(bytes, WireContentType, Base64.GetMaxEncodedToUtf8Length(bytes.Length));
-        }
+        public override byte[] Encode<T>(T value) => _codec.Encode(value);
     }
-
-    private sealed class SnapshotPayload<T>(T value, string? contentType, int? size = null) : ISnapshotPayload
-    {
-        private int? _size = size;
-        public int Size => _size ??= JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options).Length;
-
-        public IZLinkBoundSessionSendCall SendFull(IZLinkBoundSession session, AnchorV1 anchor, ulong? lastActionId,
-            ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback) =>
-            session.Send(new NetworkSyncSnapshotV1<T>(anchor, value, lastActionId, lastAppliedInputTick,
-                usedFallbackInput, feedback, contentType));
-
-        public IZLinkBoundSessionSendCall SendDelta(IZLinkBoundSession session, AnchorV1 anchor, ulong baseTick,
-            ulong? lastActionId, ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback) =>
-            session.Send(new NetworkSyncDeltaSnapshotV1<T>(anchor, baseTick, value, lastActionId, lastAppliedInputTick,
-                usedFallbackInput, feedback, contentType));
-    }
-}
-
-internal interface ISnapshotPayload
-{
-    int Size { get; }
-
-    IZLinkBoundSessionSendCall SendFull(IZLinkBoundSession session, AnchorV1 anchor, ulong? lastActionId,
-        ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback);
-
-    IZLinkBoundSessionSendCall SendDelta(IZLinkBoundSession session, AnchorV1 anchor, ulong baseTick,
-        ulong? lastActionId, ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback);
-}
-
-internal sealed class SnapshotState<T>(T value, NetworkSyncPayloadCodec codec)
-{
-    private ISnapshotPayload? _payload;
-
-    public T Value { get; } = value;
-    public ISnapshotPayload Payload => _payload ??= codec.Prepare(Value);
 }

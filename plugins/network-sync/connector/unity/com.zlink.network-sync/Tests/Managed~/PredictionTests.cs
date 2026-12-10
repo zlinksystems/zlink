@@ -35,7 +35,7 @@ public sealed class PredictionTests
         var prediction = sim.Create(tickUs: 100_000, leadUs: 200_000, interpolationUs: 100_000);
         prediction.Run(1, 1);
         prediction.Run(2, 1);
-        Assert.Equal(PredictionReconcileResult.Matched, prediction.Reconcile(2, sim.State));
+        Assert.Equal(PredictionReconcileResult.Matched, prediction.Reconcile(2, [(new NetworkSyncObjectId(0), sim.State)]));
         Assert.Equal(0, sim.Restores);
         Assert.Equal(0, sim.Replays);
     }
@@ -48,7 +48,7 @@ public sealed class PredictionTests
         prediction.Run(1, 1);
         prediction.Run(2, 1);
         prediction.Run(3, 1);
-        Assert.Equal(PredictionReconcileResult.Replayed, prediction.Reconcile(2, 100));
+        Assert.Equal(PredictionReconcileResult.Replayed, prediction.Reconcile(2, [(new NetworkSyncObjectId(0), 100)]));
         Assert.Equal(100, sim.RestoredServerState);
         Assert.Equal(new[] { (3UL, true) }, sim.Ticks.FindAll(tick => tick.Item2));
         Assert.Equal(101, sim.State);
@@ -59,12 +59,12 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 200_000, interpolationUs: 100_000);
-        prediction.BeginPrediction(5, 50);
+        prediction.BeginPrediction(5, [(new NetworkSyncObjectId(0), 50)]);
         prediction.Run(8, 1);
         prediction.Run(9, 1);
         var restores = sim.Restores;
 
-        Assert.Equal(PredictionReconcileResult.Ignored, prediction.Reconcile(6, 100));
+        Assert.Equal(PredictionReconcileResult.Ignored, prediction.Reconcile(6, [(new NetworkSyncObjectId(0), 100)]));
         Assert.Equal(2, prediction.BufferedTickCount);
         Assert.Equal(restores, sim.Restores);
     }
@@ -74,11 +74,11 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 200_000, interpolationUs: 100_000, maxBytes: 5);
-        prediction.BeginPrediction(5, 50);
+        prediction.BeginPrediction(5, [(new NetworkSyncObjectId(0), 50)]);
         prediction.Run(8, 1);
         prediction.Run(9, 2);
 
-        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(8, 50));
+        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(8, [(new NetworkSyncObjectId(0), 50)]));
         Assert.Equal(50, sim.State);
         Assert.Equal(0, prediction.BufferedTickCount);
 
@@ -92,9 +92,9 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 2_000_000, interpolationUs: 0);
-        prediction.BeginPrediction(0, 0);
+        prediction.BeginPrediction(0, [(new NetworkSyncObjectId(0), 0)]);
         for (var i = 1; i <= 12; i++) prediction.Run((ulong)i, 1);
-        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(1, 50));
+        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(1, [(new NetworkSyncObjectId(0), 50)]));
         Assert.Equal(50, sim.State);
         Assert.Equal(0, prediction.BufferedTickCount);
     }
@@ -106,11 +106,11 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 2_000_000, interpolationUs: 0);
-        prediction.BeginPrediction(0, 0);
+        prediction.BeginPrediction(0, [(new NetworkSyncObjectId(0), 0)]);
         for (var tick = 1UL; tick <= (ulong)replayTicks + 1; tick++) prediction.Run(tick, 1);
 
         Assert.Equal(expectedReplayed ? PredictionReconcileResult.Replayed : PredictionReconcileResult.Reset,
-            prediction.Reconcile(1, 50));
+            prediction.Reconcile(1, [(new NetworkSyncObjectId(0), 50)]));
     }
 
     [Fact]
@@ -118,10 +118,10 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0);
-        prediction.BeginPrediction(0, 0);
+        prediction.BeginPrediction(0, [(new NetworkSyncObjectId(0), 0)]);
         for (var i = 1; i <= 40; i++) prediction.Run((ulong)i, 1);
         Assert.Equal(10, prediction.BufferedTickCount);
-        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(1, 50));
+        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(1, [(new NetworkSyncObjectId(0), 50)]));
     }
 
     [Fact]
@@ -129,7 +129,7 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 1_000_000, interpolationUs: 0);
-        prediction.BeginPrediction(0, 0);
+        prediction.BeginPrediction(0, [(new NetworkSyncObjectId(0), 0)]);
         for (var tick = 1UL; tick <= 15; tick++) prediction.Run(tick, 1);
 
         prediction.UpdateRetention(1_000_000, 0);
@@ -139,7 +139,7 @@ public sealed class PredictionTests
 
         Assert.Same(recordBuffer, prediction.RecordBufferIdentity);
         Assert.Equal(10, prediction.BufferedTickCount);
-        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(5, 5));
+        Assert.Equal(PredictionReconcileResult.Reset, prediction.Reconcile(5, [(new NetworkSyncObjectId(0), 5)]));
         Assert.Equal(0, prediction.BufferedTickCount);
     }
 
@@ -161,7 +161,7 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0, maxBytes: 15);
-        prediction.BeginPrediction(0, 0);
+        prediction.BeginPrediction(0, [(new NetworkSyncObjectId(0), 0)]);
         for (var i = 1; i <= 5; i++)
         {
             prediction.Run((ulong)i, 1);
@@ -170,7 +170,7 @@ public sealed class PredictionTests
         Assert.Equal(3, prediction.BufferedTickCount);
         Assert.Equal(15, prediction.BufferedBytes);
 
-        Assert.Equal(PredictionReconcileResult.Replayed, prediction.Reconcile(3, 100));
+        Assert.Equal(PredictionReconcileResult.Replayed, prediction.Reconcile(3, [(new NetworkSyncObjectId(0), 100)]));
         Assert.Equal(prediction.BufferedTickCount * 5, prediction.BufferedBytes);
         prediction.Run(6, 1);
         Assert.Equal(prediction.BufferedTickCount * 5, prediction.BufferedBytes);
@@ -200,7 +200,7 @@ public sealed class PredictionTests
     {
         var sim = new FakeSimulation();
         var prediction = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0);
-        prediction.BeginPrediction(5, 0);
+        prediction.BeginPrediction(5, [(new NetworkSyncObjectId(0), 0)]);
         prediction.Run(6, 2);
         prediction.Run(7, 3);
         Assert.Equal(new[] { 6UL, 7UL }, sim.Ticks.ConvertAll(tick => tick.Item1));
@@ -232,8 +232,8 @@ public sealed class PredictionTests
         await client.Update();
         now = 1000;
         await transport.Receive("NetworkSyncPongV1", Pong(5));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(5, 10));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(6, 10));
+        await transport.ReceiveObjects(Snapshot(5, 10));
+        await transport.ReceiveObjects(Snapshot(6, 10));
         Assert.Equal(10, sim.State);
 
         Assert.True(await client.SendInputAsync(2));
@@ -252,7 +252,7 @@ public sealed class PredictionTests
         Assert.True(client.TryGetPredictionTickInterval(out _, out _));
         Assert.True(client.RequiresResynchronization);
 
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(20, 40));
+        await transport.ReceiveObjects(Snapshot(20, 40));
         Assert.True(client.TryGetPredictionTickInterval(out var restartTick, out _));
         Assert.True(await client.SendInputAsync(4));
         Assert.Equal(restartTick, sim.Ticks[^1].Item1);
@@ -271,7 +271,7 @@ public sealed class PredictionTests
         public List<(ulong, bool)> Ticks { get; } = new();
 
         public byte[] Save() => BitConverter.GetBytes(State);
-        public void Restore(int server)
+        public void Restore(NetworkSyncObjectId id, int server)
         {
             Restores++;
             State = server;
@@ -283,7 +283,7 @@ public sealed class PredictionTests
             if (tick.IsReplay) Replays++;
             State += tick.Input;
         }
-        public bool Matches(int server, byte[] predicted) => server == BitConverter.ToInt32(predicted);
+        public bool Matches(NetworkSyncObjectId id, int server, byte[] predicted) => server == BitConverter.ToInt32(predicted);
 
         public NetworkSyncPrediction<int, int, int> Create(ulong tickUs, ulong leadUs, ulong interpolationUs, int maxBytes = 1024 * 1024)
         {

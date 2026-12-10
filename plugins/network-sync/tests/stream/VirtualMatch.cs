@@ -1,3 +1,4 @@
+using Zlink.NetworkSync.Wire;
 using System.Reflection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -151,7 +152,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         public ulong ObservedJitterUs { get; private set; }
         public ulong MaxSpotWaitUs { get; private set; }
         public NetworkSyncInputV1<int, int>? LastInput { get; private set; }
-        public List<NetworkSyncSnapshotV1<int>> Snapshots { get; } = [];
+        public List<ReceivedObjects<int>> Snapshots { get; } = [];
         public List<NetworkSyncPongV1> Pongs { get; } = [];
         public Dictionary<ulong, InputFeedback> Feedback { get; } = new();
 
@@ -209,7 +210,9 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
             {
                 if (name == NetworkSyncPackets.Snapshot)
                     SnapshotsSubmitted++;
-                var payload = message.ToJson();
+                var payload = message is Zlink.NetworkSync.Server.NetworkSyncObjectsV2 objects
+                    ? new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, ObjectWire.Encode(objects.Packet))
+                    : message.ToJson();
                 match.PayloadBytes += payload.Payload.Length;
                 var down = Delay(profile.DownUs, ref _downRandom);
                 var arrival = _downArrival = Math.Max(Math.Max(_downArrival, match.Now + down), PauseUntil);
@@ -218,10 +221,10 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
                     return ValueTask.CompletedTask;
 
                 var admission = new TaskCompletionSource();
-                match.Schedule(PauseUntil, () =>
+                match.Schedule(PauseUntil, async () =>
                 {
-                    admission.SetResult();
-                    return ValueTask.CompletedTask;
+                    // Complete admission on an infrastructure thread before advancing the virtual tick.
+                    await Task.Run(admission.SetResult);
                 });
                 return new ValueTask(admission.Task);
             });
@@ -231,7 +234,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         {
             if (name == NetworkSyncPackets.Snapshot)
             {
-                var snapshot = payload.FromJson<NetworkSyncSnapshotV1<int>>();
+                var snapshot = ReceivedObjects<int>.Decode(payload);
                 Snapshots.Add(snapshot);
                 if (snapshot.InputFeedback is { } feedback)
                     Feedback[feedback.T1Us] = feedback;
@@ -267,12 +270,14 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
 
             public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Unreliable(byte channel) => this;
             public IZlinkStreamSendCall Compress() => throw new NotSupportedException();
         }
 
         private sealed class ServerSend(Func<ValueTask> send) : IZLinkBoundSessionSendCall
         {
-            public ValueTask Async() => send();
+            public IZLinkBoundSessionSendCall Unreliable(byte channel) => this;
+        public ValueTask Async() => send();
             public IZLinkBoundSessionSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZLinkBoundSessionSendCall Metadata(ZLinkMessageMetadata metadata) => throw new NotSupportedException();
         }

@@ -22,8 +22,8 @@ public sealed class ReconnectLifecycleTests
         await client.Update();
         now = 1_000;
         await transport.Receive("NetworkSyncPongV1", Pong(5, 0, 0));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(5, 2));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(6, 2));
+        await transport.ReceiveObjects(Snapshot(5, 2));
+        await transport.ReceiveObjects(Snapshot(6, 2));
         Assert.True(client.TryGetInterpolation(out _));
         Assert.True(await client.SendInputAsync(1, [10]));
         Assert.Equal(3UL, SentActionId(transport));
@@ -44,8 +44,8 @@ public sealed class ReconnectLifecycleTests
         await client.Update();
         now += 10;
         await transport.Receive("NetworkSyncPongV1", Pong(7, 1, 2_000));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(7, 40));
-        await transport.Receive("NetworkSyncSnapshotV1", Snapshot(8, 40));
+        await transport.ReceiveObjects(Snapshot(7, 40));
+        await transport.ReceiveObjects(Snapshot(8, 40));
         Assert.True(client.TryGetInterpolation(out _));
         Assert.True(await client.SendInputAsync(3, [12]));
         Assert.Equal(41UL, SentActionId(transport));

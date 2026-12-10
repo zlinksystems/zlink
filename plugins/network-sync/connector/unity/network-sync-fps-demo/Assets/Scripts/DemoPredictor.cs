@@ -52,7 +52,7 @@ namespace Zlink.NetworkSync.FpsDemo
             return bytes;
         }
 
-        public void Restore(RoomView? server)
+        public void Restore(NetworkSyncObjectId id, RoomView? server)
         {
             if (server is null) return;
             var player = server.Players.FirstOrDefault(candidate => candidate.PlayerId == PlayerId);
@@ -74,7 +74,7 @@ namespace Zlink.NetworkSync.FpsDemo
                 Position.Y, Position.Z + input.Z / length * UnitsPerTick);
         }
 
-        public bool Matches(RoomView? server, byte[] predicted)
+        public bool Matches(NetworkSyncObjectId id, RoomView? server, byte[] predicted)
         {
             if (server is null) return false;
             var player = server.Players.FirstOrDefault(candidate => candidate.PlayerId == PlayerId);

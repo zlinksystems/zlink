@@ -1,0 +1,50 @@
+{
+  "spdx": "LicenseRef-Zlink",
+  "version": 2,
+  "packet": "NetworkSyncObjectsV2",
+  "stream_codec": "Raw",
+  "byte_order": "little",
+  "integers": {"u16": "H", "u32": "I", "u64": "Q", "i64": "q", "flags": "B"},
+  "length_encoding": {
+    "utf8": "u16 byte length, then UTF-8",
+    "bytes": "u16 byte length, then raw bytes",
+    "records": "u16 record count, then records",
+    "ids": "u16 ID count, then u32 IDs"
+  },
+  "codec": {"application/json": 0, "application/x-protobuf": 1, "application/x-msgpack": 2},
+  "disposition": {"Accepted": 0, "Late": 1, "Duplicate": 2, "Rejected": 3},
+  "constraints": {
+    "tick_us": "positive",
+    "snapshot_us": "positive when present",
+    "flags": "bit 3 represents used_fallback_input, bits 5..7 are zero, and bits 1..4 are zero unless index is 0",
+    "removed": "reliable only",
+    "trailing_bytes": "forbidden"
+  },
+  "fields": [
+    {"name": "match_id", "type": "utf8"},
+    {"name": "epoch", "type": "u64"},
+    {"name": "tick", "type": "u64"},
+    {"name": "tick_us", "type": "u64"},
+    {"name": "since_tick_us", "type": "u64"},
+    {"name": "index", "type": "u16"},
+    {"name": "codec", "type": "codec"},
+    {"name": "flags", "type": "flags"},
+    {"name": "snapshot_us", "type": "u64", "bit": 0},
+    {"name": "last_action_id", "type": "u64", "bit": 1},
+    {"name": "last_applied_input_tick", "type": "u64", "bit": 2},
+    {"name": "input_feedback", "type": "feedback", "bit": 4},
+    {"name": "records", "type": "records"},
+    {"name": "removed", "type": "ids"}
+  ],
+  "record": [
+    {"name": "id", "type": "u32"},
+    {"name": "value", "type": "bytes"}
+  ],
+  "feedback": [
+    {"name": "target_tick", "type": "u64"},
+    {"name": "t1_us", "type": "u64"},
+    {"name": "hold_us", "type": "u64"},
+    {"name": "arrival_margin_us", "type": "i64"},
+    {"name": "disposition", "type": "disposition"}
+  ]
+}

@@ -56,7 +56,8 @@ namespace Zlink.NetworkSync.FpsDemo
         }
 
         /// <summary>The frame to draw, updated by <see cref="UpdateAsync"/>.</summary>
-        public NetworkSyncFrame<RoomView> Frame { get; private set; }
+        public NetworkSyncFrame Frame { get; private set; }
+        public NetworkSyncObjects<RoomView>? Objects => match?.Objects;
 
         public async Task UpdateAsync(Point move, Point? shot, TimeSpan deltaTime, CancellationToken ct)
         {

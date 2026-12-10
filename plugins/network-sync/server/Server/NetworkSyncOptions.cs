@@ -15,6 +15,7 @@ public sealed record NetworkSyncOptions
 {
     internal const string JsonCodec = "application/json";
 
+    public int SnapshotFragments { get; init; } = 4;
     public int TickRate { get; init; } = 30;
     public int SnapshotRate { get; init; } = 20;
     public TimeSpan InputHold { get; init; } = TimeSpan.FromMilliseconds(150);
@@ -31,6 +32,8 @@ public sealed record NetworkSyncOptions
 
     internal NetworkSyncPayloadCodec Validate(long timestampFrequency)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SnapshotFragments);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(SnapshotFragments, byte.MaxValue);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(TickRate);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(TickRate, 1_000_000);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((long)TickRate, timestampFrequency, nameof(TickRate));

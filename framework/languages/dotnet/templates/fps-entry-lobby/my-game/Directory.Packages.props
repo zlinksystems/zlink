@@ -2,13 +2,17 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    <MyGameFrameworkVersion>0.35.0</MyGameFrameworkVersion>
+    <MyGameCoreVersion>1.27.0</MyGameCoreVersion>
+    <MyGameFrameworkVersion Condition="'$(EnableNetworkSync)' == 'true'">0.36.0</MyGameFrameworkVersion>
+    <MyGameCoreVersion Condition="'$(EnableNetworkSync)' == 'true'">1.30.1</MyGameCoreVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="Zlink" Version="1.27.0" />
-    <PackageVersion Include="Zlink.Framework" Version="0.35.0" />
-    <PackageVersion Include="Zlink.Framework.AspNetCore" Version="0.35.0" />
-    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="0.35.0" />
-    <PackageVersion Include="Zlink.Stream.Connector" Version="0.35.0" />
-    <PackageVersion Include="Zlink.NetworkSync.Server" Version="0.35.0" />
+    <PackageVersion Include="Zlink" Version="$(MyGameCoreVersion)" />
+    <PackageVersion Include="Zlink.Framework" Version="$(MyGameFrameworkVersion)" />
+    <PackageVersion Include="Zlink.Framework.AspNetCore" Version="$(MyGameFrameworkVersion)" />
+    <PackageVersion Include="Zlink.Framework.Locations.Redis" Version="$(MyGameFrameworkVersion)" />
+    <PackageVersion Include="Zlink.Stream.Connector" Version="$(MyGameFrameworkVersion)" />
+    <PackageVersion Include="Zlink.NetworkSync.Server" Version="0.37.0" />
   </ItemGroup>
 </Project>

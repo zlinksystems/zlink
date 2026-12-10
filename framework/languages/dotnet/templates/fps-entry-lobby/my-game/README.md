@@ -228,7 +228,7 @@ the checkout. Use the published STREAM endpoint in the
 [Native Unity demo](../../../../../../plugins/network-sync/connector/unity/network-sync-fps-demo).
 
 Join the same duel with two distinct player IDs. The match Room runs at 30 Hz
-with 20 Hz full snapshots and disables Room relocation. The sync client sends
+with 20 Hz object snapshots and disables Room relocation. The sync client sends
 a held movement direction and one-shot aim directions. The server applies
 movement and shooting during its simulation step.
 Hit checks rewind other players' body boxes to the view time shown on screen
@@ -237,10 +237,10 @@ Position capture and rewind are implemented in
 `server/MyGame.Match/Infrastructure/ZLink/NetworkSyncRoom.cs`, while target box
 selection is in `server/MyGame.Match/Domain/RoomState.cs`.
 
-Run the standalone scenario with
+From the ZLink checkout, run the standalone scenario with
 `./run-e2e.sh --local --scenario network-sync` or
 `pwsh -NoProfile -File ./run-e2e.ps1 -Local -Scenario network-sync`.
-A checkout build finds the server plugin source automatically. To enable the
-profile in a copy of the template, make `Zlink.NetworkSync.Server` at the pinned
-Framework version available to NuGet (first published with the 0.35 release) and set `EnableNetworkSync=true` in the environment when
+A checkout build finds the server plugin source and the protocol decoder used by
+the E2E scenario. To enable the server profile in a copy of the template, use
+the pinned `Zlink.NetworkSync.Server` package and set `EnableNetworkSync=true` when
 running the scripts.

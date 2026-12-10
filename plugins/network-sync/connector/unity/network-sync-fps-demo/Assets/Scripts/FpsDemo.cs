@@ -70,8 +70,9 @@ namespace Zlink.NetworkSync.FpsDemo
         private void OnGUI()
         {
             var active = client;
-            var pair = active?.Frame ?? default;
-            var ready = active is not null && operation.IsCompleted && pair.HasState;
+            var pair = default(NetworkSyncObjectSample<RoomView>);
+            var ready = active is not null && operation.IsCompleted && active.Frame.HasState
+                && active.Objects?.TryGet(new NetworkSyncObjectId(0), out pair) == true;
             GUILayout.BeginArea(new Rect(12, 10, Mathf.Min(Screen.width - 24, 640), 154));
             if (client is null)
             {
