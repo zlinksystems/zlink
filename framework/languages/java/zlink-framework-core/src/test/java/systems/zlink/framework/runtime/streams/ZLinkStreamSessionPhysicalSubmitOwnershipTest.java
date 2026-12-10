@@ -78,6 +78,34 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
     }
 
     @Test
+    void compressedUnreliableSendIsRejectedBeforeAnyRouteIsSubmitted() {
+        for (int channel : new int[] {0, 255}) {
+            AtomicInteger submits = new AtomicInteger();
+            ZLinkStreamSessionSendCall call =
+                    new ZLinkStreamSessionSendCall(
+                                    context(
+                                            stream(
+                                                    (method, arguments) -> {
+                                                        if (method.getName().equals("sendAsync")) {
+                                                            submits.incrementAndGet();
+                                                        }
+                                                        return defaultValue(method.getReturnType());
+                                                    })),
+                                    ZLinkFrameworkMultipartView.owned(Message.from("payload")),
+                                    "Packet",
+                                    Map.of(),
+                                    false,
+                                    ZLinkStreamCodec.JSON,
+                                    null)
+                            .unreliable(channel)
+                            .compress();
+
+            assertThrows(IllegalArgumentException.class, call::submit);
+            assertEquals(0, submits.get());
+        }
+    }
+
+    @Test
     void callerCancellationKeepsSendPendingAndCleansUpOnPhysicalTerminal() {
         CompletableFuture<Void> physicalTerminal = new CompletableFuture<>();
         ZLinkBackendStreamSocket stream =
