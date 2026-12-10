@@ -796,6 +796,14 @@ var ZlinkStreamConnectorBundle = (() => {
   // packages/stream-wire/src/internal/framework-json-v1.ts
   var SIGNED_64_MIN = -(1n << 63n);
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
+  var _a, _b, _c;
+  var jsonPrimitiveBrands = (_c = (_b = (_a = globalThis.process) == null ? void 0 : _a.getBuiltinModule) == null ? void 0 : _b.call(_a, "node:util")) == null ? void 0 : _c.types;
+  var stringifyTypedJson = jsonPrimitiveBrands === void 0 ? stringifyAndValidate : stringifyWithSchema;
+  var isNumberObject = jsonPrimitiveBrands == null ? void 0 : jsonPrimitiveBrands.isNumberObject;
+  var isStringObject = jsonPrimitiveBrands == null ? void 0 : jsonPrimitiveBrands.isStringObject;
+  var isBooleanObject = jsonPrimitiveBrands == null ? void 0 : jsonPrimitiveBrands.isBooleanObject;
+  var booleanValueOf = Boolean.prototype.valueOf;
+  var apply = Reflect.apply;
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes) {
     function frameworkJsonV1Replacer(key, item) {
@@ -805,18 +813,143 @@ var ZlinkStreamConnectorBundle = (() => {
       if (value === void 0 || typeof value === "function" || typeof value === "symbol") {
         throw new TypeError("framework-json-v1 payload is not a JSON value.");
       }
-      const encoded = replacer === void 0 ? JSON.stringify(value, frameworkJsonV1Replacer) : stringifyWithReplacer(value, replacer, encodeBytes);
       if (schema !== void 0) {
-        validateFrameworkJsonV1Value(JSON.parse(encoded), schema, "$", false);
+        return stringifyTypedJson(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer);
       }
-      return encoded;
+      return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
     };
+  }
+  function stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer) {
+    return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, encodeBytes);
+  }
+  function stringifyAndValidate(value, schema, encodeBytes, replacer, defaultReplacer) {
+    const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
+    visitJsonWireValue(JSON.parse(encoded), schema, "$");
+    return encoded;
   }
   function stringifyWithReplacer(value, replacer, encodeBytes) {
     return JSON.stringify(value, function(key, item) {
       const transformed = replacer.call(this, key, item);
       return frameworkJsonV1Value(transformed, transformed, encodeBytes);
     });
+  }
+  function stringifyWithSchema(value, schema, encodeBytes, replacer) {
+    let frame;
+    let error;
+    function finishFrame(current) {
+      var _a2, _b2;
+      if (((_a2 = current.schema) == null ? void 0 : _a2.type) === "object") {
+        for (const name of current.schema.required) {
+          if (!current.seen.has(name)) {
+            current.error = requiredPropertyError(current.path, name);
+            break;
+          }
+        }
+      }
+      const parent = current.parent;
+      if (parent === void 0) error = current.error;
+      else (_b2 = parent.error) != null ? _b2 : parent.error = current.error;
+      return parent;
+    }
+    const encoded = JSON.stringify(value, function(key, item) {
+      var _a2;
+      const transformed = replacer === void 0 ? item : replacer.call(this, key, item);
+      const source = replacer === void 0 ? this[key] : transformed;
+      const projected = unboxJsonPrimitive(frameworkJsonV1Value(source, transformed, encodeBytes));
+      while (frame !== void 0 && frame.holder !== this) frame = finishFrame(frame);
+      const raw = (isRawJson == null ? void 0 : isRawJson(projected)) === true;
+      const omitted = projected === void 0 || typeof projected === "function" || typeof projected === "symbol";
+      const holderSchema = frame == null ? void 0 : frame.schema;
+      let expected;
+      let path = "$";
+      let failure;
+      let container;
+      if (frame === void 0) {
+        expected = schema;
+      } else if (frame.error === void 0 || (holderSchema == null ? void 0 : holderSchema.type) === "object") {
+        switch (holderSchema == null ? void 0 : holderSchema.type) {
+          case "array":
+            path = `${frame.path}[${key}]`;
+            expected = holderSchema.items;
+            break;
+          case "record":
+            if (!omitted) {
+              path = `${frame.path}.${key}`;
+              expected = holderSchema.values;
+            }
+            break;
+          case "object":
+            if (!omitted) {
+              frame.seen.add(key);
+              if (frame.error === void 0) {
+                path = `${frame.path}.${key}`;
+                const property = holderSchema.properties[key];
+                expected = property;
+                if (property === void 0 && holderSchema.additionalProperties === false) {
+                  failure = additionalPropertyError(path);
+                }
+              }
+            }
+            break;
+        }
+      }
+      if (expected !== void 0) {
+        const wireValue = raw ? readRawJsonScalar(projected.rawJSON) : jsonWireValue(projected, omitted);
+        try {
+          while (expected.type === "nullable" && wireValue !== null) expected = expected.value;
+          if (expected.type !== "nullable") validateJsonWireValue(wireValue, expected, path);
+          if (expected.type === "array" || expected.type === "record" || expected.type === "object") {
+            container = expected;
+          }
+        } catch (cause) {
+          failure = cause;
+        }
+      }
+      if (typeof projected === "object" && projected !== null && !raw) {
+        frame = {
+          holder: projected,
+          parent: frame,
+          schema: container,
+          path,
+          seen: (container == null ? void 0 : container.type) === "object" ? /* @__PURE__ */ new Set() : void 0,
+          error: failure
+        };
+      } else if (frame === void 0) {
+        error = failure;
+      } else {
+        (_a2 = frame.error) != null ? _a2 : frame.error = failure;
+      }
+      return projected;
+    });
+    if (encoded === void 0) throw new SyntaxError('"undefined" is not valid JSON');
+    while (frame !== void 0) frame = finishFrame(frame);
+    if (error !== void 0) throw error;
+    return encoded;
+  }
+  var isRawJson = JSON.isRawJSON;
+  function unboxJsonPrimitive(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    if (isNumberObject(value)) return +value;
+    if (isStringObject(value)) return String(value);
+    if (isBooleanObject(value)) return apply(booleanValueOf, value, []);
+    return value;
+  }
+  function jsonWireValue(value, omitted) {
+    return omitted || typeof value === "number" && !Number.isFinite(value) ? null : value;
+  }
+  function readRawJsonScalar(text) {
+    switch (text[0]) {
+      case '"':
+        return JSON.parse(text);
+      case "n":
+        return null;
+      case "t":
+        return true;
+      case "f":
+        return false;
+      default:
+        return Number(text);
+    }
   }
   function frameworkJsonV1Value(source, item, encodeBytes) {
     if (typeof source === "number" && !Number.isFinite(source)) {
@@ -845,14 +978,14 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     new JsonPropertyScanner(text, options).scan(schema);
     const parsed = JSON.parse(text, reviver);
-    return schema === void 0 ? parsed : validateFrameworkJsonV1Value(parsed, schema, "$", true, decodeBytes);
+    return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
   }
   var NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
   var BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
   var INT32_MIN = -2147483648;
   var INT32_MAX = 2147483647;
   var UINT32_MAX2 = 4294967295;
-  function validateFrameworkJsonV1Value(value, schema, path, decode, decodeBytes = decodeBase64) {
+  function validateJsonWireValue(value, schema, path) {
     switch (schema.type) {
       case "boolean":
         if (typeof value !== "boolean") schemaFailure(path, "a boolean");
@@ -875,51 +1008,60 @@ var ZlinkStreamConnectorBundle = (() => {
         }
         return value;
       case "int64":
-        return validateDecimalInteger(value, path, true, decode);
+        return validateDecimalInteger(value, path, true);
       case "uint64":
-        return validateDecimalInteger(value, path, false, decode);
+        return validateDecimalInteger(value, path, false);
       case "bytes": {
         if (typeof value !== "string" || !BASE64_PATTERN.test(value)) {
           schemaFailure(path, "padded RFC 4648 base64");
         }
         if (!hasCanonicalBase64Padding(value))
           schemaFailure(path, "canonical padded RFC 4648 base64");
-        return decode ? decodeBytes(value) : value;
+        return value;
       }
       case "enum":
         if (typeof value !== "string" || !schema.names.includes(value)) {
           schemaFailure(path, `one of ${schema.names.join(", ")}`);
         }
         return value;
-      case "nullable":
-        return value === null ? null : validateFrameworkJsonV1Value(value, schema.value, path, decode, decodeBytes);
       case "array":
         if (!Array.isArray(value)) schemaFailure(path, "an array");
+        return value;
+      case "record":
+      case "object":
+        if (!isJsonObject(value)) schemaFailure(path, "an object");
+        return value;
+    }
+  }
+  function visitJsonWireValue(value, schema, path, decodeBytes) {
+    if (schema.type === "nullable") {
+      return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+    }
+    const validated = validateJsonWireValue(value, schema, path);
+    switch (schema.type) {
+      case "bytes":
+        return decodeBytes === void 0 ? value : decodeBytes(validated);
+      case "int64":
+      case "uint64":
+        return decodeBytes === void 0 ? value : validated;
+      case "array":
         return value.map(
-          (item, index) => validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes)
+          (item, index) => visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
         );
       case "record": {
-        if (!isJsonObject(value)) schemaFailure(path, "an object");
         const result = {};
         for (const [name, item] of Object.entries(value)) {
-          result[name] = validateFrameworkJsonV1Value(
-            item,
-            schema.values,
-            `${path}.${name}`,
-            decode,
-            decodeBytes
-          );
+          result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
         }
-        return decode ? result : value;
+        return result;
       }
       case "object": {
-        if (!isJsonObject(value)) schemaFailure(path, "an object");
         const input = value;
         const { properties, required } = schema;
         for (let index = 0; index < required.length; index++) {
           const name = required[index];
           if (!Object.prototype.hasOwnProperty.call(input, name)) {
-            throw new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
+            throw requiredPropertyError(path, name);
           }
         }
         const result = {};
@@ -930,23 +1072,30 @@ var ZlinkStreamConnectorBundle = (() => {
           const propertySchema = properties[name];
           if (propertySchema === void 0) {
             if (schema.additionalProperties === false) {
-              throw new TypeError(`framework-json-v1 property '${path}.${name}' is not allowed.`);
+              throw additionalPropertyError(`${path}.${name}`);
             }
             continue;
           }
-          result[name] = validateFrameworkJsonV1Value(
+          result[name] = visitJsonWireValue(
             entry[1],
             propertySchema,
             `${path}.${name}`,
-            decode,
             decodeBytes
           );
         }
-        return decode ? result : value;
+        return result;
       }
+      default:
+        return validated;
     }
   }
-  function validateDecimalInteger(value, path, signed, decode) {
+  function requiredPropertyError(path, name) {
+    return new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
+  }
+  function additionalPropertyError(path) {
+    return new TypeError(`framework-json-v1 property '${path}' is not allowed.`);
+  }
+  function validateDecimalInteger(value, path, signed) {
     if (typeof value !== "string" || !/^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u.test(value)) {
       schemaFailure(
         path,
@@ -958,7 +1107,7 @@ var ZlinkStreamConnectorBundle = (() => {
     const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
     if (parsed < minimum || parsed > maximum)
       schemaFailure(path, signed ? "an int64 value" : "a uint64 value");
-    return decode ? parsed : value;
+    return parsed;
   }
   function isJsonObject(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1010,7 +1159,7 @@ var ZlinkStreamConnectorBundle = (() => {
       this.scanNumber();
     }
     scanObject(path, schema) {
-      var _a, _b, _c, _d;
+      var _a2, _b2, _c2, _d;
       this.index++;
       this.skipWhitespace();
       if (this.text[this.index] === "}") {
@@ -1025,7 +1174,7 @@ var ZlinkStreamConnectorBundle = (() => {
         if (this.text[this.index] !== '"') this.fail("object property name");
         const property = this.scanString(true);
         const known = plan == null ? void 0 : plan.get(property);
-        const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
+        const mask = (_a2 = known == null ? void 0 : known.mask) != null ? _a2 : 0;
         let duplicate;
         if (mask === 0) {
           other != null ? other : other = /* @__PURE__ */ new Set();
@@ -1042,7 +1191,7 @@ var ZlinkStreamConnectorBundle = (() => {
             throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
           }
         }
-        if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
+        if (((_c2 = (_b2 = this.options).rejectPropertyName) == null ? void 0 : _c2.call(_b2, property)) === true) {
           throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
         }
         this.skipWhitespace();
@@ -1203,14 +1352,14 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   };
   function toJson(value, messageType) {
-    var _a;
+    var _a2;
     const type = messageType != null ? messageType : inferMessageType(value);
     return {
       codec: 1 /* Json */,
       payload: encoder.encode(
         stringifyFrameworkJsonV1(
           value,
-          type === void 0 ? void 0 : (_a = readFrameworkPacketJsonContract(type)) == null ? void 0 : _a.payload,
+          type === void 0 ? void 0 : (_a2 = readFrameworkPacketJsonContract(type)) == null ? void 0 : _a2.payload,
           codecOptions.replacer
         )
       ),
@@ -1221,12 +1370,12 @@ var ZlinkStreamConnectorBundle = (() => {
     return decodeJson(payload, payload.messageType);
   }
   function decodeJson(payload, messageType) {
-    var _a;
+    var _a2;
     ensureJson(payload);
     return parseFrameworkJsonV1(
       decoder.decode(payload.payload),
       { rejectPropertyName: isPrototypeKey },
-      messageType === void 0 ? void 0 : (_a = readFrameworkPacketJsonContract(messageType)) == null ? void 0 : _a.payload,
+      messageType === void 0 ? void 0 : (_a2 = readFrameworkPacketJsonContract(messageType)) == null ? void 0 : _a2.payload,
       codecOptions.reviver
     );
   }
@@ -1236,11 +1385,11 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   }
   function inferMessageType(value) {
-    var _a;
+    var _a2;
     if (value === null || value === void 0) {
       return void 0;
     }
-    const constructor = (_a = Object.getPrototypeOf(value)) == null ? void 0 : _a.constructor;
+    const constructor = (_a2 = Object.getPrototypeOf(value)) == null ? void 0 : _a2.constructor;
     return constructor === Object ? void 0 : constructor;
   }
 
@@ -1374,7 +1523,7 @@ var ZlinkStreamConnectorBundle = (() => {
       this.name = name;
     }
     ensureNotExecuted() {
-      var _a;
+      var _a2;
       if (this.executed) {
         throw connectorError(
           "validationFailed" /* ValidationFailed */,
@@ -1382,7 +1531,7 @@ var ZlinkStreamConnectorBundle = (() => {
         );
       }
       this.executed = true;
-      (_a = this.validateActor) == null ? void 0 : _a.call(this);
+      (_a2 = this.validateActor) == null ? void 0 : _a2.call(this);
     }
     resolveMessageName() {
       if (this.name === void 0) {
@@ -1461,8 +1610,8 @@ var ZlinkStreamConnectorBundle = (() => {
         replyType !== void 0 ? signal : replyTypeOrSignal
       ).then(
         (value) => {
-          var _a;
-          return ((_a = this.connector.options.codec) != null ? _a : zlinkStreamJsonCodec).decode(value, replyType);
+          var _a2;
+          return ((_a2 = this.connector.options.codec) != null ? _a2 : zlinkStreamJsonCodec).decode(value, replyType);
         }
       );
     }
@@ -1475,14 +1624,14 @@ var ZlinkStreamConnectorBundle = (() => {
       );
     }
     submitEncoded(signal) {
-      var _a;
+      var _a2;
       this.state.ensureNotExecuted();
       return this.connector.requestEncoded(
         this.state.resolveMessageName(),
         this.payload,
         this.state.metadata,
         this.state.compress,
-        (_a = this.state.timeoutMs) != null ? _a : this.connector.options.requestTimeoutMs,
+        (_a2 = this.state.timeoutMs) != null ? _a2 : this.connector.options.requestTimeoutMs,
         signal,
         this.state.actorSlot
       );
@@ -1507,9 +1656,9 @@ var ZlinkStreamConnectorBundle = (() => {
       return this;
     }
     async submit(signal) {
-      var _a;
+      var _a2;
       this.markExecuted();
-      const timeoutMs = (_a = this.timeoutMs) != null ? _a : this.connector.options.waitTimeoutMs;
+      const timeoutMs = (_a2 = this.timeoutMs) != null ? _a2 : this.connector.options.waitTimeoutMs;
       const message = await this.connector.waitForMessage(
         this.name,
         timeoutMs,
@@ -1610,7 +1759,7 @@ var ZlinkStreamConnectorBundle = (() => {
     // the call answers with the messages themselves, so a caller can assert on the
     // packet name and the metadata and not only on the payload.
     async run(signal) {
-      var _a;
+      var _a2;
       this.markExecuted();
       if (this.predicates.length === 0) {
         throw connectorError(
@@ -1618,7 +1767,7 @@ var ZlinkStreamConnectorBundle = (() => {
           "waitForSequence requires at least one expectation."
         );
       }
-      const timeoutMs = (_a = this.timeoutMs) != null ? _a : this.connector.options.waitTimeoutMs;
+      const timeoutMs = (_a2 = this.timeoutMs) != null ? _a2 : this.connector.options.waitTimeoutMs;
       const deadline = Date.now() + timeoutMs;
       const messages = [];
       for (const predicate of this.predicates) {
@@ -2044,7 +2193,7 @@ var ZlinkStreamConnectorBundle = (() => {
   var DEFAULT_RECONNECT_BACKOFF_FACTOR = 2;
   var DEFAULT_RECONNECT_MAX_ATTEMPTS = 3;
   function normalizeOptions(options, defaultTransportFactory) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
+    var _a2, _b2, _c2, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
     const endpoint = options.endpoint;
     if (endpoint.trim().length === 0) {
       throw connectorError("configurationError" /* ConfigurationError */, "Endpoint must not be empty.");
@@ -2059,10 +2208,10 @@ var ZlinkStreamConnectorBundle = (() => {
     const normalized = {
       endpoint,
       transport: inferredTransport,
-      connectTimeoutMs: (_a = options.connectTimeoutMs) != null ? _a : DEFAULT_CONNECT_TIMEOUT_MS,
-      requestTimeoutMs: (_b = options.requestTimeoutMs) != null ? _b : DEFAULT_REQUEST_TIMEOUT_MS,
+      connectTimeoutMs: (_a2 = options.connectTimeoutMs) != null ? _a2 : DEFAULT_CONNECT_TIMEOUT_MS,
+      requestTimeoutMs: (_b2 = options.requestTimeoutMs) != null ? _b2 : DEFAULT_REQUEST_TIMEOUT_MS,
       maxAdmissionWaitMs: options.maxAdmissionWaitMs,
-      waitTimeoutMs: (_c = options.waitTimeoutMs) != null ? _c : DEFAULT_WAIT_TIMEOUT_MS,
+      waitTimeoutMs: (_c2 = options.waitTimeoutMs) != null ? _c2 : DEFAULT_WAIT_TIMEOUT_MS,
       heartbeat: {
         enabled: (_e = (_d = options.heartbeat) == null ? void 0 : _d.enabled) != null ? _e : true,
         intervalMs: (_g = (_f = options.heartbeat) == null ? void 0 : _f.intervalMs) != null ? _g : DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -2260,10 +2409,10 @@ var ZlinkStreamConnectorBundle = (() => {
         ).catch(pending.reject);
       };
       const beginAdmissionWait = (receivedAt) => {
-        var _a;
+        var _a2;
         removeAttempt();
         firstRejectionAt != null ? firstRejectionAt : firstRejectionAt = receivedAt;
-        deadline = Math.min(deadline, firstRejectionAt + ((_a = options.maxAdmissionWaitMs) != null ? _a : timeoutMs));
+        deadline = Math.min(deadline, firstRejectionAt + ((_a2 = options.maxAdmissionWaitMs) != null ? _a2 : timeoutMs));
       };
       const pending = {
         resolve: (value, metadata) => {
@@ -2304,13 +2453,13 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     /* Stream connector spec §5.2 matches replies by the current request sequence. */
     resolve(requestSeq, value, metadata) {
-      var _a;
-      (_a = this.attempts.get(requestSeq)) == null ? void 0 : _a.resolve(value, metadata);
+      var _a2;
+      (_a2 = this.attempts.get(requestSeq)) == null ? void 0 : _a2.resolve(value, metadata);
     }
     reject(requestSeq, error, retryAfter, receivedAt = performance.now(), queueRequired) {
-      var _a;
+      var _a2;
       const queue = this.queue;
-      if (((_a = queue == null ? void 0 : queue.attempt) == null ? void 0 : _a.seq) === requestSeq) {
+      if (((_a2 = queue == null ? void 0 : queue.attempt) == null ? void 0 : _a2.seq) === requestSeq) {
         const request = queue.attempt.request;
         this.clearEnqueue(queue);
         if (!request.expireIfDue(receivedAt)) {
@@ -2360,9 +2509,9 @@ var ZlinkStreamConnectorBundle = (() => {
       }
     }
     resolveEnqueue(seq, codec, payload) {
-      var _a;
+      var _a2;
       const queue = this.queue;
-      if (((_a = queue == null ? void 0 : queue.attempt) == null ? void 0 : _a.seq) !== seq) return false;
+      if (((_a2 = queue == null ? void 0 : queue.attempt) == null ? void 0 : _a2.seq) !== seq) return false;
       const request = queue.attempt.request;
       this.clearEnqueue(queue);
       if (!this.hasQueueWaiters(queue, performance.now())) return true;
@@ -2422,14 +2571,14 @@ var ZlinkStreamConnectorBundle = (() => {
           }
         }
       }).catch((error) => {
-        var _a;
-        if (((_a = queue.attempt) == null ? void 0 : _a.seq) !== seq) return;
+        var _a2;
+        if (((_a2 = queue.attempt) == null ? void 0 : _a2.seq) !== seq) return;
         this.clearEnqueue(queue);
         request.reject(error);
       });
     }
     acceptQueuePayload(queue, value, push) {
-      var _a;
+      var _a2;
       const now = performance.now();
       if ("ticket" in value) {
         this.queue = void 0;
@@ -2439,7 +2588,7 @@ var ZlinkStreamConnectorBundle = (() => {
       }
       if (push) {
         queue.wakeAt = now + QUEUE_SILENCE_MS;
-        (_a = queue.waiting.values().next().value) == null ? void 0 : _a.scheduleQueueWake();
+        (_a2 = queue.waiting.values().next().value) == null ? void 0 : _a2.scheduleQueueWake();
       }
       this.onPosition(value);
     }
@@ -2704,8 +2853,8 @@ var ZlinkStreamConnectorBundle = (() => {
       const registration = { consume: observer, onConnectionEnded };
       set.add(registration);
       queueMicrotask(() => {
-        var _a;
-        if (((_a = this.observers.get(name)) == null ? void 0 : _a.has(registration)) === true) {
+        var _a2;
+        if (((_a2 = this.observers.get(name)) == null ? void 0 : _a2.has(registration)) === true) {
           this.offerQueued(name, registration);
         }
       });
@@ -2718,8 +2867,8 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     /** Spec stream-connector 32 §10: arrivals under `name` on this connection. */
     receivedCount(name) {
-      var _a;
-      return (_a = this.receivedCounts.get(name)) != null ? _a : 0;
+      var _a2;
+      return (_a2 = this.receivedCounts.get(name)) != null ? _a2 : 0;
     }
     /**
      * Rebaselines the queue for a connection that was just established. Spec
@@ -2773,9 +2922,9 @@ var ZlinkStreamConnectorBundle = (() => {
       }
     }
     enqueue(message, signal) {
-      var _a, _b;
-      this.receivedCounts.set(message.name, ((_a = this.receivedCounts.get(message.name)) != null ? _a : 0) + 1);
-      for (const registration of Array.from((_b = this.observers.get(message.name)) != null ? _b : [])) {
+      var _a2, _b2;
+      this.receivedCounts.set(message.name, ((_a2 = this.receivedCounts.get(message.name)) != null ? _a2 : 0) + 1);
+      for (const registration of Array.from((_b2 = this.observers.get(message.name)) != null ? _b2 : [])) {
         if (registration.consume(message)) {
           return;
         }
@@ -2996,12 +3145,12 @@ var ZlinkStreamConnectorBundle = (() => {
       for (const operation of operations) operation.fail(error);
     }
     advance() {
-      var _a;
+      var _a2;
       if (this.active !== void 0) return;
       for (const next of this.queue) {
         this.queue.delete(next);
         try {
-          (_a = next.beforeWrite) == null ? void 0 : _a.call(next);
+          (_a2 = next.beforeWrite) == null ? void 0 : _a2.call(next);
         } catch (error) {
           next.fail(error);
           continue;
@@ -3328,13 +3477,13 @@ var ZlinkStreamConnectorBundle = (() => {
       }
     }
     async dispatchControl(connection, header, payload, signal) {
-      var _a;
+      var _a2;
       if (this.actors.processControl(header.name, payload, signal)) {
         return;
       }
       if (header.name === ZLINK_SESSION_CLOSING) {
         const closing = decodeStreamWireSessionClosing(payload);
-        await ((_a = this.serverClosing) == null ? void 0 : _a.call(this, closing.closeReason));
+        await ((_a2 = this.serverClosing) == null ? void 0 : _a2.call(this, closing.closeReason));
         return;
       }
       if (header.name === ZLINK_STREAM_HEARTBEAT_PING) {
@@ -3423,9 +3572,9 @@ var ZlinkStreamConnectorBundle = (() => {
       return await this.beginConnect(void 0, true);
     }
     async beginConnect(signal, automaticReconnect) {
-      var _a;
+      var _a2;
       throwIfAborted(signal);
-      await ((_a = this.disconnectTask) == null ? void 0 : _a.catch(() => void 0));
+      await ((_a2 = this.disconnectTask) == null ? void 0 : _a2.catch(() => void 0));
       if (this.closeRequested || this.currentState === "closed" /* Closed */) {
         throw connectorError("disconnected" /* Disconnected */, "Connector is closed.");
       }
@@ -3505,7 +3654,7 @@ var ZlinkStreamConnectorBundle = (() => {
      * is running it.
      */
     async close(signal) {
-      var _a;
+      var _a2;
       if (this.currentConnection !== void 0 || this.closeReasonValue === void 0) {
         this.closeReasonValue = "ClientClose";
       }
@@ -3513,7 +3662,7 @@ var ZlinkStreamConnectorBundle = (() => {
       if (this.closeTask === void 0 && this.currentState === "closed" /* Closed */) {
         return;
       }
-      const closeTask = (_a = this.closeTask) != null ? _a : this.closeTask = this.closeOnce(signal).finally(() => {
+      const closeTask = (_a2 = this.closeTask) != null ? _a2 : this.closeTask = this.closeOnce(signal).finally(() => {
         this.closeTask = void 0;
       });
       if (this.receivedMessages.dispatching) {
@@ -3535,10 +3684,10 @@ var ZlinkStreamConnectorBundle = (() => {
       );
     }
     async closeOnce(signal) {
-      var _a, _b, _c;
-      (_a = this.connectAbort) == null ? void 0 : _a.abort();
-      await ((_b = this.connectTask) == null ? void 0 : _b.catch(() => void 0));
-      await ((_c = this.disconnectTask) == null ? void 0 : _c.catch(() => void 0));
+      var _a2, _b2, _c2;
+      (_a2 = this.connectAbort) == null ? void 0 : _a2.abort();
+      await ((_b2 = this.connectTask) == null ? void 0 : _b2.catch(() => void 0));
+      await ((_c2 = this.disconnectTask) == null ? void 0 : _c2.catch(() => void 0));
       await this.tearDownConnection(
         { code: "disconnected" /* Disconnected */, message: "Connector closed." },
         signal
@@ -3640,8 +3789,8 @@ var ZlinkStreamConnectorBundle = (() => {
     // registered callbacks instead of running them — never whether frames are
     // read off the transport.
     startReceiveLoop() {
-      var _a;
-      if (((_a = this.currentConnection) == null ? void 0 : _a.read) === void 0) {
+      var _a2;
+      if (((_a2 = this.currentConnection) == null ? void 0 : _a2.read) === void 0) {
         return;
       }
       this.stopReceiveLoop();
@@ -3652,8 +3801,8 @@ var ZlinkStreamConnectorBundle = (() => {
       void this.runReceiveLoop(connection, generation, abort.signal);
     }
     stopReceiveLoop() {
-      var _a;
-      (_a = this.receiveLoopAbort) == null ? void 0 : _a.abort();
+      var _a2;
+      (_a2 = this.receiveLoopAbort) == null ? void 0 : _a2.abort();
       this.receiveLoopAbort = void 0;
       this.receiveLoopSleeping = false;
       this.releaseReceiveLoopSettled();
@@ -3703,14 +3852,14 @@ var ZlinkStreamConnectorBundle = (() => {
     // A loop that is mid-batch, or parked inside a read that has not produced a
     // frame, is already caught up, so only a sleeping loop is woken and awaited.
     async settleReceiveLoop() {
-      var _a;
+      var _a2;
       if (this.receiveLoopAbort === void 0 || !this.receiveLoopSleeping) {
         return;
       }
       const settled = new Promise((resolve) => {
         this.receiveLoopSettled.push(resolve);
       });
-      (_a = this.receiveLoopWake) == null ? void 0 : _a.call(this);
+      (_a2 = this.receiveLoopWake) == null ? void 0 : _a2.call(this);
       await settled;
     }
     releaseReceiveLoopSettled() {
@@ -4108,8 +4257,8 @@ var ZlinkStreamConnectorBundle = (() => {
       });
     }
     wakeReader() {
-      var _a;
-      (_a = this.readWaiter) == null ? void 0 : _a.call(this);
+      var _a2;
+      (_a2 = this.readWaiter) == null ? void 0 : _a2.call(this);
     }
     removeListeners() {
       this.socket.removeEventListener("message", this.onMessage);
@@ -4468,24 +4617,24 @@ var ZlinkStreamConnectorBundle = (() => {
       });
     }
     encodePayload(payload, messageType) {
-      var _a;
+      var _a2;
       if (isEncodedPayload(payload)) {
         return payload;
       }
-      const codec = (_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec;
+      const codec = (_a2 = this.options.codec) != null ? _a2 : zlinkStreamJsonCodec;
       return codec.encode(payload, messageType);
     }
     decodePayload(payload, messageType) {
-      var _a;
+      var _a2;
       if (messageType === void 0 && this.options.codec === void 0) {
         return payload;
       }
-      return ((_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec).decode(payload, messageType);
+      return ((_a2 = this.options.codec) != null ? _a2 : zlinkStreamJsonCodec).decode(payload, messageType);
     }
     decodeWaitPayload(payload) {
-      var _a;
+      var _a2;
       if (this.options.codec !== void 0 || payload.codec === 1 /* Json */) {
-        return ((_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec).decode(payload);
+        return ((_a2 = this.options.codec) != null ? _a2 : zlinkStreamJsonCodec).decode(payload);
       }
       return payload;
     }
