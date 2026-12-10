@@ -47,11 +47,13 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     }
 
     /**
-     * Waits until Core's ConnectionReady for this connection has set its route, so a Session
-     * created by a data packet never runs before the route is known. Throws when the transport
-     * is unknown or the wait times out. A backend without routes returns at once.
+     * Completes when Core's ConnectionReady for this connection has set its route, so the
+     * Session of a connection never runs user code before the route is known. Fails when the
+     * transport is unknown or the wait times out. A backend without routes completes at once.
      */
-    default void awaitRoute(RoutingId rid, Duration timeout) {}
+    default CompletionStage<Void> routeReady(RoutingId rid, Duration timeout) {
+        return CompletableFuture.completedFuture(null);
+    }
 
     /** Waits for a complete record or an explicit notification to the reader. */
     default boolean waitForReceive() {

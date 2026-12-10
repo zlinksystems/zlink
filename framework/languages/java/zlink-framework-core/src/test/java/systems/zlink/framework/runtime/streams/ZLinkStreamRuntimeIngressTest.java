@@ -560,33 +560,33 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
-    void sessionCreatedByADataPacketWaitsForConnectionReadyOfItsConnection() throws Exception {
+    void aConnectionWhoseReadyIsLateDoesNotHoldBackOtherConnectionsAndKeepsItsOrder()
+            throws Exception {
         var stream = new FakeStream();
         stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
-        stream.routeGate = new CountDownLatch(1);
-        var routeKnownWhenSessionBuilt = new java.util.concurrent.atomic.AtomicBoolean();
-        TestSession.constructionHook =
-                () -> routeKnownWhenSessionBuilt.set(stream.route(PEER_A).isPresent());
-        try {
-            var runtime = start(stream, 0);
-            runtimes.add(runtime);
-            stream.enqueue(PEER_A, frame("initial", "{}"));
-            // The monitor thread handles ConnectionReady 300 ms after the first data packet.
-            new Thread(
-                            () -> {
-                                try {
-                                    Thread.sleep(300);
-                                } catch (InterruptedException ignored) {
-                                }
-                                stream.routeGate.countDown();
-                            })
-                    .start();
-            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
-            assertTrue(routeKnownWhenSessionBuilt.get(), "Session ran before ConnectionReady");
-            awaitCondition(() -> session.packetNames.contains("initial"), "initial not dispatched");
-        } finally {
-            TestSession.constructionHook = null;
-        }
+        stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
+        // Injected delay: ConnectionReady of PEER_A is handled only when this future completes.
+        var readyA = new CompletableFuture<Void>();
+        stream.routeGates.put(PEER_A, readyA);
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.enqueue(PEER_A, frame("a1", "{}"));
+        stream.enqueue(PEER_A, frame("a2", "{}"));
+        stream.enqueue(PEER_B, frame("b1", "{}"));
+        // PEER_B is dispatched at once although PEER_A has not been reported ready.
+        awaitCondition(
+                () -> TestSession.created.stream().anyMatch(s -> s.packetNames.contains("b1")),
+                "the other connection was held back by the late ConnectionReady");
+        assertTrue(
+                TestSession.created.stream()
+                        .noneMatch(s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
+                "a Session ran before its ConnectionReady");
+        readyA.complete(null);
+        awaitCondition(
+                () ->
+                        TestSession.created.stream()
+                                .anyMatch(s -> s.packetNames.equals(List.of("a1", "a2"))),
+                "PEER_A packets were not dispatched in order after ConnectionReady");
     }
 
     @Test
@@ -4726,28 +4726,32 @@ final class ZLinkStreamRuntimeIngressTest {
     static class FakeStream implements ZLinkBackendStreamSocket {
         final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
                 new java.util.concurrent.ConcurrentHashMap<>();
-        // Injected delay: ConnectionReady is handled only when this gate opens.
-        volatile CountDownLatch routeGate;
+        // Injected delay: a connection's route is known only once its gate completes.
+        final java.util.Map<RoutingId, CompletableFuture<Void>> routeGates =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public Optional<ZLinkStreamRoute> route(RoutingId rid) {
-            CountDownLatch gate = routeGate;
-            if (gate != null && gate.getCount() > 0) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            if (gate != null && !gate.isDone()) {
                 return Optional.empty();
             }
             return Optional.ofNullable(routes.get(rid));
         }
 
-        // Not annotated: the call exists only once the runtime waits for ConnectionReady.
+        @Override
+        public java.util.concurrent.CompletionStage<Void> routeReady(
+                RoutingId rid, java.time.Duration timeout) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            return gate == null ? CompletableFuture.completedFuture(null) : gate;
+        }
+
+        // The blocking wait of the first version of the fix; kept so the same test can show
+        // that it held the reader back. Not part of ZLinkBackendStreamSocket any more.
         public void awaitRoute(RoutingId rid, java.time.Duration timeout) {
-            CountDownLatch gate = routeGate;
-            try {
-                if (gate != null && !gate.await(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                    throw new IllegalStateException("ConnectionReady did not arrive");
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(interrupted);
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            if (gate != null) {
+                gate.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
             }
         }
 

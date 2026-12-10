@@ -16,6 +16,7 @@ import java.util.function.Consumer;
 final class ZLinkStreamActorRegistry {
     static final String BOUND = "$zlink.actor.bound";
     static final String UNBOUND = "$zlink.actor.unbound";
+    static final String GENERATION = "$zlink.actor.generation";
     private static final int VERSION = 1;
 
     private final DefaultZLinkStreamConnector connector;
@@ -91,6 +92,33 @@ final class ZLinkStreamActorRegistry {
             byId.put(actorId, actor);
         }
         publish(boundHandlers, actor);
+    }
+
+    /**
+     * Spec 5.6: sets the slot's unreliable binding generation from $zlink.actor.generation. A
+     * length or version mismatch, slot 0, generation 0 or a slot missing from the table is a
+     * decode error. The unbound control removes the slot, which clears its generation.
+     */
+    void generation(byte[] payload) {
+        ByteBuffer buffer = ByteBuffer.wrap(payload);
+        require(buffer, 5, "Actor generation control");
+        int version = Byte.toUnsignedInt(buffer.get());
+        int slot = Short.toUnsignedInt(buffer.getShort());
+        int generation = Short.toUnsignedInt(buffer.getShort());
+        if (version != VERSION || slot == 0 || generation == 0 || buffer.hasRemaining()) {
+            throw new IllegalArgumentException("Actor generation control payload is invalid");
+        }
+        synchronized (this) {
+            DefaultActor actor = bySlot.get(slot);
+            if (actor == null) {
+                throw new IllegalArgumentException("Actor generation control uses an unknown slot");
+            }
+            actor.bindingGeneration = generation;
+        }
+    }
+
+    synchronized DefaultActor actorOrNull(int slot) {
+        return bySlot.get(slot);
     }
 
     void unbound(byte[] payload) {
@@ -200,6 +228,8 @@ final class ZLinkStreamActorRegistry {
         private final Map<String, List<HandlerRegistration>> handlers =
                 new java.util.concurrent.ConcurrentHashMap<>();
         private volatile boolean bound = true;
+        // Unreliable binding generation from the server; 0 until $zlink.actor.generation arrives.
+        private volatile int bindingGeneration;
 
         private DefaultActor(DefaultZLinkStreamConnector connector, int slot, String actorId) {
             this.connector = connector;
@@ -209,6 +239,10 @@ final class ZLinkStreamActorRegistry {
 
         int slot() {
             return slot;
+        }
+
+        int bindingGeneration() {
+            return bindingGeneration;
         }
 
         List<HandlerRegistration> handlers(String name) {

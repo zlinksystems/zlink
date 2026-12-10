@@ -144,9 +144,6 @@ final class ConnectorDispatchTest {
                 ConnectorTestAwait.await(connector.connect());
                 server.sendRawAsync(kindSix("Pushed", 0, 3, 0, null),
                         TcpStreamConnectorTestServer.bytes("ok")).join();
-                // An Actor-slot packet has no generation to match here: dropped, connection kept.
-                server.sendRawAsync(kindSix("Pushed", 0, 3, 1, 7),
-                        TcpStreamConnectorTestServer.bytes("ok")).join();
                 server.sendAsync(send("Pushed"), TcpStreamConnectorTestServer.bytes("ok")).join();
                 TcpStreamConnectorTestServer.awaitCondition(() -> received.get() == 2);
                 assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());

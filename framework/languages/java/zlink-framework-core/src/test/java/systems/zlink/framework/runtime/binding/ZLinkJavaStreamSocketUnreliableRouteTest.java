@@ -209,31 +209,23 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
-    void awaitRouteBlocksUntilConnectionReadyAndFailsOnUnknownTransportOrTimeout() throws Exception {
+    void routeReadyCompletesAtConnectionReadyAndFailsOnUnknownTransportOrTimeout() throws Exception {
         try (var context = Zlink.createContext();
                 var stream = new ZLinkJavaStreamSocket(
                         context.createStreamSocket(), new ZLinkStateLane(), new Admission())) {
-            var late = new Thread(() -> {
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException ignored) {
-                }
-                ready(stream, PEER, "tcp://127.0.0.1:1");
-            });
-            long start = System.nanoTime();
-            late.start();
-            stream.awaitRoute(PEER, Duration.ofSeconds(5));
-            assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(250),
-                    "awaitRoute returned before ConnectionReady");
+            var wait = stream.routeReady(PEER, Duration.ofSeconds(5)).toCompletableFuture();
+            assertTrue(!wait.isDone(), "completed before ConnectionReady");
+            ready(stream, PEER, "tcp://127.0.0.1:1");
+            wait.get(5, TimeUnit.SECONDS);
             assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(PEER));
-            late.join();
 
             var unknown = RoutingId.from("unknown");
+            var unknownWait = stream.routeReady(unknown, Duration.ofSeconds(5)).toCompletableFuture();
             ready(stream, unknown, "foo://x");
-            assertThrows(IllegalStateException.class,
-                    () -> stream.awaitRoute(unknown, Duration.ofSeconds(5)));
-            assertThrows(IllegalStateException.class,
-                    () -> stream.awaitRoute(RoutingId.from("never"), Duration.ofMillis(100)));
+            assertThrows(ExecutionException.class, () -> unknownWait.get(5, TimeUnit.SECONDS));
+            var never = stream.routeReady(RoutingId.from("never"), Duration.ofMillis(100))
+                    .toCompletableFuture();
+            assertThrows(ExecutionException.class, () -> never.get(5, TimeUnit.SECONDS));
         }
     }
 

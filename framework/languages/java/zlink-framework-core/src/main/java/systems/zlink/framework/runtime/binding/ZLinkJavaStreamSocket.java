@@ -382,96 +382,125 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
-    public void awaitRoute(RoutingId routingId, Duration timeout) {
+    public CompletionStage<Void> routeReady(RoutingId routingId, Duration timeout) {
         CompletableFuture<ZLinkStreamRoute> slot =
                 routes.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
+        // A copy keeps the timeout from completing the connection's own route future.
+        return slot.copy()
+                .orTimeout(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)
+                .handle(
+                        (route, failure) -> {
+                            if (failure != null) {
+                                throw new IllegalStateException(
+                                        "STREAM connection " + routingId + " has no usable route",
+                                        failure);
+                            }
+                            return null;
+                        });
+    }
+
+    /**
+     * Reads Core's monitor events. The route of a connection is set here, as soon as its
+     * ConnectionReady is read, while the handler calls run one after another on their own thread:
+     * a handler that blocks (Session construction, user code) never delays another connection's
+     * route. The method returns after every handler call has finished.
+     */
+    void receiveMonitorEvents(
+            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        CompletableFuture<Void> delivered = CompletableFuture.completedFuture(null);
         try {
-            slot.get(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted while waiting for the route", interrupted);
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
-            throw new IllegalStateException(
-                    "STREAM connection " + routingId + " has no usable route", failure);
+            while (!closed.get() && !eventMonitor.isClosed()) {
+                ZLinkBackendSocketMonitorEvent event;
+                MonitorEventType eventType;
+                try {
+                    if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
+                        continue;
+                    }
+                    event = eventMonitor.recvDontWait();
+                    if (event == null) {
+                        continue;
+                    }
+                    eventType = MonitorEventType.valueOf(event.event());
+                    if (eventType == MonitorEventType.CONNECTION_READY
+                            && (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask())
+                                    == 0) {
+                        continue;
+                    }
+                } catch (RuntimeException failure) {
+                    if (!closed.get() && !eventMonitor.isClosed()) {
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                () -> "STREAM monitor receive failed",
+                                failure);
+                    }
+                    return;
+                }
+                if (event.routingId().isEmpty()) {
+                    continue;
+                }
+                RoutingId routingId = event.routingId().get();
+                if (eventType == MonitorEventType.DISCONNECTED) {
+                    retireBindingEgressLanes(routingId);
+                    routes.remove(routingId);
+                }
+                RuntimeException routeFailure =
+                        eventType == MonitorEventType.CONNECTION_READY
+                                ? setRoute(routingId, event.localAddress())
+                                : null;
+                ZLinkBackendSocketMonitorEvent delivering = event;
+                MonitorEventType deliveringType = eventType;
+                delivered =
+                        delivered.thenRunAsync(
+                                () ->
+                                        deliverMonitorEvent(
+                                                handler,
+                                                routingId,
+                                                deliveringType,
+                                                delivering,
+                                                routeFailure),
+                                executor);
+            }
+        } finally {
+            delivered.join();
+            executor.close();
         }
     }
 
-    void receiveMonitorEvents(
-            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        while (!closed.get() && !eventMonitor.isClosed()) {
-            ZLinkBackendSocketMonitorEvent event;
-            MonitorEventType eventType;
+    private void deliverMonitorEvent(
+            ZLinkBackendStreamErrorHandler handler,
+            RoutingId routingId,
+            MonitorEventType eventType,
+            ZLinkBackendSocketMonitorEvent event,
+            RuntimeException routeFailure) {
+        try {
+            handler.handle(routingId, eventType, (int) event.value(), event.event());
+            // The session exists now; an unusable route closes it as a transport error through
+            // the disconnect below.
+            if (routeFailure != null) {
+                throw routeFailure;
+            }
+        } catch (RuntimeException failure) {
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "STREAM monitor callback failed for peer " + routingId,
+                    failure);
             try {
-                if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
-                    continue;
-                }
-                event = eventMonitor.recvDontWait();
-                if (event == null) {
-                    continue;
-                }
-                eventType = MonitorEventType.valueOf(event.event());
-                if (eventType == MonitorEventType.CONNECTION_READY
-                        && (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask()) == 0) {
-                    continue;
-                }
-            } catch (RuntimeException failure) {
-                if (!closed.get() && !eventMonitor.isClosed()) {
+                disconnectPeer(routingId);
+            } catch (RuntimeException disconnectFailure) {
+                if (!closed.get()) {
                     ZLinkTelemetryOwner.log(
                             telemetryHost,
                             LOGGER,
                             Level.WARNING,
-                            () -> "STREAM monitor receive failed",
-                            failure);
+                            () -> "STREAM monitor failed to disconnect peer " + routingId,
+                            disconnectFailure);
                 }
-                return;
             }
-            event.routingId()
-                    .ifPresent(
-                            routingId -> {
-                                if (eventType == MonitorEventType.DISCONNECTED) {
-                                    retireBindingEgressLanes(routingId);
-                                    routes.remove(routingId);
-                                }
-                                try {
-                                    RuntimeException routeFailure =
-                                            eventType == MonitorEventType.CONNECTION_READY
-                                                    ? setRoute(routingId, event.localAddress())
-                                                    : null;
-                                    handler.handle(
-                                            routingId,
-                                            eventType,
-                                            (int) event.value(),
-                                            event.event());
-                                    // The session exists now; an unusable route closes it as a
-                                    // transport error through the disconnect below.
-                                    if (routeFailure != null) {
-                                        throw routeFailure;
-                                    }
-                                } catch (RuntimeException failure) {
-                                    ZLinkTelemetryOwner.log(
-                                            telemetryHost,
-                                            LOGGER,
-                                            Level.WARNING,
-                                            () ->
-                                                    "STREAM monitor callback failed for peer "
-                                                            + routingId,
-                                            failure);
-                                    try {
-                                        disconnectPeer(routingId);
-                                    } catch (RuntimeException disconnectFailure) {
-                                        if (!closed.get()) {
-                                            ZLinkTelemetryOwner.log(
-                                                    telemetryHost,
-                                                    LOGGER,
-                                                    Level.WARNING,
-                                                    () ->
-                                                            "STREAM monitor failed to disconnect peer "
-                                                                    + routingId,
-                                                    disconnectFailure);
-                                        }
-                                    }
-                                }
-                            });
         }
     }
 

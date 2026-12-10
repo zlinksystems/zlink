@@ -1617,13 +1617,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
                 boolean corePrefix = info != null && info.unreliable();
-                // A kind 6 packet on a UDP connection is a decode error: with the Core prefix it
-                // came over UDP, without it when the connection's route is a datagram route.
-                if (header.unreliable().isPresent() && !corePrefix && stream.route(routingId).isEmpty()) {
-                    stream.awaitRoute(routingId, routeWait(streamNode));
-                }
-                if (corePrefix
-                        || stream.route(routingId).orElse(null) == ZLinkStreamRoute.DATAGRAM) {
+                // A kind 6 packet on a UDP connection is a decode error. With the Core prefix it came
+                // over UDP; without it the session judges it once its route is known (see
+                // enqueueSessionPacket).
+                if (corePrefix) {
                     ZLinkStreamHeaderCodec.rejectUnreliableOnDatagram(header);
                 }
                 // Binding generation of an unreliable packet: the Core prefix on UDP, the kind 6
@@ -2104,6 +2101,22 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         return CompletableFuture.completedFuture(
                                                                 null);
                                                     }
+                                                    if (dispatchHeader.unreliable().isPresent()
+                                                            && state.reader.stream.route(routingId).orElse(null)
+                                                                    == ZLinkStreamRoute.DATAGRAM) {
+                                                        // Kind 6 without the Core prefix on a UDP connection
+                                                        // (spec 5.1): a decode error closing the connection.
+                                                        try {
+                                                            ZLinkStreamHeaderCodec
+                                                                    .rejectUnreliableOnDatagram(
+                                                                            dispatchHeader);
+                                                        } catch (RuntimeException decodeError) {
+                                                            state.reader.isolatePeer(
+                                                                    routingId, decodeError);
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        }
+                                                    }
                                                     traceStreamPhase(
                                                             dispatchHeader,
                                                             incomingFlow,
@@ -2327,12 +2340,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
         SessionState state;
         try {
-            // A Session made by a data packet must not run before the monitor thread has handled
-            // this connection's ConnectionReady and set its route. The ConnectionReady path itself
-            // (no initiating packet) sets the route first.
-            if (initiatingPacket != null) {
-                stream.awaitRoute(routingId, routeWait(streamNode));
-            }
             state = createSessionState(streamNode, stream, routingId);
         } catch (RuntimeException | Error failure) {
             var result =
@@ -2679,7 +2686,44 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * The first job of every Session: it completes when Core's ConnectionReady has set this
+     * connection's route, so no user callback or packet of the Session runs earlier and nothing
+     * else (another Session, the reader) waits for it. An unknown transport or a timeout closes
+     * this Session as a transport error.
+     */
+    private void dispatchRouteGate(SessionState state) {
+        state.serials()
+                .executeControl(
+                        () ->
+                                state.reader
+                                        .stream
+                                        .routeReady(state.routingId, routeWait(state.streamNode))
+                                        .handle(
+                                                (ready, failure) -> {
+                                                    if (failure != null) {
+                                                        closeForRoute(state, failure);
+                                                    }
+                                                    return null;
+                                                }));
+    }
+
+    private void closeForRoute(SessionState state, Throwable failure) {
+        SessionState sealed = sealSessionAdmission(state.streamNode, state.routingId);
+        if (sealed == null) {
+            return;
+        }
+        recordSessionClosed(sealed, "transport_error");
+        ZLinkStreamError error =
+                new ZLinkStreamError(
+                        ZLinkStreamSessionError.TRANSPORT_ERROR,
+                        failure.getMessage(),
+                        Optional.empty());
+        disconnectSession(sealed, () -> transportErrorDisconnectSessionStage(sealed, error));
+    }
+
     private void dispatchConnected(SessionState state) {
+        dispatchRouteGate(state);
         state.serials()
                 .executeControl(
                         () ->
