@@ -28,10 +28,22 @@ public sealed class ObjectSnapshotTests
     [InlineData("oversized", typeof(ArgumentException))]
     [InlineData("over-60-kib", typeof(ArgumentException))]
     [InlineData("capacity", typeof(InvalidOperationException))]
+    [InlineData("priority-nan", typeof(ArgumentOutOfRangeException))]
+    [InlineData("priority-negative", typeof(ArgumentOutOfRangeException))]
+    [InlineData("priority-zero", typeof(ArgumentOutOfRangeException))]
+    [InlineData("priority-infinity", typeof(ArgumentOutOfRangeException))]
+    [InlineData("priority-negative-infinity", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-nan", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-negative", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-zero", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-infinity", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-negative-infinity", typeof(ArgumentOutOfRangeException))]
     public async Task InvalidPutPropagatesAndClosesSpot(string invalid, Type exception)
     {
         var game = await Game.Start();
         game.Invalid = invalid;
+        if (invalid.StartsWith("weight-", StringComparison.Ordinal))
+            game.Values[1] = "weighted";
         Assert.IsType(exception, Record.Exception(() => game.Tick()));
         Assert.Contains("CloseAsync", FakeProxy.CallsOf(game.Context));
     }
@@ -433,6 +445,8 @@ public sealed class ObjectSnapshotTests
             if (Invalid == "capacity")
                 for (uint id = 2; id <= 16385; id++)
                     writer.Put(new(id), "");
+            if (Invalid?.StartsWith("priority-", StringComparison.Ordinal) == true)
+                writer.Put(new(99), "priority", InvalidValue(Invalid));
         }
 
         public void Select(string actorId, NetworkSyncObjectView<string> objects, NetworkSyncInterestWriter interest)
@@ -443,6 +457,17 @@ public sealed class ObjectSnapshotTests
             else
                 foreach (var (id, score) in Visible)
                     interest.Show(new(id), score);
+            if (Invalid?.StartsWith("weight-", StringComparison.Ordinal) == true)
+                interest.Show(new(1), InvalidValue(Invalid));
         }
+
+        private static float InvalidValue(string invalid) => invalid switch
+        {
+            "priority-nan" or "weight-nan" => float.NaN,
+            "priority-negative-infinity" or "weight-negative-infinity" => float.NegativeInfinity,
+            "priority-negative" or "weight-negative" => -1,
+            "priority-zero" or "weight-zero" => 0,
+            _ => float.PositiveInfinity,
+        };
     }
 }

@@ -23,6 +23,7 @@ public readonly struct NetworkSyncObjectWriter<TObject>
 
     public void Put(NetworkSyncObjectId id, TObject value, float priority)
     {
+        NetworkSyncScoreValidation.Validate(priority, nameof(priority));
         if (_objects.ContainsKey(id) || _isDeleting(id))
             throw new ArgumentException($"Object {id.Value} is already captured or its deletion is still being sent.", nameof(id));
         if (_objects.Count == MaxObjects)
@@ -84,8 +85,18 @@ public readonly ref struct NetworkSyncInterestWriter
 
     public void Show(NetworkSyncObjectId id, float weight)
     {
+        NetworkSyncScoreValidation.Validate(weight, nameof(weight));
         if (!_contains(id))
             throw new ArgumentException($"Object {id.Value} was not captured.", nameof(id));
         _weights[id] = weight;
+    }
+}
+
+internal static class NetworkSyncScoreValidation
+{
+    internal static void Validate(float value, string parameterName)
+    {
+        if (!float.IsFinite(value) || value <= 0)
+            throw new ArgumentOutOfRangeException(parameterName, value, "The value must be finite and greater than zero.");
     }
 }
