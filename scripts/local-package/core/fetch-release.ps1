@@ -74,7 +74,7 @@ if (-not $Force -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
   }
 }
 
-$releaseBase = "https://github.com/zlink-systems/zlink/releases/download/$releaseTag"
+$releaseBase = "https://github.com/zlinksystems/zlink/releases/download/$releaseTag"
 $binaryName = "libzlink-$Platform"
 $binaryArchiveName = "$binaryName.zip"
 $cacheParent = Split-Path -Parent $prefix
