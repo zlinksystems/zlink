@@ -119,13 +119,13 @@ test('etcd caller errors and a pre-aborted signal perform no I/O', async () => {
       assert.deepEqual(await f.store.scan({ prefix: '', limit: 1, cursor: { value } }), {
         kind: 'expired'
       });
-    const signal = AbortSignal.abort();
+    const signal = AbortSignal.abort(new Error('caller cancelled before I/O'));
     for (const operation of [
       () => f.store.read(key, signal),
       () => f.store.write({ conditions: [], mutations: [] }, signal),
       () => f.store.scan({ prefix: '', limit: 1 }, signal)
     ])
-      await assert.rejects(operation(), /stopped/);
+      await assert.rejects(operation(), (error) => error === signal.reason);
   } finally {
     await f.close();
   }
@@ -243,13 +243,14 @@ test('etcd cancellation cancels a pending RPC; dispose drains and rejects new op
   });
   try {
     const stop = new AbortController();
+    const reason = new Error('caller interrupted the RPC');
     const operation = f.store.read({ value: 'pending' }, stop.signal);
     await arrived;
-    const rejection = assert.rejects(operation, /stopped/);
+    const rejection = assert.rejects(operation, (error) => error === reason);
     const disposal = f.store.dispose();
     assert.equal(disposal, f.store.dispose());
     await assert.rejects(f.store.read({ value: 'new' }), /disposed/);
-    stop.abort();
+    stop.abort(reason);
     await Promise.all([rejection, disposal, cancellation]);
   } finally {
     await f.close();

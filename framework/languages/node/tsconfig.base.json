@@ -42,6 +42,9 @@
       "@zlink-systems/framework-locations-redis": [
         "packages/framework-locations-redis/src"
       ],
+      "@zlink-systems/framework-locations-postgresql": [
+        "packages/framework-locations-postgresql/src"
+      ],
       "@zlink-systems/http-client": [
         "packages/http-client/src"
       ],

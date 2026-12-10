@@ -8,12 +8,15 @@ const internal = requireFramework(
 ) as typeof import('../../framework/src/internal');
 
 export const {
+  MAX_TIME_MS,
   STORE_COUNTER_MAX,
   STORE_COUNTER_MAX_BYTES,
   validateStoreWriteRequest,
-  ZLINK_PROVIDER_MAX_KEY_BYTES,
+  ZLINK_PROVIDER_ENCODED_SCAN_ITEM_OVERHEAD_BYTES,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
-  ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
-  ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES
+  roundStoreRetentionMs,
+  validateBlobReference,
+  storeKeySize,
+  validateStoreScanRequest,
+  ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES
 } = internal;

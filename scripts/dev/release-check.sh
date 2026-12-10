@@ -244,6 +244,7 @@ def validate_npm():
             "framework-codec-msgpack",
             "framework-locations-etcd",
             "framework-locations-redis",
+            "framework-locations-postgresql",
             "http-client",
             "nestjs",
         ):
@@ -254,7 +255,7 @@ def validate_npm():
             license = json_file(f"framework/languages/node/packages/{package}/package.json").get("license")
             expected_license = "Elastic-2.0" if package in {
                 "framework", "framework-codec-protobuf", "framework-codec-msgpack",
-                "framework-locations-etcd", "framework-locations-redis", "nestjs",
+                "framework-locations-etcd", "framework-locations-redis", "framework-locations-postgresql", "nestjs",
             } else "Apache-2.0"
             if license != expected_license:
                 error(f"framework/languages/node/packages/{package}/package.json: license={license!r}, 기대={expected_license!r}")

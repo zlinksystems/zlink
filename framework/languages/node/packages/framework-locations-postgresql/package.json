@@ -1,0 +1,28 @@
+{
+  "name": "@zlink-systems/framework-locations-postgresql",
+  "version": "0.36.0",
+  "license": "Elastic-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zlink-systems/zlink.git",
+    "directory": "framework/languages/node/packages/framework-locations-postgresql"
+  },
+  "homepage": "https://zlink.systems/",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@zlink-systems/framework": "0.36.0",
+    "pg": "^8.23.1"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "LICENSE"
+  ]
+}

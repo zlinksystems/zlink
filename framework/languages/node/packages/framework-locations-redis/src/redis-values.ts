@@ -1,6 +1,6 @@
 export function asArray(value: unknown): readonly unknown[] {
   if (!Array.isArray(value)) {
-    throw new TypeError('Redis command returned a non-array value.');
+    throw new Error('Redis command returned a non-array value.');
   }
   return value;
 }
@@ -15,7 +15,7 @@ export function asString(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'bigint') {
     return String(value);
   }
-  throw new TypeError('Redis command returned a non-string value.');
+  throw new Error('Redis command returned a non-string value.');
 }
 
 export function toNumber(value: unknown): number {

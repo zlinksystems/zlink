@@ -275,7 +275,7 @@ def node_package_version_pattern(package_name: str) -> str:
 
 
 FRAMEWORK_NODE_INTERNAL_NAME = (
-    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-redis)?|"
+    r"@zlink-systems/(?:framework(?:-codec-(?:msgpack|protobuf)|-locations-(?:redis|postgresql))?|"
     r"http-client|nestjs|stream-connector|stream-wire)"
 )
 
@@ -684,6 +684,7 @@ FRAMEWORK_NODE_PACKAGE_REGISTRY = (
     ("framework/languages/node/packages/framework-codec-msgpack/package.json", "@zlink-systems/framework-codec-msgpack", 3),
     ("framework/languages/node/packages/framework-codec-protobuf/package.json", "@zlink-systems/framework-codec-protobuf", 3),
     ("framework/languages/node/packages/framework-locations-redis/package.json", "@zlink-systems/framework-locations-redis", 1),
+    ("framework/languages/node/packages/framework-locations-postgresql/package.json", "@zlink-systems/framework-locations-postgresql", 1),
     ("framework/languages/node/packages/framework-locations-etcd/package.json", "@zlink-systems/framework-locations-etcd", 1),
     ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 1),
     ("framework/languages/node/packages/nestjs/package.json", "@zlink-systems/nestjs", 2),
@@ -719,6 +720,7 @@ FRAMEWORK_NODE_LOCK_PACKAGE_REGISTRY = (
     ("@zlink-systems/framework-codec-msgpack", 1),
     ("@zlink-systems/framework-codec-protobuf", 1),
     ("@zlink-systems/framework-locations-redis", 1),
+    ("@zlink-systems/framework-locations-postgresql", 1),
     ("@zlink-systems/framework-locations-etcd", 1),
     ("@zlink-systems/nestjs", 1),
     ("@zlink-systems/stream-connector", 1),
@@ -919,7 +921,7 @@ def synchronize_framework(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        14,
+        15,
     )
     sync.regex(
         node_lock,

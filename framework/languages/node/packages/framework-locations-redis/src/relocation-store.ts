@@ -1,4 +1,8 @@
-import { ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES } from './framework-internal';
+import {
+  roundStoreRetentionMs,
+  validateBlobReference,
+  ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES
+} from './framework-internal';
 import type {
   ZLinkBlobPutResult,
   ZLinkBlobReadResult,
@@ -15,8 +19,6 @@ import {
   BLOB_RENEW_SCRIPT
 } from './opaque-redis-scripts';
 import { asArray, asString, toNumber } from './redis-values';
-
-const MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
 
 /** Redis implementation of immutable relocation blob storage. */
 export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
@@ -37,9 +39,9 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
     retentionMs: number,
     signal?: AbortSignal
   ): Promise<ZLinkBlobPutResult> {
-    const referenceValue = requireReference(reference);
+    const referenceValue = validateBlobReference(reference);
     requirePayload(payload);
-    const retention = requireRetention(retentionMs);
+    const retention = roundStoreRetentionMs(retentionMs);
     const result = asArray(
       await this.connection.eval(
         BLOB_PUT_SCRIPT,
@@ -59,7 +61,7 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
   }
 
   async read(reference: ZLinkBlobReference, signal?: AbortSignal): Promise<ZLinkBlobReadResult> {
-    const referenceValue = requireReference(reference);
+    const referenceValue = validateBlobReference(reference);
     const result = asArray(
       await this.connection.eval(BLOB_READ_SCRIPT, [this.blobKey(referenceValue)], [], signal)
     );
@@ -78,8 +80,8 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
     retentionMs: number,
     signal?: AbortSignal
   ): Promise<ZLinkBlobRenewResult> {
-    const referenceValue = requireReference(reference);
-    const retention = requireRetention(retentionMs);
+    const referenceValue = validateBlobReference(reference);
+    const retention = roundStoreRetentionMs(retentionMs);
     const result = asArray(
       await this.connection.eval(
         BLOB_RENEW_SCRIPT,
@@ -98,7 +100,7 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
   }
 
   async delete(reference: ZLinkBlobReference, signal?: AbortSignal): Promise<void> {
-    const referenceValue = requireReference(reference);
+    const referenceValue = validateBlobReference(reference);
     await this.connection.command(['DEL', this.blobKey(referenceValue)], signal);
   }
 
@@ -111,34 +113,12 @@ export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
   }
 }
 
-function requireReference(reference: ZLinkBlobReference): string {
-  const value = reference.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES) {
-    throw new RangeError(
-      `Relocation Store reference must contain 1..${ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  return value;
-}
-
 function requirePayload(payload: Uint8Array): void {
-  if (payload.byteLength > MAX_ENCODED_BLOB_BYTES) {
+  if (payload.byteLength > ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES) {
     throw new RangeError(
-      `Relocation Store encoded blob exceeds ${Math.floor(MAX_ENCODED_BLOB_BYTES / (1024 * 1024))} MiB + ${MAX_ENCODED_BLOB_BYTES % (1024 * 1024)} bytes.`
+      `Relocation Store encoded blob exceeds ${Math.floor(ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES / (1024 * 1024))} MiB + ${ZLINK_RELOCATION_MAX_ENCODED_BLOB_BYTES % (1024 * 1024)} bytes.`
     );
   }
-}
-
-function requireRetention(retentionMs: number): number {
-  if (
-    !Number.isFinite(retentionMs) ||
-    retentionMs <= 0 ||
-    !Number.isSafeInteger(Math.ceil(retentionMs))
-  ) {
-    throw new RangeError('Relocation Store retention must round to a positive safe integer.');
-  }
-  return Math.ceil(retentionMs);
 }
 
 function asBuffer(value: unknown): Buffer {

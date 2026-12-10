@@ -8,7 +8,8 @@ function createTopologyHost(...args) {
 const assert = require('node:assert/strict');
 const test = require('node:test');
 test.afterEach(async () => {
-  for (const host of startedHosts.splice(0)) await internal.ZLinkFrameworkRuntimeHost.prototype.stop.call(host);
+  for (const host of startedHosts.splice(0))
+    await internal.ZLinkFrameworkRuntimeHost.prototype.stop.call(host);
 });
 
 const framework = require('../../packages/framework/dist');
@@ -151,114 +152,140 @@ test('Fanout runtime projects minimal publisher status and emits complete status
   await events.return();
 });
 
-for (const kind of ['ClientServer', 'Fanout']) test(`${kind} status publishes one sequence per channel to every observer`, async t => {
-  const callbacks = new Map();
-  const states = new Map([['events', 'serving'], ['other', 'serving']]);
-  const manager = {
-    fanoutTopology(channelName) {
-      return { descriptors: [{ publisherRoutingId: channelName, state: states.get(channelName) }] };
-    },
-    observeFanoutTopology(channelName, callback) {
-      const listeners = callbacks.get(channelName) ?? new Set();
-      callbacks.set(channelName, listeners);
-      listeners.add(callback);
-      return () => listeners.delete(callback);
-    }
-  };
-  manager.clientServerTopology = channelName => ({
-    localRole: 'client',
-    descriptors: [{ serverRoutingId: channelName, weight: 1, state: states.get(channelName) }]
-  });
-  manager.observeClientServerTopology = manager.observeFanoutTopology;
-  const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
-  const first = runtime.observe('events')[Symbol.asyncIterator]();
-  const second = runtime.observe('events')[Symbol.asyncIterator]();
-  const other = runtime.observe('other')[Symbol.asyncIterator]();
-  t.after(async () => {
+for (const kind of ['ClientServer', 'Fanout'])
+  test(`${kind} status publishes one sequence per channel to every observer`, async (t) => {
+    const callbacks = new Map();
+    const states = new Map([
+      ['events', 'serving'],
+      ['other', 'serving']
+    ]);
+    const manager = {
+      fanoutTopology(channelName) {
+        return {
+          descriptors: [{ publisherRoutingId: channelName, state: states.get(channelName) }]
+        };
+      },
+      observeFanoutTopology(channelName, callback) {
+        const listeners = callbacks.get(channelName) ?? new Set();
+        callbacks.set(channelName, listeners);
+        listeners.add(callback);
+        return () => listeners.delete(callback);
+      }
+    };
+    manager.clientServerTopology = (channelName) => ({
+      localRole: 'client',
+      descriptors: [{ serverRoutingId: channelName, weight: 1, state: states.get(channelName) }]
+    });
+    manager.observeClientServerTopology = manager.observeFanoutTopology;
+    const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
+    const first = runtime.observe('events')[Symbol.asyncIterator]();
+    const second = runtime.observe('events')[Symbol.asyncIterator]();
+    const other = runtime.observe('other')[Symbol.asyncIterator]();
+    t.after(async () => {
+      await first.return();
+      await second.return();
+      await other.return();
+    });
+    await first.next();
+    await second.next();
+    await other.next();
+    states.set('events', 'retiring');
+    for (const callback of callbacks.get('events')) callback();
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    assert.equal(runtime.snapshot('other').sequence, 1n);
+    assert.equal((await first.next()).value.status.sequence, 2n);
+    assert.equal((await second.next()).value.status.sequence, 2n);
+    for (const callback of callbacks.get('events')) callback();
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    states.set('other', 'retiring');
+    for (const callback of callbacks.get('other')) callback();
+    assert.equal((await other.next()).value.status.sequence, 2n);
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    const late = runtime.observe('events')[Symbol.asyncIterator]();
+    assert.equal((await late.next()).value.status.sequence, 2n);
+    await late.return();
     await first.return();
     await second.return();
-    await other.return();
+    assert.equal(callbacks.get('events').size, 1);
+    states.set('events', 'stopped');
+    assert.equal(runtime.snapshot('events').sequence, 3n);
+    const resumed = runtime.observe('events')[Symbol.asyncIterator]();
+    assert.equal((await resumed.next()).value.status.sequence, 3n);
+    await resumed.return();
+    manager.clientServerTopology = manager.fanoutTopology = () => {
+      throw new Error('Native runtime has been disposed');
+    };
+    runtime.stopObservers();
+    assert.equal(runtime.snapshot('events').sequence, 4n);
+    runtime.stopObservers();
+    assert.equal(runtime.snapshot('events').sequence, 4n);
+    const terminal = runtime.observe('events')[Symbol.asyncIterator]();
+    assert.equal((await terminal.next()).value.status.sequence, 4n);
+    await terminal.return();
   });
-  await first.next();
-  await second.next();
-  await other.next();
-  states.set('events', 'retiring');
-  for (const callback of callbacks.get('events')) callback();
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  assert.equal(runtime.snapshot('other').sequence, 1n);
-  assert.equal((await first.next()).value.status.sequence, 2n);
-  assert.equal((await second.next()).value.status.sequence, 2n);
-  for (const callback of callbacks.get('events')) callback();
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  states.set('other', 'retiring');
-  for (const callback of callbacks.get('other')) callback();
-  assert.equal((await other.next()).value.status.sequence, 2n);
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  const late = runtime.observe('events')[Symbol.asyncIterator]();
-  assert.equal((await late.next()).value.status.sequence, 2n);
-  await late.return();
-  await first.return();
-  await second.return();
-  assert.equal(callbacks.get('events').size, 1);
-  states.set('events', 'stopped');
-  assert.equal(runtime.snapshot('events').sequence, 3n);
-  const resumed = runtime.observe('events')[Symbol.asyncIterator]();
-  assert.equal((await resumed.next()).value.status.sequence, 3n);
-  await resumed.return();
-  manager.clientServerTopology = manager.fanoutTopology = () => {
-    throw new Error('Native runtime has been disposed');
-  };
-  runtime.stopObservers();
-  assert.equal(runtime.snapshot('events').sequence, 4n);
-  runtime.stopObservers();
-  assert.equal(runtime.snapshot('events').sequence, 4n);
-  const terminal = runtime.observe('events')[Symbol.asyncIterator]();
-  assert.equal((await terminal.next()).value.status.sequence, 4n);
-  await terminal.return();
-});
 
-for (const kind of ['ClientServer', 'Fanout']) test(`${kind} failed status seals its source and remains available after disposal`, async () => {
-  let hostState = framework.ZLinkFrameworkRuntimeState.Serving;
-  const manager = {
-    clientServerTopology: () => ({ localRole: 'client', descriptors: [] }),
-    fanoutTopology: () => ({ descriptors: [] }),
-    observeClientServerTopology: () => () => {},
-    observeFanoutTopology: () => () => {}
-  };
-  const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager, () => hostState);
-  const events = runtime.observe('events')[Symbol.asyncIterator]();
-  await events.next();
-  hostState = framework.ZLinkFrameworkRuntimeState.Error;
-  const publicationStarted = Date.now();
-  runtime.hostStateChanged();
-  const failed = (await events.next()).value.status;
-  assert.equal(failed.state, framework.ZLinkTopologyState.Failed);
-  assert.equal(failed.sequence, 2n);
-  assert.ok(failed.observedAt.getTime() >= publicationStarted);
-  assert.equal((await events.return()).done, true);
-  manager.clientServerTopology = manager.fanoutTopology = () => {
-    throw new Error('Native runtime has been disposed');
-  };
-  runtime.stopObservers();
-  runtime.stopObservers();
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  assert.equal(runtime.snapshot('events').state, framework.ZLinkTopologyState.Failed);
-  const late = runtime.observe('events')[Symbol.asyncIterator]();
-  assert.equal((await late.next()).value.status.sequence, 2n);
-  assert.equal((await late.return()).done, true);
-});
+for (const kind of ['ClientServer', 'Fanout'])
+  test(`${kind} failed status seals its source and remains available after disposal`, async () => {
+    let hostState = framework.ZLinkFrameworkRuntimeState.Serving;
+    const manager = {
+      clientServerTopology: () => ({ localRole: 'client', descriptors: [] }),
+      fanoutTopology: () => ({ descriptors: [] }),
+      observeClientServerTopology: () => () => {},
+      observeFanoutTopology: () => () => {}
+    };
+    const runtime = new internal[`ZLink${kind}RuntimeProjection`](
+      () => manager,
+      () => hostState
+    );
+    const events = runtime.observe('events')[Symbol.asyncIterator]();
+    await events.next();
+    hostState = framework.ZLinkFrameworkRuntimeState.Error;
+    const publicationStarted = Date.now();
+    runtime.hostStateChanged();
+    const failed = (await events.next()).value.status;
+    assert.equal(failed.state, framework.ZLinkTopologyState.Failed);
+    assert.equal(failed.sequence, 2n);
+    assert.ok(failed.observedAt.getTime() >= publicationStarted);
+    assert.equal((await events.return()).done, true);
+    manager.clientServerTopology = manager.fanoutTopology = () => {
+      throw new Error('Native runtime has been disposed');
+    };
+    runtime.stopObservers();
+    runtime.stopObservers();
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    assert.equal(runtime.snapshot('events').state, framework.ZLinkTopologyState.Failed);
+    const late = runtime.observe('events')[Symbol.asyncIterator]();
+    assert.equal((await late.next()).value.status.sequence, 2n);
+    assert.equal((await late.return()).done, true);
+  });
 
 test('ClientServer and Fanout peer reasons follow monitoring priority and ignore target weight', () => {
   const cases = [
     ['serving', framework.ZLinkPeerState.Ready, undefined, undefined],
-    ['retiring', framework.ZLinkPeerState.Draining,
-      framework.ZLinkTopologyReason.Draining, framework.ZLinkTopologyReason.Draining],
-    ['preparing', framework.ZLinkPeerState.Connecting,
-      framework.ZLinkTopologyReason.NoReadyTarget, framework.ZLinkTopologyReason.NoReadyPeer],
-    ['stopped', framework.ZLinkPeerState.NotConnected,
-      framework.ZLinkTopologyReason.NoReadyTarget, framework.ZLinkTopologyReason.NoReadyPeer],
-    ['error', framework.ZLinkPeerState.NotConnected,
-      framework.ZLinkTopologyReason.NoReadyTarget, framework.ZLinkTopologyReason.NoReadyPeer]
+    [
+      'retiring',
+      framework.ZLinkPeerState.Draining,
+      framework.ZLinkTopologyReason.Draining,
+      framework.ZLinkTopologyReason.Draining
+    ],
+    [
+      'preparing',
+      framework.ZLinkPeerState.Connecting,
+      framework.ZLinkTopologyReason.NoReadyTarget,
+      framework.ZLinkTopologyReason.NoReadyPeer
+    ],
+    [
+      'stopped',
+      framework.ZLinkPeerState.NotConnected,
+      framework.ZLinkTopologyReason.NoReadyTarget,
+      framework.ZLinkTopologyReason.NoReadyPeer
+    ],
+    [
+      'error',
+      framework.ZLinkPeerState.NotConnected,
+      framework.ZLinkTopologyReason.NoReadyTarget,
+      framework.ZLinkTopologyReason.NoReadyPeer
+    ]
   ];
   for (const [state, expectedState, targetReason, publisherReason] of cases) {
     for (const weight of [0, 100]) {
@@ -273,13 +300,14 @@ test('ClientServer and Fanout peer reasons follow monitoring priority and ignore
         observeClientServerTopology: () => () => {},
         observeFanoutTopology: () => () => {}
       };
-      const target = new internal.ZLinkClientServerRuntimeProjection(() => manager)
-        .snapshot('orders').targets[0];
+      const target = new internal.ZLinkClientServerRuntimeProjection(() => manager).snapshot(
+        'orders'
+      ).targets[0];
       assert.equal(target.state, expectedState);
       assert.equal(target.weight, weight);
       assert.equal(target.unavailableReason, targetReason);
-      const publisher = new internal.ZLinkFanoutRuntimeProjection(() => manager)
-        .snapshot('events').publishers[0];
+      const publisher = new internal.ZLinkFanoutRuntimeProjection(() => manager).snapshot('events')
+        .publishers[0];
       assert.equal(publisher.state, expectedState);
       assert.equal(publisher.unavailableReason, publisherReason);
     }
@@ -447,21 +475,21 @@ test(
     let locationStoreHealthy = true;
     const createCoordinator = () => {
       const coordinator = new internal.ZLinkRouteMeshRuntimeCoordinator({
-      meshNames: ['game'],
-      meshOptions: new Map([['game', { meshChannels: {} }]]),
-      meshNode: () => node,
-      meshNodeDescriptor: () => descriptor,
-      localPlacementCounts: () => counts,
-      hostState: () => hostState,
-      isLocationStoreHealthy: () => locationStoreHealthy,
-      admission: gate,
-      publishRetiring: async () => {},
-      rollbackRetiring: async () => {},
-      publishDraining: async () => {},
-      publishHostDraining: async () => {},
-      drainResources: async () => {},
-      cleanupHostResources: async () => {},
-      forceStopResources: async () => {}
+        meshNames: ['game'],
+        meshOptions: new Map([['game', { meshChannels: {} }]]),
+        meshNode: () => node,
+        meshNodeDescriptor: () => descriptor,
+        localPlacementCounts: () => counts,
+        hostState: () => hostState,
+        isLocationStoreHealthy: () => locationStoreHealthy,
+        admission: gate,
+        publishRetiring: async () => {},
+        rollbackRetiring: async () => {},
+        publishDraining: async () => {},
+        publishHostDraining: async () => {},
+        drainResources: async () => {},
+        cleanupHostResources: async () => {},
+        forceStopResources: async () => {}
       });
       coordinator.markServing();
       return coordinator;
@@ -504,20 +532,31 @@ test(
       [framework.ZLinkFrameworkRuntimeState.Draining, framework.ZLinkTopologyReason.Draining],
       [framework.ZLinkFrameworkRuntimeState.Relocating, framework.ZLinkTopologyReason.Draining],
       [framework.ZLinkFrameworkRuntimeState.Relocated, framework.ZLinkTopologyReason.Draining],
-      [framework.ZLinkFrameworkRuntimeState.Preparing, framework.ZLinkTopologyReason.RuntimeNotReady],
+      [
+        framework.ZLinkFrameworkRuntimeState.Preparing,
+        framework.ZLinkTopologyReason.RuntimeNotReady
+      ],
       [framework.ZLinkFrameworkRuntimeState.Stopped, framework.ZLinkTopologyReason.RuntimeNotReady],
       [framework.ZLinkFrameworkRuntimeState.Error, framework.ZLinkTopologyReason.RuntimeNotReady],
-      [framework.ZLinkFrameworkRuntimeState.Serving, framework.ZLinkTopologyReason.LocationUnavailable]
+      [
+        framework.ZLinkFrameworkRuntimeState.Serving,
+        framework.ZLinkTopologyReason.LocationUnavailable
+      ]
     ]) {
       hostState = state;
       locationStoreHealthy = false;
-      assert.equal(createCoordinator().snapshot('game').placement.unavailableReason, expectedReason);
+      assert.equal(
+        createCoordinator().snapshot('game').placement.unavailableReason,
+        expectedReason
+      );
     }
     hostState = framework.ZLinkFrameworkRuntimeState.Serving;
     locationStoreHealthy = true;
     nodeState = internal.MeshNodeRuntimeState.Draining;
-    assert.equal(runtime.snapshot('game').placement.unavailableReason,
-      framework.ZLinkTopologyReason.CapacityExceeded);
+    assert.equal(
+      runtime.snapshot('game').placement.unavailableReason,
+      framework.ZLinkTopologyReason.CapacityExceeded
+    );
     nodeState = internal.MeshNodeRuntimeState.Serving;
     const events = runtime.observe('game')[Symbol.asyncIterator]();
     try {
@@ -653,9 +692,12 @@ test('Shutdown seals active RouteMesh ClientServer and Fanout observers with ter
     cleanupHostResources: async () => {},
     forceStopResources: async () => {}
   });
-  const { host } = createTopologyHost({
-    registration: internal.createFrameworkRegistration()
-  }, { createRouteMeshCoordinator: () => routeMesh });
+  const { host } = createTopologyHost(
+    {
+      registration: internal.createFrameworkRegistration()
+    },
+    { createRouteMeshCoordinator: () => routeMesh }
+  );
   await host.start();
   host.clientServerRuntime = clientServer;
   host.fanoutRuntime = fanout;
@@ -668,7 +710,11 @@ test('Shutdown seals active RouteMesh ClientServer and Fanout observers with ter
   const result = await host.shutdown({ deadlineMs: 1000 });
 
   assert.equal(result.outcome, framework.ZLinkFrameworkTerminationOutcome.Stopped);
-  for (const [name, events] of [['RouteMesh', routeEvents], ['ClientServer', clientEvents], ['Fanout', fanoutEvents]]) {
+  for (const [name, events] of [
+    ['RouteMesh', routeEvents],
+    ['ClientServer', clientEvents],
+    ['Fanout', fanoutEvents]
+  ]) {
     const terminal = await events.next();
     assert.equal(terminal.done, false, name);
     assert.equal(terminal.value.status.state, framework.ZLinkTopologyState.Stopped);
@@ -1209,7 +1255,11 @@ test('Host Observe retains current status before lifecycle changes', async () =>
   const events = host.observe()[Symbol.asyncIterator]();
   try {
     const initial = await Promise.race([events.next(), Promise.resolve(undefined)]);
-    assert.notEqual(initial, undefined, 'Host Observe must retain current status before lifecycle changes');
+    assert.notEqual(
+      initial,
+      undefined,
+      'Host Observe must retain current status before lifecycle changes'
+    );
     assert.equal(initial.value.status.state, expected.state);
     assert.equal(initial.value.status.sequence, expected.sequence);
     assert.equal(initial.value.status.isReady, expected.isReady);
@@ -1241,8 +1291,13 @@ test('RouteMesh Observe retains current status before topology changes', async (
     meshNames: ['game'],
     meshOptions: new Map([['game', { meshChannels: {} }]]),
     meshNode: () => ({
-      status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n,
-        descriptorRevision: 1n, state: 3, lastChangedMs: 1n }),
+      status: () => ({
+        routingId: 'node-a',
+        lifecycleGeneration: 1n,
+        descriptorRevision: 1n,
+        state: 3,
+        lastChangedMs: 1n
+      }),
       routeMeshState: () => internal.MeshNodeRuntimeState.Serving,
       visitRouteMeshPeers: () => 0
     }),
@@ -1260,7 +1315,11 @@ test('RouteMesh Observe retains current status before topology changes', async (
   const events = runtime.observe('game')[Symbol.asyncIterator]();
   try {
     const initial = await Promise.race([events.next(), Promise.resolve(undefined)]);
-    assert.notEqual(initial, undefined, 'RouteMesh Observe must retain current status before topology changes');
+    assert.notEqual(
+      initial,
+      undefined,
+      'RouteMesh Observe must retain current status before topology changes'
+    );
     assert.equal(initial.value.status.meshName, 'game');
     assert.equal(initial.value.status.sequence, expected.sequence);
     assert.equal(initial.value.status.state, expected.state);
@@ -1269,62 +1328,81 @@ test('RouteMesh Observe retains current status before topology changes', async (
   }
 });
 
-for (const kind of ['ClientServer', 'Fanout']) test(`${kind} query publishes changed payload without observers`, async () => {
-  let targetState = 'serving';
-  let changed;
-  const manager = {
-    clientServerTopology: () => ({ localRole: 'client', descriptors: [{ serverRoutingId: 'server', weight: 1, state: targetState }] }),
-    fanoutTopology: () => ({ descriptors: [{ publisherRoutingId: 'publisher', state: targetState }] }),
-    observeClientServerTopology: (_name, callback) => { changed = callback; return () => {}; },
-    observeFanoutTopology: (_name, callback) => { changed = callback; return () => {}; }
-  };
-  const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
-  const initial = runtime.snapshot('events');
-  assert.equal(initial.sequence, 1n);
-  assert.equal(runtime.snapshot('events').sequence, 1n);
-  targetState = 'retiring';
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  assert.equal(runtime.snapshot('events').sequence, 2n);
-  targetState = 'stopped';
-  changed();
-  targetState = 'preparing';
-  assert.equal(runtime.snapshot('events').sequence, 4n);
-  const events = runtime.observe('events')[Symbol.asyncIterator]();
-  assert.equal((await events.next()).value.status.sequence, 4n);
-  await events.return();
-  targetState = 'serving';
-  changed();
-  assert.equal(runtime.snapshot('events').sequence, 5n);
-  runtime.stopObservers();
-  const terminal = runtime.snapshot('events');
-  manager.clientServerTopology = manager.fanoutTopology = () => { throw new Error('disposed'); };
-  assert.equal(runtime.snapshot('events'), terminal);
-  runtime.stopObservers();
-  assert.equal(runtime.snapshot('events'), terminal);
-});
-for (const kind of ['ClientServer', 'Fanout']) test(`${kind} failed first read does not retain an unpublished source`, () => {
-  let failRead = true;
-  let readCount = 0;
-  const read = () => {
-    readCount += 1;
-    if (failRead) throw new Error('invalid channel or unavailable native runtime');
-    return kind === 'ClientServer' ? { localRole: 'client', descriptors: [] } : { descriptors: [] };
-  };
-  const manager = {
-    clientServerTopology: read, fanoutTopology: read,
-    observeClientServerTopology: () => () => {}, observeFanoutTopology: () => () => {}
-  };
-  const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
-  assert.throws(() => runtime.snapshot('events'), /invalid channel/);
-  assert.throws(() => runtime.snapshot('events'), /invalid channel/);
-  failRead = false;
-  runtime.hostStateChanged();
-  assert.equal(readCount, 2);
-  runtime.stopObservers();
-  const first = runtime.snapshot('events');
-  assert.equal(first.sequence, 1n);
-  assert.notEqual(first.state, framework.ZLinkTopologyState.Stopped);
-});
+for (const kind of ['ClientServer', 'Fanout'])
+  test(`${kind} query publishes changed payload without observers`, async () => {
+    let targetState = 'serving';
+    let changed;
+    const manager = {
+      clientServerTopology: () => ({
+        localRole: 'client',
+        descriptors: [{ serverRoutingId: 'server', weight: 1, state: targetState }]
+      }),
+      fanoutTopology: () => ({
+        descriptors: [{ publisherRoutingId: 'publisher', state: targetState }]
+      }),
+      observeClientServerTopology: (_name, callback) => {
+        changed = callback;
+        return () => {};
+      },
+      observeFanoutTopology: (_name, callback) => {
+        changed = callback;
+        return () => {};
+      }
+    };
+    const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
+    const initial = runtime.snapshot('events');
+    assert.equal(initial.sequence, 1n);
+    assert.equal(runtime.snapshot('events').sequence, 1n);
+    targetState = 'retiring';
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    assert.equal(runtime.snapshot('events').sequence, 2n);
+    targetState = 'stopped';
+    changed();
+    targetState = 'preparing';
+    assert.equal(runtime.snapshot('events').sequence, 4n);
+    const events = runtime.observe('events')[Symbol.asyncIterator]();
+    assert.equal((await events.next()).value.status.sequence, 4n);
+    await events.return();
+    targetState = 'serving';
+    changed();
+    assert.equal(runtime.snapshot('events').sequence, 5n);
+    runtime.stopObservers();
+    const terminal = runtime.snapshot('events');
+    manager.clientServerTopology = manager.fanoutTopology = () => {
+      throw new Error('disposed');
+    };
+    assert.equal(runtime.snapshot('events'), terminal);
+    runtime.stopObservers();
+    assert.equal(runtime.snapshot('events'), terminal);
+  });
+for (const kind of ['ClientServer', 'Fanout'])
+  test(`${kind} failed first read does not retain an unpublished source`, () => {
+    let failRead = true;
+    let readCount = 0;
+    const read = () => {
+      readCount += 1;
+      if (failRead) throw new Error('invalid channel or unavailable native runtime');
+      return kind === 'ClientServer'
+        ? { localRole: 'client', descriptors: [] }
+        : { descriptors: [] };
+    };
+    const manager = {
+      clientServerTopology: read,
+      fanoutTopology: read,
+      observeClientServerTopology: () => () => {},
+      observeFanoutTopology: () => () => {}
+    };
+    const runtime = new internal[`ZLink${kind}RuntimeProjection`](() => manager);
+    assert.throws(() => runtime.snapshot('events'), /invalid channel/);
+    assert.throws(() => runtime.snapshot('events'), /invalid channel/);
+    failRead = false;
+    runtime.hostStateChanged();
+    assert.equal(readCount, 2);
+    runtime.stopObservers();
+    const first = runtime.snapshot('events');
+    assert.equal(first.sequence, 1n);
+    assert.notEqual(first.state, framework.ZLinkTopologyState.Stopped);
+  });
 
 test('registered RouteMesh status spans native creation and teardown with one sequence', async () => {
   let node;
@@ -1353,7 +1431,9 @@ test('registered RouteMesh status spans native creation and teardown with one se
   assert.equal((await events.next()).value.status.sequence, before.sequence);
   node = {
     status: () => ({ state: internal.MeshNodeRuntimeState.Preparing }),
-    routeMeshState() { return this.status().state; },
+    routeMeshState() {
+      return this.status().state;
+    },
     visitRouteMeshPeers: () => 0
   };
   runtime.hostStateChanged();
@@ -1431,9 +1511,9 @@ for (const kind of ['ClientServer', 'Fanout'])
   });
 
 function createRouteMeshQueryFixture(peerCount, channelCount, placement) {
-  const { MeshPeerRuntimeState } = require(
-    '../../packages/framework/dist/runtime/foundation/service-runtime-contracts'
-  );
+  const {
+    MeshPeerRuntimeState
+  } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
   const names = Array.from({ length: channelCount }, (_, index) => `channel-${index}`);
   const peers = Array.from({ length: peerCount }, (_, index) => ({
     routingId: `peer-${index}`,
@@ -1481,95 +1561,212 @@ function createRouteMeshQueryFixture(peerCount, channelCount, placement) {
   return { runtime, node, peers, advertised, counts };
 }
 
-const routeMeshAllocationTest = 'unchanged RouteMesh queries have bounded allocation across peer counts';
+const routeMeshAllocationTest =
+  'unchanged RouteMesh queries have bounded allocation across peer counts';
 
-test(routeMeshAllocationTest, () => {
-  if (typeof global.gc !== 'function') {
-    const { spawnSync } = require('node:child_process');
-    const result = spawnSync(process.execPath, [
-      '--expose-gc', '--trace-gc',
-      `--test-name-pattern=${routeMeshAllocationTest}`,
-      '--test-reporter=tap', __filename
-    ], { encoding: 'utf8' });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr || 'RouteMesh allocation subprocess failed');
-    const samples = new Map();
-    let active;
-    let gcDuringSample = false;
-    for (const line of result.stdout.split('\n')) {
-      if (/\b(?:Scavenge|Mark-Compact|Mark-sweep|Mark-Sweep|MinorGC|MajorGC)\b/.test(line)) {
-        if (active !== undefined) gcDuringSample = true;
-      }
-      const start = line.match(/ALLOCATION_START (\S+) (\d+)/);
-      if (start !== null) {
-        active = `${start[1]} ${start[2]}`;
-        gcDuringSample = false;
-      }
-      const end = line.match(/ALLOCATION_END (\S+) (\d+) (-?[\d.]+)/);
-      if (end !== null) {
-        if (active === `${end[1]} ${end[2]}` && !gcDuringSample) {
-          const values = samples.get(end[1]) ?? [];
-          values.push(Number(end[3]));
-          samples.set(end[1], values);
+test(routeMeshAllocationTest, async ({ signal: testSignal }) => {
+  const { createInterface } = require('node:readline');
+  const measurementRounds = 10;
+  if (process.argv[2] === '--route-mesh-allocation-child') {
+    const iterations = 10_000;
+    const input = createInterface({ input: process.stdin });
+    const commands = input[Symbol.asyncIterator]();
+
+    async function measure(label, query, expected) {
+      function sample(phase, round) {
+        let warmed;
+        for (let index = 0; index < iterations; index++) warmed = query();
+        global.gc();
+        console.log(`ALLOCATION_START ${label} ${phase} ${round}`);
+        const before = process.memoryUsage().heapUsed;
+        let result;
+        for (let index = 0; index < iterations; index++) result = query();
+        const after = process.memoryUsage().heapUsed;
+        if (expected !== undefined) {
+          assert.equal(warmed, expected);
+          assert.equal(result, expected);
         }
-        active = undefined;
+        console.log(
+          `ALLOCATION_END ${label} ${phase} ${round} ${((after - before) / iterations).toFixed(4)}`
+        );
       }
+
+      for (let round = 1; ; round++) {
+        sample('warmup', round);
+        const { value } = await commands.next();
+        if (value === 'stop') return false;
+        if (value === 'measure') break;
+        assert.equal(value, 'warmup', 'missing warm-up decision');
+      }
+      for (let round = 1; round <= measurementRounds; round++) sample('measurement', round);
+      return true;
     }
-    const median = (label) => {
-      const values = samples.get(label) ?? [];
-      assert.ok(values.length >= 3, `${label}: fewer than 3 GC-free rounds in 10 attempts`);
-      values.sort((left, right) => left - right);
-      const value = values[Math.floor(values.length / 2)];
-      console.log(`ALLOCATION_B_PER_CALL ${label} ${value.toFixed(2)} (${values.length} clean rounds)`);
-      return value;
-    };
-    // Prior clean measurements: reuse 0.37, fresh 56.38, 0-channel 176.06,
-    // 4-channel 408.08-525.56 B/call; largest observed 4-to-64 peer delta
-    // 26.07 B/call. The 640 B ceiling leaves 114 B headroom; 64 B growth
-    // leaves 38 B headroom while rejecting per-peer allocation.
-    assert.ok(median('reuse') <= 16, 'reuse control exceeded 16 B/call');
-    assert.ok(median('fresh') > 32, 'fresh object control must exceed 32 B/call');
-    for (const channels of [0, 4]) {
-      const small = median(`channels=${channels},peers=4`);
-      const large = median(`channels=${channels},peers=64`);
-      assert.ok(Math.max(small, large) <= 640 && large - small <= 64,
-        `${channels} channels: 4 peers ${small}, 64 peers ${large} B/call`);
+
+    try {
+      const sentinel = {};
+      if (!(await measure('reuse', () => sentinel, sentinel))) return;
+      if (!(await measure('fresh', () => ({})))) return;
+      for (const channels of [0, 4]) {
+        for (const peers of [4, 64]) {
+          const { runtime } = createRouteMeshQueryFixture(peers, channels);
+          const initial = runtime.snapshot('game');
+          assert.equal(initial.peers.length, peers);
+          assert.equal(initial.readyPeerCount, peers);
+          assert.equal(initial.channels.length, channels);
+          assert.equal(initial.sequence, 1n);
+          if (
+            !(await measure(
+              `channels=${channels},peers=${peers}`,
+              () => runtime.snapshot('game'),
+              initial
+            ))
+          )
+            return;
+        }
+      }
+    } finally {
+      input.close();
+      process.stdin.pause();
     }
     return;
   }
 
-  const iterations = 10_000;
-  function measure(label, query, expected) {
-    for (let round = 0; round < 10; round++) {
-      let warmed;
-      for (let index = 0; index < iterations; index++) warmed = query();
-      global.gc();
-      console.log(`ALLOCATION_START ${label} ${round}`);
-      const before = process.memoryUsage().heapUsed;
-      let result;
-      for (let index = 0; index < iterations; index++) result = query();
-      const after = process.memoryUsage().heapUsed;
-      console.log(`ALLOCATION_END ${label} ${round} ${((after - before) / iterations).toFixed(4)}`);
-      if (expected !== undefined) {
-        assert.equal(warmed, expected);
-        assert.equal(result, expected);
+  const { spawn } = require('node:child_process');
+
+  // Compile hot functions synchronously so background compiler scheduling cannot
+  // overlap heap sampling. Keep optimization enabled and warm each case separately.
+  // Begin measuring after five consecutive GC-free probes span at most 8 B/call.
+  // Fail if no window qualifies within 16 probes. In the #6841 calibration runs (NAS
+  // logs/start/trf1/calibration-sync-busy6/run*.log, 4 cores with 6 busy loops), both 4-channel
+  // cases stabilized in five probes with a span below 0.1 B/call. The 8 B/call
+  // window allows for probe noise, and the cap allows 11 further probes.
+  const stableRounds = 5;
+  const maxSpread = 8;
+  const warmupLimit = 16;
+  const child = spawn(
+    process.execPath,
+    [
+      '--expose-gc',
+      '--trace-gc',
+      '--no-concurrent-recompilation',
+      `--test-name-pattern=${routeMeshAllocationTest}`,
+      '--test-reporter=tap',
+      __filename,
+      '--route-mesh-allocation-child'
+    ],
+    { stdio: ['pipe', 'pipe', 'inherit'] }
+  );
+  const closed = new Promise((resolve) => child.once('close', (...result) => resolve(result)));
+  const streamFailure = new Promise((_, reject) => {
+    child.once('error', reject);
+    child.stdin.once('error', reject);
+    child.stdout.once('error', reject);
+  });
+  const reader = createInterface({ input: child.stdout, signal: testSignal });
+  const output = [];
+  const warmups = new Map();
+  const samples = new Map();
+  let active;
+  let gcDuringSample = false;
+  let warmupFailure;
+  const readOutput = async () => {
+    for await (const line of reader) {
+      output.push(line);
+      if (/\b(?:Scavenge|Mark-Compact|Mark-sweep|Mark-Sweep|MinorGC|MajorGC)\b/.test(line)) {
+        if (active !== undefined) gcDuringSample = true;
+      }
+      const start = line.match(/^ALLOCATION_START (\S+ \S+ \d+)$/);
+      if (line.startsWith('ALLOCATION_START')) {
+        assert.ok(start, `Invalid allocation start: ${line}`);
+        active = start[1];
+        gcDuringSample = false;
+      }
+      const end = line.match(/^ALLOCATION_END ((\S+) (\S+) \d+) (-?[\d.]+)$/);
+      if (!line.startsWith('ALLOCATION_END')) continue;
+      assert.ok(end, `Invalid allocation end: ${line}`);
+      const [, interval, label, phase, bytes] = end;
+      assert.ok(
+        phase === 'warmup' || phase === 'measurement',
+        `Invalid allocation phase: ${phase}`
+      );
+      const value = active === interval && !gcDuringSample ? Number(bytes) : null;
+      active = undefined;
+      if (phase === 'measurement') {
+        if (value !== null) {
+          const values = samples.get(label) ?? [];
+          values.push(value);
+          samples.set(label, values);
+        }
+        continue;
+      }
+
+      const warmup = warmups.get(label) ?? [];
+      warmup.push(value);
+      warmups.set(label, warmup);
+      const recent = warmup.slice(-stableRounds);
+      const isStable =
+        recent.length === stableRounds &&
+        recent.every(Number.isFinite) &&
+        Math.max(...recent) - Math.min(...recent) <= maxSpread;
+      if (isStable) child.stdin.write('measure\n');
+      else if (warmup.length < warmupLimit) child.stdin.write('warmup\n');
+      else {
+        warmupFailure = label;
+        child.stdin.end('stop\n');
       }
     }
+  };
+  try {
+    await Promise.race([readOutput(), streamFailure]);
+    testSignal.throwIfAborted();
+  } finally {
+    reader.close();
+    child.stdout.resume();
+    child.stdin.end();
+    await closed;
+  }
+  const [status, signal] = await closed;
+  assert.equal(
+    status,
+    0,
+    `RouteMesh allocation subprocess exited with ${signal ?? status}\n${output.slice(-40).join('\n')}`
+  );
+  for (const [label, warmup] of warmups) {
+    const history = warmup.map((value) => (value === null ? 'GC' : value.toFixed(2))).join(', ');
+    assert.notEqual(
+      label,
+      warmupFailure,
+      `${label}: allocation did not stabilize in ${warmupLimit} warm-up rounds: ${history} B/call`
+    );
+    console.log(`ALLOCATION_WARMUP_B_PER_CALL ${label} [${history}]`);
   }
 
-  const sentinel = {};
-  measure('reuse', () => sentinel, sentinel);
-  measure('fresh', () => ({}));
+  const median = (label) => {
+    const values = samples.get(label) ?? [];
+    assert.ok(
+      values.length >= 3,
+      `${label}: fewer than 3 GC-free rounds in ${measurementRounds} attempts`
+    );
+    values.sort((left, right) => left - right);
+    const value = values[Math.floor(values.length / 2)];
+    console.log(
+      `ALLOCATION_B_PER_CALL ${label} ${value.toFixed(2)} (${values.length} clean rounds)`
+    );
+    return value;
+  };
+  // Prior clean measurements: reuse 0.37, fresh 56.38, 0-channel 176.06,
+  // 4-channel 408.08-525.56 B/call; largest observed 4-to-64 peer delta
+  // 26.07 B/call. The 640 B ceiling leaves 114 B headroom; 64 B growth
+  // leaves 38 B headroom while rejecting per-peer allocation.
+  assert.ok(median('reuse') <= 16, 'reuse control exceeded 16 B/call');
+  assert.ok(median('fresh') > 32, 'fresh object control must exceed 32 B/call');
   for (const channels of [0, 4]) {
-    for (const peers of [4, 64]) {
-      const { runtime } = createRouteMeshQueryFixture(peers, channels);
-      const initial = runtime.snapshot('game');
-      assert.equal(initial.peers.length, peers);
-      assert.equal(initial.readyPeerCount, peers);
-      assert.equal(initial.channels.length, channels);
-      assert.equal(initial.sequence, 1n);
-      measure(`channels=${channels},peers=${peers}`, () => runtime.snapshot('game'), initial);
-    }
+    const small = median(`channels=${channels},peers=4`);
+    const large = median(`channels=${channels},peers=64`);
+    assert.ok(
+      Math.max(small, large) <= 640 && large - small <= 64,
+      `${channels} channels: 4 peers ${small}, 64 peers ${large} B/call`
+    );
   }
 });
 
@@ -1626,11 +1823,15 @@ test('RouteMesh queries publish one sequence for each peer, channel, or placemen
 
   advertised[0].weight = 0;
   assert.deepEqual(next().channels[0], {
-    channelName: 'channel-0', readyTargetCount: 0, isReady: false
+    channelName: 'channel-0',
+    readyTargetCount: 0,
+    isReady: false
   });
   advertised[0].weight = 1;
   assert.deepEqual(next().channels[0], {
-    channelName: 'channel-0', readyTargetCount: 4, isReady: true
+    channelName: 'channel-0',
+    readyTargetCount: 4,
+    isReady: true
   });
   advertised[0].weight = 100;
   assert.equal(runtime.snapshot('game'), published);

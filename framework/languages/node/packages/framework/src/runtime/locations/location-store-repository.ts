@@ -1,3 +1,4 @@
+import { isIndeterminateLocationStoreFailure } from './location-store-failure';
 import { RelocationReplyStore } from './relocation-reply-store';
 import {
   type AuthorityAggregateMarker as AggregateParticipantFenceRecord,
@@ -311,13 +312,18 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return this.provider.write(request, signal);
   }
 
-  private async observeStore<T>(operation: string, request: () => Promise<T>): Promise<T> {
+  private async observeStore<T>(
+    operation: string,
+    signal: AbortSignal | undefined,
+    request: () => Promise<T>
+  ): Promise<T> {
     try {
       return await request();
     } catch (error) {
       if (
         error instanceof ZLinkFrameworkException &&
-        error.kind === ZLinkFrameworkErrorKind.Unavailable
+        error.kind === ZLinkFrameworkErrorKind.Unavailable &&
+        isIndeterminateLocationStoreFailure(error, signal)
       ) {
         this.metrics?.recordLocationStoreError(operation);
       }
@@ -401,7 +407,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     key: ZLinkAuthorityKey,
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityReadResult> {
-    return this.observeStore('read', () => this.readAuthorityRequest(key, signal));
+    return this.observeStore('read', signal, () => this.readAuthorityRequest(key, signal));
   }
 
   private async readAuthorityRequest(
@@ -426,7 +432,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     limit: number,
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityScanResult> {
-    return this.observeStore('read', () =>
+    return this.observeStore('read', signal, () =>
       this.listAuthoritiesRequest(prefix, cursor, limit, signal)
     );
   }
@@ -478,7 +484,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     mutation: ZLinkAuthorityMutation,
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityCompareExchangeResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.compareExchangeAuthorityRequest(key, expectedStoreVersion, mutation, signal)
     );
   }
@@ -855,7 +861,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkAggregatePrepareResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.prepareAggregateRequest(request, signal, deadlineUnixMs)
     );
   }
@@ -1120,6 +1126,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         capacityConflict = true;
       }
     } catch (error) {
+      if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
       // The provider can lose the response after applying a write.
       try {
         const read = await this.provider.read(rowKey, signal);
@@ -1263,7 +1270,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     targetAttemptGeneration?: bigint,
     representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.commitAggregateRequest(
         fence,
         signal,
@@ -1520,7 +1527,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     fence: ZLinkAggregateFence,
     signal?: AbortSignal
   ): Promise<ZLinkAggregateAbortResult> {
-    return this.observeStore('compare_exchange', () => this.abortAggregateRequest(fence, signal));
+    return this.observeStore('compare_exchange', signal, () =>
+      this.abortAggregateRequest(fence, signal)
+    );
   }
 
   private async abortAggregateRequest(
@@ -1625,7 +1634,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal,
     request?: ZLinkEndedOwnerReleaseIntent
   ): Promise<boolean> {
-    return this.observeStore('release', () =>
+    return this.observeStore('release', signal, () =>
       this.releaseEndedReservationRequest(key, expectedStoreVersion, signal, request)
     );
   }
@@ -1976,7 +1985,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectReserveResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.reserveRequest(request, signal, deadlineUnixMs)
     );
   }
@@ -2112,7 +2121,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectCommitResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.commitRequest(request, signal, deadlineUnixMs)
     );
   }
@@ -2194,7 +2203,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectAbortResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.abortRequest(request, signal, deadlineUnixMs)
     );
   }
@@ -2253,7 +2262,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     request: ZLinkObjectCreationCompleteRequest,
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.completeCreationRequest(request, signal)
     );
   }
@@ -2410,7 +2419,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     operation: ZLinkCreationOperationIdentity,
     signal?: AbortSignal
   ): Promise<ZLinkCreationTerminalReadResult> {
-    return this.observeStore('read', () => this.readCreationTerminalRequest(operation, signal));
+    return this.observeStore('read', signal, () =>
+      this.readCreationTerminalRequest(operation, signal)
+    );
   }
 
   private async readCreationTerminalRequest(
@@ -2432,7 +2443,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     leaseTtlMs: number,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseClaimResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal)
     );
   }
@@ -2493,7 +2504,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     ownerId: string,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseReadResult> {
-    return this.observeStore('read', () => this.readOwnerLeaseRequest(ownerId, signal));
+    return this.observeStore('read', signal, () => this.readOwnerLeaseRequest(ownerId, signal));
   }
 
   private async readOwnerLeaseRequest(
@@ -2520,7 +2531,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     leaseTtlMs: number,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseRenewResult> {
-    return this.observeStore('lease_renew', () =>
+    return this.observeStore('lease_renew', signal, () =>
       this.renewOwnerLeaseRequest(token, leaseTtlMs, signal)
     );
   }
@@ -2562,7 +2573,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     token: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkOwnerLeaseReleaseResult> {
-    return this.observeStore('release', () => this.releaseOwnerLeaseRequest(token, signal));
+    return this.observeStore('release', signal, () => this.releaseOwnerLeaseRequest(token, signal));
   }
 
   private async releaseOwnerLeaseRequest(
@@ -2594,7 +2605,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkMeshNodeWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateMeshNodeRequest(descriptor, intent, signal)
     );
   }
@@ -2623,7 +2634,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteStatus> {
-    return this.observeStore('release', () => this.removeMeshNodeRequest(key, owner, signal));
+    return this.observeStore('release', signal, () =>
+      this.removeMeshNodeRequest(key, owner, signal)
+    );
   }
 
   private async removeMeshNodeRequest(
@@ -2659,7 +2672,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
-    return this.observeStore('read', () => this.listMeshNodesRequest(meshName, page, signal));
+    return this.observeStore('read', signal, () =>
+      this.listMeshNodesRequest(meshName, page, signal)
+    );
   }
 
   private async listMeshNodesRequest(
@@ -2706,7 +2721,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkLocationWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateClientServerRequest(descriptor, intent, signal)
     );
   }
@@ -2734,7 +2749,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteStatus> {
-    return this.observeStore('release', () => this.removeClientServerRequest(key, owner, signal));
+    return this.observeStore('release', signal, () =>
+      this.removeClientServerRequest(key, owner, signal)
+    );
   }
 
   private async removeClientServerRequest(
@@ -2755,7 +2772,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> {
-    return this.observeStore('read', () =>
+    return this.observeStore('read', signal, () =>
       this.listClientServersRequest(channelName, page, signal)
     );
   }
@@ -2778,7 +2795,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkLocationWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateFanoutPublisherRequest(descriptor, intent, signal)
     );
   }
@@ -2806,7 +2823,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteStatus> {
-    return this.observeStore('release', () =>
+    return this.observeStore('release', signal, () =>
       this.removeFanoutPublisherRequest(key, owner, signal)
     );
   }
@@ -2829,7 +2846,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkFanoutPublisherDescriptor>> {
-    return this.observeStore('read', () =>
+    return this.observeStore('read', signal, () =>
       this.listFanoutPublishersRequest(channelName, page, signal)
     );
   }
@@ -2847,7 +2864,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkLocationWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateSpotRequest(location, intent, signal)
     );
   }
@@ -2870,7 +2887,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteStatus> {
-    return this.observeStore('release', () => this.removeSpotRequest(key, owner, signal));
+    return this.observeStore('release', signal, () => this.removeSpotRequest(key, owner, signal));
   }
 
   private async removeSpotRequest(
@@ -2885,7 +2902,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     key: ZLinkSpotLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkSpotLocation | undefined> {
-    return this.observeStore('read', () => this.resolveSpotRequest(key, signal));
+    return this.observeStore('read', signal, () => this.resolveSpotRequest(key, signal));
   }
 
   private async resolveSpotRequest(
@@ -2904,7 +2921,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkSpotLocation>> {
-    return this.observeStore('read', () => this.listSpotsRequest(filter, page, signal));
+    return this.observeStore('read', signal, () => this.listSpotsRequest(filter, page, signal));
   }
 
   private async listSpotsRequest(
@@ -2926,7 +2943,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkLocationWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateActorRequest(location, intent, signal)
     );
   }
@@ -2950,7 +2967,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteStatus> {
-    return this.observeStore('release', () => this.removeActorRequest(key, owner, signal));
+    return this.observeStore('release', signal, () => this.removeActorRequest(key, owner, signal));
   }
 
   private async removeActorRequest(
@@ -2965,7 +2982,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     key: ZLinkActorLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkActorLocation | undefined> {
-    return this.observeStore('read', () => this.resolveActorRequest(key, signal));
+    return this.observeStore('read', signal, () => this.resolveActorRequest(key, signal));
   }
 
   private async resolveActorRequest(
@@ -2984,7 +3001,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkActorLocation>> {
-    return this.observeStore('read', () => this.listActorsRequest(filter, page, signal));
+    return this.observeStore('read', signal, () => this.listActorsRequest(filter, page, signal));
   }
 
   private async listActorsRequest(
@@ -3006,7 +3023,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     intent: ZLinkLocationWriteIntent,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('compare_exchange', () =>
+    return this.observeStore('compare_exchange', signal, () =>
       this.updateRouteRequest(location, intent, signal)
     );
   }
@@ -3077,7 +3094,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    return this.observeStore('release', () => this.removeRouteRequest(key, owner, signal));
+    return this.observeStore('release', signal, () => this.removeRouteRequest(key, owner, signal));
   }
 
   private async removeRouteRequest(
@@ -3119,7 +3136,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     key: ZLinkRouteLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkRouteLocation | undefined> {
-    return this.observeStore('read', () => this.resolveRouteRequest(key, signal));
+    return this.observeStore('read', signal, () => this.resolveRouteRequest(key, signal));
   }
 
   private async resolveRouteRequest(
@@ -3138,7 +3155,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkRouteLocation>> {
-    return this.observeStore('read', () => this.listRoutesRequest(filter, page, signal));
+    return this.observeStore('read', signal, () => this.listRoutesRequest(filter, page, signal));
   }
 
   private async listRoutesRequest(
@@ -3159,7 +3176,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<bigint> {
-    return this.observeStore('release', () => this.removeAllByOwnerRequest(owner, signal));
+    return this.observeStore('release', signal, () => this.removeAllByOwnerRequest(owner, signal));
   }
 
   private async removeAllByOwnerRequest(
@@ -3406,6 +3423,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           signal
         );
       } catch (failure) {
+        if (!isIndeterminateLocationStoreFailure(failure, signal)) throw failure;
         // Location runtime §10: the Store may have applied a write whose result
         // was lost. Re-read the same key; the same bytes confirm the write.
         const confirmed = await this.provider.read(rowKey, signal).catch(() => undefined);
@@ -5585,13 +5603,11 @@ function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint):
   }
 }
 
-// Store SPI §6: preserve caller failures and classify provider failures once.
+// Preserve caller failures and the provider's explicit Framework error kind.
 function locationStoreProviderFailure(error: unknown, signal?: AbortSignal): unknown {
   if (
-    error instanceof ZLinkFrameworkException ||
-    error instanceof TypeError ||
-    error instanceof RangeError ||
-    signal?.aborted === true
+    !isIndeterminateLocationStoreFailure(error, signal) ||
+    error instanceof ZLinkFrameworkException
   )
     return error;
   return new ZLinkFrameworkException(

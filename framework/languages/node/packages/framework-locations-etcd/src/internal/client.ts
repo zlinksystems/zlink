@@ -170,7 +170,11 @@ export class EtcdClient {
     authenticated: boolean
   ): Promise<T> {
     if (operation.signal?.aborted === true)
-      return Promise.reject(new Error('Store operation stopped'));
+      return Promise.reject(
+        operation.cancelsSent === true
+          ? operation.signal.reason
+          : new Error('Store operation stopped')
+      );
     const index = this.endpoint;
     const descriptor = Object.entries(this.services[service].service).find(
       ([name]) => name.toLowerCase() === method.toLowerCase()
@@ -190,8 +194,14 @@ export class EtcdClient {
         (error: grpc.ServiceError | null, response: T | undefined) => {
           operation.signal?.removeEventListener('abort', cancel);
           if (operation.signal?.aborted === true) {
-            reject(new Error('Store operation stopped'));
-            return;
+            if (operation.cancelsSent !== true) {
+              reject(new Error('Store operation stopped'));
+              return;
+            }
+            if (error?.code === grpc.status.CANCELLED) {
+              reject(operation.signal.reason);
+              return;
+            }
           }
           if (error !== null) {
             if (

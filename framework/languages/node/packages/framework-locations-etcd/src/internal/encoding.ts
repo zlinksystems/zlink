@@ -1,4 +1,6 @@
-export const MAX_TIME_MS = 9_223_372_036_854n;
+import { bounds } from './input';
+
+export const { MAX_TIME_MS } = bounds;
 const MAX_PAYLOAD_BYTES = 1_048_576;
 const MAX_REVISION = 9_223_372_036_854_775_807n;
 

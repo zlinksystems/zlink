@@ -1,6 +1,8 @@
 import {
+  MAX_TIME_MS,
   STORE_COUNTER_MAX,
   STORE_COUNTER_MAX_BYTES,
+  ZLINK_PROVIDER_ENCODED_SCAN_ITEM_OVERHEAD_BYTES,
   ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES
 } from './framework-internal';
 const REDIS_MILLISECONDS_PER_SECOND = 1000;
@@ -9,13 +11,14 @@ const REDIS_CLEANUP_RETRY_DELAY_MS = 1000;
 const REDIS_EXPIRED_SNAPSHOT_BATCH_SIZE = 128;
 const REDIS_ROW_COMPACTION_ENTRY_LIMIT = 128;
 const REDIS_SCAN_MINIMUM_WORK_BUDGET = 128;
-const REDIS_ENCODED_ITEM_OVERHEAD_BYTES = 128;
 const REDIS_SCAN_WORK_BUDGET_MULTIPLIER = 4;
 const REDIS_CLEANUP_BATCH_SIZE = 32;
 const REDIS_RECORD_RETENTION_MS = 60000;
 const REDIS_SCAN_SNAPSHOT_RETENTION_MS = 60000;
 const REDIS_MAX_SCAN_SNAPSHOTS = 4096;
 const REDIS_UTF8_PREFIX_UPPER_BOUND_BYTE = 0xff;
+
+export const REDIS_RETENTION_RANGE_ERROR = 'ZLINK_RETENTION_RANGE Store expiry exceeds its range.';
 
 export const REDIS_STORE_TOKEN = Object.freeze({
   Conflict: 'conflict',
@@ -40,6 +43,17 @@ const PROLOGUE = `
 if redis.replicate_commands then redis.replicate_commands() end
 local time = redis.call('TIME')
 local nowMs = tonumber(time[1]) * ${REDIS_MILLISECONDS_PER_SECOND} + math.floor(tonumber(time[2]) / ${REDIS_MICROSECONDS_PER_MILLISECOND})
+`;
+
+// Redis scripts use their own TIME for the absolute Store expiry.
+const RETENTION_EXPIRY = `
+local function storeExpiry(retention)
+    local expiry = nowMs + tonumber(retention)
+    if expiry <= ${MAX_TIME_MS} then return expiry end
+end
+local function retentionRangeError()
+    return redis.error_reply('${REDIS_RETENTION_RANGE_ERROR}')
+end
 `;
 
 // Shared decode helper. Every opaque row is a Redis ZSET append-log; the
@@ -225,6 +239,7 @@ export const OPAQUE_WRITE_SCRIPT = Buffer.from(
   PROLOGUE +
     DECODE_HELPERS +
     COUNTER_HELPERS +
+    RETENTION_EXPIRY +
     `
 local indexKey = KEYS[1]
 local mapKey = KEYS[2]
@@ -235,6 +250,14 @@ local snapshotBoundaryKey = KEYS[6]
 
 local conditions = cjson.decode(ARGV[1])
 local mutations = cjson.decode(ARGV[2])
+
+for _, mutation in ipairs(mutations) do
+    if mutation[1] == '${REDIS_STORE_TOKEN.Put}' and mutation[4] ~= false then
+        local expiry = storeExpiry(mutation[4])
+        if not expiry then return retentionRangeError() end
+        mutation[4] = expiry
+    end
+end
 
 for _, condition in ipairs(conditions) do
     if condition[1] == '${REDIS_STORE_TOKEN.SumAtMost}' then
@@ -292,8 +315,7 @@ for i, mutation in ipairs(mutations) do
         if mutation[1] == '${REDIS_STORE_TOKEN.Put}' then
             bytes = ARGV[byteArg]
             byteArg = byteArg + 1
-            local retention = mutation[4]
-            if retention ~= false then expiresAtMs = nowMs + tonumber(retention) end
+            expiresAtMs = mutation[4] or 0
         else
             bytes = added[i]
         end
@@ -360,13 +382,14 @@ while examined < #originals and examined < workLimit and emitted < limit do
             local expiresAtMs = tonumber(record[4])
             if record[1] == original and record[5] ~= true
                 and (expiresAtMs == 0 or expiresAtMs > snapshotNow) then
-                local itemBytes = string.len(original) + string.len(record[2]) + string.len(record[3]) + ${REDIS_ENCODED_ITEM_OVERHEAD_BYTES}
+                local value = record[2]
+                local itemBytes = string.len(original) + string.len(value) + ${ZLINK_PROVIDER_ENCODED_SCAN_ITEM_OVERHEAD_BYTES}
                 if emitted > 0 and encodedBytes + itemBytes > ${ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES} then
                     examined = examined - 1
                     break
                 end
                 table.insert(result, original)
-                table.insert(result, record[2])
+                table.insert(result, value)
                 table.insert(result, record[3])
                 table.insert(result, tostring(expiresAtMs))
                 encodedBytes = encodedBytes + itemBytes
@@ -429,42 +452,48 @@ end
   SCAN_PAGE_READ;
 
 // Relocation Store: raw-bytes STRING payloads at
-// {prefix}:zlink-relocation-v1:blob:{reference}, retention via PSETEX/PX
+// {prefix}:zlink-relocation-v1:blob:{reference}, with absolute Redis expiry
 // (23-relocation-store-redis.md#8). KEYS[1] is the blob key -- the reference
 // itself is already the key's last segment, so identity on retry is decided
 // by comparing the stored bytes against ARGV[1].
-export const BLOB_PUT_SCRIPT =
+const BLOB_EXPIRY =
   PROLOGUE +
   `
-local existing = redis.call('GET', KEYS[1])
-if existing then
+local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+local isLive = expiresAt > nowMs
+`;
+export const BLOB_PUT_SCRIPT =
+  BLOB_EXPIRY +
+  RETENTION_EXPIRY +
+  `
+local newExpiry = storeExpiry(ARGV[2])
+if not newExpiry then return retentionRangeError() end
+if isLive then
+    local existing = redis.call('GET', KEYS[1])
     if existing ~= ARGV[1] then
         return {'${REDIS_STORE_TOKEN.Conflict}', nowMs}
     end
-    local ttl = redis.call('PTTL', KEYS[1])
-    local expiresAtMs = nowMs + math.max(ttl, 0)
-    return {'${REDIS_STORE_TOKEN.AlreadyStored}', nowMs, tostring(expiresAtMs)}
+    redis.call('PEXPIREAT', KEYS[1], newExpiry)
+    return {'${REDIS_STORE_TOKEN.AlreadyStored}', nowMs, tostring(newExpiry)}
 end
-local retentionMs = tonumber(ARGV[2])
-redis.call('SET', KEYS[1], ARGV[1], 'PX', retentionMs)
-return {'${REDIS_STORE_TOKEN.Stored}', nowMs, tostring(nowMs + retentionMs)}
+redis.call('SET', KEYS[1], ARGV[1], 'PXAT', newExpiry)
+return {'${REDIS_STORE_TOKEN.Stored}', nowMs, tostring(newExpiry)}
 `;
 
 export const BLOB_READ_SCRIPT =
-  PROLOGUE +
+  BLOB_EXPIRY +
   `
-local bytes = redis.call('GET', KEYS[1])
-if not bytes then return {0, nowMs} end
-local ttl = redis.call('PTTL', KEYS[1])
-local expiresAtMs = nowMs + math.max(ttl, 0)
-return {1, nowMs, bytes, tostring(expiresAtMs)}
+if not isLive then return {0, nowMs} end
+return {1, nowMs, redis.call('GET', KEYS[1]), tostring(expiresAt)}
 `;
 
 export const BLOB_RENEW_SCRIPT =
-  PROLOGUE +
+  BLOB_EXPIRY +
+  RETENTION_EXPIRY +
   `
-if redis.call('EXISTS', KEYS[1]) == 0 then return {0, nowMs} end
-local retentionMs = tonumber(ARGV[1])
-redis.call('PEXPIRE', KEYS[1], retentionMs)
-return {1, nowMs, tostring(nowMs + retentionMs)}
+local newExpiry = storeExpiry(ARGV[1])
+if not newExpiry then return retentionRangeError() end
+if not isLive then return {0, nowMs} end
+redis.call('PEXPIREAT', KEYS[1], newExpiry)
+return {1, nowMs, tostring(newExpiry)}
 `;

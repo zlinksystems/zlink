@@ -46,6 +46,7 @@
     "packages/framework-codec-msgpack",
     "packages/framework-codec-protobuf",
     "packages/framework-locations-redis",
+    "packages/framework-locations-postgresql",
     "packages/framework-locations-etcd",
     "packages/nestjs",
     "packages/stream-connector",
@@ -54,6 +55,7 @@
   "devDependencies": {
     "@opentelemetry/sdk-logs": "^0.221.0",
     "@types/node": "^22.15.30",
+    "@types/pg": "^8.20.0",
     "esbuild": "^0.25.6",
     "eslint": "^10.5.0",
     "playwright": "^1.61.1",

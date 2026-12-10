@@ -38,6 +38,7 @@ test('server package declarations collectively cover the exact interface catalog
     readTree(declarationsRoot),
     readTree(path.join(workspaceRoot, 'packages', 'nestjs', 'dist')),
     readTree(path.join(workspaceRoot, 'packages', 'framework-locations-redis', 'dist')),
+    readTree(path.join(workspaceRoot, 'packages', 'framework-locations-postgresql', 'dist')),
     readTree(path.join(workspaceRoot, 'packages', 'framework-locations-etcd', 'dist'))
   ].join('\n');
   const missing = [];

@@ -10,6 +10,10 @@ import {
   type ZLinkPeerLocationResolver,
   type ZLinkPeerLocation
 } from './internal-location-contracts';
+import {
+  isIndeterminateLocationStoreFailure,
+  isLocationStoreCancellation
+} from './location-store-failure';
 import { ZLinkLocationKeyCodec } from './key-codec';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import { ZLinkAutoConnectPlanner } from './auto-connect-planner';
@@ -121,11 +125,11 @@ export class ZLinkAutoConnectReconciler {
         },
         signal
       );
-      signal?.throwIfAborted();
-    } catch {
-      await this.recordStoreFailure(signal);
+    } catch (error) {
+      await this.handleStoreRejection(error, signal);
       return;
     }
+    if (signal?.aborted === true) return;
 
     // A restarted Store can accept commands and return an empty live set
     // before the previous descriptor rows are rebuilt. In that case the
@@ -332,11 +336,11 @@ export class ZLinkAutoConnectReconciler {
     let published: boolean;
     try {
       published = await this.publishLocal(signal);
-      signal?.throwIfAborted();
-    } catch {
-      await this.recordStoreFailure(signal);
+    } catch (error) {
+      await this.handleStoreRejection(error, signal);
       return false;
     }
+    if (signal?.aborted === true) return false;
     if (!published) {
       await this.recordStoreFailure(signal);
       return false;
@@ -424,6 +428,14 @@ export class ZLinkAutoConnectReconciler {
     return status === ZLinkLocationWriteStatus.RejectedConflict && this.localGeneration > 0n
       ? this.localGeneration
       : undefined;
+  }
+
+  private async handleStoreRejection(error: unknown, signal?: AbortSignal): Promise<void> {
+    if (isIndeterminateLocationStoreFailure(error, signal)) {
+      await this.recordStoreFailure(signal);
+    } else if (!isLocationStoreCancellation(error, signal)) {
+      throw error;
+    }
   }
 
   private async recordStoreFailure(signal?: AbortSignal): Promise<void> {

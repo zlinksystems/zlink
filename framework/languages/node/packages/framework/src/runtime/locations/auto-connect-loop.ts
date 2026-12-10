@@ -5,6 +5,10 @@ import {
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from './domain-store-contract';
 import type { ZLinkOwnerLeaseTracker } from './lease-tracker';
 import type { ZLinkAutoConnectLocal } from './auto-connect-types';
+import {
+  isIndeterminateLocationStoreFailure,
+  isLocationStoreCancellation
+} from './location-store-failure';
 import type { ZLinkAutoConnectReconciler } from './auto-connect-reconciler';
 import { scheduleDeadline } from '../execution/deadline-timer';
 
@@ -121,14 +125,25 @@ export class ZLinkAutoConnectLoop {
   }
 
   private async tickCore(signal?: AbortSignal): Promise<void> {
-    const lastTickFailed = this.lastTickFailed;
-    if (this.changeStampStore?.getMeshNodeChangeStamp !== undefined && !lastTickFailed) {
+    if (this.changeStampStore?.getMeshNodeChangeStamp !== undefined && !this.lastTickFailed) {
+      let observation: { stamp: bigint | undefined; liveOwners: number } | undefined;
       try {
         const stamp = await this.changeStampStore.getMeshNodeChangeStamp(this.meshName, signal);
         const liveOwners =
           this.leaseTracker === undefined
             ? 0
             : await this.leaseTracker.getLiveOwnerSetVersion(signal);
+        observation = { stamp, liveOwners };
+      } catch (error) {
+        if (!isIndeterminateLocationStoreFailure(error, signal)) {
+          if (isLocationStoreCancellation(error, signal)) return;
+          throw error;
+        }
+        // A failed stamp or lease lookup degrades to a full reconcile tick.
+      }
+      if (signal?.aborted === true) return;
+      if (observation !== undefined) {
+        const { stamp, liveOwners } = observation;
         if (
           this.lastStamp === stamp &&
           this.lastLiveOwnerSetVersion === liveOwners &&
@@ -142,8 +157,6 @@ export class ZLinkAutoConnectLoop {
           this.lastLiveOwnerSetVersion = liveOwners;
         }
         return;
-      } catch {
-        // A failed stamp read degrades to a full reconcile tick.
       }
     }
 

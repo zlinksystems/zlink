@@ -10,11 +10,10 @@ import type {
   ZLinkStoreWriteResult
 } from '../../contracts';
 import {
-  ZLINK_PROVIDER_MAX_KEY_BYTES,
-  ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
-  ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES
+  encodedScanItemBytes,
+  ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES
 } from '../../contracts/Locations/Stores';
+import { storeKeySize, storeWriteExpiries, validateStoreScanRequest } from './provider-store-input';
 import {
   addStoreCounter,
   readStoreCounter,
@@ -48,6 +47,7 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
 
   async read(key: ZLinkStoreKey, signal?: AbortSignal): Promise<ZLinkStoreReadResult> {
     signal?.throwIfAborted();
+    storeKeySize(key.value);
     const storeNow = this.now();
     const value = this.liveValue(key.value, storeNow);
     if (value === undefined) return { kind: 'missing', storeNow };
@@ -67,8 +67,9 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkStoreWriteResult> {
     signal?.throwIfAborted();
-    validateStoreWriteRequest(request);
+    const { mutations } = validateStoreWriteRequest(request);
     const storeNow = this.now();
+    const writeExpiries = storeWriteExpiries(mutations, storeNow.getTime());
     const counter = (key: string) => readStoreCounter(this.liveValue(key, storeNow, false)?.bytes);
     for (const condition of request.conditions) {
       if (condition.kind === 'sumAtMost') {
@@ -92,41 +93,41 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
       }
     }
 
-    let added: Map<string, Uint8Array> | undefined;
-    for (const mutation of request.mutations) {
-      if (mutation.kind !== 'add') continue;
-      const bytes = addStoreCounter(counter(mutation.key.value), mutation.delta);
+    const prepared: StoredValue[] = [];
+    let nextVersion = this.nextVersion;
+    for (const mutation of mutations) {
+      if (mutation.kind === 'delete') continue;
+      const bytes =
+        mutation.kind === 'put'
+          ? mutation.bytes.slice()
+          : addStoreCounter(counter(mutation.key.value), mutation.delta);
       if (bytes === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
-      added ??= new Map();
-      added.set(mutation.key.value, bytes);
+      const expiry = writeExpiries?.get(mutation.key.value);
+      prepared.push({
+        bytes,
+        expiresAt: expiry === undefined ? undefined : new Date(expiry),
+        version: storeVersion((++nextVersion).toString())
+      });
     }
 
     const putVersions = [];
-    for (const mutation of request.mutations) {
+    let index = 0;
+    for (const mutation of mutations) {
       if (mutation.kind === 'delete') {
         this.values.delete(mutation.key.value);
         continue;
       }
-      const retentionMs =
-        mutation.kind === 'put' && mutation.retentionMs !== undefined
-          ? Math.ceil(mutation.retentionMs)
-          : undefined;
-      const version = storeVersion((++this.nextVersion).toString());
-      const expiresAt =
-        retentionMs === undefined ? undefined : new Date(storeNow.getTime() + retentionMs);
-      this.values.set(mutation.key.value, {
-        bytes: mutation.kind === 'put' ? mutation.bytes.slice() : added!.get(mutation.key.value)!,
-        version,
-        expiresAt
-      });
-      putVersions.push({ key: mutation.key, version });
+      const value = prepared[index++];
+      this.values.set(mutation.key.value, value);
+      putVersions.push({ key: mutation.key, version: value.version });
     }
+    this.nextVersion = nextVersion;
     return { kind: 'applied', putVersions, storeNow };
   }
 
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {
     signal?.throwIfAborted();
-    requireScanRequest(request);
+    validateStoreScanRequest(request);
     const storeNow = this.now();
     let snapshotId: string;
     let offset: number;
@@ -154,10 +155,10 @@ export class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
     let encodedBytes = 0;
     while (nextOffset < snapshot.items.length && nextOffset - offset < request.limit) {
       const item = snapshot.items[nextOffset];
-      const itemBytes =
-        Buffer.byteLength(item.key.value, 'utf8') +
-        Buffer.byteLength(item.value.version.value, 'utf8') +
-        item.value.bytes.byteLength;
+      const itemBytes = encodedScanItemBytes(
+        Buffer.byteLength(item.key.value, 'utf8'),
+        item.value.bytes.byteLength
+      );
       if (encodedBytes + itemBytes > ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES) break;
       encodedBytes += itemBytes;
       nextOffset += 1;
@@ -215,29 +216,4 @@ function parseCursor(cursor: ZLinkStoreScanCursor): [string, number] | undefined
     return undefined;
   }
   return [snapshotId, offset];
-}
-
-function requireScanRequest(request: ZLinkStoreScanRequest): void {
-  if (request.cursor !== undefined) {
-    const bytes = Buffer.byteLength(request.cursor.value, 'utf8');
-    if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
-      throw new RangeError(
-        `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-      );
-    }
-  }
-  if (Buffer.byteLength(request.prefix, 'utf8') > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(
-      `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
 }

@@ -62,6 +62,22 @@ export function awaitWithAbort<T>(
   signal: AbortSignal | undefined,
   abortOperation?: () => void
 ): Promise<T> {
+  return awaitAbort(operation, signal, createAbortError, abortOperation);
+}
+
+export function awaitWithAbortReason<T>(
+  operation: Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  return awaitAbort(operation, signal, (aborted) => aborted.reason);
+}
+
+function awaitAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal | undefined,
+  reason: (signal: AbortSignal) => unknown,
+  abortOperation?: () => void
+): Promise<T> {
   if (signal === undefined) {
     return operation;
   }
@@ -76,7 +92,7 @@ export function awaitWithAbort<T>(
     const abort = () => {
       if (!settle()) return;
       abortOperation?.();
-      reject(createAbortError());
+      reject(reason(signal));
     };
     operation.then(
       (value) => {

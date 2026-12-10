@@ -1,11 +1,7 @@
-import {
-  ZLinkFrameworkException,
-  ZLinkFrameworkErrorKind
-} from '../../contracts/Errors/ZLinkFrameworkException';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { randomUUID } from 'node:crypto';
-import { awaitWithAbort, macrotaskBoundary } from '../abort';
+import { awaitWithAbortReason, macrotaskBoundary } from '../abort';
 import type {
   ZLinkBlobReference,
   ZLinkBlobPutResult,
@@ -47,11 +43,15 @@ async function putNewRelocationBlobCore(
     signal?.throwIfAborted();
     let result: ZLinkBlobPutResult;
     try {
-      result = await awaitWithAbort(store.put(reference, payload, retentionMs, signal), signal);
+      result = await awaitWithAbortReason(
+        store.put(reference, payload, retentionMs, signal),
+        signal
+      );
     } catch (error) {
-      if (!isRelocationProviderFailure(error)) throw error;
-      signal?.throwIfAborted();
-      const read = await awaitWithAbort(store.read(reference, signal), signal);
+      if (!isIndeterminateLocationStoreFailure(error, signal) || signal?.aborted === true) {
+        throw error;
+      }
+      const read = await awaitWithAbortReason(store.read(reference, signal), signal);
       if (read.kind === 'found' && Buffer.compare(read.bytes, payload) === 0) {
         return { reference, expiresAt: read.expiresAt, storeNow: read.storeNow };
       }
@@ -103,19 +103,10 @@ export class ZLinkProviderRelocationRepository implements ZLinkRelocationStore {
     try {
       return await request();
     } catch (error) {
-      if (isRelocationProviderFailure(error, signal)) {
+      if (isIndeterminateLocationStoreFailure(error, signal)) {
         this.metrics.recordLocationStoreError(operation);
       }
       throw error;
     }
   }
-}
-
-function isRelocationProviderFailure(error: unknown, signal?: AbortSignal): boolean {
-  return (
-    isIndeterminateLocationStoreFailure(error, signal) &&
-    !(
-      error instanceof ZLinkFrameworkException && error.kind !== ZLinkFrameworkErrorKind.Unavailable
-    )
-  );
 }

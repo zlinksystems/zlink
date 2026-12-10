@@ -1,74 +1,42 @@
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
 const test = require('node:test');
-const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
+const { redisFixture, etcdFixture } = require('./helpers/redis-etcd-fixture');
+const { postgresqlFixture } = require('./helpers/postgresql-fixture');
+const { key, read, put } = require('./helpers/provider-spi-contract');
 const {
   ZLINK_PROVIDER_MAX_WRITE_KEYS,
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/internal');
-const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
-const {
-  EtcdAdminStore
-} = require('../../packages/framework-locations-etcd/dist/internal/admin-engine');
-const { EtcdClient } = require('../../packages/framework-locations-etcd/dist/internal/client');
 
 const memory = async () => {
   const store = new ZLinkInMemoryProviderLocationStore();
   return [store, store];
 };
 
-async function redis(t) {
-  const client = await connectTestRedis(t);
-  if (client === undefined) return;
-  const keyPrefix = `counter-${randomUUID()}`;
-  const stores = Array.from(
-    { length: 2 },
-    () => new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix })
-  );
-  t.after(async () => {
-    await Promise.all(stores.map((store) => store.dispose()));
-    try {
-      const rows = await client.keys(`${keyPrefix}:*`);
-      if (rows.length > 0) await client.del(rows);
-    } finally {
-      await client.quit();
-    }
-  });
-  return stores;
-}
+const pair = (fixture) => async (t) => {
+  const stores = await fixture(t);
+  if (stores) return [stores.location, stores.createLocation()];
+};
 
-async function etcd(t) {
-  const endpoint = process.env.ZLINK_ETCD_TEST_ENDPOINT;
-  if (endpoint === undefined) {
-    t.skip('ZLINK_ETCD_TEST_ENDPOINT is not set');
-    return;
-  }
-  const options = { endpoints: [endpoint], namespace: `counter-${randomUUID()}` };
-  const client = new EtcdClient(options);
-  try {
-    await new EtcdAdminStore(client).init();
-  } finally {
-    client.close();
-  }
-  const stores = Array.from({ length: 2 }, () => new ZLinkEtcdLocationStore(options));
-  t.after(() => Promise.all(stores.map((store) => store.dispose())));
-  return stores;
-}
-
-const key = (value) => ({ value });
-const put = (key, value) => ({ kind: 'put', key, bytes: Buffer.from(value) });
 const add = (key, delta) => ({ kind: 'add', key, delta });
 const sumAtMost = (keys, delta, limit) => ({ kind: 'sumAtMost', keys, delta, limit });
 const max = (1n << 63n) - 1n;
+// At load ≤16 with direct connections, all 30 runs per provider met the deadline.
+// PostgreSQL, etcd and Redis maxima were 384, 156 and 4 ms (/mnt/nas/work/logs/start/pgm3/logs/).
+const concurrentAdds = 16;
 
 async function value(store, key) {
-  const read = await store.read(key);
-  assert.equal(read.kind, 'found');
-  return [Buffer.from(read.value.bytes).toString(), read.value.version];
+  const result = await read(store, key.value);
+  assert.equal(result.kind, 'found');
+  return [Buffer.from(result.value.bytes).toString(), result.value.version];
 }
 
-for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
+for (const [name, fixture] of Object.entries({
+  memory,
+  redis: pair(redisFixture),
+  etcd: pair(etcdFixture),
+  postgresql: pair(postgresqlFixture)
+})) {
   test(`${name} counter condition uses an exact sum and observes missing keys as zero`, async (t) => {
     const stores = await fixture(t);
     if (stores === undefined) return;
@@ -79,7 +47,7 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
     const large = 9_007_199_254_740_993n;
     await store.write({
       conditions: [],
-      mutations: [put(active, String(large)), put(opaque, 'binary\0data')]
+      mutations: [put(active.value, String(large)), put(opaque.value, 'binary\0data')]
     });
 
     const reserved = await store.write({
@@ -100,7 +68,7 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
 
     await store.write({
       conditions: [],
-      mutations: [put(active, String(max)), put(pending, String(max))]
+      mutations: [put(active.value, String(max)), put(pending.value, String(max))]
     });
     assert.equal(
       (
@@ -119,7 +87,7 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
         sumAtMost([active], max + 1n, max + 1n),
         { kind: 'value', key: opaque, expected: Buffer.from('binary\0data') }
       ],
-      mutations: [put(marker, 'created'), add(active, max), put(opaque, 'updated')]
+      mutations: [put(marker.value, 'created'), add(active, max), put(opaque.value, 'updated')]
     });
     assert.equal(mixed.kind, 'applied');
     assert.deepEqual(
@@ -140,14 +108,14 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
     const missing = key('missing');
     await store.write({
       conditions: [],
-      mutations: [put(counter, String(max)), put(marker, 'original')]
+      mutations: [put(counter.value, String(max)), put(marker.value, 'original')]
     });
     const original = await value(store, marker);
     const originalCounter = await value(store, counter);
     for (const mutation of [add(missing, -1n), add(counter, 1n), add(missing, max + 1n)]) {
       const result = await store.write({
         conditions: [],
-        mutations: [put(marker, 'changed'), mutation]
+        mutations: [put(marker.value, 'changed'), mutation]
       });
       assert.equal(result.kind, 'corrupt');
       assert.deepEqual(result.putVersions, []);
@@ -166,11 +134,11 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
       String(max + 1n),
       Buffer.from([0xb1])
     ]) {
-      await store.write({ conditions: [], mutations: [put(counter, invalid)] });
+      await store.write({ conditions: [], mutations: [put(counter.value, invalid)] });
       const before = await value(store, counter);
       for (const batch of [
-        { conditions: [sumAtMost([counter], 0n, max)], mutations: [put(marker, 'changed')] },
-        { conditions: [], mutations: [put(marker, 'changed'), add(counter, 1n)] }
+        { conditions: [sumAtMost([counter], 0n, max)], mutations: [put(marker.value, 'changed')] },
+        { conditions: [], mutations: [put(marker.value, 'changed'), add(counter, 1n)] }
       ]) {
         assert.equal((await store.write(batch)).kind, 'corrupt');
         assert.deepEqual(await value(store, counter), before);
@@ -179,18 +147,31 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
     }
   });
 
-  test(`${name} applies concurrent unconditional adds without a conflict`, async (t) => {
+  // Location SPI §2:147–166 (counter.atomicity).
+  test(`${name} counter.atomicity`, async (t) => {
     const stores = await fixture(t);
     if (stores === undefined) return;
     const counter = key('counter');
     const results = await Promise.all(
-      stores.map((store) => store.write({ conditions: [], mutations: [add(counter, 1n)] }))
+      Array.from({ length: concurrentAdds }, (_, index) =>
+        stores[index % stores.length].write({ conditions: [], mutations: [add(counter, 1n)] })
+      )
     );
-    assert.deepEqual(
-      results.map((result) => result.kind),
-      ['applied', 'applied']
+    assert.equal(results.filter(({ kind }) => kind === 'applied').length, concurrentAdds);
+    assert.equal(results.filter(({ kind }) => kind === 'conflict').length, 0);
+    assert.equal((await value(stores[0], counter))[0], String(concurrentAdds));
+
+    const capacity = key('capacity');
+    const reservations = await Promise.all(
+      stores.map((store) =>
+        store.write({
+          conditions: [sumAtMost([capacity], 1n, 1n)],
+          mutations: [add(capacity, 1n)]
+        })
+      )
     );
-    assert.equal((await value(stores[0], counter))[0], '2');
+    assert.deepEqual(reservations.map(({ kind }) => kind).sort(), ['applied', 'conflict']);
+    assert.equal((await value(stores[0], capacity))[0], '1');
   });
 
   test(`${name} includes counter keys in the write bound and rejects duplicates`, async (t) => {
@@ -223,7 +204,7 @@ for (const [name, fixture] of Object.entries({ memory, redis, etcd })) {
     await assert.rejects(
       store.write({
         conditions: [],
-        mutations: [add(keys[0], 1n), put(keys[0], '0')]
+        mutations: [add(keys[0], 1n), put(keys[0].value, '0')]
       }),
       RangeError
     );

@@ -7,6 +7,12 @@ export const ZLINK_PROVIDER_MAX_WRITE_BYTES = 4 * 1024 * 1024;
 export const ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
 export const ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES = 4096;
 
+export const ZLINK_PROVIDER_ENCODED_SCAN_ITEM_OVERHEAD_BYTES = 128;
+
+export function encodedScanItemBytes(keyBytes: number, valueBytes: number): number {
+  return keyBytes + valueBytes + ZLINK_PROVIDER_ENCODED_SCAN_ITEM_OVERHEAD_BYTES;
+}
+
 declare const zlinkStoreKeyBrand: unique symbol;
 declare const zlinkStoreVersionBrand: unique symbol;
 declare const zlinkStoreScanCursorBrand: unique symbol;

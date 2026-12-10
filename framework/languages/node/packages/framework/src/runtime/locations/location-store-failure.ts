@@ -1,4 +1,11 @@
-/** Location Store §6: caller validation is terminal; provider failures may lose a result. */
+/** Node Location Maintenance §3 identifies cancellation by the caller's signal reason. */
+export function isLocationStoreCancellation(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted === true && Object.is(error, signal.reason);
+}
+
 export function isIndeterminateLocationStoreFailure(error: unknown, signal?: AbortSignal): boolean {
-  return !(error instanceof TypeError || error instanceof RangeError) && signal?.aborted !== true;
+  return (
+    !(error instanceof TypeError || error instanceof RangeError) &&
+    !isLocationStoreCancellation(error, signal)
+  );
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createClient, ErrorReply, RESP_TYPES } from 'redis';
 import type { RedisClientType } from 'redis';
+import { REDIS_RETENTION_RANGE_ERROR } from './opaque-redis-scripts';
 import type { ZLinkRedisLocationOptions, ZLinkRedisRelocationOptions } from './redis-options';
 
 const DEFAULT_REDIS_OPERATION_TIMEOUT_MS = 5000;
@@ -15,18 +16,20 @@ const scriptDigests = new Map<RedisCommandValue, string>();
 const neverSettled = () => false;
 
 export class RedisConnection {
-  private readonly providedClient?: RedisCommandClient;
-  private client?: RedisCommandClient;
+  private readonly client: RedisCommandClient;
+  private readonly ownsClient: boolean;
+  private readonly pending = new Set<Promise<unknown>>();
   private connectionAttempt?: Promise<void>;
-  private disposed = false;
+  private disposal?: Promise<void>;
   private readonly operationTimeoutMs?: number;
 
   constructor(options: ZLinkRedisLocationOptions | ZLinkRedisRelocationOptions) {
     requireOptions(options);
-    this.providedClient = options.client;
+    this.ownsClient = options.client === undefined;
     this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_REDIS_OPERATION_TIMEOUT_MS;
-    if (options.client === undefined) {
-      this.client = createClient({
+    this.client =
+      options.client ??
+      (createClient({
         disableOfflineQueue: true,
         ...(options.clientOptions ?? {}),
         socket: {
@@ -34,9 +37,8 @@ export class RedisConnection {
           ...(options.clientOptions?.socket ?? {})
         },
         url: options.url ?? options.clientOptions?.url
-      }) as RedisCommandClient;
-      this.client.on('error', () => {});
-    }
+      }) as RedisCommandClient);
+    if (this.ownsClient) this.client.on('error', () => {});
   }
 
   async command(args: RedisCommandValue[], signal?: AbortSignal): Promise<unknown> {
@@ -49,54 +51,66 @@ export class RedisConnection {
     args: readonly RedisCommandValue[],
     signal?: AbortSignal
   ): Promise<unknown> {
-    return await this.execute((client, isSettled) => {
+    return await this.execute(async (client, isSettled) => {
       let digest = scriptDigests.get(script);
       if (digest === undefined) {
         digest = createHash('sha1').update(script).digest('hex');
         scriptDigests.set(script, digest);
       }
-      const shaCommand = ['EVALSHA', digest, String(keys.length), ...keys, ...args];
-      return sendCommand(client, shaCommand).catch((error: unknown) => {
-        const missingScript =
-          error instanceof ErrorReply &&
-          (error.message === 'NOSCRIPT' || error.message.startsWith('NOSCRIPT '));
-        if (!missingScript || isSettled()) throw error;
+      const command = ['EVALSHA', digest, String(keys.length), ...keys, ...args];
+      try {
+        try {
+          return await sendCommand(client, command);
+        } catch (error) {
+          const missingScript =
+            error instanceof ErrorReply &&
+            (error.message === 'NOSCRIPT' || error.message.startsWith('NOSCRIPT '));
+          if (!missingScript || isSettled()) throw error;
+        }
 
-        const fallback = shaCommand.slice();
-        fallback[0] = 'EVAL';
-        fallback[1] = script;
-        return sendCommand(client, fallback);
-      });
+        command[0] = 'EVAL';
+        command[1] = script;
+        return await sendCommand(client, command);
+      } catch (error) {
+        if (error instanceof ErrorReply && error.message === REDIS_RETENTION_RANGE_ERROR) {
+          throw new RangeError('Store expiry exceeds its range.', { cause: error });
+        }
+        throw error;
+      }
     }, signal);
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
-    this.disposed = true;
-    const client = this.client;
-    this.client = undefined;
-    if (client !== undefined && client.isOpen === true) {
-      await client.quit();
-    }
+  dispose(): Promise<void> {
+    this.disposal ??= Promise.allSettled(this.pending).then(() => {
+      // A timed-out command may still be waiting for its reply in the driver.
+      if (this.ownsClient && this.client.isOpen) return this.client.disconnect();
+    });
+    return this.disposal;
+  }
+
+  checkOpen(): void {
+    if (this.disposal !== undefined) throw new Error('Redis Store is disposed.');
   }
 
   private async execute(
     send: (client: RedisCommandClient, isSettled: () => boolean) => Promise<unknown>,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const client = await this.connected(signal);
-    return await waitForOperation(
-      (isSettled) => send(client, isSettled),
-      signal,
-      this.operationTimeoutMs
+    this.checkOpen();
+    const operation = this.connected(signal).then((client) =>
+      waitForOperation((isSettled) => send(client, isSettled), signal, this.operationTimeoutMs)
     );
+    this.pending.add(operation);
+    try {
+      return await operation;
+    } finally {
+      this.pending.delete(operation);
+    }
   }
 
   private async connected(signal?: AbortSignal): Promise<RedisCommandClient> {
     signal?.throwIfAborted();
-    if (this.disposed) throw new Error('Redis Store is disposed.');
-    const client = this.providedClient ?? this.client;
-    if (client === undefined) throw new Error('Redis Store is disposed.');
+    const client = this.client;
     if (isClientReady(client)) return client;
     if (this.connectionAttempt === undefined) {
       // Publish the attempt before any await. A failed connection can leave
@@ -184,8 +198,7 @@ async function waitForOperation<T>(
       cleanup();
       action();
     };
-    const onAbort = () =>
-      settle(() => reject(signal?.reason ?? new Error('Redis Store operation aborted.')));
+    const onAbort = () => settle(() => reject(signal?.reason));
     signal?.addEventListener('abort', onAbort, { once: true });
     if (timeoutMs !== undefined) {
       timeout = setTimeout(

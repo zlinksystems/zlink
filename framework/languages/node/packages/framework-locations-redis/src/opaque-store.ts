@@ -1,8 +1,7 @@
 import {
   STORE_COUNTER_MAX,
-  ZLINK_PROVIDER_MAX_KEY_BYTES,
-  ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES,
-  ZLINK_PROVIDER_MAX_PAGE_SIZE,
+  storeKeySize,
+  validateStoreScanRequest,
   validateStoreWriteRequest
 } from './framework-internal';
 import { createHash, randomUUID } from 'node:crypto';
@@ -48,7 +47,8 @@ export class ZLinkRedisLocationStore implements ZLinkLocationStore {
   }
 
   async read(key: ZLinkStoreKey, signal?: AbortSignal): Promise<ZLinkStoreReadResult> {
-    const logicalKey = requireKey(key);
+    const logicalKey = key.value;
+    storeKeySize(logicalKey);
     const result = asArray(
       await this.connection.eval(OPAQUE_READ_SCRIPT, [this.rowKey(logicalKey)], [], signal)
     );
@@ -114,7 +114,7 @@ export class ZLinkRedisLocationStore implements ZLinkLocationStore {
   }
 
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {
-    requireScanRequest(request);
+    validateStoreScanRequest(request);
     if (request.cursor === undefined) {
       const snapshotId = randomUUID();
       return await this.readScanPage(
@@ -129,6 +129,8 @@ export class ZLinkRedisLocationStore implements ZLinkLocationStore {
     }
     const cursor = parseCursor(request.cursor);
     if (cursor === undefined) {
+      this.connection.checkOpen();
+      signal?.throwIfAborted();
       return { kind: 'expired' };
     }
     return await this.readScanPage(
@@ -237,7 +239,8 @@ interface EncodedWrite {
 }
 
 function encodeWrite(request: ZLinkStoreWriteRequest): EncodedWrite {
-  const keys = [...validateStoreWriteRequest(request)];
+  const validated = validateStoreWriteRequest(request);
+  const keys = [...validated.keys];
   // Row keys are appended after the six fixed auxiliary keys; the script
   // adds 6 to this 1-based index before indexing into KEYS.
   const keyIndex = new Map(keys.map((key, index) => [key, index + 1]));
@@ -261,7 +264,7 @@ function encodeWrite(request: ZLinkStoreWriteRequest): EncodedWrite {
     return [REDIS_STORE_TOKEN.Version, keyIndex.get(key), key, condition.expected.value];
   });
   const putBytes: Buffer[] = [];
-  const mutations = request.mutations.map((mutation) => {
+  const mutations = validated.mutations.map((mutation) => {
     const key = mutation.key.value;
     if (mutation.kind === 'delete') return [REDIS_STORE_TOKEN.Delete, keyIndex.get(key), key];
     if (mutation.kind === 'add') {
@@ -274,8 +277,7 @@ function encodeWrite(request: ZLinkStoreWriteRequest): EncodedWrite {
       ];
     }
     putBytes.push(Buffer.from(mutation.bytes));
-    const retentionMs =
-      mutation.retentionMs === undefined ? false : Math.ceil(mutation.retentionMs);
+    const retentionMs = mutation.retentionMs ?? false;
     return [REDIS_STORE_TOKEN.Put, keyIndex.get(key), key, retentionMs];
   });
   return { keys, conditions, mutations, expectedBytes, putBytes };
@@ -286,50 +288,10 @@ function clamp(value: bigint, min: bigint, max: bigint): bigint {
   return value > max ? max : value;
 }
 
-function requireScanRequest(request: ZLinkStoreScanRequest): void {
-  if (Buffer.byteLength(request.prefix, 'utf8') > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(
-      `Location Store scan prefix exceeds ${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  if (
-    !Number.isSafeInteger(request.limit) ||
-    request.limit < 1 ||
-    request.limit > ZLINK_PROVIDER_MAX_PAGE_SIZE
-  ) {
-    throw new RangeError(
-      `Location Store scan limit must be in 1..${ZLINK_PROVIDER_MAX_PAGE_SIZE}.`
-    );
-  }
-  if (request.cursor !== undefined) requireCursor(request.cursor);
-}
-
-function requireKey(key: ZLinkStoreKey): string {
-  const value = key.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_KEY_BYTES) {
-    throw new RangeError(
-      `Location Store key must contain 1..${ZLINK_PROVIDER_MAX_KEY_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  return value;
-}
-
 function requireMatchingKey(actual: string, expected: string): void {
   if (actual !== expected) {
     throw new Error('Redis opaque record key digest resolved to a different logical key.');
   }
-}
-
-function requireCursor(cursor: ZLinkStoreScanCursor): string {
-  const value = cursor.value;
-  const bytes = Buffer.byteLength(value, 'utf8');
-  if (bytes < 1 || bytes > ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES) {
-    throw new RangeError(
-      `Location Store cursor must contain 1..${ZLINK_PROVIDER_MAX_SCAN_CURSOR_BYTES.toLocaleString('en-US')} UTF-8 bytes.`
-    );
-  }
-  return value;
 }
 
 function parseCursor(cursor: ZLinkStoreScanCursor):

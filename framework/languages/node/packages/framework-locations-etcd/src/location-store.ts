@@ -32,10 +32,9 @@ import {
   validateRecord,
   prefixEnd,
   Metadata,
-  MAX_TIME_MS,
   StoreFormatError
 } from './internal/encoding';
-import { bounds, key, validateScan } from './internal/input';
+import { bounds, key } from './internal/input';
 import { monotonicMs, ScanCursor, Snapshot } from './internal/cursor';
 
 const range = (key: Buffer, revision?: string) => ({
@@ -123,7 +122,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     request: ZLinkStoreWriteRequest,
     signal?: AbortSignal
   ): Promise<ZLinkStoreWriteResult> {
-    bounds.validateStoreWriteRequest(request, Number(MAX_TIME_MS));
+    const { mutations } = bounds.validateStoreWriteRequest(request);
     const subjects = writeSubjects(request);
     const observedKeys = [...subjects.values()].map((subject) =>
       this.keys.metadata(subject.logical)
@@ -133,6 +132,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         const response = await this.readTxn([this.keys.clock, ...observedKeys], operation);
         const clock = this.clock(response);
         const storeNow = date(clock);
+        const writeExpiries = bounds.storeWriteExpiries(mutations, Number(clock));
         const observations = new Map(
           [...subjects.entries()].map(([logical, subject], index) => {
             const record = response.responses[index + 1].response_range.kvs.at(0);
@@ -223,7 +223,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
             value: encodeClock(expiries.reduce((a, b) => (a < b ? a : b)))
           });
         const success: object[] = [];
-        for (const mutation of request.mutations) {
+        for (const mutation of mutations) {
           const logical = Buffer.from(mutation.key.value);
           if (mutation.kind === 'delete') {
             success.push(
@@ -236,17 +236,14 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
                 ? bounds.addStoreCounter(counter(mutation.key.value), mutation.delta)
                 : Buffer.from(mutation.bytes);
             if (bytes === undefined) return { kind: 'corrupt', storeNow, putVersions: [] };
-            const retention = mutation.kind === 'put' ? mutation.retentionMs : undefined;
-            const expiresAtMs = retention === undefined ? 0n : clock + BigInt(Math.ceil(retention));
-            if (expiresAtMs > MAX_TIME_MS)
-              throw new RangeError('Store expiry exceeds its encoding range');
+            const expiry = writeExpiries?.get(mutation.key.value);
             success.push(
               {
                 request_put: {
                   key: this.keys.metadata(logical),
                   value: encodeMetadata({
-                    hasExpiry: retention !== undefined,
-                    expiresAtMs,
+                    hasExpiry: expiry !== undefined,
+                    expiresAtMs: BigInt(expiry ?? 0),
                     payloadLength: bytes.byteLength
                   })
                 }
@@ -267,7 +264,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         return {
           kind: 'applied',
           storeNow,
-          putVersions: request.mutations
+          putVersions: mutations
             .filter((m) => m.kind !== 'delete')
             .map((m) => ({
               key: { value: m.key.value } as ZLinkStoreKey,
@@ -281,7 +278,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
   }
 
   async scan(request: ZLinkStoreScanRequest, signal?: AbortSignal): Promise<ZLinkStoreScanResult> {
-    validateScan(request);
+    bounds.validateStoreScanRequest(request);
     return this.perform(signal, async (operation) => {
       let snapshot: Snapshot | undefined;
       if (request.cursor !== undefined) {
@@ -318,8 +315,8 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
     signal: AbortSignal | undefined,
     action: (operation: Operation) => Promise<T>
   ): Promise<T> {
+    signal?.throwIfAborted();
     if (this.disposal !== undefined) throw new Error('Location Store is disposed');
-    if (signal?.aborted === true) throw new Error('Store operation stopped');
     const pending = action(this.client.operation(signal, true));
     this.pending.add(pending);
     try {
@@ -402,10 +399,7 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
         const decoded = decodeMetadata(record.value);
         const logical = record.key.subarray(this.keys.metadataPrefix.length);
         if (live(decoded, snapshot.clock)) {
-          const itemSize =
-            logical.length +
-            Buffer.byteLength(encodeVersion(snapshot.cluster, record.mod_revision)) +
-            decoded.payloadLength;
+          const itemSize = bounds.encodedScanItemBytes(logical.length, decoded.payloadLength);
           if (
             selected.length === request.limit ||
             size + itemSize > bounds.ZLINK_PROVIDER_MAX_ENCODED_PAGE_BYTES
