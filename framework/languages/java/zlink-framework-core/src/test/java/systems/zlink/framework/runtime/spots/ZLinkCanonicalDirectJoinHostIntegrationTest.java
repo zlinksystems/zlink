@@ -325,6 +325,19 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 Scenario.TARGET_AUTHORITY_MISSING);
     }
 
+    @org.junit.jupiter.api.Test
+    void sourceLeaveReceiptUsesInjectedSettlementClock() throws Exception {
+        Instant arrivedAt = Instant.parse("2026-12-10T09:00:00Z");
+        InstantSource clock = InstantSource.fixed(arrivedAt);
+        var receipt =
+                new ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt(
+                        new ZLinkStateLane(), clock, Optional::empty);
+
+        receipt.receive().toCompletableFuture().get(1, TimeUnit.SECONDS);
+
+        assertEquals(arrivedAt, receipt.observe().toCompletableFuture().get().arrivedAt());
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.EnumSource(MissingNotice.class)
     void actorLeftSettlesMissingSourceAuthority(MissingNotice notice) throws Exception {
@@ -889,8 +902,18 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             observedEndpoint);
             link.sourceMachine.set(sourceMachine);
             link.targetMachine.set(targetMachine);
-            sourceJoin.register(SOURCE_RID, link.sourceNode(), sourceBuilder, sourceMachine);
-            targetJoin.register(TARGET_RID, link.targetNode(), targetBuilder, targetMachine);
+            sourceJoin.register(
+                    SOURCE_RID,
+                    link.sourceNode(),
+                    sourceBuilder,
+                    sourceMachine,
+                    sourceMachine.sourceClock());
+            targetJoin.register(
+                    TARGET_RID,
+                    link.targetNode(),
+                    targetBuilder,
+                    targetMachine,
+                    targetMachine.sourceClock());
 
             ZLinkActor sourceActor = sourceActors.localActor(ACTOR_ID).orElseThrow();
             ZLinkBackendActorRef sourceRef = sourceActors.currentRef(sourceActor);

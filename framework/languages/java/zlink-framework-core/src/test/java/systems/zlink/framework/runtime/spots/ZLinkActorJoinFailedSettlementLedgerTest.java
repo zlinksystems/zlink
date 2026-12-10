@@ -143,7 +143,12 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             TIMEOUT);
             var settlement = new CompletableFuture<ZLinkRelocationTransitionClient.Settlement>();
             var join = new ZLinkActorJoinCanonicalAdapter(sourceActors, sourceSpots);
-            join.register(SOURCE_RID, node, builder, new HeldSettlement(settlement));
+            join.register(
+                    SOURCE_RID,
+                    node,
+                    builder,
+                    new HeldSettlement(settlement),
+                    java.time.InstantSource.system());
 
             ZLinkActor actor = sourceActors.localActor(ACTOR_ID).orElseThrow();
             var sourceRef = sourceActors.currentRef(actor);

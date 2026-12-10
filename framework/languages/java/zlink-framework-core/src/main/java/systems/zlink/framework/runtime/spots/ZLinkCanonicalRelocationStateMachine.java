@@ -141,6 +141,10 @@ final class ZLinkCanonicalRelocationStateMachine
         sourceQuiescenceChanged = Objects.requireNonNull(listener, "listener");
     }
 
+    InstantSource sourceClock() {
+        return sourceClock;
+    }
+
     CompletionStage<Void> awaitAcceptedTargetRelocations() {
         return inStateLane(
                 () ->

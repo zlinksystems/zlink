@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -78,8 +79,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             RoutingId localNodeRid,
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
-            ZLinkRelocationTransitionClient client) {
-        Lane lane = new Lane(node, source, client);
+            ZLinkRelocationTransitionClient client,
+            InstantSource sourceClock) {
+        Lane lane = new Lane(node, source, client, sourceClock);
         if (lanes.putIfAbsent(localNodeRid, lane) != null) {
             throw new IllegalStateException(
                     "canonical Actor Join lane is already registered: " + localNodeRid);
@@ -193,7 +195,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         request.sourceOwnerId(), request.sourceOwnerLeaseGeneration());
         var receipt =
                 new SourceLeaveReceipt(
-                        preparationLane(), () -> spots.ownerAdmissionDeadline(owner));
+                        preparationLane(),
+                        lane.sourceClock(),
+                        () -> spots.ownerAdmissionDeadline(owner));
         SourceAttempt attempt = new SourceAttempt(goal, prepared, receipt);
         SourceAttempt claimed =
                 sources.compute(
@@ -982,11 +986,13 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     private record Lane(
             ZLinkInternalMeshNode node,
             ZLinkStandaloneActorRelocationSourceBuilder source,
-            ZLinkRelocationTransitionClient client) {
+            ZLinkRelocationTransitionClient client,
+            InstantSource sourceClock) {
         private Lane {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(client, "client");
+            Objects.requireNonNull(sourceClock, "sourceClock");
         }
     }
 
@@ -998,13 +1004,17 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         record Observation(Instant arrivedAt, CompletableFuture<Void> wake) {}
 
         private final ZLinkStateLane lane;
+        private final InstantSource clock;
         private final Supplier<Optional<Instant>> ownerAdmissionDeadline;
         private CompletableFuture<Void> wake = new CompletableFuture<>();
         private Instant arrivedAt;
 
         SourceLeaveReceipt(
-                ZLinkStateLane lane, Supplier<Optional<Instant>> ownerAdmissionDeadline) {
+                ZLinkStateLane lane,
+                InstantSource clock,
+                Supplier<Optional<Instant>> ownerAdmissionDeadline) {
             this.lane = lane;
+            this.clock = Objects.requireNonNull(clock, "clock");
             this.ownerAdmissionDeadline = ownerAdmissionDeadline;
         }
 
@@ -1020,7 +1030,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             return lane.runNowOrQueue(
                             () -> {
                                 if (wake == null || arrivedAt != null) return null;
-                                arrivedAt = Instant.now();
+                                arrivedAt = clock.instant();
                                 return wake;
                             })
                     .thenAccept(SourceLeaveReceipt::signal);
