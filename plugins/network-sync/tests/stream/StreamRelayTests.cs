@@ -80,10 +80,10 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
             pongSeen = true;
             return ValueTask.CompletedTask;
         });
-        var snapshots = new List<NetworkSyncSnapshotV1<int>>();
-        using var snapshotHandler = connector.On<NetworkSyncSnapshotV1<int>>(NetworkSyncPackets.Snapshot, (message, _) =>
+        var snapshots = new List<ReceivedObjects<int>>();
+        using var snapshotHandler = connector.On(NetworkSyncPackets.Snapshot, (message, _) =>
         {
-            snapshots.Add(message.Payload);
+            snapshots.Add(ReceivedObjects<int>.Decode(message.Payload));
             return ValueTask.CompletedTask;
         });
         using var errorHandler = connector.OnErrorReceived((error, _) =>
@@ -97,13 +97,13 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
             await connector.Connect.Async(ct);
             await connector.Send(new JoinMatch()).Async(ct);
             await PumpUntilAsync(connector, fixture, () => settings.Joined.Task.IsCompletedSuccessfully, ct);
-            await unity.Update();
+            await unity.Advance(TimeSpan.Zero, default!, ct);
             clientNow = 2_000;
             await PumpUntilAsync(connector, fixture, () => pongSeen, ct);
             await AdvanceToAsync(3);
-            Assert.True(unity.TryGetInterpolation(out var ready) && !ready.IsHolding);
-
-            Assert.True(await unity.SendInputAsync(0, [7], ct));
+            unity.Fire(7);
+            Assert.True((await unity.Advance(TimeSpan.Zero, 0, ct)).HasState);
+            Assert.True(unity.Objects.TryGet(new NetworkSyncObjectId(0), out var ready) && !ready.IsHolding);
             await fixture.RelayedInputs.Reader.ReadAsync(ct);
             await SendBarrierAsync(false);
             await AdvanceToAsync(6);
@@ -117,7 +117,8 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
             Assert.Equal(accepted.TargetTick, applied.LastAppliedInputTick);
 
             await SendBarrierAsync(true);
-            Assert.True(await unity.SendInputAsync(0, [11], ct));
+            unity.Fire(11);
+            await unity.Advance(TimeSpan.FromMilliseconds(52.5), 0, ct);
             await fixture.RelayedInputs.Reader.ReadAsync(ct);
             settings.Clock.Set(600_000);
             clientNow = 602_000;
@@ -207,8 +208,7 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
             PayloadCodec = codec,
         });
         ulong clientNow = 0;
-        var deltaDecoder = new BinaryDeltaDecoder<T>(game);
-        using var unity = new NetworkSyncClient<T, T, T>(() => clientNow).WithDeltaDecoder(deltaDecoder);
+        using var unity = new NetworkSyncClient<T, T, T>(() => clientNow);
         unity.Attach(connector, MatchSettings.MatchId);
         var pongSeen = false;
         using var pongHandler = connector.On(NetworkSyncPackets.Pong, (message, _) =>
@@ -217,10 +217,10 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
             pongSeen = true;
             return ValueTask.CompletedTask;
         });
-        var snapshots = new List<NetworkSyncSnapshotV1<byte[]>>();
+        var snapshots = new List<ReceivedObjects<byte[]>>();
         using var snapshotHandler = connector.On(NetworkSyncPackets.Snapshot, (message, _) =>
         {
-            var snapshot = message.Payload.FromJson<NetworkSyncSnapshotV1<byte[]>>();
+            var snapshot = ReceivedObjects<byte[]>.Decode(message.Payload, static bytes => bytes);
             Assert.Equal(contentType, snapshot.PayloadCodec);
             snapshots.Add(snapshot);
             return ValueTask.CompletedTask;
@@ -234,30 +234,30 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
         await connector.Connect.Async(ct);
         await connector.Send(new JoinMatch().ToJson()).PacketName(nameof(JoinMatch)).Async(ct);
         await PumpUntilAsync(connector, fixture, () => settings.Joined.Task.IsCompletedSuccessfully, ct);
-        await unity.Update();
+        await unity.Advance(TimeSpan.Zero, default!, ct);
         clientNow = 2_000;
         await PumpUntilAsync(connector, fixture, () => pongSeen, ct);
 
         for (ulong tick = 1; tick <= 3; tick++)
             await TickAsync(tick);
-        Assert.True(unity.TryGetInterpolation(out var baseline));
+        Assert.True(unity.Objects.TryGet(new NetworkSyncObjectId(0), out var baseline));
         Assert.Equal(game.Prefix, read(baseline.To));
         Assert.All(snapshots, snapshot => Assert.True(snapshot.HasState));
 
-        Assert.True(await unity.SendInputAsync(create("move"), [create("fire")], ct));
+        unity.Fire(create("fire"));
+        Assert.True((await unity.Advance(TimeSpan.Zero, create("move"), ct)).HasState);
         await fixture.RelayedInputs.Reader.ReadAsync(ct);
         await connector.Send(new SpotBarrier().ToJson()).PacketName(nameof(SpotBarrier)).Async(ct);
         Assert.False(await settings.Barriers.Reader.ReadAsync(ct));
 
         for (ulong tick = 4; tick <= 9; tick++)
             await TickAsync(tick);
-        Assert.Contains("move/fire", deltaDecoder.Applied);
-        Assert.Contains(snapshots, s => s.HasDelta && s.BaseTick == 3 &&
+        Assert.Contains(snapshots, s => s.HasState &&
             s.InputFeedback?.Disposition == InputDisposition.Accepted);
-        Assert.True(unity.TryGetInterpolation(out var frame));
+        Assert.True(unity.Objects.TryGet(new NetworkSyncObjectId(0), out var frame));
         Assert.Equal(game.Prefix + "move/fire", read(frame.To));
-        output.WriteLine($"{contentType} full={snapshots.Count(s => s.HasState)} " +
-            $"delta={snapshots.Count(s => s.HasDelta)} state={read(frame.To)[game.Prefix.Length..]}");
+        output.WriteLine($"{contentType} object packets={snapshots.Count(s => s.HasState)} " +
+            $"state={read(frame.To)[game.Prefix.Length..]}");
 
         async Task TickAsync(ulong tick)
         {
@@ -272,22 +272,10 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
         public string Prefix { get; } = new('x', 512);
     }
 
-    private sealed class BinaryDeltaDecoder<T>(BinaryGame<T> game) : INetworkSyncDeltaDecoder<T, T>
-    {
-        public List<string> Applied { get; } = [];
-
-        public T Apply(T baseline, T delta)
-        {
-            Applied.Add(game.Read(delta));
-            return game.Create(game.Read(baseline) + game.Read(delta));
-        }
-    }
-
     public sealed class BinaryMatch<T>(
         IZLinkSpotContext context, MatchSettings settings, BinaryGame<T> game, ILogger<BinaryMatch<T>> logger)
         : NetworkSyncSpot<BinaryMatch<T>, TestPlayer, T, T, T>(
-            context, logger, static actor => actor.Context.BoundSession, settings.Clock),
-            INetworkSyncDeltaEncoder<T, T>
+            context, logger, static actor => actor.Context.BoundSession, settings.Clock)
     {
         private string _result = "";
 
@@ -320,9 +308,7 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
                     _result = game.Read(player.Input) + "/" + game.Read(action.Payload);
         }
 
-        public override T Capture() => game.Create(game.Prefix + _result);
-
-        public T Diff(T baseline, T current) => game.Create(game.Read(current)[game.Read(baseline).Length..]);
+        public override void CaptureObjects(NetworkSyncObjectWriter<T> writer) => writer.Put(new(0), game.Create(game.Prefix + _result));
 
         public sealed class BarrierHandler : IZLinkSpotActorSendHandler<BinaryMatch<T>, TestPlayer, SpotBarrier>
         {
@@ -372,6 +358,7 @@ public sealed class StreamRelayTests(ITestOutputHelper output)
         configureServices?.Invoke(services);
         services.AddZLinkFramework(options =>
         {
+            options.Codecs.Use(new NetworkSyncWireCodec());
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddLocationStore(new ZLinkRedisLocationStore(redis =>

@@ -139,7 +139,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
             return bytes;
         }
 
-        public void Restore(int server)
+        public void Restore(NetworkSyncObjectId id, int server)
         {
             Events.Add("restore");
             State = server;
@@ -163,7 +163,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
             }
         }
 
-        public bool Matches(int server, byte[] predicted) =>
+        public bool Matches(NetworkSyncObjectId id, int server, byte[] predicted) =>
             server == BitConverter.ToInt32(predicted);
     }
 }

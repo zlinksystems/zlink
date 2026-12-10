@@ -1,3 +1,5 @@
+using Zlink.NetworkSync.Wire;
+using System.Text.Json;
 using Xunit;
 using System.Reflection;
 using Systems.Zlink.Stream.Connector;
@@ -50,7 +52,9 @@ public sealed class DemoPredictionTests
         var predictor = new DemoPredictor("local");
         var transport = TestTransport.Create();
         ulong now = 0;
-        using var client = new NetworkSyncClient<Point, Point, RoomView>(() => now);
+        using var client = new NetworkSyncClient<Point, Point, RoomSyncObject>(() => now);
+        var rejected = new List<Exception>();
+        client.SnapshotRejected += rejected.Add;
         client.Attach(transport.Connector, "demo-match");
         client.WithPrediction(predictor);
         transport.Predictor = predictor;
@@ -60,7 +64,9 @@ public sealed class DemoPredictionTests
         now += 100_000;
         await client.Advance(TimeSpan.FromMilliseconds(100), new Point(1, 0, 0));
 
+        Assert.Empty(rejected);
         Assert.Equal(DemoPredictor.UnitsPerTick, transport.PositionAtInput.X, 6);
+        await client.Advance(TimeSpan.Zero, default);
         Assert.Equal(0, predictor.Position.X, 6);
         Assert.True(transport.SnapshotCount > 2);
     }
@@ -71,13 +77,13 @@ public sealed class DemoPredictionTests
         public int Restores;
 
         public byte[] Save() => BitConverter.GetBytes(State);
-        public void Restore(int server)
+        public void Restore(NetworkSyncObjectId id, int server)
         {
             State = server;
             Restores++;
         }
         public void RunTick(in NetworkSyncPredictionTick<int, int> tick) => State += tick.Input;
-        public bool Matches(int server, byte[] predicted) =>
+        public bool Matches(NetworkSyncObjectId id, int server, byte[] predicted) =>
             server == BitConverter.ToInt32(predicted);
     }
 
@@ -121,7 +127,9 @@ public sealed class DemoPredictionTests
         {
             if (name == NetworkSyncPackets.Snapshot)
                 SnapshotCount++;
-            var payload = packet!.ToJson();
+            var payload = packet is ObjectPacket objects
+                ? new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, ObjectWire.Encode(objects))
+                : packet!.ToJson();
             return _handlers[name](new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(name, default!, payload), default);
         }
 
@@ -151,14 +159,15 @@ public sealed class DemoPredictionTests
             }
         }
 
-        private static NetworkSyncSnapshotV1<RoomView> Snapshot(ulong tick) => new()
+        private static ObjectPacket Snapshot(ulong tick) => new()
         {
-            Anchor = Anchor(tick),
-            State = new RoomView([new PlayerView("local", new Point(0, 0, 0), 100)], MatchPhase.Playing, null),
-            LastActionId = null,
-            LastAppliedInputTick = null,
-            UsedFallbackInput = false,
-            InputFeedback = null,
+            MatchId = "demo-match", Epoch = 1, Tick = tick, TickUs = 50_000,
+            Records = new[]
+            {
+                new SnapshotRecord(1, JsonSerializer.SerializeToUtf8Bytes(
+                    new RoomSyncObject(player: new PlayerView("local", new Point(0, 0, 0), 100)),
+                    ZlinkStreamJsonCodec.SerializerOptions)),
+            },
         };
 
         private static MatchTimelineAnchor Anchor(ulong tick) => new()
@@ -182,6 +191,7 @@ public sealed class DemoPredictionTests
             public ValueTask Async(CancellationToken cancellationToken = default) => transport.SendAsync(_name, payload);
             public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Unreliable(byte channel) => this;
             public IZlinkStreamSendCall Compress() => throw new NotSupportedException();
         }
     }

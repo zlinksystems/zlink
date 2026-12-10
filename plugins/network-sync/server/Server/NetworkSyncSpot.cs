@@ -10,6 +10,7 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Contracts.Timers;
 using Zlink.NetworkSync.Simulation;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync.Server;
 
@@ -17,9 +18,9 @@ namespace Zlink.NetworkSync.Server;
 /// Hosts one match in a user Spot. Register the concrete Spot with SpotWide execution and
 /// relocation disabled. Relay client packets with <see cref="NetworkSyncSession.TryRelayAsync"/>.
 /// </summary>
-public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
-    : IZLinkSpot<TActor>, INetworkSyncGame<TInput, TAction, TState>
-    where TSpot : NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
+public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
+    : IZLinkSpot<TActor>, INetworkSyncGame<TInput, TAction, TObject>
+    where TSpot : NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     where TActor : class, IZLinkActor
 {
     private readonly MatchClock _clock;
@@ -30,12 +31,18 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     private TimeSpan _deltaTime;
     private ulong _snapshotUs;
     private readonly Func<TActor, IZLinkBoundSession> _boundSession;
-    private readonly Dictionary<string, SnapshotRecipient<TState>> _recipients = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SnapshotRecipient> _recipients = new(StringComparer.Ordinal);
     private NetworkSyncMatch<TInput, TAction> _match = null!;
     private INetworkSyncRewindHistory? _rewindHistory;
-    private ISnapshotDelta<TState>? _delta;
     private NetworkSyncPayloadCodec _payloadCodec = null!;
-    private bool _perRecipientState;
+    private int _snapshotFragments;
+    private readonly Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> _objects = [];
+    private readonly Dictionary<NetworkSyncObjectId, float> _visibility = [];
+    private readonly HashSet<NetworkSyncObjectId> _previousIds = [];
+    private readonly List<NetworkSyncObjectId> _deleted = [];
+    private readonly Dictionary<NetworkSyncObjectId, List<DeletionSend>> _deletions = [];
+    private NetworkSyncObjectWriter<TObject> _writer;
+    private Func<NetworkSyncObjectId, bool> _containsObject = null!;
     private NetworkSyncPlayerInput<TInput, TAction>[] _playerBuffer = [];
     private NetworkSyncAction<TAction>[] _actionBuffer = [];
 
@@ -92,12 +99,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     public abstract void Step(in NetworkSyncStep<TInput, TAction> step);
 
-    /// <summary>
-    /// Returns the full state. A Spot that implements <see cref="INetworkSyncInterest{TState}"/> does not need
-    /// it; any other Spot must override it or configuration fails.
-    /// </summary>
-    public virtual TState Capture() =>
-        throw new InvalidOperationException("Capture() or INetworkSyncInterest is required.");
+    public abstract void CaptureObjects(NetworkSyncObjectWriter<TObject> writer);
 
     public virtual TInput MissingInput(string actorId) => default!;
 
@@ -107,13 +109,15 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         _payloadCodec = options.Validate(_clock.TimestampFrequency);
         _payloadCodec.ValidateGameType(typeof(TInput));
         _payloadCodec.ValidateGameType(typeof(TAction));
-        _payloadCodec.ValidateGameType(typeof(TState));
+        _payloadCodec.ValidateGameType(typeof(TObject));
         if (_payloadCodec is NetworkSyncPayloadCodec.Binary)
             Context.Handlers.AddActorPacket<BinaryInputHandler, TActor>(NetworkSyncSession.InputPacket);
         else
             Context.Handlers.AddActorPacket<InputHandler, TActor>(NetworkSyncSession.InputPacket);
         Context.Handlers.AddActorPacket<PingHandler, TActor>(NetworkSyncSession.PingPacket);
-        ConfigureCapture();
+        _snapshotFragments = options.SnapshotFragments;
+        _writer = new(_objects, _payloadCodec, _deletions.ContainsKey);
+        _containsObject = _objects.ContainsKey;
         Configure();
         _settings = new SimulationSettings
         {
@@ -126,7 +130,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         if (!typeof(TInput).IsValueType
             && GetType().GetMethod(nameof(MissingInput), [typeof(string)]) is { } missingInput
             && missingInput.GetBaseDefinition().DeclaringType
-                == typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>))
+                == typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>))
             _logger.LogWarning(
                 "Spot {SpotType} uses reference input {InputType} without overriding MissingInput; missing inputs default to null.",
                 GetType().Name, typeof(TInput).Name);
@@ -138,17 +142,6 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         _rewindHistory?.Initialize(RewindValidator.HistoryCapacity(_settings.TickRate, _maxInterpolationDelay));
         _deltaTime = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / _settings.TickRate);
         _snapshotUs = (1_000_000UL + (ulong)_settings.SnapshotRate - 1) / (ulong)_settings.SnapshotRate;
-        _delta = CreateDelta();
-    }
-
-    private void ConfigureCapture()
-    {
-        _perRecipientState = this is INetworkSyncInterest<TState>;
-        if (_perRecipientState)
-            return;
-        var capture = GetType().GetMethod(nameof(Capture), Type.EmptyTypes)!;
-        if (capture.GetBaseDefinition().DeclaringType == capture.DeclaringType)
-            throw new InvalidOperationException("Capture() or INetworkSyncInterest is required.");
     }
 
     private Type? SingleInterfaceArgument(Type definition, Func<Type[], bool> match, out Type[] arguments)
@@ -166,30 +159,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     {
         if (SingleInterfaceArgument(typeof(INetworkSyncRewindable<>), _ => true, out var arguments) is null)
             return null;
-        return (INetworkSyncRewindHistory)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>)
+        return (INetworkSyncRewindHistory)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>)
             .GetMethod(nameof(NewRewindHistory), BindingFlags.NonPublic | BindingFlags.Instance)!
             .MakeGenericMethod(arguments[0]).Invoke(this, null)!;
     }
 
     private INetworkSyncRewindHistory NewRewindHistory<TRewind>() =>
         new NetworkSyncRewindHistory<TRewind>(((INetworkSyncRewindable<TRewind>)this).CaptureRewind);
-
-    private ISnapshotDelta<TState>? CreateDelta()
-    {
-        if (SingleInterfaceArgument(typeof(INetworkSyncDeltaEncoder<,>), _ => true, out var arguments) is null)
-            return null;
-        // A delta encoder for another state type would never be used: fail instead of silently sending full states.
-        if (arguments[0] != typeof(TState))
-            throw new InvalidOperationException(
-                $"{GetType().Name} implements INetworkSyncDeltaEncoder<{arguments[0].Name}, ...> but its state type is {typeof(TState).Name}.");
-        _payloadCodec.ValidateGameType(arguments[1]);
-        return (ISnapshotDelta<TState>)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>)
-            .GetMethod(nameof(NewDelta), BindingFlags.NonPublic | BindingFlags.Instance)!
-            .MakeGenericMethod(arguments[1]).Invoke(this, null)!;
-    }
-
-    private ISnapshotDelta<TState> NewDelta<TDelta>() =>
-        new SnapshotDelta<TState, TDelta>((INetworkSyncDeltaEncoder<TState, TDelta>)this, _payloadCodec);
 
     async ValueTask IZLinkSpot.OnInitializeAsync(CancellationToken cancellationToken)
     {
@@ -210,11 +186,9 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         if (_match.AddPlayer(actorId))
             _recipients.Add(actorId, new(actorId, _boundSession(actor), _logger,
                 new(Context.SpotId, _clock.TimestampFrequency, _settings.TickRate, _maxInterpolationDelay),
-                _snapshotUs, _delta, RewindValidator.HistoryCapacity(_settings.TickRate, _maxInterpolationDelay)));
+                _snapshotUs));
         else if (_recipients.TryGetValue(actorId, out var existing))
-            // The same Actor joined again on a new connection, possibly before the old disconnect was reported
-            // (session-actor binding section 7): the new client has no baseline.
-            existing.Rebind(_boundSession(actor));
+            BindRecipient(actor, existing, joined: true);
 
         return OnJoinedActorAsync(actor, cancellationToken);
     }
@@ -232,9 +206,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     ValueTask IZLinkSpotActorMembershipLifecycle<TActor>.OnDisconnectActorAsync(
         TActor actor, CancellationToken cancellationToken)
     {
-        // A client that reconnects has lost its baseline; the next snapshot is full (12 spec section 8).
         if (_recipients.TryGetValue(actor.Context.ActorId, out var recipient))
-            recipient.ClearBaseline();
+            recipient.Rebind(null);
         return OnDisconnectActorAsync(actor, cancellationToken);
     }
 
@@ -252,31 +225,65 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     {
         try
         {
+            foreach (var recipient in _recipients.Values)
+                recipient.Observe();
+
             var result = _match.Wakeup();
             if (result.SkippedTicks != 0)
-                _rewindHistory?.ResetEpoch();
-            if (result.SnapshotDue && _recipients.Count != 0)
             {
-                var shared = _perRecipientState ? null : new SnapshotState<TState>(Capture(), _payloadCodec);
-                foreach (var (actorId, recipient) in _recipients)
-                {
-                    if (result.SkippedTicks != 0)
-                        recipient.ResetEpoch(result.LatestTick.Epoch);
-                    var state = shared ?? new SnapshotState<TState>(
-                        ((INetworkSyncInterest<TState>)this).CaptureFor(actorId), _payloadCodec);
-                    recipient.Replace(result.LatestTick, state, _match.GetLastActionId(actorId));
-                }
+                _rewindHistory?.ResetEpoch();
+                foreach (var recipient in _recipients.Values)
+                    recipient.ResetEpoch(result.LatestTick.Epoch);
             }
-
-            // Flush calls the game's delta encoder, so it is inside the same guard as Step and Capture.
-            foreach (var recipient in _recipients.Values)
-                recipient.Flush(Context.SpotId, TickUs, _clock);
+            if (result.SnapshotDue && _recipients.Count != 0)
+                SendObjects(result.LatestTick);
         }
         catch
         {
             // The Framework completes self-close after the timer turn returns.
             _ = ObserveCloseAsync(Context, _logger);
             throw;
+        }
+    }
+
+    private void SendObjects(TickContext tick)
+    {
+        foreach (var (id, sends) in _deletions)
+        {
+            sends.RemoveAll(static send => send.IsComplete);
+            if (sends.Count == 0)
+                _deletions.Remove(id);
+        }
+
+        try
+        {
+            CaptureObjects(_writer);
+            foreach (var id in _previousIds)
+            {
+                if (_objects.ContainsKey(id))
+                    continue;
+                _deleted.Add(id);
+                _deletions.Add(id, []);
+            }
+            _previousIds.Clear();
+            _previousIds.UnionWith(_objects.Keys);
+
+            var interest = this as INetworkSyncInterest<TObject>;
+            var interestWriter = new NetworkSyncInterestWriter(_visibility, _containsObject);
+            foreach (var (actorId, recipient) in _recipients)
+            {
+                _visibility.Clear();
+                interest?.Select(actorId, new(_objects), interestWriter);
+                recipient.Send(_objects, interest is null ? null : _visibility, _deleted, _deletions,
+                    Context.SpotId, tick, TickUs, _clock.Source, _match.GetLastActionId(actorId), _snapshotFragments,
+                    _payloadCodec.WireContentType);
+            }
+        }
+        finally
+        {
+            _objects.Clear();
+            _visibility.Clear();
+            _deleted.Clear();
         }
     }
 
@@ -299,14 +306,11 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             return;
 
         var arrivedAt = _clock.GetTimestamp();
+        recipient.RecordAcceptedSnapshots();
         var currentEpoch = _match.LatestTick.Epoch;
         var inputEpoch = unchecked((long)message.Epoch);
-        // One admission rule for both the delta baseline and the RTT sample (12 spec section 2).
         if (recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
-        {
-            recipient.Acknowledge(inputEpoch, message.LastSnapshotTick);
-            recipient.Rewind.ObserveInput(message, currentEpoch, arrivedAt);
-        }
+            BindRecipient(actor, recipient);
         var arrivalTick = _match.LatestTick.Tick;
         var wireActions = message.Actions!;
         var convertedActions = wireActions.Length == 0
@@ -318,6 +322,9 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
             {
+                // 07 §2: take the RTT sample from the action's view.to_tick.
+                recipient.Rewind.Observe(currentEpoch, message.MatchId, inputEpoch,
+                    unchecked((long)view.ToTick), arrivedAt);
                 var fraction = view.FractionQ16 / 65536d;
                 validation = recipient.Rewind.Validate(_match.LatestTick.Epoch, arrivalTick,
                     unchecked((long)view.FromTick), unchecked((long)view.ToTick), fraction, arrivedAt,
@@ -341,7 +348,16 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         var receivedAt = _clock.GetTimestamp();
         if (message.MatchId == Context.SpotId
             && _recipients.TryGetValue(actor.Context.ActorId, out var recipient))
+        {
+            BindRecipient(actor, recipient);
             recipient.ReplyToPing(message, _match.LatestTick, TickUs, receivedAt, _clock);
+        }
+    }
+
+    private void BindRecipient(TActor actor, SnapshotRecipient recipient, bool joined = false)
+    {
+        if (joined || recipient.NeedsBinding)
+            recipient.Rebind(_boundSession(actor));
     }
 
     private void RunStep(TickContext tick, ReadOnlySpan<PlayerTickInput<TInput, TAction>> inputs)
@@ -383,6 +399,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     private sealed class MatchClock(TimeProvider clock) : TimeProvider
     {
+        public TimeProvider Source => clock;
         public long Sample { get; private set; }
 
         public override long TimestampFrequency => clock.TimestampFrequency;
@@ -392,7 +409,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         public override long GetTimestamp() => Sample = clock.GetTimestamp();
     }
 
-    private sealed class Simulation(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState> spot)
+    private sealed class Simulation(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject> spot)
         : INetworkSyncSimulation<TInput, TAction>
     {
         public TInput GetMissingInput(string actorId) => spot.MissingInput(actorId);
@@ -415,7 +432,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         Func<NetworkSyncPayloadCodec, NetworkSyncInputV1<TWireInput, TWireAction>,
             NetworkSyncInputV1<TInput, TAction>> decode)
     {
-        if (message.PayloadCodec != _payloadCodec.WireContentType)
+        if (message.PayloadCodec != ObjectWire.InputContentType(_payloadCodec.WireContentType))
             return DropInput(actor, new InvalidDataException("The input payload codec does not match the match codec."));
         if (message.Actions is null)
             return DropInput(actor, new JsonException("Input actions must be a JSON array."));
@@ -462,7 +479,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
                 var actions = Array.ConvertAll(encoded.Actions!,
                     action => new ActionV1<TAction>(action.Id, codec.Decode<TAction>(action.Payload), action.View));
                 return new(encoded.MatchId, encoded.Epoch, encoded.TargetTick, encoded.T1Us,
-                    encoded.LastSnapshotTick, input, actions);
+                    input, actions);
             });
     }
 

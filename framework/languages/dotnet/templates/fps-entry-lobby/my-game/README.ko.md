@@ -184,7 +184,7 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 [네이티브 Unity 데모](../../../../../../plugins/network-sync/connector/unity/network-sync-fps-demo)에 입력합니다.
 
 서로 다른 player ID로 같은 duel에 참가합니다. match Room은 30 Hz로 진행하며
-20 Hz로 전체 snapshot을 보냅니다. match Room에는 relocation을 적용하지 않습니다.
+20 Hz로 플레이어별 객체와 매치 상태 객체를 보냅니다. match Room에는 relocation을 적용하지 않습니다.
 클라이언트는 이동 방향과 사격할 때의 조준 방향을 입력으로 보냅니다.
 서버는 시뮬레이션 틱에서 이동과 사격을 적용합니다.
 명중 판정은 화면에서 본 시점으로 다른 플레이어의 몸 상자를 되감습니다(랙 보상).
@@ -194,6 +194,7 @@ drain 확인에 약 30초가 걸리므로 대기하는 동안 진행 중인 판�
 
 격리 시나리오는 `./run-e2e.sh --local --scenario network-sync` 또는
 `pwsh -NoProfile -File ./run-e2e.ps1 -Local -Scenario network-sync`로 실행합니다.
-Checkout에서는 서버 플러그인 소스를 사용합니다. 템플릿을 복사한 경우 NuGet에서
-고정된 Framework 버전의 `Zlink.NetworkSync.Server`(0.35 릴리스부터 배포)를 사용할 수 있게 설정하고 스크립트 실행 환경에
+시나리오는 공개 network-sync 클라이언트를 사용해 플레이어별 객체와 매치 상태를 읽습니다.
+Checkout에서는 서버·클라이언트 프로젝트를 참조합니다. 템플릿을 복사한 경우 고정된
+`Zlink.NetworkSync.Server`와 `Zlink.NetworkSync` 패키지를 사용하며, 스크립트 실행 환경에
 `EnableNetworkSync=true`를 지정합니다.

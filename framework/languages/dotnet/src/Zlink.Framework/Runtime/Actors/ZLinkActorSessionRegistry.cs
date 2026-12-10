@@ -102,7 +102,11 @@ internal sealed class ZLinkActorSessionRegistry(
         TaskCompletionSource<SourceMembershipReceipt?>? receipt = null
     ) =>
         _lane.RunAsync(() =>
-            StoreMatchableSourceMembershipNotice(notice, SourceMembershipPhase.AwaitingSettlement, receipt)
+            StoreMatchableSourceMembershipNotice(
+                notice,
+                SourceMembershipPhase.AwaitingSettlement,
+                receipt
+            )
         );
 
     private Action CreateSourceMembershipRelease(SourceMembershipNotice notice)
