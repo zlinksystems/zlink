@@ -1367,6 +1367,11 @@ uint32_t zlink::socket_base_t::test_command_waiter_count ()
 {
     return static_cast<mailbox_t *> (_mailbox)->test_command_waiter_count ();
 }
+
+void zlink::socket_base_t::test_publish_receive_progress ()
+{
+    notify_receive_progress ();
+}
 #endif
 
 bool zlink::socket_base_t::process_ready_completion_pipes ()

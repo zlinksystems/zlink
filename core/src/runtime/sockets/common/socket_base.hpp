@@ -438,6 +438,8 @@ class socket_base_t : public own_t,
       uint64_t transport_pair_generation_) const;
     int test_process_commands_only ();
     uint32_t test_command_waiter_count ();
+    //  Publishes receive progress that enqueues no mailbox command.
+    void test_publish_receive_progress ();
     //  Reads the pipe's send-blocker causes without evaluating - and therefore
     //  without mutating - any of them.
     bool test_application_pipe_flow_probe (
@@ -1319,7 +1321,8 @@ class socket_base_t : public own_t,
                           bool force_if_command_pending_ = false,
                           const uint64_t *observed_command_wait_epoch_ = NULL,
                           bool primary_poller_drain_ = false,
-                          bool defer_to_async_executor_ = false);
+                          bool defer_to_async_executor_ = false,
+                          const uint64_t *observed_receive_epoch_ = NULL);
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
@@ -1341,6 +1344,7 @@ class socket_base_t : public own_t,
     void finish_close_reap ();
     void materialize_pending_inprocs_before_reap ();
     void process_async_mailbox ();
+    int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
     //  Stage 1 (plan 7.1): poll readiness consults this once per socket per
     //  zlink_poll(), so keep it inlineable instead of a cross-TU call.
