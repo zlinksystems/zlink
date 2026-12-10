@@ -334,6 +334,9 @@ one STREAM frame, because an unreliable submission carries one STREAM header and
 ([Stream connector](../../stream-connector/32-stream-connector.en.md)). A record with any other frame count, or whose frame header sets the payload compressed flag (an unreliable send is never
 compressed, [Stream connector §5.1](../../stream-connector/32-stream-connector.en.md#51-message-kind)), is a
 protocol error ([Wire protocol](../02-channel-transport/06-wire-protocol.en.md)).
+An `unreliable` push from an Actor whose binding is not a native Session binding (bound through a Spot)
+is rejected at submit with `InvalidOperation`. It is not sent as a reliable push instead, and no drop
+is recorded, because nothing was sent and the caller receives the error.
 
 **Binding completion and its recognition are defined by two linearization
 points that leave no room for interpretation. A push's current judgment never
