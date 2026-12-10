@@ -15,6 +15,13 @@
 #include <thread>
 #include <vector>
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+#include "api/socket/socket_api_internal.hpp"
+#include "core/mailbox.hpp"
+#include "core/poller_test_hook.hpp"
+#include <future>
+#endif
+
 #if !defined(ZLINK_HAVE_WINDOWS)
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -566,6 +573,230 @@ void test_router_two_poller_pollin_wake ()
                              "inproc://two-poller-wake-router");
 }
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD && defined ZLINK_POLL_BASED_ON_POLL
+using zlink::poller_test_phase_t;
+
+struct wake_barrier_t
+{
+    std::promise<void> arrived;
+    std::promise<void> release;
+    bool used;
+
+    void pause ()
+    {
+        if (used)
+            return;
+        used = true;
+        arrived.set_value ();
+        release.get_future ().wait ();
+    }
+};
+
+struct consumer_phases_t
+{
+    poller_test_phase_t target;
+    zlink::mailbox_t *seed_mailbox;
+    wake_barrier_t barrier;
+    bool entered_kernel;
+    bool returned_readable;
+};
+
+void pause_consumer (poller_test_phase_t phase_, zlink::fd_t, void *data_)
+{
+    consumer_phases_t &phases = *static_cast<consumer_phases_t *> (data_);
+    if (phase_ == poller_test_phase_t::before_kernel_wait && !phases.entered_kernel) {
+        phases.entered_kernel = true;
+        if (phases.seed_mailbox)
+            phases.seed_mailbox->signal ();
+    }
+    if (phase_ == poller_test_phase_t::before_primary_ack)
+        phases.returned_readable = true;
+    if (phases.target == phase_
+        && (phase_ != poller_test_phase_t::after_primary_ack || phases.returned_readable))
+        phases.barrier.pause ();
+}
+
+struct producer_phases_t
+{
+    poller_test_phase_t target;
+    zlink::fd_t fd;
+    wake_barrier_t barrier;
+};
+
+void pause_producer (poller_test_phase_t phase_, zlink::fd_t fd_, void *data_)
+{
+    producer_phases_t &phases = *static_cast<producer_phases_t *> (data_);
+    if (phases.target == phase_ && phases.fd == fd_)
+        phases.barrier.pause ();
+}
+
+void open_primary_wake_fixture (int socket_type_, void *&sender_, void *&receiver_, void *&poller_)
+{
+    sender_ = test_context_socket (socket_type_);
+    receiver_ = test_context_socket (socket_type_);
+    TEST_ASSERT_NOT_NULL (sender_);
+    TEST_ASSERT_NOT_NULL (receiver_);
+    configure_socket (sender_);
+    configure_socket (receiver_);
+    const char endpoint[] = "inproc://primary-ack-wake";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver_, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender_, endpoint));
+    prime_message_connection (sender_, receiver_, false, "primary-ack");
+
+    poller_ = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller_);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_add (
+      poller_, receiver_, NULL, ZLINK_POLLIN));
+    zlink_poller_event_t event;
+    TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (poller_, &event, 1, 0, NULL));
+}
+
+void test_primary_ack_wake_interleavings ()
+{
+    void *sender;
+    void *receiver;
+    void *poller;
+    open_primary_wake_fixture (ZLINK_SOCKET_PAIR, sender, receiver, poller);
+    auto *mailbox = static_cast<zlink::mailbox_t *> (
+      as_socket_handle (receiver).socket->get_mailbox ());
+    void *seed = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (seed);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_add (poller, seed, NULL, ZLINK_POLLIN));
+    auto *seed_mailbox = static_cast<zlink::mailbox_t *> (
+      as_socket_handle (seed).socket->get_mailbox ());
+    zlink_poller_event_t idle_event;
+    TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (poller, &idle_event, 1, 0, NULL));
+    const poller_test_phase_t consumer_points[] = {
+      poller_test_phase_t::before_kernel_wait, poller_test_phase_t::before_primary_ack,
+      poller_test_phase_t::after_primary_ack};
+    const poller_test_phase_t producer_points[] = {
+      poller_test_phase_t::mailbox_flushed, poller_test_phase_t::before_eventfd_write};
+
+    size_t sequence = 0;
+    std::string failure;
+    for (auto consumer_point : consumer_points) {
+        for (auto producer_point : producer_points) {
+            // To stop at a fresh exchange before ACK, make a different
+            // primary readable in the returned kernel snapshot.
+            zlink::mailbox_t *seed_for_case = mailbox;
+            if (consumer_point == poller_test_phase_t::before_kernel_wait)
+                seed_for_case = NULL;
+            else if (consumer_point == poller_test_phase_t::before_primary_ack
+                     && producer_point == poller_test_phase_t::before_eventfd_write)
+                seed_for_case = seed_mailbox;
+            consumer_phases_t consumer = {consumer_point, seed_for_case, {}, false, false};
+            producer_phases_t producer = {producer_point, mailbox->get_fd (), {}};
+            const std::string payload = payload_for ("primary-ack", sequence++);
+            auto consumer_arrived = consumer.barrier.arrived.get_future ();
+            auto producer_arrived = producer.barrier.arrived.get_future ();
+            zlink_poller_event_t event = {};
+            auto wait = std::async (std::launch::async, [&] {
+                zlink::test_set_poller_hook (&pause_consumer, &consumer);
+                return zlink_poller_wait (poller, &event, 1, receive_wait_timeout_ms, NULL);
+            });
+            const auto coordinate = std::chrono::milliseconds (coordination_timeout_ms);
+            const bool consumer_paused = consumer_arrived.wait_for (coordinate)
+                                         == std::future_status::ready;
+            auto send = std::async (std::launch::async, [&] {
+                zlink::test_set_poller_hook (&pause_producer, &producer);
+                return send_message (sender, payload);
+            });
+            const bool producer_paused = producer_arrived.wait_for (coordinate)
+                                         == std::future_status::ready;
+            producer.barrier.release.set_value ();
+            const bool sent = send.get ();
+            consumer.barrier.release.set_value ();
+            const bool promptly_ready = wait.wait_for (std::chrono::milliseconds (500))
+                                        == std::future_status::ready;
+            const int count = wait.get ();
+            const bool received = count == 1 && event.events == ZLINK_POLLIN
+                                  && receive_message (receiver, false, payload)
+                                  && message_receiver_is_empty (receiver, false)
+                                  && zlink_poller_wait (poller, &event, 1, 0, NULL) == 0;
+            if (!(consumer_paused && producer_paused && sent && promptly_ready && received)) {
+                std::ostringstream detail;
+                detail << payload << " consumer_paused=" << consumer_paused
+                       << " producer_paused=" << producer_paused << " sent=" << sent
+                       << " woke_before_watchdog=" << promptly_ready << " count=" << count
+                       << " received=" << received;
+                failure = detail.str ();
+                break;
+            }
+        }
+        if (!failure.empty ())
+            break;
+    }
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+    test_context_socket_close_zero_linger (seed);
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+    TEST_ASSERT_TRUE_MESSAGE (failure.empty (), failure.c_str ());
+}
+
+void test_primary_ack_rearms_after_command_batch_limit ()
+{
+    void *sender;
+    void *receiver;
+    void *poller;
+    open_primary_wake_fixture (ZLINK_SOCKET_DEALER, sender, receiver, poller);
+    zlink::socket_base_t *const socket = as_socket_handle (receiver).socket;
+    auto *mailbox = static_cast<zlink::mailbox_t *> (socket->get_mailbox ());
+    zlink::command_t command = {};
+    command.destination = socket;
+    command.type = zlink::command_t::request_completion;
+    // First scan and the first post-ACK scan each exhaust one full batch.
+    for (int i = 0; i < 2 * zlink::inbound_poll_rate; ++i)
+        mailbox->send (command);
+    const std::string payload = payload_for ("batch-limit", 0);
+    TEST_ASSERT_TRUE (send_message (sender, payload));
+    zlink_poller_event_t event = {};
+    const auto begin = std::chrono::steady_clock::now ();
+    const int count = zlink_poller_wait (poller, &event, 1, receive_wait_timeout_ms, NULL);
+    const auto elapsed = std::chrono::steady_clock::now () - begin;
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+    const bool received = receive_message (receiver, false, payload);
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+    TEST_ASSERT_EQUAL_INT (1, count);
+    TEST_ASSERT_EQUAL_INT (ZLINK_POLLIN, event.events);
+    TEST_ASSERT_TRUE (received);
+    TEST_ASSERT_TRUE (elapsed < std::chrono::milliseconds (500));
+}
+
+void test_events_keeps_registered_primary_readable ()
+{
+    void *sender;
+    void *receiver;
+    void *poller;
+    open_primary_wake_fixture (ZLINK_SOCKET_PAIR, sender, receiver, poller);
+    auto *mailbox = static_cast<zlink::mailbox_t *> (
+      as_socket_handle (receiver).socket->get_mailbox ());
+    struct pollfd fd = {mailbox->get_fd (), POLLIN, 0};
+    zlink_poller_event_t event = {};
+    int events = 0;
+    size_t size = sizeof (events);
+    mailbox->signal ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_option (
+      receiver, ZLINK_OPT_EVENTS, &events, &size));
+    const int readable_after_events = poll (&fd, 1, 0);
+    TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (poller, &event, 1, 0, NULL));
+    TEST_ASSERT_EQUAL_INT (0, poll (&fd, 1, 0));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+    mailbox->signal ();
+    TEST_ASSERT_EQUAL_INT (1, poll (&fd, 1, 0));
+    size = sizeof (events);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_option (
+      receiver, ZLINK_OPT_EVENTS, &events, &size));
+    TEST_ASSERT_EQUAL_INT (0, poll (&fd, 1, 0));
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+    TEST_ASSERT_EQUAL_INT (1, readable_after_events);
+}
+#endif
+
 #if !defined(ZLINK_HAVE_WINDOWS)
 bool parse_tcp_endpoint (const char *endpoint_, char host_[64], int *port_)
 {
@@ -869,5 +1100,10 @@ int main ()
     RUN_TEST (test_pair_two_poller_pollin_wake);
     RUN_TEST (test_dealer_two_poller_pollin_wake);
     RUN_TEST (test_router_two_poller_pollin_wake);
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD && defined ZLINK_POLL_BASED_ON_POLL
+    RUN_TEST (test_primary_ack_wake_interleavings);
+    RUN_TEST (test_primary_ack_rearms_after_command_batch_limit);
+    RUN_TEST (test_events_keeps_registered_primary_readable);
+#endif
     return UNITY_END ();
 }
