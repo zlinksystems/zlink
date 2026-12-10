@@ -45,7 +45,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
         ZLinkBackendStreamSocket stream =
                 stream(
                         (method, arguments) -> {
-                            if (method.getName().equals("sendAsync")) {
+                                        if (method.getName().equals("sendUnreliableAsync")) {
                                 asyncSubmits.incrementAndGet();
                                 return physicalTerminal;
                             }
