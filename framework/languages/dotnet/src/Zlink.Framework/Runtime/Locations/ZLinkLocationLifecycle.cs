@@ -83,6 +83,11 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     internal bool IsOwnerLeaseValid(ZLinkLocationOwnerToken owner) =>
         IsOwnerAdmissionOpen && _runtime.AdmissionOwnerToken == owner;
 
+    internal ValueTask<TimeSpan?> GetOwnerAdmissionDeadlineAsync(
+        ZLinkLocationOwnerToken owner,
+        TimeProvider clock
+    ) => _runtime.GetOwnerAdmissionDeadlineAsync(owner, clock);
+
     internal ValueTask<ZLinkLocationWriteResult> WriteMeshNodeDescriptorAsync(
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationWriteIntent intent,

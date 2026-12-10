@@ -1471,6 +1471,18 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     private bool IsOwnerAdmissionOpenOnLane() => OwnerAdmissionRemaining() > TimeSpan.Zero;
 
+    internal ValueTask<TimeSpan?> GetOwnerAdmissionDeadlineAsync(
+        ZLinkLocationOwnerToken owner,
+        TimeProvider clock
+    ) =>
+        _lane.RunAsync<TimeSpan?>(() =>
+            _ownerToken != owner || _ownerAdmissionDeadline is not { } deadline
+                ? null
+                : ReferenceEquals(clock, _time)
+                    ? clock.GetElapsedTime(0, deadline.LeaseOperationStartedAt) + deadline.Lifetime
+                    : clock.GetElapsedTime(0) + Remaining(deadline)
+        );
+
     private TimeSpan? OwnerAdmissionRemaining() =>
         Volatile.Read(ref _ownerAdmissionDeadline) is { } deadline ? Remaining(deadline) : null;
 

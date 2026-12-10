@@ -38,7 +38,7 @@ internal enum ZLinkSourceSettlement
 }
 
 // For TargetCommitted, Snapshot is the current first-target Follow fence;
-// it is absent when a later move has already committed (location runtime §10).
+// it is absent after a subsequent move or when actorLeft proves commit (location runtime §10).
 internal readonly record struct ZLinkSourceSettlementResult(
     ZLinkSourceSettlement Outcome,
     ZLinkAuthoritySnapshot? Snapshot
@@ -544,8 +544,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     /// generation and a different owner proves target commit → <see cref="ZLinkSourceSettlement.TargetCommitted"/>.
     /// From the Restore deadline on, with the target commit unconfirmed, the
     /// source runs its <c>Preserve</c> fence on the version the target CAS
-    /// expects → <see cref="ZLinkSourceSettlement.SourcePreserved"/>; its own
-    /// lease already ended or authority Missing → <see cref="ZLinkSourceSettlement.SourceLeaseExpired"/>.
+    /// expects → <see cref="ZLinkSourceSettlement.SourcePreserved"/>. A remote Join
+    /// can use its matching actorLeft as evidence if the authority is Missing.
+    /// Missing without evidence or source lease expiry ends the attempt with
+    /// <see cref="ZLinkSourceSettlement.SourceLeaseExpired"/>.
     /// A Store failure or a lost Preserve race is not an answer: the source
     /// keeps every copy and reads again. A different selected route makes
     /// the whole boundary batch and cutover eligible for retransmission.
@@ -562,10 +564,18 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         TimeSpan pollingInterval,
         CancellationToken cancellationToken,
         Func<ZLinkPeerRouteObservation> observeRoute,
-        CancellationToken stopDeadline = default
+        CancellationToken stopDeadline = default,
+        (
+            ZLinkActorSessionRegistry.SourceMembershipNotice Notice,
+            Func<ValueTask<Task<ZLinkActorSessionRegistry.SourceMembershipReceipt?>?>> ObserveReceipt,
+            Func<ValueTask<TimeSpan?>> OwnerAdmissionDeadline,
+            TimeProvider Clock
+        )? sourceMembership = null
     )
     {
         var precommit = new ZLinkStandaloneActorRelocationPrecommitCoordinator(authorityStore);
+        var clock = sourceMembership?.Clock ?? TimeProvider.System;
+        TimeSpan? missingObservedAt = null;
         ulong submittedGeneration = 0;
         while (true)
         {
@@ -581,33 +591,36 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             //  attempt are no longer cancelled, and the source lease bounds
             //  them (location runtime §6.1).
             var settleNow =
-                cancellationToken.IsCancellationRequested
-                || Stopwatch.GetElapsedTime(0) >= restoreDeadline;
+                cancellationToken.IsCancellationRequested || clock.GetElapsedTime(0) >= restoreDeadline;
             var token = settleNow ? stopDeadline : cancellationToken;
             ZLinkAuthorityReadResult? read = null;
-            try
+            if (missingObservedAt is null)
             {
-                read = await authorityStore
-                    .ReadAuthorityAsync(authorityKey, token)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception) when (stopDeadline.IsCancellationRequested)
-            {
-                //  Host relocation §14: a read that fails or is cancelled after the
-                //  stop deadline ends the settlement without another Store call.
-                throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
-                    sourcePreserved: false
-                );
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                // Re-enter the existing settlement loop with its deadline reached.
-                // Authority and Preserve, rather than read cancellation, decide.
-                continue;
-            }
-            catch (Exception error) when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
-            {
-                //  Indeterminate: keep every copy and read again.
+                try
+                {
+                    read = await authorityStore
+                        .ReadAuthorityAsync(authorityKey, token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception) when (stopDeadline.IsCancellationRequested)
+                {
+                    // A failed read at the stop deadline ends settlement without another Store call.
+                    throw ZLinkAuthorityUnsettledAtStopException.ClassifyStopFailure(
+                        sourcePreserved: false
+                    );
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    // Re-enter the existing settlement loop with its deadline reached.
+                    continue;
+                }
+                catch (Exception error) when (ZLinkLocationStoreFailure.IsIndeterminate(error, token))
+                {
+                    // Indeterminate: keep every copy and read again.
+                }
+
+                if (read is ZLinkAuthorityReadResult.Missing)
+                    missingObservedAt = clock.GetElapsedTime(0);
             }
             if (
                 read is ZLinkAuthorityReadResult.Found found
@@ -629,7 +642,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         ? found.Snapshot
                         : null
                 );
-            if (read is ZLinkAuthorityReadResult.Missing || settleNow && !isSourceLeaseValid())
+            if (missingObservedAt is null && settleNow && !isSourceLeaseValid())
                 return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
             if (
                 read is ZLinkAuthorityReadResult.Found moved
@@ -641,7 +654,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 throw DataLost(
                     "Standalone Actor authority changed to an unrelated owner during relocation."
                 );
-            if (settleNow)
+            if (missingObservedAt is null && settleNow)
             {
                 if (
                     read is ZLinkAuthorityReadResult.Found captured
@@ -691,14 +704,65 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 }
                 continue;
             }
-            var route = observeRoute();
-            if (route.ReadyGeneration != 0 && route.SelectedGeneration != submittedGeneration)
+            Task? wake;
+            var wait = pollingInterval;
+            if (missingObservedAt is { } missingAt)
             {
-                submittedGeneration = route.ReadyGeneration;
-                await submitBoundary(cancellationToken).ConfigureAwait(false);
+                if (stopDeadline.IsCancellationRequested)
+                    continue;
+                if (sourceMembership is not { } membership)
+                    return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
+
+                var leaseDeadline = await membership.OwnerAdmissionDeadline().ConfigureAwait(false);
+                var evidenceDeadline = leaseDeadline is { } lease && lease < restoreDeadline
+                    ? lease
+                    : restoreDeadline;
+                var now = clock.GetElapsedTime(0);
+                // Sample the registry on its lane after sampling time, so an
+                // already-received notice cannot lose to the deadline check.
+                var receipt = await membership.ObserveReceipt().ConfigureAwait(false);
+                if (stopDeadline.IsCancellationRequested)
+                    continue;
+                wake = receipt is { IsCompleted: false } ? receipt : null;
+                if (
+                    receipt is { IsCompletedSuccessfully: true }
+                    && await receipt.ConfigureAwait(false) is { } arrived
+                    && submittedGeneration != 0
+                    && arrived.Key == membership.Notice.Key
+                    && arrived.Key.Sender == target.Rid
+                    && arrived.Key.Generation == target.LifecycleGeneration
+                    && arrived.Key.Actor.ObjectGeneration.Value == source.ObjectGeneration
+                    && arrived.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration
+                    && (
+                        arrived.ArrivedAt <= missingAt
+                        || leaseDeadline is not null && arrived.ArrivedAt < evidenceDeadline
+                    )
+                )
+                    return new(ZLinkSourceSettlement.TargetCommitted, null);
+
+                if (leaseDeadline is null || now >= evidenceDeadline)
+                    return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
+                wait = evidenceDeadline - clock.GetElapsedTime(0);
+                if (wait <= TimeSpan.Zero)
+                    continue;
             }
-            var poll = Task.Delay(pollingInterval, cancellationToken);
-            await Task.WhenAny(poll, route.Changed).ConfigureAwait(false);
+            else
+            {
+                var route = observeRoute();
+                if (route.ReadyGeneration != 0 && route.SelectedGeneration != submittedGeneration)
+                {
+                    submittedGeneration = route.ReadyGeneration;
+                    await submitBoundary(cancellationToken).ConfigureAwait(false);
+                }
+                wake = route.Changed;
+            }
+
+            var poll = Task.Delay(
+                wait,
+                missingObservedAt is null ? TimeProvider.System : clock,
+                missingObservedAt is null ? cancellationToken : stopDeadline
+            );
+            await Task.WhenAny(poll, wake ?? poll).ConfigureAwait(false);
         }
     }
 

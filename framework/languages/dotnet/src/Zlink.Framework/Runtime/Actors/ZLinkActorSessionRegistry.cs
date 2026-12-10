@@ -48,14 +48,22 @@ internal sealed class ZLinkActorSessionRegistry(
         ServiceWireCodec.SpotMembership PreviousMembership
     );
 
+    internal readonly record struct SourceMembershipReceipt(
+        SourceMembershipKey Key,
+        ulong AuthorityOwnerGeneration,
+        TimeSpan ArrivedAt
+    );
+
     private sealed class SourceMembershipEntry(
         SourceMembershipNotice notice,
-        SourceMembershipPhase phase
+        SourceMembershipPhase phase,
+        TaskCompletionSource<SourceMembershipReceipt?>? receipt
     )
     {
         internal SourceMembershipNotice Notice { get; } = notice;
         internal SourceMembershipPhase Phase { get; set; } = phase;
         internal ITimer? Expiration { get; set; }
+        internal TaskCompletionSource<SourceMembershipReceipt?>? Receipt { get; } = receipt;
     }
 
     private enum SourceMembershipPhase
@@ -77,16 +85,24 @@ internal sealed class ZLinkActorSessionRegistry(
         SourceMembershipNotice notice,
         ZLinkActorHandoffState handoff,
         IDisposable shutdownToken
-    ) =>
-        handoff.SealCaptureAsync(
+    )
+    {
+        var receipt = new TaskCompletionSource<SourceMembershipReceipt?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        return handoff.SealCaptureAsync(
             shutdownToken,
             CreateSourceMembershipRelease(notice),
-            () => RegisterMatchableSourceMembershipNoticeAsync(notice)
+            () => RegisterMatchableSourceMembershipNoticeAsync(notice, receipt)
         );
+    }
 
-    private ValueTask RegisterMatchableSourceMembershipNoticeAsync(SourceMembershipNotice notice) =>
+    private ValueTask RegisterMatchableSourceMembershipNoticeAsync(
+        SourceMembershipNotice notice,
+        TaskCompletionSource<SourceMembershipReceipt?>? receipt = null
+    ) =>
         _lane.RunAsync(() =>
-            StoreMatchableSourceMembershipNotice(notice, SourceMembershipPhase.AwaitingSettlement)
+            StoreMatchableSourceMembershipNotice(notice, SourceMembershipPhase.AwaitingSettlement, receipt)
         );
 
     private Action CreateSourceMembershipRelease(SourceMembershipNotice notice)
@@ -126,7 +142,21 @@ internal sealed class ZLinkActorSessionRegistry(
             )
                 return (false, null);
 
-            return ObserveSourceMembership(entry, SourceMembershipPhase.Received);
+            var result = ObserveSourceMembership(entry, SourceMembershipPhase.Received);
+            if (entry.Receipt is { } receipt)
+            {
+                // The sealed capture now owns this receipt until source settlement.
+                entry.Expiration?.Dispose();
+                entry.Expiration = null;
+                receipt.TrySetResult(
+                    new(
+                        key,
+                        command.CurrentAuthorityOwnerGeneration.Value,
+                        (timeProvider ?? TimeProvider.System).GetElapsedTime(0)
+                    )
+                );
+            }
+            return result;
         });
 
     internal ValueTask<SourceMembershipNotice?> ConfirmSourceMembershipCommitAsync(
@@ -163,6 +193,19 @@ internal sealed class ZLinkActorSessionRegistry(
         return (true, entry.Notice);
     }
 
+    internal ValueTask<Task<SourceMembershipReceipt?>?> ObserveSourceMembershipReceiptAsync(
+        SourceMembershipNotice notice
+    ) => _lane.RunAsync(() => FindSourceMembershipNotice(notice)?.Receipt?.Task);
+
+    // Posted like expiry and retirement: a closed registry already dropped its notices, so
+    // discarding never throws over the settlement outcome or stop failure being reported.
+    internal void DiscardSourceMembershipNotice(SourceMembershipNotice notice) =>
+        _lane.TryPost(() =>
+        {
+            if (FindSourceMembershipNotice(notice) is { } entry)
+                RemoveSourceMembershipNotice(entry);
+        });
+
     internal ValueTask<int> CountSourceMembershipNoticesAsync() =>
         _lane.RunAsync(() =>
             _matchableSourceMembershipNotices.Count + _receivedSourceMembershipNotices.Count
@@ -181,11 +224,12 @@ internal sealed class ZLinkActorSessionRegistry(
 
     private void StoreMatchableSourceMembershipNotice(
         SourceMembershipNotice notice,
-        SourceMembershipPhase phase
+        SourceMembershipPhase phase,
+        TaskCompletionSource<SourceMembershipReceipt?>? receipt = null
     )
     {
         var key = notice.Key;
-        var entry = new SourceMembershipEntry(notice, phase);
+        var entry = new SourceMembershipEntry(notice, phase, receipt);
         if (sourceMembershipTiming is { } timing)
         {
             var clock = timeProvider ?? TimeProvider.System;
@@ -200,15 +244,18 @@ internal sealed class ZLinkActorSessionRegistry(
             );
         }
 
-        if (_matchableSourceMembershipNotices.Remove(key, out var replaced))
-            replaced.Expiration?.Dispose();
+        if (_matchableSourceMembershipNotices.TryGetValue(key, out var replaced))
+            RemoveSourceMembershipNotice(replaced);
         _matchableSourceMembershipNotices.Add(key, entry);
     }
 
     private void ExpireSourceMembershipNotice(SourceMembershipEntry expected) =>
         _lane.TryPost(() =>
         {
-            if (!ReferenceEquals(FindSourceMembershipNotice(expected.Notice), expected))
+            if (
+                expected.Expiration is null
+                || !ReferenceEquals(FindSourceMembershipNotice(expected.Notice), expected)
+            )
                 return;
 
             RemoveSourceMembershipNotice(expected);
@@ -225,18 +272,24 @@ internal sealed class ZLinkActorSessionRegistry(
         else
             _matchableSourceMembershipNotices.Remove(entry.Notice.Key);
         entry.Expiration?.Dispose();
+        entry.Receipt?.TrySetResult(null);
     }
 
     internal void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
         _lane.TryPost(() =>
         {
             foreach (var (key, entry) in _matchableSourceMembershipNotices)
-                if (key.Sender == sender && key.Generation == senderGeneration)
+                if (
+                    entry.Receipt is null
+                    && key.Sender == sender
+                    && key.Generation == senderGeneration
+                )
                     RemoveSourceMembershipNotice(entry);
 
             foreach (var (notice, entry) in _receivedSourceMembershipNotices)
                 if (
-                    notice.TargetNodeRid == sender
+                    entry.Receipt is null
+                    && notice.TargetNodeRid == sender
                     && notice.TargetNodeGeneration == senderGeneration
                 )
                     RemoveSourceMembershipNotice(entry);

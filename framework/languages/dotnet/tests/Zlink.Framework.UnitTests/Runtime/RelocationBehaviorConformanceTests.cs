@@ -4260,10 +4260,17 @@ internal sealed class RecordingLocationStore(
     internal TaskCompletionSource ReleaseTargetCleaning { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ValueTask<ZLinkStoreReadResult> ReadAsync(
+    internal Func<ZLinkStoreKey, CancellationToken, ValueTask>? BeforeReadAsync { get; init; }
+
+    public async ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
         CancellationToken cancellationToken = default
-    ) => inner.ReadAsync(key, cancellationToken);
+    )
+    {
+        if (BeforeReadAsync is { } beforeRead)
+            await beforeRead(key, cancellationToken);
+        return await inner.ReadAsync(key, cancellationToken);
+    }
 
     public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
         ZLinkStoreWriteRequest request,
@@ -5516,6 +5523,7 @@ internal sealed class CanonicalRelocationTransportProbe
 
     internal Func<ZLinkManagedMeshNode, Task>? BeforeSourceLeaveSubmission { get; set; }
     internal bool DuplicateSourceLeave { get; init; }
+    internal Action<ServiceWireCodec.ActorLeft29>? InterceptSourceLeave { get; init; }
 
     internal async ValueTask SendSourceLeaveAsync(
         ZLinkBackendSpotNodeWrapper transport,
@@ -5524,6 +5532,12 @@ internal sealed class CanonicalRelocationTransportProbe
         CancellationToken cancellationToken
     )
     {
+        if (InterceptSourceLeave is { } intercept)
+        {
+            intercept(command);
+            RecordSourceLeaveSubmission();
+            return;
+        }
         if (BeforeSourceLeaveSubmission is { } beforeSubmission)
             await beforeSubmission(transport.NativeNode).ConfigureAwait(false);
         await transport

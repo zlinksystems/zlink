@@ -1134,30 +1134,52 @@ internal sealed class ZLinkActorRemoteJoiner(
                     sourceAuthoritySnapshot.OwnerId,
                     sourceAuthoritySnapshot.OwnerLeaseGeneration
                 );
-                var settlement = await ZLinkStandaloneActorRelocationRuntime
-                    .SettleSourceAsync(
-                        authorityStore,
-                        authorityKey,
-                        sourceAuthoritySnapshot,
-                        relocationId,
-                        targetDescriptor,
-                        deadline.Monotonic,
-                        () => runtime.LocationLifecycle?.IsOwnerLeaseValid(sourceOwner) == true,
-                        token =>
-                            ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
-                                canonical,
-                                targetNodeRid,
-                                boundaryData,
-                                cutover,
-                                token,
-                                markCutoverTerminal
-                            ),
-                        registration.Locations.Options.PollingInterval,
-                        cancellationToken,
-                        () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
-                        runtime.ForceStopToken
-                    )
-                    .ConfigureAwait(false);
+                ZLinkSourceSettlementResult settlement;
+                try
+                {
+                    settlement = await ZLinkStandaloneActorRelocationRuntime
+                        .SettleSourceAsync(
+                            authorityStore,
+                            authorityKey,
+                            sourceAuthoritySnapshot,
+                            relocationId,
+                            targetDescriptor,
+                            deadline.Monotonic,
+                            () => runtime.LocationLifecycle?.IsOwnerLeaseValid(sourceOwner) == true,
+                            token =>
+                                ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
+                                    canonical,
+                                    targetNodeRid,
+                                    boundaryData,
+                                    cutover,
+                                    token,
+                                    markCutoverTerminal
+                                ),
+                            registration.Locations.Options.PollingInterval,
+                            cancellationToken,
+                            () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
+                            runtime.ForceStopToken,
+                            (
+                                leave,
+                                () => actorSessionManager.ObserveSourceMembershipReceiptAsync(leave),
+                                // No Location lifecycle means no owner admission lease, so settlement
+                                // treats the source as lease-expired instead of waiting for evidence.
+                                () => runtime.LocationLifecycle is { } lifecycle
+                                    ? lifecycle.GetOwnerAdmissionDeadlineAsync(
+                                        sourceOwner,
+                                        registration.TimeProvider
+                                    )
+                                    : ValueTask.FromResult<TimeSpan?>(null),
+                                registration.TimeProvider
+                            )
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    actorSessionManager.DiscardSourceMembershipNotice(leave);
+                    throw;
+                }
                 //  Relocation flow §4.4: a confirmed Preserve returns the retained
                 //  work to the source (the caller's rollback); an expired source
                 //  lease ends the unit without reopening its dispatch.
@@ -1166,6 +1188,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                 relocationMetric.CompleteSource(settlement.Outcome);
                 if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
                 {
+                    actorState.ForgetSourceSessionRelocation(handoffId);
+                    actorSessionManager.DiscardSourceMembershipNotice(leave);
                     await runtime
                         .FailStandaloneActorRelocationSourceAsync(actorState, actorRef)
                         .ConfigureAwait(false);
@@ -1181,7 +1205,11 @@ internal sealed class ZLinkActorRemoteJoiner(
                     admission.Snapshot.NodeGeneration,
                     actorAuthorityOwnerGeneration,
                     settlement.Snapshot?.AuthorityOwnerGeneration,
-                    checked((ulong)runtime.LocationLifecycle!.OwnerToken.LeaseGeneration),
+                    // The Follow fence names the owner lease the source held for this
+                    // relocation (the token settlement checked), like the retire path
+                    // (ZLinkSpotRetireScheduler: activeInventory.SourceOwner), so a missing
+                    // or since-renewed Location lifecycle cannot change it.
+                    checked((ulong)sourceOwner.LeaseGeneration),
                     admission.Snapshot.OwnerLeaseGeneration,
                     registration.Locations.Options.MessageFollowDuration,
                     registration.Locations.Options.RelocationCutoverWaitTimeout

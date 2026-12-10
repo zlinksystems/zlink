@@ -1935,8 +1935,17 @@ owner에 따라 다르다.
   이동의 seal·route 전환([Session과 Actor binding §8](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임))이
   옮기며, source의 Message Follow route에 의존하지 않는다. `ObjectGeneration`이
 다르거나 `AuthorityOwnerGeneration`이 커지지 않았는데 owner가 source도 첫 target도 아니면 기존대로
-실패(`DataLost`)로 판정한다. `Preserve` 응답이 불확정이면 source lease가 유효한 동안 새 timer 없이 이 절의 Store-failure 정책으로 반복한다. Source lease 만료 또는 source가 다시 읽은 authority가 없음(`Missing`)은 source의 작업을 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 expired-owner terminal로 끝낸다. `Missing`이면 source fence가 성립하지 않으므로 source는 `Preserve`를 시도하지 않는다. Source는 owner lease가
+실패(`DataLost`)로 판정한다. `Preserve` 응답이 불확정이면 source lease가 유효한 동안 새 timer 없이 이 절의 Store-failure 정책으로 반복한다. Source lease 만료는 source의 작업을 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 expired-owner terminal로 끝낸다. Source가 다시 읽은 authority가 없으면(`Missing`) source fence가 성립하지 않으므로 source는 `Preserve`를 시도하지 않는다. Source는 owner lease가
 §5에 따라 유효할 때만 dispatch를 재개한다.
+
+**Commit 뒤 authority가 지워진 경우.** Target이 commit한 뒤 Actor를 파괴하면 source가 commit을 읽기 전에 authority가 `Missing`이 될 수 있다. 그래서 source는 `Missing`만으로 terminal을 정하지 않고 이 relocation의 target이 보낸 `actorLeft`(29)로 commit을 확인한다. Target은 CAS commit 뒤에만 29를 보내므로([Spot과 Actor membership §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서) 7단계) 다음 조건을 모두 만족하는 29는 이 relocation의 commit 증거다.
+
+- 보낸 node가 source가 cutover를 보낸 target attempt의 node(RID와 node lifecycle generation)다.
+- `actor`의 `ActorId`와 `ObjectGeneration`이 source가 이동한 object와 같다.
+- `previousMembership`이 source가 relocation을 시작할 때의 membership과 같다.
+- `currentAuthorityOwnerGeneration`이 source가 relocation을 시작할 때의 `AuthorityOwnerGeneration`보다 크다.
+
+이 29가 `Missing`을 읽기 전에 이미 도착했거나, restore 유효시간과 source lease 만료 중 먼저 오는 시각 전에 도착하면 source는 target commit이 확인된 것으로 판정한다. Source는 보관 사본을 해제하고 source 정리와 source Spot의 `OnLeaveActor`를 한 번 수행하며, Message Follow route는 설치하지 않는다 — 위 연속 이동 예외와 같이 이후 source로 도착한 message는 §7.3의 route 없음 결과(`Unavailable`)로 끝난다. 그 시각까지 일치하는 29가 없으면 expired-owner terminal로 끝낸다. 이 판정은 새 timer, 상수나 별도 commit 기록을 추가하지 않고 이미 오가는 29와 source가 가진 restore 유효시간·lease만 쓴다. 29가 유실되면 expired-owner terminal로 끝나며, 이는 `OnLeaveActor` 통지의 실패가 completion을 막지 않는다는 규칙([Spot과 Actor membership §4](../03-spot-actor/05-spot-actor-membership.ko.md#actor-join-completion))과 같다.
 
 `StoreFailureGrace` 동안에는 마지막으로 완전히 읽은 descriptor 목록을 유지한다. 그 목록의
 target에 대한 connection intent(아직 연결되지 않은 target 포함)를 유지하고 기존 connection의 연결
