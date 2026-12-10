@@ -26,7 +26,7 @@
 
 | 항목 | 기준 |
 |------|------|
-| 측정 모델 | time-based, 패턴별 phase: ready → active. active에서 throughput과 latency를 함께 측정한다 |
+| 측정 모델 | time-based, 패턴별 phase: ready → active → paced latency(§5.1). throughput은 active에서, latency는 paced latency phase에서만 측정한다 |
 | throughput | `recv_count / duration_seconds` — echo 패턴: `ops/s`, one-way 패턴: `msg/s` |
 | latency | paced latency phase(§5.1)에서 수신된 메시지의 내장 timestamp(header) 기반 집계다 |
 | 대표값 | median (runs > 1) |
@@ -120,7 +120,11 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `POLLOUT` 또는 `POLLCOMPLETION`에서 completion queue를 비우고 해당
     `WRITABLE`을 확인한 뒤 보존한 packet을 재제출한다.
   - dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며
-    수락 전까지 packet 소유권을 보존한다. 현재 코드에서는 C++와 .NET이
+    수락 전까지 packet 소유권을 보존한다. 용량은 새 상수가 아니라 아래 raw client
+    연결별 echo 상태 표에서 나온다 — 연결마다 미완료 echo는 최대 1개다. 그래서 dispatcher FIFO의
+    용량은 그 phase의 target 연결 수이고, 가득 차면 C의 `BACKPRESSURED` 보존처럼 새 packet 수신을
+    멈췄다가 수락으로 자리가 나면 재개한다. route별 FIFO의 용량은 1이고, 이미 한 개를 가진 route에
+    두 번째 packet이 오면 client 계약 위반이므로 그 칸을 실패로 기록한다. 현재 코드에서는 C++와 .NET이
     dispatcher FIFO를, Go가 route별 queue와 송신 goroutine을 사용한다. Rust와
     Node는 public async terminal을 사용하고 Java는 `submit_sync()`로 제출한다.
     Python은 nonblocking packet 수신 후 public send 작업을 예약한다.
@@ -1252,6 +1256,15 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 ## Failures
 - STREAM current wss 65536B: timeout
 ```
+
+STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_exit_nonzero` 등) 대신 원인 토큰을 쓴다. 네 runner(C++·.NET·Java·Go)가 같은 토큰을 쓴다.
+
+| 원인 토큰 | 뜻 |
+|---|---|
+| `stream_route_overflow` | 미완료 echo가 있는 route에 두 번째 packet이 왔다(raw client 계약 위반, 위 STREAM packet echo 서버의 FIFO 용량) |
+| `stream_stop_undelivered` | STOP 뒤 종료 drain 한도(10초, 위 replier backpressure 정책) 안에 수락받지 못한 echo가 남았다 |
+
+서버가 원인 토큰으로 끝나 client가 연결 끊김으로 nonzero 종료해도 그 칸의 Failures에는 서버 원인 토큰을 먼저 쓴다.
 
 ---
 
