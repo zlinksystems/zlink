@@ -358,13 +358,12 @@ bool verify_cost (host::public_host_runtime_t &target, bool channel, bool owning
     // A real drain callback may own heap storage. Permit exactly the API's
     // input copy; moving that argument into the claim must not clone it again.
     const dispatch_t callback =
-      owning_callback
-        ? dispatch_t ([invoke, padding = std::array<std::uint64_t, 8>{}] (
-                        const auto &ready, auto &record, auto parts, auto permit) {
-              require (padding.front () == 0, "callback capture changed");
-              invoke (ready, record, std::move (parts), std::move (permit));
-          })
-        : invoke;
+      owning_callback ? dispatch_t ([invoke, padding = std::array<std::uint64_t, 8>{}] (
+                                      const auto &ready, auto &record, auto parts, auto permit) {
+          require (padding.front () == 0, "callback capture changed");
+          invoke (ready, record, std::move (parts), std::move (permit));
+      })
+                      : invoke;
     const auto input_copy = tests::measure_allocations ([&] {
         const auto copy = callback;
         require (static_cast<bool> (copy), "callback copy calibration failed");

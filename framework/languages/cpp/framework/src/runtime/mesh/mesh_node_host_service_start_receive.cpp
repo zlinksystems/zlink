@@ -245,9 +245,9 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       mailbox_record.owner = mesh::service_mailbox_t::application_owner (owner);
                       mailbox_record.domain = mesh::service_mailbox_domain_t::application;
                       mailbox_record.application_permit.emplace (std::move (permit));
-                      auto &application = mailbox_record.application.emplace (
-                        host::local_application_dispatch_t{owner, std::move (record),
-                                                           std::move (parts)});
+                      auto &application =
+                        mailbox_record.application.emplace (host::local_application_dispatch_t{
+                          owner, std::move (record), std::move (parts)});
                       mailbox_record.before_application_handler =
                         std::move (application.record.before_application_handler);
                       stateful_guard.dismiss ();
@@ -260,11 +260,10 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                         node->native_node ().transport ().mailbox ().try_enqueue (
                           std::move (mailbox_record));
                       if (!accepted) {
-                          reject_application_request (application.record.kind,
-                                                      application.record.reply_token,
-                                                      std::move (application.parts),
-                                                      framework_error_kind_t::shutting_down,
-                                                      "MeshNode application mailbox is closed");
+                          reject_application_request (
+                            application.record.kind, application.record.reply_token,
+                            std::move (application.parts), framework_error_kind_t::shutting_down,
+                            "MeshNode application mailbox is closed");
                           return;
                       }
                       if (retain_mailbox_reservation)

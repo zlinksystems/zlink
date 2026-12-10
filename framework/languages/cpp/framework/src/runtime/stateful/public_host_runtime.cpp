@@ -1281,20 +1281,19 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
         if (delivery->request) {
             application_record->native_reply = finish;
             record.reply_token.host = weak_from_this ();
-            record.reply_token.local_reply =
-              [finish = std::move (finish),
-               application_record] (const std::vector<zlink::message_t> &parts) {
-                  // Retain the accepted payload until its original token settles.
-                  std::optional<protocol::application_payload_t> reply;
-                  try {
-                      reply = protocol::application_payload_t::from_parts (parts);
-                  }
-                  catch (...) {
-                      (void) finish (std::nullopt, std::current_exception ());
-                      return false;
-                  }
-                  return finish (std::move (reply));
-              };
+            record.reply_token.local_reply = [finish = std::move (finish), application_record] (
+                                               const std::vector<zlink::message_t> &parts) {
+                // Retain the accepted payload until its original token settles.
+                std::optional<protocol::application_payload_t> reply;
+                try {
+                    reply = protocol::application_payload_t::from_parts (parts);
+                }
+                catch (...) {
+                    (void) finish (std::nullopt, std::current_exception ());
+                    return false;
+                }
+                return finish (std::move (reply));
+            };
         } else {
             application_record->native_reply = std::move (finish);
         }
@@ -1306,8 +1305,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
     }
     catch (...) {
         report_stateful_dispatch_error (_options.mesh.dispatch, *delivery,
-                                        std::current_exception (),
-                                        application_record.get ());
+                                        std::current_exception (), application_record.get ());
         try {
             if (application_record && application_record->native_reply)
                 (void) application_record->native_reply (std::nullopt);
@@ -1316,8 +1314,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
         }
         catch (...) {
             report_stateful_dispatch_error (_options.mesh.dispatch, *delivery,
-                                            std::current_exception (),
-                                            application_record.get ());
+                                            std::current_exception (), application_record.get ());
         }
     }
     return false;
@@ -1746,9 +1743,8 @@ public_host_runtime_t::dispatch_application_claim (
                         if (!is_actor_application (local.application->record.kind)) {
                             const mesh::service_mailbox_t::claim_handle_t slot{batch->claim,
                                                                                batch->index};
-                            const dispatch_t dispatch = [batch] (const auto &ready,
-                                                                 auto &record, auto parts,
-                                                                 auto permit) {
+                            const dispatch_t dispatch = [batch] (const auto &ready, auto &record,
+                                                                 auto parts, auto permit) {
                                 batch->handoff (ready, record, std::move (parts),
                                                 std::move (permit));
                             };

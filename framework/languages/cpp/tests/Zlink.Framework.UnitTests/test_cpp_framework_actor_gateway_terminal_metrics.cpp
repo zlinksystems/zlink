@@ -112,12 +112,10 @@ int actor_native_terminal_cause (std::string_view cause,
     node->actor_generations.emplace (key, 1);
     node->actor_types_by_id.emplace ("terminal:actor:2799", "player");
     std::atomic_int handler_calls{0};
-    context->handlers.push_back (
-      spot_handler_descriptor_t{queue_stop ? spot_handler_kind_t::actor_request
-                                           : spot_handler_kind_t::actor_send,
-                                "KnownPacket", "",
-                                std::type_index (typeid (int)), std::type_index (typeid (void)),
-                                std::type_index (typeid (int)), std::type_index (typeid (void))});
+    context->handlers.push_back (spot_handler_descriptor_t{
+      queue_stop ? spot_handler_kind_t::actor_request : spot_handler_kind_t::actor_send,
+      "KnownPacket", "", std::type_index (typeid (int)), std::type_index (typeid (void)),
+      std::type_index (typeid (int)), std::type_index (typeid (void))});
     context->handler_invokers.push_back (
       [&] (void *, void *, service_provider_t &, serializer_registry_t &, const zlink::message_t &,
            const spot_inbound_message_t &) -> task_t<zlink::message_t> {
@@ -222,9 +220,7 @@ int actor_native_terminal_cause (std::string_view cause,
     std::shared_ptr<rt::serial_execution_queue_t> actor_queue;
     std::atomic_int shutdown_replies{0};
     if (queue_stop) {
-        actor_queue = spots.actor_application_queue (actor.actor_id ().value ())
-                        .result ()
-                        .value ();
+        actor_queue = spots.actor_application_queue (actor.actor_id ().value ()).result ().value ();
         assert (actor_queue);
         record.reply_token.host = runtime->native_node ().weak_from_this ();
         // Keep a native claim on the record and count every terminal invocation.
@@ -361,10 +357,9 @@ int actor_native_terminal_cause (std::string_view cause,
     node->worker_executor.reset ();
     if (queue_stop) {
         std::cout << "cause=" << cause << " accepted=" << accepted << " terminal_ready=" << ready
-                  << " drained=" << drained << " takes=" << takes
-                  << " terminals=" << terminals
-                  << " shutting_down_replies=" << shutdown_replies
-                  << " handler=" << handler_calls << std::endl;
+                  << " drained=" << drained << " takes=" << takes << " terminals=" << terminals
+                  << " shutting_down_replies=" << shutdown_replies << " handler=" << handler_calls
+                  << std::endl;
         return accepted && ready && drained && actor_queue->closed () && takes == 1
                    && terminals == 1 && shutdown_replies == 1 && handler_calls == 0
                  ? 0

@@ -188,8 +188,8 @@ void mesh_node_host_service_t::dispatch_application (
 {
     const bool admitted = static_cast<bool> (application_permit);
     const bool has_handler_entry = static_cast<bool> (record.before_application_handler);
-    const bool has_stateful_owner = owner.owner_kind == host::owner_kind_t::spot
-                                    || owner.owner_kind == host::owner_kind_t::actor;
+    const bool has_stateful_owner =
+      owner.owner_kind == host::owner_kind_t::spot || owner.owner_kind == host::owner_kind_t::actor;
     if (record.retain_mailbox_reservation)
         record.retain_mailbox_reservation ();
     // Stateful dispatch can transfer this same claim credit to its owner queue.

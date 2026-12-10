@@ -86,8 +86,8 @@ TEST (LocalEnqueueAllocations, MeshApplicationRejectionDoesNotCopyTerminalCallba
     const auto allocations = fw::tests::count_allocations ([&] {
         fw::runtime::mesh_node_host_service_test_access_t::reject_application (owner, record);
     });
-    std::fprintf (stderr, "terminal_copies=%d entry_copies=%d dispatch_new=%zu\n",
-                  terminal_copies, entry_copies, allocations);
+    std::fprintf (stderr, "terminal_copies=%d entry_copies=%d dispatch_new=%zu\n", terminal_copies,
+                  entry_copies, allocations);
     EXPECT_EQ (settled, 1);
     EXPECT_EQ (entered, 0);
     EXPECT_EQ (terminal_copies, 0);
