@@ -86,6 +86,8 @@ from .sockets.operations import (
     RequestSubmission,
     SendOp,
     SendSubmission,
+    RecvBatchResult,
+    SendBatchResult,
 )
 from .sockets import (
     CommonSocketOptions,
@@ -167,6 +169,8 @@ __all__ = [
     "RequestSubmission",
     "ReplyOp",
     "SendSubmission",
+    "RecvBatchResult",
+    "SendBatchResult",
     "MonitorEvent",
     "MonitorStatus",
     "MonitorSocket",

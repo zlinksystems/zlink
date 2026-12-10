@@ -202,6 +202,34 @@ DEALER and ROUTER request/reply preserve Core routing metadata and `ReplyToken`.
 type. The single-part accessor is named `single_part_or_throw()`, matching the implementation and
 contract tests.
 
+### Explicit batches
+
+The native Python binding provides the following synchronous methods on PAIR,
+DEALER, ROUTER, and STREAM. Both use `DONT_WAIT` and preserve record order.
+
+- `socket.recv_batch(max_records: int) -> RecvBatchResult` takes a positive
+  limit. The result contains `records: list[Received]`, `result: RecvResult`,
+  and `internal_errno: int`. `OK` means the limit was reached. `NO_DATA` and
+  any other Core receive result mark the first unsuccessful receive. Each
+  returned `Received` owns its parts and metadata. Close it as usual.
+  The receive capacity is eight parts per record. If Core returns
+  `BUFFER_TOO_SMALL`, `recv_into` can receive that record. On a STREAM in
+  PACKET mode each record contains the header and body in that order.
+- `socket.send_batch(records: Iterable) -> SendBatchResult` accepts an iterable
+  of part sequences for PAIR and DEALER or `(routing_id, parts)` pairs for ROUTER
+  and STREAM. A `Received` can also represent a record, using its parts and,
+  for routed sends, its routing ID. STREAM sends take one wire part per record.
+  A STREAM PACKET relay assembles its header and body into that wire part.
+  The result contains `accepted_count: int`, `result: SubmitResult`,
+  `unsubmitted: list`, and `internal_errno: int`. `OK` means every record was
+  accepted. Otherwise `unsubmitted` holds the original records from the first
+  unsuccessful send onward. Only the accepted prefix's `Message` parts are
+  consumed. A `Message` may belong to only one record per batch. A validation
+  or staging exception before submission leaves caller-owned parts open.
+  Send batch performs ordinary sends without creating admission completions.
+
+[Common batch ownership contract](../message-ownership.ko.md#submit-경계와-명시적-batch)
+
 ### Poller and monitor
 
 `Poller` uses `add_socket`, `modify_socket`, and `remove_socket` for sockets, `add_fd`, `modify_fd`, and

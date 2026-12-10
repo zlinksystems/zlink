@@ -11,7 +11,7 @@ from .operations import SendOp
 
 
 @runtime_checkable
-class StreamSocket(_socket_contract._DisconnectRidContract, _socket_contract._RoutingIdContract, Protocol):
+class StreamSocket(_socket_contract._BatchSocketContract, _socket_contract._DisconnectRidContract, _socket_contract._RoutingIdContract, Protocol):
     """STREAM socket: exchanges framed packets with raw TCP peers."""
 
     @property

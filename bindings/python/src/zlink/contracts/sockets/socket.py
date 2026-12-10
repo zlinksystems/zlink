@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
-from typing import List, Optional, Protocol, runtime_checkable
+from typing import Iterable, List, Optional, Protocol, runtime_checkable
 
 from ..eventing.codes import MonitorEventMask
 from .codes import ReceiveFlowState
 from .connection_attempt import ConnectionAttempt
+from .operations import RecvBatchResult, SendBatchResult
 
 
 @runtime_checkable
@@ -75,6 +76,16 @@ class _SocketContract(Protocol):
     @property
     def options(self):
         """The typed options facade for this socket."""
+        ...
+
+
+class _BatchSocketContract(Protocol):
+    def recv_batch(self, max_records: int) -> RecvBatchResult:
+        """Receive up to max_records whole messages without waiting."""
+        ...
+
+    def send_batch(self, records: Iterable) -> SendBatchResult:
+        """Submit whole messages without waiting and return the unsent suffix."""
         ...
 
 
