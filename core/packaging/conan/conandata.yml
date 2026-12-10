@@ -5,16 +5,16 @@ binaries:
   "1.27.0":
     linux-x64:
       url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-linux-x64.tar.gz"
-      sha256: "03c9ea9e02edae19144ff799c973174d283bc049267f6578c80236699fd5b322"
+      sha256: "255846ac743a8bc169f714a647411d11e09d10dd17d3a6d6482275be7c93e55d"
     linux-arm64:
       url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-linux-arm64.tar.gz"
-      sha256: "8a7ea508764e112d266bd3512d85bbf7b2a87ddb1a0a9589c97c64fc6f3d79a9"
+      sha256: "6cfd8b28f3c5b2cd6702f9e6408e254f947dcd324ff903274557c016e3815f9c"
     macos-arm64:
       url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-macos-arm64.tar.gz"
-      sha256: "452ba094964a3105402294a0bf383c74a6d21740b44e372c4fcd73b136bddf00"
+      sha256: "fbc2c40ac45f0962e8203be16ea226322bcbc82f1be898797230d27fdb03f877"
     windows-x64:
       url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-windows-x64.tar.gz"
-      sha256: "f45ffc2980c39039d58bede0907ed57074c165e5652f0229c4bfa5acb7c7fd3b"
+      sha256: "3e551121d95ac67217d3f22e018a474978151ee2be0a39fb85edaea9ace92956"
   "1.26.0":
     linux-x64:
       url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/libzlink-linux-x64.tar.gz"
