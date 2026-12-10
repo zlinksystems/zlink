@@ -5,7 +5,7 @@ var $protobuf = require("protobufjs/minimal");
 
 // Common aliases
 var $Reader = $protobuf.Reader, $Writer = $protobuf.Writer, $util = $protobuf.util;
-var $Object = $util.global.Object, $undefined = $util.global.undefined, $Error = $util.global.Error, $RangeError = $util.global.RangeError, $TypeError = $util.global.TypeError, $Array = $util.global.Array, $String = $util.global.String, $Number = $util.global.Number, $parseInt = $util.global.parseInt, $BigInt = $util.global.BigInt, $Boolean = $util.global.Boolean;
+var $Object = $util.global.Object, $undefined = $util.global.undefined, $Error = $util.global.Error, $RangeError = $util.global.RangeError, $TypeError = $util.global.TypeError, $String = $util.global.String, $Number = $util.global.Number, $parseInt = $util.global.parseInt, $BigInt = $util.global.BigInt, $Array = $util.global.Array, $Boolean = $util.global.Boolean;
 
 // Exported root namespace
 var $root = $protobuf.roots["default"] || ($protobuf.roots["default"] = {});
@@ -45,6 +45,5268 @@ $root.zlink = (function() {
                  * @namespace
                  */
                 var v1 = {};
+
+                v1.ActorRef = (function() {
+
+                    /**
+                     * Properties of an ActorRef.
+                     * @typedef {Object} zlink.experiment.service.v1.ActorRef.$Properties
+                     * @property {string|null} [actorId] ActorRef actorId
+                     * @property {number|Long|null} [objectGeneration] ActorRef objectGeneration
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of an ActorRef.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IActorRef
+                     * @augments zlink.experiment.service.v1.ActorRef.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.ActorRef.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of an ActorRef.
+                     * @typedef {zlink.experiment.service.v1.ActorRef.$Properties} zlink.experiment.service.v1.ActorRef.$Shape
+                     */
+
+                    /**
+                     * Constructs a new ActorRef.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents an ActorRef.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.ActorRef.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var ActorRef = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * ActorRef actorId.
+                     * @member {string} actorId
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @instance
+                     */
+                    ActorRef.prototype.actorId = "";
+
+                    /**
+                     * ActorRef objectGeneration.
+                     * @member {number|Long} objectGeneration
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @instance
+                     */
+                    ActorRef.prototype.objectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * Creates a new ActorRef instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRef.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.ActorRef} ActorRef instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.ActorRef.$Shape): zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.ActorRef.$Properties): zlink.experiment.service.v1.ActorRef;
+                     * }}
+                     */
+                    ActorRef.create = function(properties) {
+                        return new ActorRef(properties);
+                    };
+
+                    /**
+                     * Encodes the specified ActorRef message. Does not implicitly {@link zlink.experiment.service.v1.ActorRef.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRef.$Properties} message ActorRef message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorRef.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId") && message.actorId !== "")
+                            writer.uint32(/* id 1, wireType 2 =*/10).string(message.actorId);
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration") && (typeof message.objectGeneration === "object" ? message.objectGeneration.low || message.objectGeneration.high : message.objectGeneration !== 0))
+                            writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.objectGeneration);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified ActorRef message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorRef.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRef.$Properties} message ActorRef message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorRef.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes an ActorRef message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape} ActorRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorRef.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.ActorRef();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.stringVerify()).length)
+                                        message.actorId = value;
+                                    else
+                                        delete message.actorId;
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.objectGeneration = value;
+                                    else
+                                        delete message.objectGeneration;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes an ActorRef message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape} ActorRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorRef.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies an ActorRef message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    ActorRef.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                            if (!$util.isString(message.actorId))
+                                return "actorId: string expected";
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                            if (!$util.isInteger(message.objectGeneration) && !(message.objectGeneration && $util.isInteger(message.objectGeneration.low) && $util.isInteger(message.objectGeneration.high)))
+                                return "objectGeneration: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates an ActorRef message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.ActorRef} ActorRef
+                     */
+                    ActorRef.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.ActorRef)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.ActorRef: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.ActorRef();
+                        if (object.actorId != null)
+                            if (typeof object.actorId !== "string" || object.actorId.length)
+                                message.actorId = $String(object.actorId);
+                        if (object.objectGeneration != null)
+                            if (typeof object.objectGeneration === "object" ? object.objectGeneration.low || object.objectGeneration.high : $Number(object.objectGeneration) !== 0)
+                                if ($util.Long)
+                                    message.objectGeneration = $util.Long.fromValue(object.objectGeneration, true);
+                                else if (typeof object.objectGeneration === "string")
+                                    message.objectGeneration = $parseInt(object.objectGeneration, 10);
+                                else if (typeof object.objectGeneration === "number")
+                                    message.objectGeneration = object.objectGeneration;
+                                else if (typeof object.objectGeneration === "object")
+                                    message.objectGeneration = new $util.LongBits(object.objectGeneration.low >>> 0, object.objectGeneration.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from an ActorRef message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRef} message ActorRef
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    ActorRef.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.actorId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.objectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.objectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.actorId != null && $Object.hasOwnProperty.call(message, "actorId"))
+                            object.actorId = message.actorId;
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.objectGeneration = typeof message.objectGeneration === "number" ? $BigInt(message.objectGeneration) : $util.Long.fromBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.objectGeneration === "number")
+                                object.objectGeneration = options.longs === $String ? $String(message.objectGeneration) : message.objectGeneration;
+                            else
+                                object.objectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.objectGeneration) : options.longs === $Number ? new $util.LongBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0).toNumber(true) : message.objectGeneration;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this ActorRef to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    ActorRef.prototype.toJSON = function() {
+                        return ActorRef.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for ActorRef
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.ActorRef
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    ActorRef.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.ActorRef";
+                    };
+
+                    return ActorRef;
+                })();
+
+                v1.SpotRef = (function() {
+
+                    /**
+                     * Properties of a SpotRef.
+                     * @typedef {Object} zlink.experiment.service.v1.SpotRef.$Properties
+                     * @property {string|null} [spotId] SpotRef spotId
+                     * @property {number|Long|null} [objectGeneration] SpotRef objectGeneration
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a SpotRef.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface ISpotRef
+                     * @augments zlink.experiment.service.v1.SpotRef.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.SpotRef.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a SpotRef.
+                     * @typedef {zlink.experiment.service.v1.SpotRef.$Properties} zlink.experiment.service.v1.SpotRef.$Shape
+                     */
+
+                    /**
+                     * Constructs a new SpotRef.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a SpotRef.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.SpotRef.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var SpotRef = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * SpotRef spotId.
+                     * @member {string} spotId
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @instance
+                     */
+                    SpotRef.prototype.spotId = "";
+
+                    /**
+                     * SpotRef objectGeneration.
+                     * @member {number|Long} objectGeneration
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @instance
+                     */
+                    SpotRef.prototype.objectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * Creates a new SpotRef instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRef.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.SpotRef} SpotRef instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.SpotRef.$Shape): zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.SpotRef.$Properties): zlink.experiment.service.v1.SpotRef;
+                     * }}
+                     */
+                    SpotRef.create = function(properties) {
+                        return new SpotRef(properties);
+                    };
+
+                    /**
+                     * Encodes the specified SpotRef message. Does not implicitly {@link zlink.experiment.service.v1.SpotRef.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRef.$Properties} message SpotRef message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    SpotRef.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId") && message.spotId !== "")
+                            writer.uint32(/* id 1, wireType 2 =*/10).string(message.spotId);
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration") && (typeof message.objectGeneration === "object" ? message.objectGeneration.low || message.objectGeneration.high : message.objectGeneration !== 0))
+                            writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.objectGeneration);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified SpotRef message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.SpotRef.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRef.$Properties} message SpotRef message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    SpotRef.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a SpotRef message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape} SpotRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    SpotRef.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.SpotRef();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.stringVerify()).length)
+                                        message.spotId = value;
+                                    else
+                                        delete message.spotId;
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.objectGeneration = value;
+                                    else
+                                        delete message.objectGeneration;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a SpotRef message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape} SpotRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    SpotRef.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a SpotRef message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    SpotRef.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                            if (!$util.isString(message.spotId))
+                                return "spotId: string expected";
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                            if (!$util.isInteger(message.objectGeneration) && !(message.objectGeneration && $util.isInteger(message.objectGeneration.low) && $util.isInteger(message.objectGeneration.high)))
+                                return "objectGeneration: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates a SpotRef message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.SpotRef} SpotRef
+                     */
+                    SpotRef.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.SpotRef)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.SpotRef: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.SpotRef();
+                        if (object.spotId != null)
+                            if (typeof object.spotId !== "string" || object.spotId.length)
+                                message.spotId = $String(object.spotId);
+                        if (object.objectGeneration != null)
+                            if (typeof object.objectGeneration === "object" ? object.objectGeneration.low || object.objectGeneration.high : $Number(object.objectGeneration) !== 0)
+                                if ($util.Long)
+                                    message.objectGeneration = $util.Long.fromValue(object.objectGeneration, true);
+                                else if (typeof object.objectGeneration === "string")
+                                    message.objectGeneration = $parseInt(object.objectGeneration, 10);
+                                else if (typeof object.objectGeneration === "number")
+                                    message.objectGeneration = object.objectGeneration;
+                                else if (typeof object.objectGeneration === "object")
+                                    message.objectGeneration = new $util.LongBits(object.objectGeneration.low >>> 0, object.objectGeneration.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a SpotRef message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRef} message SpotRef
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    SpotRef.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.spotId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.objectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.objectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                            object.spotId = message.spotId;
+                        if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.objectGeneration = typeof message.objectGeneration === "number" ? $BigInt(message.objectGeneration) : $util.Long.fromBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.objectGeneration === "number")
+                                object.objectGeneration = options.longs === $String ? $String(message.objectGeneration) : message.objectGeneration;
+                            else
+                                object.objectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.objectGeneration) : options.longs === $Number ? new $util.LongBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0).toNumber(true) : message.objectGeneration;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this SpotRef to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    SpotRef.prototype.toJSON = function() {
+                        return SpotRef.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for SpotRef
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.SpotRef
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    SpotRef.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.SpotRef";
+                    };
+
+                    return SpotRef;
+                })();
+
+                v1.ActorRouteFence = (function() {
+
+                    /**
+                     * Properties of an ActorRouteFence.
+                     * @typedef {Object} zlink.experiment.service.v1.ActorRouteFence.$Properties
+                     * @property {zlink.experiment.service.v1.ActorRef.$Properties|null} [actor] ActorRouteFence actor
+                     * @property {Uint8Array|null} [targetNodeRid] ActorRouteFence targetNodeRid
+                     * @property {number|Long|null} [targetNodeGeneration] ActorRouteFence targetNodeGeneration
+                     * @property {number|Long|null} [expectedAuthorityOwnerGeneration] ActorRouteFence expectedAuthorityOwnerGeneration
+                     * @property {number|Long|null} [expectedOwnerLeaseGeneration] ActorRouteFence expectedOwnerLeaseGeneration
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of an ActorRouteFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IActorRouteFence
+                     * @augments zlink.experiment.service.v1.ActorRouteFence.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.ActorRouteFence.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of an ActorRouteFence.
+                     * @typedef {zlink.experiment.service.v1.ActorRouteFence.$Properties} zlink.experiment.service.v1.ActorRouteFence.$Shape
+                     */
+
+                    /**
+                     * Constructs a new ActorRouteFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents an ActorRouteFence.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.ActorRouteFence.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var ActorRouteFence = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * ActorRouteFence actor.
+                     * @member {zlink.experiment.service.v1.ActorRef.$Properties|null|undefined} actor
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.actor = null;
+
+                    /**
+                     * ActorRouteFence targetNodeRid.
+                     * @member {Uint8Array} targetNodeRid
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.targetNodeRid = $util.newBuffer([]);
+
+                    /**
+                     * ActorRouteFence targetNodeGeneration.
+                     * @member {number|Long} targetNodeGeneration
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.targetNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * ActorRouteFence expectedAuthorityOwnerGeneration.
+                     * @member {number|Long} expectedAuthorityOwnerGeneration
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.expectedAuthorityOwnerGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * ActorRouteFence expectedOwnerLeaseGeneration.
+                     * @member {number|Long} expectedOwnerLeaseGeneration
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     */
+                    ActorRouteFence.prototype.expectedOwnerLeaseGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * Creates a new ActorRouteFence instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRouteFence.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence} ActorRouteFence instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.ActorRouteFence.$Shape): zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.ActorRouteFence.$Properties): zlink.experiment.service.v1.ActorRouteFence;
+                     * }}
+                     */
+                    ActorRouteFence.create = function(properties) {
+                        return new ActorRouteFence(properties);
+                    };
+
+                    /**
+                     * Encodes the specified ActorRouteFence message. Does not implicitly {@link zlink.experiment.service.v1.ActorRouteFence.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRouteFence.$Properties} message ActorRouteFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorRouteFence.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                            $root.zlink.experiment.service.v1.ActorRef.encode(message.actor, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid") && message.targetNodeRid.length)
+                            writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.targetNodeRid);
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration") && (typeof message.targetNodeGeneration === "object" ? message.targetNodeGeneration.low || message.targetNodeGeneration.high : message.targetNodeGeneration !== 0))
+                            writer.uint32(/* id 3, wireType 1 =*/25).fixed64(message.targetNodeGeneration);
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration") && (typeof message.expectedAuthorityOwnerGeneration === "object" ? message.expectedAuthorityOwnerGeneration.low || message.expectedAuthorityOwnerGeneration.high : message.expectedAuthorityOwnerGeneration !== 0))
+                            writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.expectedAuthorityOwnerGeneration);
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration") && (typeof message.expectedOwnerLeaseGeneration === "object" ? message.expectedOwnerLeaseGeneration.low || message.expectedOwnerLeaseGeneration.high : message.expectedOwnerLeaseGeneration !== 0))
+                            writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.expectedOwnerLeaseGeneration);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified ActorRouteFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorRouteFence.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRouteFence.$Properties} message ActorRouteFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorRouteFence.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes an ActorRouteFence message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape} ActorRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorRouteFence.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.ActorRouteFence();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.actor = $root.zlink.experiment.service.v1.ActorRef.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.bytes()).length)
+                                        message.targetNodeRid = value;
+                                    else
+                                        delete message.targetNodeRid;
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 1)
+                                        break;
+                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.targetNodeGeneration = value;
+                                    else
+                                        delete message.targetNodeGeneration;
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.expectedAuthorityOwnerGeneration = value;
+                                    else
+                                        delete message.expectedAuthorityOwnerGeneration;
+                                    continue;
+                                }
+                            case 5: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.expectedOwnerLeaseGeneration = value;
+                                    else
+                                        delete message.expectedOwnerLeaseGeneration;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes an ActorRouteFence message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape} ActorRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorRouteFence.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies an ActorRouteFence message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    ActorRouteFence.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
+                            var error = $root.zlink.experiment.service.v1.ActorRef.verify(message.actor, _depth + 1);
+                            if (error)
+                                return "actor." + error;
+                        }
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            if (!(message.targetNodeRid && typeof message.targetNodeRid.length === "number" || $util.isString(message.targetNodeRid)))
+                                return "targetNodeRid: buffer expected";
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (!$util.isInteger(message.targetNodeGeneration) && !(message.targetNodeGeneration && $util.isInteger(message.targetNodeGeneration.low) && $util.isInteger(message.targetNodeGeneration.high)))
+                                return "targetNodeGeneration: integer|Long expected";
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                            if (!$util.isInteger(message.expectedAuthorityOwnerGeneration) && !(message.expectedAuthorityOwnerGeneration && $util.isInteger(message.expectedAuthorityOwnerGeneration.low) && $util.isInteger(message.expectedAuthorityOwnerGeneration.high)))
+                                return "expectedAuthorityOwnerGeneration: integer|Long expected";
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration"))
+                            if (!$util.isInteger(message.expectedOwnerLeaseGeneration) && !(message.expectedOwnerLeaseGeneration && $util.isInteger(message.expectedOwnerLeaseGeneration.low) && $util.isInteger(message.expectedOwnerLeaseGeneration.high)))
+                                return "expectedOwnerLeaseGeneration: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates an ActorRouteFence message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence} ActorRouteFence
+                     */
+                    ActorRouteFence.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.ActorRouteFence)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.ActorRouteFence: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.ActorRouteFence();
+                        if (object.actor != null) {
+                            if (!$util.isObject(object.actor))
+                                throw $TypeError(".zlink.experiment.service.v1.ActorRouteFence.actor: object expected");
+                            message.actor = $root.zlink.experiment.service.v1.ActorRef.fromObject(object.actor, _depth + 1);
+                        }
+                        if (object.targetNodeRid != null)
+                            if (object.targetNodeRid.length)
+                                if (typeof object.targetNodeRid === "string")
+                                    $util.base64.decode(object.targetNodeRid, message.targetNodeRid = $util.newBuffer($util.base64.length(object.targetNodeRid)), 0);
+                                else if (object.targetNodeRid.length >= 0)
+                                    message.targetNodeRid = object.targetNodeRid;
+                        if (object.targetNodeGeneration != null)
+                            if (typeof object.targetNodeGeneration === "object" ? object.targetNodeGeneration.low || object.targetNodeGeneration.high : $Number(object.targetNodeGeneration) !== 0)
+                                if ($util.Long)
+                                    message.targetNodeGeneration = $util.Long.fromValue(object.targetNodeGeneration, true);
+                                else if (typeof object.targetNodeGeneration === "string")
+                                    message.targetNodeGeneration = $parseInt(object.targetNodeGeneration, 10);
+                                else if (typeof object.targetNodeGeneration === "number")
+                                    message.targetNodeGeneration = object.targetNodeGeneration;
+                                else if (typeof object.targetNodeGeneration === "object")
+                                    message.targetNodeGeneration = new $util.LongBits(object.targetNodeGeneration.low >>> 0, object.targetNodeGeneration.high >>> 0).toNumber(true);
+                        if (object.expectedAuthorityOwnerGeneration != null)
+                            if (typeof object.expectedAuthorityOwnerGeneration === "object" ? object.expectedAuthorityOwnerGeneration.low || object.expectedAuthorityOwnerGeneration.high : $Number(object.expectedAuthorityOwnerGeneration) !== 0)
+                                if ($util.Long)
+                                    message.expectedAuthorityOwnerGeneration = $util.Long.fromValue(object.expectedAuthorityOwnerGeneration, true);
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "string")
+                                    message.expectedAuthorityOwnerGeneration = $parseInt(object.expectedAuthorityOwnerGeneration, 10);
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "number")
+                                    message.expectedAuthorityOwnerGeneration = object.expectedAuthorityOwnerGeneration;
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "object")
+                                    message.expectedAuthorityOwnerGeneration = new $util.LongBits(object.expectedAuthorityOwnerGeneration.low >>> 0, object.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true);
+                        if (object.expectedOwnerLeaseGeneration != null)
+                            if (typeof object.expectedOwnerLeaseGeneration === "object" ? object.expectedOwnerLeaseGeneration.low || object.expectedOwnerLeaseGeneration.high : $Number(object.expectedOwnerLeaseGeneration) !== 0)
+                                if ($util.Long)
+                                    message.expectedOwnerLeaseGeneration = $util.Long.fromValue(object.expectedOwnerLeaseGeneration, true);
+                                else if (typeof object.expectedOwnerLeaseGeneration === "string")
+                                    message.expectedOwnerLeaseGeneration = $parseInt(object.expectedOwnerLeaseGeneration, 10);
+                                else if (typeof object.expectedOwnerLeaseGeneration === "number")
+                                    message.expectedOwnerLeaseGeneration = object.expectedOwnerLeaseGeneration;
+                                else if (typeof object.expectedOwnerLeaseGeneration === "object")
+                                    message.expectedOwnerLeaseGeneration = new $util.LongBits(object.expectedOwnerLeaseGeneration.low >>> 0, object.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from an ActorRouteFence message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorRouteFence} message ActorRouteFence
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    ActorRouteFence.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.actor = null;
+                            if (options.bytes === $String)
+                                object.targetNodeRid = "";
+                            else {
+                                object.targetNodeRid = [];
+                                if (options.bytes !== $Array)
+                                    object.targetNodeRid = $util.newBuffer(object.targetNodeRid);
+                            }
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.targetNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.targetNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                            object.actor = $root.zlink.experiment.service.v1.ActorRef.toObject(message.actor, options, _depth + 1);
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            object.targetNodeRid = options.bytes === $String ? $util.base64.encode(message.targetNodeRid, 0, message.targetNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.targetNodeRid) : message.targetNodeRid;
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.targetNodeGeneration = typeof message.targetNodeGeneration === "number" ? $BigInt(message.targetNodeGeneration) : $util.Long.fromBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.targetNodeGeneration === "number")
+                                object.targetNodeGeneration = options.longs === $String ? $String(message.targetNodeGeneration) : message.targetNodeGeneration;
+                            else
+                                object.targetNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0).toNumber(true) : message.targetNodeGeneration;
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.expectedAuthorityOwnerGeneration = typeof message.expectedAuthorityOwnerGeneration === "number" ? $BigInt(message.expectedAuthorityOwnerGeneration) : $util.Long.fromBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.expectedAuthorityOwnerGeneration === "number")
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? $String(message.expectedAuthorityOwnerGeneration) : message.expectedAuthorityOwnerGeneration;
+                            else
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedAuthorityOwnerGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true) : message.expectedAuthorityOwnerGeneration;
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.expectedOwnerLeaseGeneration = typeof message.expectedOwnerLeaseGeneration === "number" ? $BigInt(message.expectedOwnerLeaseGeneration) : $util.Long.fromBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.expectedOwnerLeaseGeneration === "number")
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? $String(message.expectedOwnerLeaseGeneration) : message.expectedOwnerLeaseGeneration;
+                            else
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedOwnerLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true) : message.expectedOwnerLeaseGeneration;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this ActorRouteFence to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    ActorRouteFence.prototype.toJSON = function() {
+                        return ActorRouteFence.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for ActorRouteFence
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.ActorRouteFence
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    ActorRouteFence.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.ActorRouteFence";
+                    };
+
+                    return ActorRouteFence;
+                })();
+
+                v1.SpotRouteFence = (function() {
+
+                    /**
+                     * Properties of a SpotRouteFence.
+                     * @typedef {Object} zlink.experiment.service.v1.SpotRouteFence.$Properties
+                     * @property {zlink.experiment.service.v1.SpotRef.$Properties|null} [spot] SpotRouteFence spot
+                     * @property {Uint8Array|null} [targetNodeRid] SpotRouteFence targetNodeRid
+                     * @property {number|Long|null} [targetNodeGeneration] SpotRouteFence targetNodeGeneration
+                     * @property {number|Long|null} [expectedAuthorityOwnerGeneration] SpotRouteFence expectedAuthorityOwnerGeneration
+                     * @property {number|Long|null} [expectedOwnerLeaseGeneration] SpotRouteFence expectedOwnerLeaseGeneration
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a SpotRouteFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface ISpotRouteFence
+                     * @augments zlink.experiment.service.v1.SpotRouteFence.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.SpotRouteFence.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a SpotRouteFence.
+                     * @typedef {zlink.experiment.service.v1.SpotRouteFence.$Properties} zlink.experiment.service.v1.SpotRouteFence.$Shape
+                     */
+
+                    /**
+                     * Constructs a new SpotRouteFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a SpotRouteFence.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.SpotRouteFence.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var SpotRouteFence = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * SpotRouteFence spot.
+                     * @member {zlink.experiment.service.v1.SpotRef.$Properties|null|undefined} spot
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.spot = null;
+
+                    /**
+                     * SpotRouteFence targetNodeRid.
+                     * @member {Uint8Array} targetNodeRid
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.targetNodeRid = $util.newBuffer([]);
+
+                    /**
+                     * SpotRouteFence targetNodeGeneration.
+                     * @member {number|Long} targetNodeGeneration
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.targetNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * SpotRouteFence expectedAuthorityOwnerGeneration.
+                     * @member {number|Long} expectedAuthorityOwnerGeneration
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.expectedAuthorityOwnerGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * SpotRouteFence expectedOwnerLeaseGeneration.
+                     * @member {number|Long} expectedOwnerLeaseGeneration
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     */
+                    SpotRouteFence.prototype.expectedOwnerLeaseGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * Creates a new SpotRouteFence instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRouteFence.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence} SpotRouteFence instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.SpotRouteFence.$Shape): zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.SpotRouteFence.$Properties): zlink.experiment.service.v1.SpotRouteFence;
+                     * }}
+                     */
+                    SpotRouteFence.create = function(properties) {
+                        return new SpotRouteFence(properties);
+                    };
+
+                    /**
+                     * Encodes the specified SpotRouteFence message. Does not implicitly {@link zlink.experiment.service.v1.SpotRouteFence.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRouteFence.$Properties} message SpotRouteFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    SpotRouteFence.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
+                            $root.zlink.experiment.service.v1.SpotRef.encode(message.spot, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid") && message.targetNodeRid.length)
+                            writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.targetNodeRid);
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration") && (typeof message.targetNodeGeneration === "object" ? message.targetNodeGeneration.low || message.targetNodeGeneration.high : message.targetNodeGeneration !== 0))
+                            writer.uint32(/* id 3, wireType 1 =*/25).fixed64(message.targetNodeGeneration);
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration") && (typeof message.expectedAuthorityOwnerGeneration === "object" ? message.expectedAuthorityOwnerGeneration.low || message.expectedAuthorityOwnerGeneration.high : message.expectedAuthorityOwnerGeneration !== 0))
+                            writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.expectedAuthorityOwnerGeneration);
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration") && (typeof message.expectedOwnerLeaseGeneration === "object" ? message.expectedOwnerLeaseGeneration.low || message.expectedOwnerLeaseGeneration.high : message.expectedOwnerLeaseGeneration !== 0))
+                            writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.expectedOwnerLeaseGeneration);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified SpotRouteFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.SpotRouteFence.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRouteFence.$Properties} message SpotRouteFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    SpotRouteFence.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a SpotRouteFence message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape} SpotRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    SpotRouteFence.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.SpotRouteFence();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.spot = $root.zlink.experiment.service.v1.SpotRef.decode(reader, reader.size(), $undefined, _depth + 1, message.spot);
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.bytes()).length)
+                                        message.targetNodeRid = value;
+                                    else
+                                        delete message.targetNodeRid;
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 1)
+                                        break;
+                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.targetNodeGeneration = value;
+                                    else
+                                        delete message.targetNodeGeneration;
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.expectedAuthorityOwnerGeneration = value;
+                                    else
+                                        delete message.expectedAuthorityOwnerGeneration;
+                                    continue;
+                                }
+                            case 5: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.expectedOwnerLeaseGeneration = value;
+                                    else
+                                        delete message.expectedOwnerLeaseGeneration;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a SpotRouteFence message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape} SpotRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    SpotRouteFence.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a SpotRouteFence message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    SpotRouteFence.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot")) {
+                            var error = $root.zlink.experiment.service.v1.SpotRef.verify(message.spot, _depth + 1);
+                            if (error)
+                                return "spot." + error;
+                        }
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            if (!(message.targetNodeRid && typeof message.targetNodeRid.length === "number" || $util.isString(message.targetNodeRid)))
+                                return "targetNodeRid: buffer expected";
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (!$util.isInteger(message.targetNodeGeneration) && !(message.targetNodeGeneration && $util.isInteger(message.targetNodeGeneration.low) && $util.isInteger(message.targetNodeGeneration.high)))
+                                return "targetNodeGeneration: integer|Long expected";
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                            if (!$util.isInteger(message.expectedAuthorityOwnerGeneration) && !(message.expectedAuthorityOwnerGeneration && $util.isInteger(message.expectedAuthorityOwnerGeneration.low) && $util.isInteger(message.expectedAuthorityOwnerGeneration.high)))
+                                return "expectedAuthorityOwnerGeneration: integer|Long expected";
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration"))
+                            if (!$util.isInteger(message.expectedOwnerLeaseGeneration) && !(message.expectedOwnerLeaseGeneration && $util.isInteger(message.expectedOwnerLeaseGeneration.low) && $util.isInteger(message.expectedOwnerLeaseGeneration.high)))
+                                return "expectedOwnerLeaseGeneration: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates a SpotRouteFence message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence} SpotRouteFence
+                     */
+                    SpotRouteFence.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.SpotRouteFence)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.SpotRouteFence: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.SpotRouteFence();
+                        if (object.spot != null) {
+                            if (!$util.isObject(object.spot))
+                                throw $TypeError(".zlink.experiment.service.v1.SpotRouteFence.spot: object expected");
+                            message.spot = $root.zlink.experiment.service.v1.SpotRef.fromObject(object.spot, _depth + 1);
+                        }
+                        if (object.targetNodeRid != null)
+                            if (object.targetNodeRid.length)
+                                if (typeof object.targetNodeRid === "string")
+                                    $util.base64.decode(object.targetNodeRid, message.targetNodeRid = $util.newBuffer($util.base64.length(object.targetNodeRid)), 0);
+                                else if (object.targetNodeRid.length >= 0)
+                                    message.targetNodeRid = object.targetNodeRid;
+                        if (object.targetNodeGeneration != null)
+                            if (typeof object.targetNodeGeneration === "object" ? object.targetNodeGeneration.low || object.targetNodeGeneration.high : $Number(object.targetNodeGeneration) !== 0)
+                                if ($util.Long)
+                                    message.targetNodeGeneration = $util.Long.fromValue(object.targetNodeGeneration, true);
+                                else if (typeof object.targetNodeGeneration === "string")
+                                    message.targetNodeGeneration = $parseInt(object.targetNodeGeneration, 10);
+                                else if (typeof object.targetNodeGeneration === "number")
+                                    message.targetNodeGeneration = object.targetNodeGeneration;
+                                else if (typeof object.targetNodeGeneration === "object")
+                                    message.targetNodeGeneration = new $util.LongBits(object.targetNodeGeneration.low >>> 0, object.targetNodeGeneration.high >>> 0).toNumber(true);
+                        if (object.expectedAuthorityOwnerGeneration != null)
+                            if (typeof object.expectedAuthorityOwnerGeneration === "object" ? object.expectedAuthorityOwnerGeneration.low || object.expectedAuthorityOwnerGeneration.high : $Number(object.expectedAuthorityOwnerGeneration) !== 0)
+                                if ($util.Long)
+                                    message.expectedAuthorityOwnerGeneration = $util.Long.fromValue(object.expectedAuthorityOwnerGeneration, true);
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "string")
+                                    message.expectedAuthorityOwnerGeneration = $parseInt(object.expectedAuthorityOwnerGeneration, 10);
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "number")
+                                    message.expectedAuthorityOwnerGeneration = object.expectedAuthorityOwnerGeneration;
+                                else if (typeof object.expectedAuthorityOwnerGeneration === "object")
+                                    message.expectedAuthorityOwnerGeneration = new $util.LongBits(object.expectedAuthorityOwnerGeneration.low >>> 0, object.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true);
+                        if (object.expectedOwnerLeaseGeneration != null)
+                            if (typeof object.expectedOwnerLeaseGeneration === "object" ? object.expectedOwnerLeaseGeneration.low || object.expectedOwnerLeaseGeneration.high : $Number(object.expectedOwnerLeaseGeneration) !== 0)
+                                if ($util.Long)
+                                    message.expectedOwnerLeaseGeneration = $util.Long.fromValue(object.expectedOwnerLeaseGeneration, true);
+                                else if (typeof object.expectedOwnerLeaseGeneration === "string")
+                                    message.expectedOwnerLeaseGeneration = $parseInt(object.expectedOwnerLeaseGeneration, 10);
+                                else if (typeof object.expectedOwnerLeaseGeneration === "number")
+                                    message.expectedOwnerLeaseGeneration = object.expectedOwnerLeaseGeneration;
+                                else if (typeof object.expectedOwnerLeaseGeneration === "object")
+                                    message.expectedOwnerLeaseGeneration = new $util.LongBits(object.expectedOwnerLeaseGeneration.low >>> 0, object.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a SpotRouteFence message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.SpotRouteFence} message SpotRouteFence
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    SpotRouteFence.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.spot = null;
+                            if (options.bytes === $String)
+                                object.targetNodeRid = "";
+                            else {
+                                object.targetNodeRid = [];
+                                if (options.bytes !== $Array)
+                                    object.targetNodeRid = $util.newBuffer(object.targetNodeRid);
+                            }
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.targetNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.targetNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
+                            object.spot = $root.zlink.experiment.service.v1.SpotRef.toObject(message.spot, options, _depth + 1);
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            object.targetNodeRid = options.bytes === $String ? $util.base64.encode(message.targetNodeRid, 0, message.targetNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.targetNodeRid) : message.targetNodeRid;
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.targetNodeGeneration = typeof message.targetNodeGeneration === "number" ? $BigInt(message.targetNodeGeneration) : $util.Long.fromBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.targetNodeGeneration === "number")
+                                object.targetNodeGeneration = options.longs === $String ? $String(message.targetNodeGeneration) : message.targetNodeGeneration;
+                            else
+                                object.targetNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0).toNumber(true) : message.targetNodeGeneration;
+                        if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.expectedAuthorityOwnerGeneration = typeof message.expectedAuthorityOwnerGeneration === "number" ? $BigInt(message.expectedAuthorityOwnerGeneration) : $util.Long.fromBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.expectedAuthorityOwnerGeneration === "number")
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? $String(message.expectedAuthorityOwnerGeneration) : message.expectedAuthorityOwnerGeneration;
+                            else
+                                object.expectedAuthorityOwnerGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedAuthorityOwnerGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true) : message.expectedAuthorityOwnerGeneration;
+                        if (message.expectedOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "expectedOwnerLeaseGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.expectedOwnerLeaseGeneration = typeof message.expectedOwnerLeaseGeneration === "number" ? $BigInt(message.expectedOwnerLeaseGeneration) : $util.Long.fromBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.expectedOwnerLeaseGeneration === "number")
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? $String(message.expectedOwnerLeaseGeneration) : message.expectedOwnerLeaseGeneration;
+                            else
+                                object.expectedOwnerLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedOwnerLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedOwnerLeaseGeneration.low >>> 0, message.expectedOwnerLeaseGeneration.high >>> 0).toNumber(true) : message.expectedOwnerLeaseGeneration;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this SpotRouteFence to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    SpotRouteFence.prototype.toJSON = function() {
+                        return SpotRouteFence.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for SpotRouteFence
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.SpotRouteFence
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    SpotRouteFence.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.SpotRouteFence";
+                    };
+
+                    return SpotRouteFence;
+                })();
+
+                v1.ActorJoin = (function() {
+
+                    /**
+                     * Properties of an ActorJoin.
+                     * @typedef {Object} zlink.experiment.service.v1.ActorJoin.$Properties
+                     * @property {number|Long|null} [correlation] ActorJoin correlation
+                     * @property {zlink.experiment.service.v1.ActorRouteFence.$Properties|null} [actor] ActorJoin actor
+                     * @property {boolean|null} [entry] ActorJoin entry
+                     * @property {zlink.experiment.service.v1.SpotRouteFence.$Properties|null} [targetSpot] ActorJoin targetSpot
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of an ActorJoin.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IActorJoin
+                     * @augments zlink.experiment.service.v1.ActorJoin.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.ActorJoin.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of an ActorJoin.
+                     * @typedef {zlink.experiment.service.v1.ActorJoin.$Properties} zlink.experiment.service.v1.ActorJoin.$Shape
+                     */
+
+                    /**
+                     * Constructs a new ActorJoin.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents an ActorJoin.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var ActorJoin = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * ActorJoin correlation.
+                     * @member {number|Long} correlation
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @instance
+                     */
+                    ActorJoin.prototype.correlation = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * ActorJoin actor.
+                     * @member {zlink.experiment.service.v1.ActorRouteFence.$Properties|null|undefined} actor
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @instance
+                     */
+                    ActorJoin.prototype.actor = null;
+
+                    /**
+                     * ActorJoin entry.
+                     * @member {boolean|null|undefined} entry
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @instance
+                     */
+                    ActorJoin.prototype.entry = null;
+
+                    /**
+                     * ActorJoin targetSpot.
+                     * @member {zlink.experiment.service.v1.SpotRouteFence.$Properties|null|undefined} targetSpot
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @instance
+                     */
+                    ActorJoin.prototype.targetSpot = null;
+
+                    // OneOf field names bound to virtual getters and setters
+                    var $oneOfFields;
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(ActorJoin.prototype, "_entry", {
+                        get: $util.oneOfGetter($oneOfFields = ["entry"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    /**
+                     * Creates a new ActorJoin instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.ActorJoin} ActorJoin instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.ActorJoin.$Shape): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.ActorJoin.$Properties): zlink.experiment.service.v1.ActorJoin;
+                     * }}
+                     */
+                    ActorJoin.create = function(properties) {
+                        return new ActorJoin(properties);
+                    };
+
+                    /**
+                     * Encodes the specified ActorJoin message. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties} message ActorJoin message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorJoin.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation") && (typeof message.correlation === "object" ? message.correlation.low || message.correlation.high : message.correlation !== 0))
+                            writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.correlation);
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                            $root.zlink.experiment.service.v1.ActorRouteFence.encode(message.actor, writer.uint32(/* id 2, wireType 2 =*/18).fork(), _depth + 1).ldelim();
+                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry"))
+                            writer.uint32(/* id 3, wireType 0 =*/24).bool(message.entry);
+                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot"))
+                            $root.zlink.experiment.service.v1.SpotRouteFence.encode(message.targetSpot, writer.uint32(/* id 4, wireType 2 =*/34).fork(), _depth + 1).ldelim();
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified ActorJoin message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties} message ActorJoin message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    ActorJoin.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes an ActorJoin message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorJoin.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.ActorJoin();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.correlation = value;
+                                    else
+                                        delete message.correlation;
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.actor = $root.zlink.experiment.service.v1.ActorRouteFence.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 0)
+                                        break;
+                                    message.entry = reader.bool();
+                                    message._entry = "entry";
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.targetSpot = $root.zlink.experiment.service.v1.SpotRouteFence.decode(reader, reader.size(), $undefined, _depth + 1, message.targetSpot);
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes an ActorJoin message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    ActorJoin.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies an ActorJoin message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    ActorJoin.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        var properties = {};
+                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation"))
+                            if (!$util.isInteger(message.correlation) && !(message.correlation && $util.isInteger(message.correlation.low) && $util.isInteger(message.correlation.high)))
+                                return "correlation: integer|Long expected";
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
+                            var error = $root.zlink.experiment.service.v1.ActorRouteFence.verify(message.actor, _depth + 1);
+                            if (error)
+                                return "actor." + error;
+                        }
+                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry")) {
+                            properties._entry = 1;
+                            if (typeof message.entry !== "boolean")
+                                return "entry: boolean expected";
+                        }
+                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot")) {
+                            var error = $root.zlink.experiment.service.v1.SpotRouteFence.verify(message.targetSpot, _depth + 1);
+                            if (error)
+                                return "targetSpot." + error;
+                        }
+                        return null;
+                    };
+
+                    /**
+                     * Creates an ActorJoin message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.ActorJoin} ActorJoin
+                     */
+                    ActorJoin.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.ActorJoin)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.ActorJoin: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.ActorJoin();
+                        if (object.correlation != null)
+                            if (typeof object.correlation === "object" ? object.correlation.low || object.correlation.high : $Number(object.correlation) !== 0)
+                                if ($util.Long)
+                                    message.correlation = $util.Long.fromValue(object.correlation, true);
+                                else if (typeof object.correlation === "string")
+                                    message.correlation = $parseInt(object.correlation, 10);
+                                else if (typeof object.correlation === "number")
+                                    message.correlation = object.correlation;
+                                else if (typeof object.correlation === "object")
+                                    message.correlation = new $util.LongBits(object.correlation.low >>> 0, object.correlation.high >>> 0).toNumber(true);
+                        if (object.actor != null) {
+                            if (!$util.isObject(object.actor))
+                                throw $TypeError(".zlink.experiment.service.v1.ActorJoin.actor: object expected");
+                            message.actor = $root.zlink.experiment.service.v1.ActorRouteFence.fromObject(object.actor, _depth + 1);
+                        }
+                        if (object.entry != null)
+                            message.entry = $Boolean(object.entry);
+                        if (object.targetSpot != null) {
+                            if (!$util.isObject(object.targetSpot))
+                                throw $TypeError(".zlink.experiment.service.v1.ActorJoin.targetSpot: object expected");
+                            message.targetSpot = $root.zlink.experiment.service.v1.SpotRouteFence.fromObject(object.targetSpot, _depth + 1);
+                        }
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from an ActorJoin message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {zlink.experiment.service.v1.ActorJoin} message ActorJoin
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    ActorJoin.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.correlation = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.correlation = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.actor = null;
+                            object.targetSpot = null;
+                        }
+                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.correlation = typeof message.correlation === "number" ? $BigInt(message.correlation) : $util.Long.fromBits(message.correlation.low >>> 0, message.correlation.high >>> 0, true).toBigInt();
+                            else if (typeof message.correlation === "number")
+                                object.correlation = options.longs === $String ? $String(message.correlation) : message.correlation;
+                            else
+                                object.correlation = options.longs === $String ? $util.Long.prototype.toString.call(message.correlation) : options.longs === $Number ? new $util.LongBits(message.correlation.low >>> 0, message.correlation.high >>> 0).toNumber(true) : message.correlation;
+                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                            object.actor = $root.zlink.experiment.service.v1.ActorRouteFence.toObject(message.actor, options, _depth + 1);
+                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry"))
+                            object.entry = message.entry;
+                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot"))
+                            object.targetSpot = $root.zlink.experiment.service.v1.SpotRouteFence.toObject(message.targetSpot, options, _depth + 1);
+                        return object;
+                    };
+
+                    /**
+                     * Converts this ActorJoin to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    ActorJoin.prototype.toJSON = function() {
+                        return ActorJoin.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for ActorJoin
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.ActorJoin
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    ActorJoin.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.ActorJoin";
+                    };
+
+                    return ActorJoin;
+                })();
+
+                v1.RelocationId = (function() {
+
+                    /**
+                     * Properties of a RelocationId.
+                     * @typedef {Object} zlink.experiment.service.v1.RelocationId.$Properties
+                     * @property {number|Long|null} [high] RelocationId high
+                     * @property {number|Long|null} [low] RelocationId low
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a RelocationId.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IRelocationId
+                     * @augments zlink.experiment.service.v1.RelocationId.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.RelocationId.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a RelocationId.
+                     * @typedef {zlink.experiment.service.v1.RelocationId.$Properties} zlink.experiment.service.v1.RelocationId.$Shape
+                     */
+
+                    /**
+                     * Constructs a new RelocationId.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a RelocationId.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.RelocationId.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var RelocationId = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * RelocationId high.
+                     * @member {number|Long|null|undefined} high
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @instance
+                     */
+                    RelocationId.prototype.high = null;
+
+                    /**
+                     * RelocationId low.
+                     * @member {number|Long|null|undefined} low
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @instance
+                     */
+                    RelocationId.prototype.low = null;
+
+                    // OneOf field names bound to virtual getters and setters
+                    var $oneOfFields;
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationId.prototype, "_high", {
+                        get: $util.oneOfGetter($oneOfFields = ["high"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationId.prototype, "_low", {
+                        get: $util.oneOfGetter($oneOfFields = ["low"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    /**
+                     * Creates a new RelocationId instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationId.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.RelocationId} RelocationId instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.RelocationId.$Shape): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.RelocationId.$Properties): zlink.experiment.service.v1.RelocationId;
+                     * }}
+                     */
+                    RelocationId.create = function(properties) {
+                        return new RelocationId(properties);
+                    };
+
+                    /**
+                     * Encodes the specified RelocationId message. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationId.$Properties} message RelocationId message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationId.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.high != null && $Object.hasOwnProperty.call(message, "high"))
+                            writer.uint32(/* id 1, wireType 1 =*/9).fixed64(message.high);
+                        if (message.low != null && $Object.hasOwnProperty.call(message, "low"))
+                            writer.uint32(/* id 2, wireType 1 =*/17).fixed64(message.low);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified RelocationId message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationId.$Properties} message RelocationId message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationId.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a RelocationId message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationId.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.RelocationId();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 1)
+                                        break;
+                                    message.high = reader.fixed64();
+                                    message._high = "high";
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 1)
+                                        break;
+                                    message.low = reader.fixed64();
+                                    message._low = "low";
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a RelocationId message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationId.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a RelocationId message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    RelocationId.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        var properties = {};
+                        if (message.high != null && $Object.hasOwnProperty.call(message, "high")) {
+                            properties._high = 1;
+                            if (!$util.isInteger(message.high) && !(message.high && $util.isInteger(message.high.low) && $util.isInteger(message.high.high)))
+                                return "high: integer|Long expected";
+                        }
+                        if (message.low != null && $Object.hasOwnProperty.call(message, "low")) {
+                            properties._low = 1;
+                            if (!$util.isInteger(message.low) && !(message.low && $util.isInteger(message.low.low) && $util.isInteger(message.low.high)))
+                                return "low: integer|Long expected";
+                        }
+                        return null;
+                    };
+
+                    /**
+                     * Creates a RelocationId message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.RelocationId} RelocationId
+                     */
+                    RelocationId.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.RelocationId)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.RelocationId: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.RelocationId();
+                        if (object.high != null)
+                            if ($util.Long)
+                                message.high = $util.Long.fromValue(object.high, true);
+                            else if (typeof object.high === "string")
+                                message.high = $parseInt(object.high, 10);
+                            else if (typeof object.high === "number")
+                                message.high = object.high;
+                            else if (typeof object.high === "object")
+                                message.high = new $util.LongBits(object.high.low >>> 0, object.high.high >>> 0).toNumber(true);
+                        if (object.low != null)
+                            if ($util.Long)
+                                message.low = $util.Long.fromValue(object.low, true);
+                            else if (typeof object.low === "string")
+                                message.low = $parseInt(object.low, 10);
+                            else if (typeof object.low === "number")
+                                message.low = object.low;
+                            else if (typeof object.low === "object")
+                                message.low = new $util.LongBits(object.low.low >>> 0, object.low.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a RelocationId message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationId} message RelocationId
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    RelocationId.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (message.high != null && $Object.hasOwnProperty.call(message, "high"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.high = typeof message.high === "number" ? $BigInt(message.high) : $util.Long.fromBits(message.high.low >>> 0, message.high.high >>> 0, true).toBigInt();
+                            else if (typeof message.high === "number")
+                                object.high = options.longs === $String ? $String(message.high) : message.high;
+                            else
+                                object.high = options.longs === $String ? $util.Long.prototype.toString.call(message.high) : options.longs === $Number ? new $util.LongBits(message.high.low >>> 0, message.high.high >>> 0).toNumber(true) : message.high;
+                        if (message.low != null && $Object.hasOwnProperty.call(message, "low"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.low = typeof message.low === "number" ? $BigInt(message.low) : $util.Long.fromBits(message.low.low >>> 0, message.low.high >>> 0, true).toBigInt();
+                            else if (typeof message.low === "number")
+                                object.low = options.longs === $String ? $String(message.low) : message.low;
+                            else
+                                object.low = options.longs === $String ? $util.Long.prototype.toString.call(message.low) : options.longs === $Number ? new $util.LongBits(message.low.low >>> 0, message.low.high >>> 0).toNumber(true) : message.low;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this RelocationId to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    RelocationId.prototype.toJSON = function() {
+                        return RelocationId.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for RelocationId
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.RelocationId
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    RelocationId.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.RelocationId";
+                    };
+
+                    return RelocationId;
+                })();
+
+                v1.RelocationCoordinatorFence = (function() {
+
+                    /**
+                     * Properties of a RelocationCoordinatorFence.
+                     * @typedef {Object} zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties
+                     * @property {string|null} [coordinatorOwnerId] RelocationCoordinatorFence coordinatorOwnerId
+                     * @property {number|Long|null} [coordinatorLeaseGeneration] RelocationCoordinatorFence coordinatorLeaseGeneration
+                     * @property {Uint8Array|null} [coordinatorNodeRid] RelocationCoordinatorFence coordinatorNodeRid
+                     * @property {number|Long|null} [coordinatorNodeGeneration] RelocationCoordinatorFence coordinatorNodeGeneration
+                     * @property {string|null} [expectedAuthorityStoreVersion] RelocationCoordinatorFence expectedAuthorityStoreVersion
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a RelocationCoordinatorFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IRelocationCoordinatorFence
+                     * @augments zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a RelocationCoordinatorFence.
+                     * @typedef {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties} zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape
+                     */
+
+                    /**
+                     * Constructs a new RelocationCoordinatorFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a RelocationCoordinatorFence.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var RelocationCoordinatorFence = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * RelocationCoordinatorFence coordinatorOwnerId.
+                     * @member {string} coordinatorOwnerId
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     */
+                    RelocationCoordinatorFence.prototype.coordinatorOwnerId = "";
+
+                    /**
+                     * RelocationCoordinatorFence coordinatorLeaseGeneration.
+                     * @member {number|Long} coordinatorLeaseGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     */
+                    RelocationCoordinatorFence.prototype.coordinatorLeaseGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * RelocationCoordinatorFence coordinatorNodeRid.
+                     * @member {Uint8Array} coordinatorNodeRid
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     */
+                    RelocationCoordinatorFence.prototype.coordinatorNodeRid = $util.newBuffer([]);
+
+                    /**
+                     * RelocationCoordinatorFence coordinatorNodeGeneration.
+                     * @member {number|Long} coordinatorNodeGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     */
+                    RelocationCoordinatorFence.prototype.coordinatorNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * RelocationCoordinatorFence expectedAuthorityStoreVersion.
+                     * @member {string} expectedAuthorityStoreVersion
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     */
+                    RelocationCoordinatorFence.prototype.expectedAuthorityStoreVersion = "";
+
+                    /**
+                     * Creates a new RelocationCoordinatorFence instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence} RelocationCoordinatorFence instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape): zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties): zlink.experiment.service.v1.RelocationCoordinatorFence;
+                     * }}
+                     */
+                    RelocationCoordinatorFence.create = function(properties) {
+                        return new RelocationCoordinatorFence(properties);
+                    };
+
+                    /**
+                     * Encodes the specified RelocationCoordinatorFence message. Does not implicitly {@link zlink.experiment.service.v1.RelocationCoordinatorFence.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties} message RelocationCoordinatorFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationCoordinatorFence.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.coordinatorOwnerId != null && $Object.hasOwnProperty.call(message, "coordinatorOwnerId") && message.coordinatorOwnerId !== "")
+                            writer.uint32(/* id 1, wireType 2 =*/10).string(message.coordinatorOwnerId);
+                        if (message.coordinatorLeaseGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorLeaseGeneration") && (typeof message.coordinatorLeaseGeneration === "object" ? message.coordinatorLeaseGeneration.low || message.coordinatorLeaseGeneration.high : message.coordinatorLeaseGeneration !== 0))
+                            writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.coordinatorLeaseGeneration);
+                        if (message.coordinatorNodeRid != null && $Object.hasOwnProperty.call(message, "coordinatorNodeRid") && message.coordinatorNodeRid.length)
+                            writer.uint32(/* id 3, wireType 2 =*/26).bytes(message.coordinatorNodeRid);
+                        if (message.coordinatorNodeGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorNodeGeneration") && (typeof message.coordinatorNodeGeneration === "object" ? message.coordinatorNodeGeneration.low || message.coordinatorNodeGeneration.high : message.coordinatorNodeGeneration !== 0))
+                            writer.uint32(/* id 4, wireType 1 =*/33).fixed64(message.coordinatorNodeGeneration);
+                        if (message.expectedAuthorityStoreVersion != null && $Object.hasOwnProperty.call(message, "expectedAuthorityStoreVersion") && message.expectedAuthorityStoreVersion !== "")
+                            writer.uint32(/* id 5, wireType 2 =*/42).string(message.expectedAuthorityStoreVersion);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified RelocationCoordinatorFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationCoordinatorFence.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties} message RelocationCoordinatorFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationCoordinatorFence.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a RelocationCoordinatorFence message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape} RelocationCoordinatorFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationCoordinatorFence.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.RelocationCoordinatorFence();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.stringVerify()).length)
+                                        message.coordinatorOwnerId = value;
+                                    else
+                                        delete message.coordinatorOwnerId;
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.coordinatorLeaseGeneration = value;
+                                    else
+                                        delete message.coordinatorLeaseGeneration;
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.bytes()).length)
+                                        message.coordinatorNodeRid = value;
+                                    else
+                                        delete message.coordinatorNodeRid;
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 1)
+                                        break;
+                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.coordinatorNodeGeneration = value;
+                                    else
+                                        delete message.coordinatorNodeGeneration;
+                                    continue;
+                                }
+                            case 5: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.stringVerify()).length)
+                                        message.expectedAuthorityStoreVersion = value;
+                                    else
+                                        delete message.expectedAuthorityStoreVersion;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a RelocationCoordinatorFence message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape} RelocationCoordinatorFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationCoordinatorFence.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a RelocationCoordinatorFence message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    RelocationCoordinatorFence.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.coordinatorOwnerId != null && $Object.hasOwnProperty.call(message, "coordinatorOwnerId"))
+                            if (!$util.isString(message.coordinatorOwnerId))
+                                return "coordinatorOwnerId: string expected";
+                        if (message.coordinatorLeaseGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorLeaseGeneration"))
+                            if (!$util.isInteger(message.coordinatorLeaseGeneration) && !(message.coordinatorLeaseGeneration && $util.isInteger(message.coordinatorLeaseGeneration.low) && $util.isInteger(message.coordinatorLeaseGeneration.high)))
+                                return "coordinatorLeaseGeneration: integer|Long expected";
+                        if (message.coordinatorNodeRid != null && $Object.hasOwnProperty.call(message, "coordinatorNodeRid"))
+                            if (!(message.coordinatorNodeRid && typeof message.coordinatorNodeRid.length === "number" || $util.isString(message.coordinatorNodeRid)))
+                                return "coordinatorNodeRid: buffer expected";
+                        if (message.coordinatorNodeGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorNodeGeneration"))
+                            if (!$util.isInteger(message.coordinatorNodeGeneration) && !(message.coordinatorNodeGeneration && $util.isInteger(message.coordinatorNodeGeneration.low) && $util.isInteger(message.coordinatorNodeGeneration.high)))
+                                return "coordinatorNodeGeneration: integer|Long expected";
+                        if (message.expectedAuthorityStoreVersion != null && $Object.hasOwnProperty.call(message, "expectedAuthorityStoreVersion"))
+                            if (!$util.isString(message.expectedAuthorityStoreVersion))
+                                return "expectedAuthorityStoreVersion: string expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates a RelocationCoordinatorFence message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence} RelocationCoordinatorFence
+                     */
+                    RelocationCoordinatorFence.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.RelocationCoordinatorFence)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.RelocationCoordinatorFence: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.RelocationCoordinatorFence();
+                        if (object.coordinatorOwnerId != null)
+                            if (typeof object.coordinatorOwnerId !== "string" || object.coordinatorOwnerId.length)
+                                message.coordinatorOwnerId = $String(object.coordinatorOwnerId);
+                        if (object.coordinatorLeaseGeneration != null)
+                            if (typeof object.coordinatorLeaseGeneration === "object" ? object.coordinatorLeaseGeneration.low || object.coordinatorLeaseGeneration.high : $Number(object.coordinatorLeaseGeneration) !== 0)
+                                if ($util.Long)
+                                    message.coordinatorLeaseGeneration = $util.Long.fromValue(object.coordinatorLeaseGeneration, true);
+                                else if (typeof object.coordinatorLeaseGeneration === "string")
+                                    message.coordinatorLeaseGeneration = $parseInt(object.coordinatorLeaseGeneration, 10);
+                                else if (typeof object.coordinatorLeaseGeneration === "number")
+                                    message.coordinatorLeaseGeneration = object.coordinatorLeaseGeneration;
+                                else if (typeof object.coordinatorLeaseGeneration === "object")
+                                    message.coordinatorLeaseGeneration = new $util.LongBits(object.coordinatorLeaseGeneration.low >>> 0, object.coordinatorLeaseGeneration.high >>> 0).toNumber(true);
+                        if (object.coordinatorNodeRid != null)
+                            if (object.coordinatorNodeRid.length)
+                                if (typeof object.coordinatorNodeRid === "string")
+                                    $util.base64.decode(object.coordinatorNodeRid, message.coordinatorNodeRid = $util.newBuffer($util.base64.length(object.coordinatorNodeRid)), 0);
+                                else if (object.coordinatorNodeRid.length >= 0)
+                                    message.coordinatorNodeRid = object.coordinatorNodeRid;
+                        if (object.coordinatorNodeGeneration != null)
+                            if (typeof object.coordinatorNodeGeneration === "object" ? object.coordinatorNodeGeneration.low || object.coordinatorNodeGeneration.high : $Number(object.coordinatorNodeGeneration) !== 0)
+                                if ($util.Long)
+                                    message.coordinatorNodeGeneration = $util.Long.fromValue(object.coordinatorNodeGeneration, true);
+                                else if (typeof object.coordinatorNodeGeneration === "string")
+                                    message.coordinatorNodeGeneration = $parseInt(object.coordinatorNodeGeneration, 10);
+                                else if (typeof object.coordinatorNodeGeneration === "number")
+                                    message.coordinatorNodeGeneration = object.coordinatorNodeGeneration;
+                                else if (typeof object.coordinatorNodeGeneration === "object")
+                                    message.coordinatorNodeGeneration = new $util.LongBits(object.coordinatorNodeGeneration.low >>> 0, object.coordinatorNodeGeneration.high >>> 0).toNumber(true);
+                        if (object.expectedAuthorityStoreVersion != null)
+                            if (typeof object.expectedAuthorityStoreVersion !== "string" || object.expectedAuthorityStoreVersion.length)
+                                message.expectedAuthorityStoreVersion = $String(object.expectedAuthorityStoreVersion);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a RelocationCoordinatorFence message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationCoordinatorFence} message RelocationCoordinatorFence
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    RelocationCoordinatorFence.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.coordinatorOwnerId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.coordinatorLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.coordinatorLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if (options.bytes === $String)
+                                object.coordinatorNodeRid = "";
+                            else {
+                                object.coordinatorNodeRid = [];
+                                if (options.bytes !== $Array)
+                                    object.coordinatorNodeRid = $util.newBuffer(object.coordinatorNodeRid);
+                            }
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.coordinatorNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.coordinatorNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.expectedAuthorityStoreVersion = "";
+                        }
+                        if (message.coordinatorOwnerId != null && $Object.hasOwnProperty.call(message, "coordinatorOwnerId"))
+                            object.coordinatorOwnerId = message.coordinatorOwnerId;
+                        if (message.coordinatorLeaseGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorLeaseGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.coordinatorLeaseGeneration = typeof message.coordinatorLeaseGeneration === "number" ? $BigInt(message.coordinatorLeaseGeneration) : $util.Long.fromBits(message.coordinatorLeaseGeneration.low >>> 0, message.coordinatorLeaseGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.coordinatorLeaseGeneration === "number")
+                                object.coordinatorLeaseGeneration = options.longs === $String ? $String(message.coordinatorLeaseGeneration) : message.coordinatorLeaseGeneration;
+                            else
+                                object.coordinatorLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.coordinatorLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.coordinatorLeaseGeneration.low >>> 0, message.coordinatorLeaseGeneration.high >>> 0).toNumber(true) : message.coordinatorLeaseGeneration;
+                        if (message.coordinatorNodeRid != null && $Object.hasOwnProperty.call(message, "coordinatorNodeRid"))
+                            object.coordinatorNodeRid = options.bytes === $String ? $util.base64.encode(message.coordinatorNodeRid, 0, message.coordinatorNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.coordinatorNodeRid) : message.coordinatorNodeRid;
+                        if (message.coordinatorNodeGeneration != null && $Object.hasOwnProperty.call(message, "coordinatorNodeGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.coordinatorNodeGeneration = typeof message.coordinatorNodeGeneration === "number" ? $BigInt(message.coordinatorNodeGeneration) : $util.Long.fromBits(message.coordinatorNodeGeneration.low >>> 0, message.coordinatorNodeGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.coordinatorNodeGeneration === "number")
+                                object.coordinatorNodeGeneration = options.longs === $String ? $String(message.coordinatorNodeGeneration) : message.coordinatorNodeGeneration;
+                            else
+                                object.coordinatorNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.coordinatorNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.coordinatorNodeGeneration.low >>> 0, message.coordinatorNodeGeneration.high >>> 0).toNumber(true) : message.coordinatorNodeGeneration;
+                        if (message.expectedAuthorityStoreVersion != null && $Object.hasOwnProperty.call(message, "expectedAuthorityStoreVersion"))
+                            object.expectedAuthorityStoreVersion = message.expectedAuthorityStoreVersion;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this RelocationCoordinatorFence to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    RelocationCoordinatorFence.prototype.toJSON = function() {
+                        return RelocationCoordinatorFence.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for RelocationCoordinatorFence
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.RelocationCoordinatorFence
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    RelocationCoordinatorFence.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.RelocationCoordinatorFence";
+                    };
+
+                    return RelocationCoordinatorFence;
+                })();
+
+                v1.RelocationTargetFence = (function() {
+
+                    /**
+                     * Properties of a RelocationTargetFence.
+                     * @typedef {Object} zlink.experiment.service.v1.RelocationTargetFence.$Properties
+                     * @property {Uint8Array|null} [targetNodeRid] RelocationTargetFence targetNodeRid
+                     * @property {number|Long|null} [targetNodeGeneration] RelocationTargetFence targetNodeGeneration
+                     * @property {string|null} [targetOwnerId] RelocationTargetFence targetOwnerId
+                     * @property {number|Long|null} [targetOwnerLeaseGeneration] RelocationTargetFence targetOwnerLeaseGeneration
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a RelocationTargetFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IRelocationTargetFence
+                     * @augments zlink.experiment.service.v1.RelocationTargetFence.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.RelocationTargetFence.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a RelocationTargetFence.
+                     * @typedef {zlink.experiment.service.v1.RelocationTargetFence.$Properties} zlink.experiment.service.v1.RelocationTargetFence.$Shape
+                     */
+
+                    /**
+                     * Constructs a new RelocationTargetFence.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a RelocationTargetFence.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.RelocationTargetFence.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var RelocationTargetFence = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * RelocationTargetFence targetNodeRid.
+                     * @member {Uint8Array} targetNodeRid
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @instance
+                     */
+                    RelocationTargetFence.prototype.targetNodeRid = $util.newBuffer([]);
+
+                    /**
+                     * RelocationTargetFence targetNodeGeneration.
+                     * @member {number|Long} targetNodeGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @instance
+                     */
+                    RelocationTargetFence.prototype.targetNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * RelocationTargetFence targetOwnerId.
+                     * @member {string} targetOwnerId
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @instance
+                     */
+                    RelocationTargetFence.prototype.targetOwnerId = "";
+
+                    /**
+                     * RelocationTargetFence targetOwnerLeaseGeneration.
+                     * @member {number|Long} targetOwnerLeaseGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @instance
+                     */
+                    RelocationTargetFence.prototype.targetOwnerLeaseGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * Creates a new RelocationTargetFence instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationTargetFence.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence} RelocationTargetFence instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.RelocationTargetFence.$Shape): zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.RelocationTargetFence.$Properties): zlink.experiment.service.v1.RelocationTargetFence;
+                     * }}
+                     */
+                    RelocationTargetFence.create = function(properties) {
+                        return new RelocationTargetFence(properties);
+                    };
+
+                    /**
+                     * Encodes the specified RelocationTargetFence message. Does not implicitly {@link zlink.experiment.service.v1.RelocationTargetFence.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationTargetFence.$Properties} message RelocationTargetFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationTargetFence.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid") && message.targetNodeRid.length)
+                            writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.targetNodeRid);
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration") && (typeof message.targetNodeGeneration === "object" ? message.targetNodeGeneration.low || message.targetNodeGeneration.high : message.targetNodeGeneration !== 0))
+                            writer.uint32(/* id 2, wireType 1 =*/17).fixed64(message.targetNodeGeneration);
+                        if (message.targetOwnerId != null && $Object.hasOwnProperty.call(message, "targetOwnerId") && message.targetOwnerId !== "")
+                            writer.uint32(/* id 3, wireType 2 =*/26).string(message.targetOwnerId);
+                        if (message.targetOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "targetOwnerLeaseGeneration") && (typeof message.targetOwnerLeaseGeneration === "object" ? message.targetOwnerLeaseGeneration.low || message.targetOwnerLeaseGeneration.high : message.targetOwnerLeaseGeneration !== 0))
+                            writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.targetOwnerLeaseGeneration);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified RelocationTargetFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationTargetFence.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationTargetFence.$Properties} message RelocationTargetFence message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationTargetFence.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a RelocationTargetFence message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape} RelocationTargetFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationTargetFence.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.RelocationTargetFence();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.bytes()).length)
+                                        message.targetNodeRid = value;
+                                    else
+                                        delete message.targetNodeRid;
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 1)
+                                        break;
+                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.targetNodeGeneration = value;
+                                    else
+                                        delete message.targetNodeGeneration;
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.stringVerify()).length)
+                                        message.targetOwnerId = value;
+                                    else
+                                        delete message.targetOwnerId;
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.targetOwnerLeaseGeneration = value;
+                                    else
+                                        delete message.targetOwnerLeaseGeneration;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a RelocationTargetFence message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape} RelocationTargetFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationTargetFence.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a RelocationTargetFence message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    RelocationTargetFence.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            if (!(message.targetNodeRid && typeof message.targetNodeRid.length === "number" || $util.isString(message.targetNodeRid)))
+                                return "targetNodeRid: buffer expected";
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (!$util.isInteger(message.targetNodeGeneration) && !(message.targetNodeGeneration && $util.isInteger(message.targetNodeGeneration.low) && $util.isInteger(message.targetNodeGeneration.high)))
+                                return "targetNodeGeneration: integer|Long expected";
+                        if (message.targetOwnerId != null && $Object.hasOwnProperty.call(message, "targetOwnerId"))
+                            if (!$util.isString(message.targetOwnerId))
+                                return "targetOwnerId: string expected";
+                        if (message.targetOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "targetOwnerLeaseGeneration"))
+                            if (!$util.isInteger(message.targetOwnerLeaseGeneration) && !(message.targetOwnerLeaseGeneration && $util.isInteger(message.targetOwnerLeaseGeneration.low) && $util.isInteger(message.targetOwnerLeaseGeneration.high)))
+                                return "targetOwnerLeaseGeneration: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates a RelocationTargetFence message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence} RelocationTargetFence
+                     */
+                    RelocationTargetFence.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.RelocationTargetFence)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.RelocationTargetFence: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.RelocationTargetFence();
+                        if (object.targetNodeRid != null)
+                            if (object.targetNodeRid.length)
+                                if (typeof object.targetNodeRid === "string")
+                                    $util.base64.decode(object.targetNodeRid, message.targetNodeRid = $util.newBuffer($util.base64.length(object.targetNodeRid)), 0);
+                                else if (object.targetNodeRid.length >= 0)
+                                    message.targetNodeRid = object.targetNodeRid;
+                        if (object.targetNodeGeneration != null)
+                            if (typeof object.targetNodeGeneration === "object" ? object.targetNodeGeneration.low || object.targetNodeGeneration.high : $Number(object.targetNodeGeneration) !== 0)
+                                if ($util.Long)
+                                    message.targetNodeGeneration = $util.Long.fromValue(object.targetNodeGeneration, true);
+                                else if (typeof object.targetNodeGeneration === "string")
+                                    message.targetNodeGeneration = $parseInt(object.targetNodeGeneration, 10);
+                                else if (typeof object.targetNodeGeneration === "number")
+                                    message.targetNodeGeneration = object.targetNodeGeneration;
+                                else if (typeof object.targetNodeGeneration === "object")
+                                    message.targetNodeGeneration = new $util.LongBits(object.targetNodeGeneration.low >>> 0, object.targetNodeGeneration.high >>> 0).toNumber(true);
+                        if (object.targetOwnerId != null)
+                            if (typeof object.targetOwnerId !== "string" || object.targetOwnerId.length)
+                                message.targetOwnerId = $String(object.targetOwnerId);
+                        if (object.targetOwnerLeaseGeneration != null)
+                            if (typeof object.targetOwnerLeaseGeneration === "object" ? object.targetOwnerLeaseGeneration.low || object.targetOwnerLeaseGeneration.high : $Number(object.targetOwnerLeaseGeneration) !== 0)
+                                if ($util.Long)
+                                    message.targetOwnerLeaseGeneration = $util.Long.fromValue(object.targetOwnerLeaseGeneration, true);
+                                else if (typeof object.targetOwnerLeaseGeneration === "string")
+                                    message.targetOwnerLeaseGeneration = $parseInt(object.targetOwnerLeaseGeneration, 10);
+                                else if (typeof object.targetOwnerLeaseGeneration === "number")
+                                    message.targetOwnerLeaseGeneration = object.targetOwnerLeaseGeneration;
+                                else if (typeof object.targetOwnerLeaseGeneration === "object")
+                                    message.targetOwnerLeaseGeneration = new $util.LongBits(object.targetOwnerLeaseGeneration.low >>> 0, object.targetOwnerLeaseGeneration.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a RelocationTargetFence message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationTargetFence} message RelocationTargetFence
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    RelocationTargetFence.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            if (options.bytes === $String)
+                                object.targetNodeRid = "";
+                            else {
+                                object.targetNodeRid = [];
+                                if (options.bytes !== $Array)
+                                    object.targetNodeRid = $util.newBuffer(object.targetNodeRid);
+                            }
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.targetNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.targetNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.targetOwnerId = "";
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.targetOwnerLeaseGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.targetOwnerLeaseGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.targetNodeRid != null && $Object.hasOwnProperty.call(message, "targetNodeRid"))
+                            object.targetNodeRid = options.bytes === $String ? $util.base64.encode(message.targetNodeRid, 0, message.targetNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.targetNodeRid) : message.targetNodeRid;
+                        if (message.targetNodeGeneration != null && $Object.hasOwnProperty.call(message, "targetNodeGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.targetNodeGeneration = typeof message.targetNodeGeneration === "number" ? $BigInt(message.targetNodeGeneration) : $util.Long.fromBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.targetNodeGeneration === "number")
+                                object.targetNodeGeneration = options.longs === $String ? $String(message.targetNodeGeneration) : message.targetNodeGeneration;
+                            else
+                                object.targetNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.targetNodeGeneration.low >>> 0, message.targetNodeGeneration.high >>> 0).toNumber(true) : message.targetNodeGeneration;
+                        if (message.targetOwnerId != null && $Object.hasOwnProperty.call(message, "targetOwnerId"))
+                            object.targetOwnerId = message.targetOwnerId;
+                        if (message.targetOwnerLeaseGeneration != null && $Object.hasOwnProperty.call(message, "targetOwnerLeaseGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.targetOwnerLeaseGeneration = typeof message.targetOwnerLeaseGeneration === "number" ? $BigInt(message.targetOwnerLeaseGeneration) : $util.Long.fromBits(message.targetOwnerLeaseGeneration.low >>> 0, message.targetOwnerLeaseGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.targetOwnerLeaseGeneration === "number")
+                                object.targetOwnerLeaseGeneration = options.longs === $String ? $String(message.targetOwnerLeaseGeneration) : message.targetOwnerLeaseGeneration;
+                            else
+                                object.targetOwnerLeaseGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetOwnerLeaseGeneration) : options.longs === $Number ? new $util.LongBits(message.targetOwnerLeaseGeneration.low >>> 0, message.targetOwnerLeaseGeneration.high >>> 0).toNumber(true) : message.targetOwnerLeaseGeneration;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this RelocationTargetFence to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    RelocationTargetFence.prototype.toJSON = function() {
+                        return RelocationTargetFence.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for RelocationTargetFence
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.RelocationTargetFence
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    RelocationTargetFence.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.RelocationTargetFence";
+                    };
+
+                    return RelocationTargetFence;
+                })();
+
+                /**
+                 * RelocationRole enum.
+                 * @name zlink.experiment.service.v1.RelocationRole
+                 * @enum {number}
+                 * @property {number} RELOCATION_ROLE_UNSPECIFIED=0 RELOCATION_ROLE_UNSPECIFIED value
+                 * @property {number} RELOCATION_ROLE_SOURCE=2 RELOCATION_ROLE_SOURCE value
+                 * @property {number} RELOCATION_ROLE_TARGET=3 RELOCATION_ROLE_TARGET value
+                 * @property {number} RELOCATION_ROLE_COORDINATOR=4 RELOCATION_ROLE_COORDINATOR value
+                 */
+                v1.RelocationRole = (function() {
+                    var valuesById = $Object.create(null), values = $Object.create(valuesById);
+                    values[valuesById[0] = "RELOCATION_ROLE_UNSPECIFIED"] = 0;
+                    values[valuesById[2] = "RELOCATION_ROLE_SOURCE"] = 2;
+                    values[valuesById[3] = "RELOCATION_ROLE_TARGET"] = 3;
+                    values[valuesById[4] = "RELOCATION_ROLE_COORDINATOR"] = 4;
+                    return values;
+                })();
+
+                v1.RelocationObjectIdentity = (function() {
+
+                    /**
+                     * Properties of a RelocationObjectIdentity.
+                     * @typedef {Object} zlink.experiment.service.v1.RelocationObjectIdentity.$Properties
+                     * @property {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties|null} [case_1] RelocationObjectIdentity case_1
+                     * @property {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties|null} [case_2] RelocationObjectIdentity case_2
+                     * @property {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties|null} [case_3] RelocationObjectIdentity case_3
+                     * @property {"case_1"|"case_2"|"case_3"} [selectedCase] RelocationObjectIdentity selectedCase
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a RelocationObjectIdentity.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IRelocationObjectIdentity
+                     * @augments zlink.experiment.service.v1.RelocationObjectIdentity.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.$Properties instead.
+                     */
+
+                    /**
+                     * Narrowed shape of a RelocationObjectIdentity.
+                     * @typedef {{
+                     *   case_1?: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape|null;
+                     *   case_2?: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape|null;
+                     *   case_3?: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape|null;
+                     *   $unknowns?: Array.<Uint8Array>;
+                     * } & (
+                     *   ({ selectedCase?: undefined; case_1?: null; case_2?: null; case_3?: null }|{ selectedCase?: "case_1"; case_1: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape; case_2?: null; case_3?: null }|{ selectedCase?: "case_2"; case_1?: null; case_2: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape; case_3?: null }|{ selectedCase?: "case_3"; case_1?: null; case_2?: null; case_3: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape })
+                     * )} zlink.experiment.service.v1.RelocationObjectIdentity.$Shape
+                     */
+
+                    /**
+                     * Constructs a new RelocationObjectIdentity.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a RelocationObjectIdentity.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var RelocationObjectIdentity = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * RelocationObjectIdentity case_1.
+                     * @member {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties|null|undefined} case_1
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @instance
+                     */
+                    RelocationObjectIdentity.prototype.case_1 = null;
+
+                    /**
+                     * RelocationObjectIdentity case_2.
+                     * @member {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties|null|undefined} case_2
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @instance
+                     */
+                    RelocationObjectIdentity.prototype.case_2 = null;
+
+                    /**
+                     * RelocationObjectIdentity case_3.
+                     * @member {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties|null|undefined} case_3
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @instance
+                     */
+                    RelocationObjectIdentity.prototype.case_3 = null;
+
+                    // OneOf field names bound to virtual getters and setters
+                    var $oneOfFields;
+
+                    /**
+                     * RelocationObjectIdentity selectedCase.
+                     * @member {"case_1"|"case_2"|"case_3"|undefined} selectedCase
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @instance
+                     */
+                    $Object.defineProperty(RelocationObjectIdentity.prototype, "selectedCase", {
+                        get: $util.oneOfGetter($oneOfFields = ["case_1", "case_2", "case_3"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    /**
+                     * Creates a new RelocationObjectIdentity instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity} RelocationObjectIdentity instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.RelocationObjectIdentity.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.RelocationObjectIdentity.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity;
+                     * }}
+                     */
+                    RelocationObjectIdentity.create = function(properties) {
+                        return new RelocationObjectIdentity(properties);
+                    };
+
+                    /**
+                     * Encodes the specified RelocationObjectIdentity message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties} message RelocationObjectIdentity message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationObjectIdentity.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.case_1 != null && $Object.hasOwnProperty.call(message, "case_1"))
+                            $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1.encode(message.case_1, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                        if (message.case_2 != null && $Object.hasOwnProperty.call(message, "case_2"))
+                            $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2.encode(message.case_2, writer.uint32(/* id 2, wireType 2 =*/18).fork(), _depth + 1).ldelim();
+                        if (message.case_3 != null && $Object.hasOwnProperty.call(message, "case_3"))
+                            $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3.encode(message.case_3, writer.uint32(/* id 3, wireType 2 =*/26).fork(), _depth + 1).ldelim();
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified RelocationObjectIdentity message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties} message RelocationObjectIdentity message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationObjectIdentity.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a RelocationObjectIdentity message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape} RelocationObjectIdentity
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationObjectIdentity.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.RelocationObjectIdentity();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.case_1 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1.decode(reader, reader.size(), $undefined, _depth + 1, message.case_1);
+                                    message.selectedCase = "case_1";
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.case_2 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2.decode(reader, reader.size(), $undefined, _depth + 1, message.case_2);
+                                    message.selectedCase = "case_2";
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.case_3 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3.decode(reader, reader.size(), $undefined, _depth + 1, message.case_3);
+                                    message.selectedCase = "case_3";
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a RelocationObjectIdentity message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape} RelocationObjectIdentity
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationObjectIdentity.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a RelocationObjectIdentity message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    RelocationObjectIdentity.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        var properties = {};
+                        if (message.case_1 != null && $Object.hasOwnProperty.call(message, "case_1")) {
+                            properties.selectedCase = 1;
+                            {
+                                var error = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1.verify(message.case_1, _depth + 1);
+                                if (error)
+                                    return "case_1." + error;
+                            }
+                        }
+                        if (message.case_2 != null && $Object.hasOwnProperty.call(message, "case_2")) {
+                            if (properties.selectedCase === 1)
+                                return "selectedCase: multiple values";
+                            properties.selectedCase = 1;
+                            {
+                                var error = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2.verify(message.case_2, _depth + 1);
+                                if (error)
+                                    return "case_2." + error;
+                            }
+                        }
+                        if (message.case_3 != null && $Object.hasOwnProperty.call(message, "case_3")) {
+                            if (properties.selectedCase === 1)
+                                return "selectedCase: multiple values";
+                            properties.selectedCase = 1;
+                            {
+                                var error = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3.verify(message.case_3, _depth + 1);
+                                if (error)
+                                    return "case_3." + error;
+                            }
+                        }
+                        return null;
+                    };
+
+                    /**
+                     * Creates a RelocationObjectIdentity message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity} RelocationObjectIdentity
+                     */
+                    RelocationObjectIdentity.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.RelocationObjectIdentity)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.RelocationObjectIdentity();
+                        if (object.case_1 != null) {
+                            if (!$util.isObject(object.case_1))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.case_1: object expected");
+                            message.case_1 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1.fromObject(object.case_1, _depth + 1);
+                        }
+                        if (object.case_2 != null) {
+                            if (!$util.isObject(object.case_2))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.case_2: object expected");
+                            message.case_2 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2.fromObject(object.case_2, _depth + 1);
+                        }
+                        if (object.case_3 != null) {
+                            if (!$util.isObject(object.case_3))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.case_3: object expected");
+                            message.case_3 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3.fromObject(object.case_3, _depth + 1);
+                        }
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a RelocationObjectIdentity message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationObjectIdentity} message RelocationObjectIdentity
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    RelocationObjectIdentity.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (message.case_1 != null && $Object.hasOwnProperty.call(message, "case_1")) {
+                            object.case_1 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1.toObject(message.case_1, options, _depth + 1);
+                            if (options.oneofs)
+                                object.selectedCase = "case_1";
+                        }
+                        if (message.case_2 != null && $Object.hasOwnProperty.call(message, "case_2")) {
+                            object.case_2 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2.toObject(message.case_2, options, _depth + 1);
+                            if (options.oneofs)
+                                object.selectedCase = "case_2";
+                        }
+                        if (message.case_3 != null && $Object.hasOwnProperty.call(message, "case_3")) {
+                            object.case_3 = $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3.toObject(message.case_3, options, _depth + 1);
+                            if (options.oneofs)
+                                object.selectedCase = "case_3";
+                        }
+                        return object;
+                    };
+
+                    /**
+                     * Converts this RelocationObjectIdentity to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    RelocationObjectIdentity.prototype.toJSON = function() {
+                        return RelocationObjectIdentity.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for RelocationObjectIdentity
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    RelocationObjectIdentity.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.RelocationObjectIdentity";
+                    };
+
+                    RelocationObjectIdentity.Case1 = (function() {
+
+                        /**
+                         * Properties of a Case1.
+                         * @typedef {Object} zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties
+                         * @property {zlink.experiment.service.v1.ActorRef.$Properties|null} [actor] Case1 actor
+                         * @property {number|Long|null} [expectedAuthorityOwnerGeneration] Case1 expectedAuthorityOwnerGeneration
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+
+                        /**
+                         * Properties of a Case1.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @interface ICase1
+                         * @augments zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties
+                         * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties instead.
+                         */
+
+                        /**
+                         * Shape of a Case1.
+                         * @typedef {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties} zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape
+                         */
+
+                        /**
+                         * Constructs a new Case1.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @classdesc Represents a Case1.
+                         * @constructor
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties=} [properties] Properties to set
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+                        var Case1 = function (properties) {
+                            if (properties)
+                                for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                        this[keys[i]] = properties[keys[i]];
+                        };
+
+                        /**
+                         * Case1 actor.
+                         * @member {zlink.experiment.service.v1.ActorRef.$Properties|null|undefined} actor
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @instance
+                         */
+                        Case1.prototype.actor = null;
+
+                        /**
+                         * Case1 expectedAuthorityOwnerGeneration.
+                         * @member {number|Long} expectedAuthorityOwnerGeneration
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @instance
+                         */
+                        Case1.prototype.expectedAuthorityOwnerGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * Creates a new Case1 instance using the specified properties.
+                         * @function create
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties=} [properties] Properties to set
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1} Case1 instance
+                         * @type {{
+                         *   (properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape;
+                         *   (properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case1;
+                         * }}
+                         */
+                        Case1.create = function(properties) {
+                            return new Case1(properties);
+                        };
+
+                        /**
+                         * Encodes the specified Case1 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case1.verify|verify} messages.
+                         * @function encode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties} message Case1 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case1.encode = function (message, writer, _depth) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                                $root.zlink.experiment.service.v1.ActorRef.encode(message.actor, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration") && (typeof message.expectedAuthorityOwnerGeneration === "object" ? message.expectedAuthorityOwnerGeneration.low || message.expectedAuthorityOwnerGeneration.high : message.expectedAuthorityOwnerGeneration !== 0))
+                                writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.expectedAuthorityOwnerGeneration);
+                            if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                                for (var i = 0; i < message.$unknowns.length; ++i)
+                                    writer.raw(message.$unknowns[i]);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified Case1 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case1.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties} message Case1 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case1.encodeDelimited = function(message, writer) {
+                            return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                        };
+
+                        /**
+                         * Decodes a Case1 message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape} Case1
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case1.decode = function (reader, length, _end, _depth, _target) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $Reader.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var end, message, value;
+                            if (length === $undefined)
+                                end = reader.len;
+                            else {
+                                end = reader.pos + length;
+                                if (end > reader.len)
+                                    throw $RangeError("index out of range");
+                                length = reader.len;
+                                reader.len = end;
+                            }
+                            message = _target || new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1();
+                            while (reader.pos < end) {
+                                var start = reader.pos;
+                                var tag = reader.tag();
+                                if (tag === _end) {
+                                    _end = $undefined;
+                                    break;
+                                }
+                                var wireType = tag & 7;
+                                switch (tag >>>= 3) {
+                                case 1: {
+                                        if (wireType !== 2)
+                                            break;
+                                        message.actor = $root.zlink.experiment.service.v1.ActorRef.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
+                                        continue;
+                                    }
+                                case 2: {
+                                        if (wireType !== 0)
+                                            break;
+                                        if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                            message.expectedAuthorityOwnerGeneration = value;
+                                        else
+                                            delete message.expectedAuthorityOwnerGeneration;
+                                        continue;
+                                    }
+                                }
+                                reader.skipType(wireType, _depth, tag);
+                                if (!reader.discardUnknown) {
+                                    $util.makeProp(message, "$unknowns", false);
+                                    (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                                }
+                            }
+                            if (length !== $undefined) {
+                                if (reader.pos !== end)
+                                    throw $RangeError("index out of range");
+                                reader.len = length;
+                            }
+                            if (_end !== $undefined)
+                                throw $Error("missing end group");
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a Case1 message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape} Case1
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case1.decodeDelimited = function(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.size());
+                        };
+
+                        /**
+                         * Verifies a Case1 message.
+                         * @function verify
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        Case1.verify = function (message, _depth) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                return "max depth exceeded";
+                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
+                                var error = $root.zlink.experiment.service.v1.ActorRef.verify(message.actor, _depth + 1);
+                                if (error)
+                                    return "actor." + error;
+                            }
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                                if (!$util.isInteger(message.expectedAuthorityOwnerGeneration) && !(message.expectedAuthorityOwnerGeneration && $util.isInteger(message.expectedAuthorityOwnerGeneration.low) && $util.isInteger(message.expectedAuthorityOwnerGeneration.high)))
+                                    return "expectedAuthorityOwnerGeneration: integer|Long expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a Case1 message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1} Case1
+                         */
+                        Case1.fromObject = function (object, _depth) {
+                            if (object instanceof $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+                                return object;
+                            if (!$util.isObject(object))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case1: object expected");
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var message = new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case1();
+                            if (object.actor != null) {
+                                if (!$util.isObject(object.actor))
+                                    throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case1.actor: object expected");
+                                message.actor = $root.zlink.experiment.service.v1.ActorRef.fromObject(object.actor, _depth + 1);
+                            }
+                            if (object.expectedAuthorityOwnerGeneration != null)
+                                if (typeof object.expectedAuthorityOwnerGeneration === "object" ? object.expectedAuthorityOwnerGeneration.low || object.expectedAuthorityOwnerGeneration.high : $Number(object.expectedAuthorityOwnerGeneration) !== 0)
+                                    if ($util.Long)
+                                        message.expectedAuthorityOwnerGeneration = $util.Long.fromValue(object.expectedAuthorityOwnerGeneration, true);
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "string")
+                                        message.expectedAuthorityOwnerGeneration = $parseInt(object.expectedAuthorityOwnerGeneration, 10);
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "number")
+                                        message.expectedAuthorityOwnerGeneration = object.expectedAuthorityOwnerGeneration;
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "object")
+                                        message.expectedAuthorityOwnerGeneration = new $util.LongBits(object.expectedAuthorityOwnerGeneration.low >>> 0, object.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true);
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a Case1 message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case1} message Case1
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        Case1.toObject = function (message, options, _depth) {
+                            if (!options)
+                                options = {};
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var object = {};
+                            if (options.defaults) {
+                                object.actor = null;
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                                } else
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            }
+                            if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
+                                object.actor = $root.zlink.experiment.service.v1.ActorRef.toObject(message.actor, options, _depth + 1);
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                                if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                    object.expectedAuthorityOwnerGeneration = typeof message.expectedAuthorityOwnerGeneration === "number" ? $BigInt(message.expectedAuthorityOwnerGeneration) : $util.Long.fromBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0, true).toBigInt();
+                                else if (typeof message.expectedAuthorityOwnerGeneration === "number")
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? $String(message.expectedAuthorityOwnerGeneration) : message.expectedAuthorityOwnerGeneration;
+                                else
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedAuthorityOwnerGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true) : message.expectedAuthorityOwnerGeneration;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this Case1 to JSON.
+                         * @function toJSON
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        Case1.prototype.toJSON = function() {
+                            return Case1.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        /**
+                         * Gets the type url for Case1
+                         * @function getTypeUrl
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case1
+                         * @static
+                         * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns {string} The type url
+                         */
+                        Case1.getTypeUrl = function(prefix) {
+                            if (prefix === $undefined)
+                                prefix = "type.googleapis.com";
+                            return prefix + "/zlink.experiment.service.v1.RelocationObjectIdentity.Case1";
+                        };
+
+                        return Case1;
+                    })();
+
+                    RelocationObjectIdentity.Case2 = (function() {
+
+                        /**
+                         * Properties of a Case2.
+                         * @typedef {Object} zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties
+                         * @property {zlink.experiment.service.v1.SpotRef.$Properties|null} [spot] Case2 spot
+                         * @property {number|Long|null} [expectedAuthorityOwnerGeneration] Case2 expectedAuthorityOwnerGeneration
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+
+                        /**
+                         * Properties of a Case2.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @interface ICase2
+                         * @augments zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties
+                         * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties instead.
+                         */
+
+                        /**
+                         * Shape of a Case2.
+                         * @typedef {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties} zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape
+                         */
+
+                        /**
+                         * Constructs a new Case2.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @classdesc Represents a Case2.
+                         * @constructor
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties=} [properties] Properties to set
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+                        var Case2 = function (properties) {
+                            if (properties)
+                                for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                        this[keys[i]] = properties[keys[i]];
+                        };
+
+                        /**
+                         * Case2 spot.
+                         * @member {zlink.experiment.service.v1.SpotRef.$Properties|null|undefined} spot
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @instance
+                         */
+                        Case2.prototype.spot = null;
+
+                        /**
+                         * Case2 expectedAuthorityOwnerGeneration.
+                         * @member {number|Long} expectedAuthorityOwnerGeneration
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @instance
+                         */
+                        Case2.prototype.expectedAuthorityOwnerGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * Creates a new Case2 instance using the specified properties.
+                         * @function create
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties=} [properties] Properties to set
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2} Case2 instance
+                         * @type {{
+                         *   (properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape;
+                         *   (properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case2;
+                         * }}
+                         */
+                        Case2.create = function(properties) {
+                            return new Case2(properties);
+                        };
+
+                        /**
+                         * Encodes the specified Case2 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case2.verify|verify} messages.
+                         * @function encode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties} message Case2 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case2.encode = function (message, writer, _depth) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
+                                $root.zlink.experiment.service.v1.SpotRef.encode(message.spot, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration") && (typeof message.expectedAuthorityOwnerGeneration === "object" ? message.expectedAuthorityOwnerGeneration.low || message.expectedAuthorityOwnerGeneration.high : message.expectedAuthorityOwnerGeneration !== 0))
+                                writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.expectedAuthorityOwnerGeneration);
+                            if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                                for (var i = 0; i < message.$unknowns.length; ++i)
+                                    writer.raw(message.$unknowns[i]);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified Case2 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case2.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties} message Case2 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case2.encodeDelimited = function(message, writer) {
+                            return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                        };
+
+                        /**
+                         * Decodes a Case2 message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape} Case2
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case2.decode = function (reader, length, _end, _depth, _target) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $Reader.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var end, message, value;
+                            if (length === $undefined)
+                                end = reader.len;
+                            else {
+                                end = reader.pos + length;
+                                if (end > reader.len)
+                                    throw $RangeError("index out of range");
+                                length = reader.len;
+                                reader.len = end;
+                            }
+                            message = _target || new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2();
+                            while (reader.pos < end) {
+                                var start = reader.pos;
+                                var tag = reader.tag();
+                                if (tag === _end) {
+                                    _end = $undefined;
+                                    break;
+                                }
+                                var wireType = tag & 7;
+                                switch (tag >>>= 3) {
+                                case 1: {
+                                        if (wireType !== 2)
+                                            break;
+                                        message.spot = $root.zlink.experiment.service.v1.SpotRef.decode(reader, reader.size(), $undefined, _depth + 1, message.spot);
+                                        continue;
+                                    }
+                                case 2: {
+                                        if (wireType !== 0)
+                                            break;
+                                        if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                            message.expectedAuthorityOwnerGeneration = value;
+                                        else
+                                            delete message.expectedAuthorityOwnerGeneration;
+                                        continue;
+                                    }
+                                }
+                                reader.skipType(wireType, _depth, tag);
+                                if (!reader.discardUnknown) {
+                                    $util.makeProp(message, "$unknowns", false);
+                                    (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                                }
+                            }
+                            if (length !== $undefined) {
+                                if (reader.pos !== end)
+                                    throw $RangeError("index out of range");
+                                reader.len = length;
+                            }
+                            if (_end !== $undefined)
+                                throw $Error("missing end group");
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a Case2 message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape} Case2
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case2.decodeDelimited = function(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.size());
+                        };
+
+                        /**
+                         * Verifies a Case2 message.
+                         * @function verify
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        Case2.verify = function (message, _depth) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                return "max depth exceeded";
+                            if (message.spot != null && $Object.hasOwnProperty.call(message, "spot")) {
+                                var error = $root.zlink.experiment.service.v1.SpotRef.verify(message.spot, _depth + 1);
+                                if (error)
+                                    return "spot." + error;
+                            }
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                                if (!$util.isInteger(message.expectedAuthorityOwnerGeneration) && !(message.expectedAuthorityOwnerGeneration && $util.isInteger(message.expectedAuthorityOwnerGeneration.low) && $util.isInteger(message.expectedAuthorityOwnerGeneration.high)))
+                                    return "expectedAuthorityOwnerGeneration: integer|Long expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a Case2 message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2} Case2
+                         */
+                        Case2.fromObject = function (object, _depth) {
+                            if (object instanceof $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+                                return object;
+                            if (!$util.isObject(object))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case2: object expected");
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var message = new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case2();
+                            if (object.spot != null) {
+                                if (!$util.isObject(object.spot))
+                                    throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case2.spot: object expected");
+                                message.spot = $root.zlink.experiment.service.v1.SpotRef.fromObject(object.spot, _depth + 1);
+                            }
+                            if (object.expectedAuthorityOwnerGeneration != null)
+                                if (typeof object.expectedAuthorityOwnerGeneration === "object" ? object.expectedAuthorityOwnerGeneration.low || object.expectedAuthorityOwnerGeneration.high : $Number(object.expectedAuthorityOwnerGeneration) !== 0)
+                                    if ($util.Long)
+                                        message.expectedAuthorityOwnerGeneration = $util.Long.fromValue(object.expectedAuthorityOwnerGeneration, true);
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "string")
+                                        message.expectedAuthorityOwnerGeneration = $parseInt(object.expectedAuthorityOwnerGeneration, 10);
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "number")
+                                        message.expectedAuthorityOwnerGeneration = object.expectedAuthorityOwnerGeneration;
+                                    else if (typeof object.expectedAuthorityOwnerGeneration === "object")
+                                        message.expectedAuthorityOwnerGeneration = new $util.LongBits(object.expectedAuthorityOwnerGeneration.low >>> 0, object.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true);
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a Case2 message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case2} message Case2
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        Case2.toObject = function (message, options, _depth) {
+                            if (!options)
+                                options = {};
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var object = {};
+                            if (options.defaults) {
+                                object.spot = null;
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                                } else
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            }
+                            if (message.spot != null && $Object.hasOwnProperty.call(message, "spot"))
+                                object.spot = $root.zlink.experiment.service.v1.SpotRef.toObject(message.spot, options, _depth + 1);
+                            if (message.expectedAuthorityOwnerGeneration != null && $Object.hasOwnProperty.call(message, "expectedAuthorityOwnerGeneration"))
+                                if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                    object.expectedAuthorityOwnerGeneration = typeof message.expectedAuthorityOwnerGeneration === "number" ? $BigInt(message.expectedAuthorityOwnerGeneration) : $util.Long.fromBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0, true).toBigInt();
+                                else if (typeof message.expectedAuthorityOwnerGeneration === "number")
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? $String(message.expectedAuthorityOwnerGeneration) : message.expectedAuthorityOwnerGeneration;
+                                else
+                                    object.expectedAuthorityOwnerGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.expectedAuthorityOwnerGeneration) : options.longs === $Number ? new $util.LongBits(message.expectedAuthorityOwnerGeneration.low >>> 0, message.expectedAuthorityOwnerGeneration.high >>> 0).toNumber(true) : message.expectedAuthorityOwnerGeneration;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this Case2 to JSON.
+                         * @function toJSON
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        Case2.prototype.toJSON = function() {
+                            return Case2.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        /**
+                         * Gets the type url for Case2
+                         * @function getTypeUrl
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case2
+                         * @static
+                         * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns {string} The type url
+                         */
+                        Case2.getTypeUrl = function(prefix) {
+                            if (prefix === $undefined)
+                                prefix = "type.googleapis.com";
+                            return prefix + "/zlink.experiment.service.v1.RelocationObjectIdentity.Case2";
+                        };
+
+                        return Case2;
+                    })();
+
+                    RelocationObjectIdentity.Case3 = (function() {
+
+                        /**
+                         * Properties of a Case3.
+                         * @typedef {Object} zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties
+                         * @property {string|null} [instanceType] Case3 instanceType
+                         * @property {string|null} [spotId] Case3 spotId
+                         * @property {number|Long|null} [objectGeneration] Case3 objectGeneration
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+
+                        /**
+                         * Properties of a Case3.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @interface ICase3
+                         * @augments zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties
+                         * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties instead.
+                         */
+
+                        /**
+                         * Shape of a Case3.
+                         * @typedef {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties} zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape
+                         */
+
+                        /**
+                         * Constructs a new Case3.
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity
+                         * @classdesc Represents a Case3.
+                         * @constructor
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties=} [properties] Properties to set
+                         * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                         */
+                        var Case3 = function (properties) {
+                            if (properties)
+                                for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                        this[keys[i]] = properties[keys[i]];
+                        };
+
+                        /**
+                         * Case3 instanceType.
+                         * @member {string} instanceType
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @instance
+                         */
+                        Case3.prototype.instanceType = "";
+
+                        /**
+                         * Case3 spotId.
+                         * @member {string} spotId
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @instance
+                         */
+                        Case3.prototype.spotId = "";
+
+                        /**
+                         * Case3 objectGeneration.
+                         * @member {number|Long} objectGeneration
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @instance
+                         */
+                        Case3.prototype.objectGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                        /**
+                         * Creates a new Case3 instance using the specified properties.
+                         * @function create
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties=} [properties] Properties to set
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3} Case3 instance
+                         * @type {{
+                         *   (properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape;
+                         *   (properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case3;
+                         * }}
+                         */
+                        Case3.create = function(properties) {
+                            return new Case3(properties);
+                        };
+
+                        /**
+                         * Encodes the specified Case3 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case3.verify|verify} messages.
+                         * @function encode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties} message Case3 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case3.encode = function (message, writer, _depth) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            if (message.instanceType != null && $Object.hasOwnProperty.call(message, "instanceType") && message.instanceType !== "")
+                                writer.uint32(/* id 1, wireType 2 =*/10).string(message.instanceType);
+                            if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId") && message.spotId !== "")
+                                writer.uint32(/* id 2, wireType 2 =*/18).string(message.spotId);
+                            if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration") && (typeof message.objectGeneration === "object" ? message.objectGeneration.low || message.objectGeneration.high : message.objectGeneration !== 0))
+                                writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.objectGeneration);
+                            if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                                for (var i = 0; i < message.$unknowns.length; ++i)
+                                    writer.raw(message.$unknowns[i]);
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified Case3 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case3.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties} message Case3 message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        Case3.encodeDelimited = function(message, writer) {
+                            return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                        };
+
+                        /**
+                         * Decodes a Case3 message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape} Case3
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case3.decode = function (reader, length, _end, _depth, _target) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $Reader.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var end, message, value;
+                            if (length === $undefined)
+                                end = reader.len;
+                            else {
+                                end = reader.pos + length;
+                                if (end > reader.len)
+                                    throw $RangeError("index out of range");
+                                length = reader.len;
+                                reader.len = end;
+                            }
+                            message = _target || new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3();
+                            while (reader.pos < end) {
+                                var start = reader.pos;
+                                var tag = reader.tag();
+                                if (tag === _end) {
+                                    _end = $undefined;
+                                    break;
+                                }
+                                var wireType = tag & 7;
+                                switch (tag >>>= 3) {
+                                case 1: {
+                                        if (wireType !== 2)
+                                            break;
+                                        if ((value = reader.stringVerify()).length)
+                                            message.instanceType = value;
+                                        else
+                                            delete message.instanceType;
+                                        continue;
+                                    }
+                                case 2: {
+                                        if (wireType !== 2)
+                                            break;
+                                        if ((value = reader.stringVerify()).length)
+                                            message.spotId = value;
+                                        else
+                                            delete message.spotId;
+                                        continue;
+                                    }
+                                case 3: {
+                                        if (wireType !== 0)
+                                            break;
+                                        if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                            message.objectGeneration = value;
+                                        else
+                                            delete message.objectGeneration;
+                                        continue;
+                                    }
+                                }
+                                reader.skipType(wireType, _depth, tag);
+                                if (!reader.discardUnknown) {
+                                    $util.makeProp(message, "$unknowns", false);
+                                    (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                                }
+                            }
+                            if (length !== $undefined) {
+                                if (reader.pos !== end)
+                                    throw $RangeError("index out of range");
+                                reader.len = length;
+                            }
+                            if (_end !== $undefined)
+                                throw $Error("missing end group");
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a Case3 message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape} Case3
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        Case3.decodeDelimited = function(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.size());
+                        };
+
+                        /**
+                         * Verifies a Case3 message.
+                         * @function verify
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        Case3.verify = function (message, _depth) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                return "max depth exceeded";
+                            if (message.instanceType != null && $Object.hasOwnProperty.call(message, "instanceType"))
+                                if (!$util.isString(message.instanceType))
+                                    return "instanceType: string expected";
+                            if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                                if (!$util.isString(message.spotId))
+                                    return "spotId: string expected";
+                            if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                                if (!$util.isInteger(message.objectGeneration) && !(message.objectGeneration && $util.isInteger(message.objectGeneration.low) && $util.isInteger(message.objectGeneration.high)))
+                                    return "objectGeneration: integer|Long expected";
+                            return null;
+                        };
+
+                        /**
+                         * Creates a Case3 message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3} Case3
+                         */
+                        Case3.fromObject = function (object, _depth) {
+                            if (object instanceof $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+                                return object;
+                            if (!$util.isObject(object))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationObjectIdentity.Case3: object expected");
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var message = new $root.zlink.experiment.service.v1.RelocationObjectIdentity.Case3();
+                            if (object.instanceType != null)
+                                if (typeof object.instanceType !== "string" || object.instanceType.length)
+                                    message.instanceType = $String(object.instanceType);
+                            if (object.spotId != null)
+                                if (typeof object.spotId !== "string" || object.spotId.length)
+                                    message.spotId = $String(object.spotId);
+                            if (object.objectGeneration != null)
+                                if (typeof object.objectGeneration === "object" ? object.objectGeneration.low || object.objectGeneration.high : $Number(object.objectGeneration) !== 0)
+                                    if ($util.Long)
+                                        message.objectGeneration = $util.Long.fromValue(object.objectGeneration, true);
+                                    else if (typeof object.objectGeneration === "string")
+                                        message.objectGeneration = $parseInt(object.objectGeneration, 10);
+                                    else if (typeof object.objectGeneration === "number")
+                                        message.objectGeneration = object.objectGeneration;
+                                    else if (typeof object.objectGeneration === "object")
+                                        message.objectGeneration = new $util.LongBits(object.objectGeneration.low >>> 0, object.objectGeneration.high >>> 0).toNumber(true);
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a Case3 message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {zlink.experiment.service.v1.RelocationObjectIdentity.Case3} message Case3
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        Case3.toObject = function (message, options, _depth) {
+                            if (!options)
+                                options = {};
+                            if (_depth === $undefined)
+                                _depth = 0;
+                            if (_depth > $util.recursionLimit)
+                                throw $Error("max depth exceeded");
+                            var object = {};
+                            if (options.defaults) {
+                                object.instanceType = "";
+                                object.spotId = "";
+                                if ($util.Long) {
+                                    var long = new $util.Long(0, 0, true);
+                                    object.objectGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                                } else
+                                    object.objectGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            }
+                            if (message.instanceType != null && $Object.hasOwnProperty.call(message, "instanceType"))
+                                object.instanceType = message.instanceType;
+                            if (message.spotId != null && $Object.hasOwnProperty.call(message, "spotId"))
+                                object.spotId = message.spotId;
+                            if (message.objectGeneration != null && $Object.hasOwnProperty.call(message, "objectGeneration"))
+                                if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                    object.objectGeneration = typeof message.objectGeneration === "number" ? $BigInt(message.objectGeneration) : $util.Long.fromBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0, true).toBigInt();
+                                else if (typeof message.objectGeneration === "number")
+                                    object.objectGeneration = options.longs === $String ? $String(message.objectGeneration) : message.objectGeneration;
+                                else
+                                    object.objectGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.objectGeneration) : options.longs === $Number ? new $util.LongBits(message.objectGeneration.low >>> 0, message.objectGeneration.high >>> 0).toNumber(true) : message.objectGeneration;
+                            return object;
+                        };
+
+                        /**
+                         * Converts this Case3 to JSON.
+                         * @function toJSON
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        Case3.prototype.toJSON = function() {
+                            return Case3.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        /**
+                         * Gets the type url for Case3
+                         * @function getTypeUrl
+                         * @memberof zlink.experiment.service.v1.RelocationObjectIdentity.Case3
+                         * @static
+                         * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns {string} The type url
+                         */
+                        Case3.getTypeUrl = function(prefix) {
+                            if (prefix === $undefined)
+                                prefix = "type.googleapis.com";
+                            return prefix + "/zlink.experiment.service.v1.RelocationObjectIdentity.Case3";
+                        };
+
+                        return Case3;
+                    })();
+
+                    return RelocationObjectIdentity;
+                })();
+
+                v1.RelocationPrepare = (function() {
+
+                    /**
+                     * Properties of a RelocationPrepare.
+                     * @typedef {Object} zlink.experiment.service.v1.RelocationPrepare.$Properties
+                     * @property {zlink.experiment.service.v1.RelocationId.$Properties|null} [relocation] RelocationPrepare relocation
+                     * @property {number|Long|null} [targetAttemptGeneration] RelocationPrepare targetAttemptGeneration
+                     * @property {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties|null} [coordinator] RelocationPrepare coordinator
+                     * @property {zlink.experiment.service.v1.RelocationTargetFence.$Properties|null} [target] RelocationPrepare target
+                     * @property {zlink.experiment.service.v1.RelocationRole|null} [initiatorRole] RelocationPrepare initiatorRole
+                     * @property {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties|null} [object] RelocationPrepare object
+                     * @property {Uint8Array|null} [sourceNodeRid] RelocationPrepare sourceNodeRid
+                     * @property {number|Long|null} [sourceNodeGeneration] RelocationPrepare sourceNodeGeneration
+                     * @property {number|Long|null} [payloadTotalLength] RelocationPrepare payloadTotalLength
+                     * @property {number|null} [payloadChunkCount] RelocationPrepare payloadChunkCount
+                     * @property {number|null} [payloadChecksumCrc32c] RelocationPrepare payloadChecksumCrc32c
+                     * @property {number|Long|null} [applicationVersion] RelocationPrepare applicationVersion
+                     * @property {number|Long|null} [deadlineUnixMs] RelocationPrepare deadlineUnixMs
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+
+                    /**
+                     * Properties of a RelocationPrepare.
+                     * @memberof zlink.experiment.service.v1
+                     * @interface IRelocationPrepare
+                     * @augments zlink.experiment.service.v1.RelocationPrepare.$Properties
+                     * @deprecated Use zlink.experiment.service.v1.RelocationPrepare.$Properties instead.
+                     */
+
+                    /**
+                     * Shape of a RelocationPrepare.
+                     * @typedef {{
+                     *   relocation?: zlink.experiment.service.v1.RelocationId.$Shape|null;
+                     *   targetAttemptGeneration?: number|Long|null;
+                     *   coordinator?: zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape|null;
+                     *   target?: zlink.experiment.service.v1.RelocationTargetFence.$Shape|null;
+                     *   initiatorRole?: zlink.experiment.service.v1.RelocationRole|null;
+                     *   object?: zlink.experiment.service.v1.RelocationObjectIdentity.$Shape|null;
+                     *   sourceNodeRid?: Uint8Array|null;
+                     *   sourceNodeGeneration?: number|Long|null;
+                     *   payloadTotalLength?: number|Long|null;
+                     *   payloadChunkCount?: number|null;
+                     *   payloadChecksumCrc32c?: number|null;
+                     *   applicationVersion?: number|Long|null;
+                     *   deadlineUnixMs?: number|Long|null;
+                     *   $unknowns?: Array.<Uint8Array>;
+                     * }} zlink.experiment.service.v1.RelocationPrepare.$Shape
+                     */
+
+                    /**
+                     * Constructs a new RelocationPrepare.
+                     * @memberof zlink.experiment.service.v1
+                     * @classdesc Represents a RelocationPrepare.
+                     * @constructor
+                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties=} [properties] Properties to set
+                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
+                     */
+                    var RelocationPrepare = function (properties) {
+                        if (properties)
+                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                                    this[keys[i]] = properties[keys[i]];
+                    };
+
+                    /**
+                     * RelocationPrepare relocation.
+                     * @member {zlink.experiment.service.v1.RelocationId.$Properties|null|undefined} relocation
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.relocation = null;
+
+                    /**
+                     * RelocationPrepare targetAttemptGeneration.
+                     * @member {number|Long} targetAttemptGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.targetAttemptGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * RelocationPrepare coordinator.
+                     * @member {zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties|null|undefined} coordinator
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.coordinator = null;
+
+                    /**
+                     * RelocationPrepare target.
+                     * @member {zlink.experiment.service.v1.RelocationTargetFence.$Properties|null|undefined} target
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.target = null;
+
+                    /**
+                     * RelocationPrepare initiatorRole.
+                     * @member {zlink.experiment.service.v1.RelocationRole} initiatorRole
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.initiatorRole = 0;
+
+                    /**
+                     * RelocationPrepare object.
+                     * @member {zlink.experiment.service.v1.RelocationObjectIdentity.$Properties|null|undefined} object
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.object = null;
+
+                    /**
+                     * RelocationPrepare sourceNodeRid.
+                     * @member {Uint8Array} sourceNodeRid
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.sourceNodeRid = $util.newBuffer([]);
+
+                    /**
+                     * RelocationPrepare sourceNodeGeneration.
+                     * @member {number|Long} sourceNodeGeneration
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.sourceNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    /**
+                     * RelocationPrepare payloadTotalLength.
+                     * @member {number|Long|null|undefined} payloadTotalLength
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.payloadTotalLength = null;
+
+                    /**
+                     * RelocationPrepare payloadChunkCount.
+                     * @member {number|null|undefined} payloadChunkCount
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.payloadChunkCount = null;
+
+                    /**
+                     * RelocationPrepare payloadChecksumCrc32c.
+                     * @member {number|null|undefined} payloadChecksumCrc32c
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.payloadChecksumCrc32c = null;
+
+                    /**
+                     * RelocationPrepare applicationVersion.
+                     * @member {number|Long|null|undefined} applicationVersion
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.applicationVersion = null;
+
+                    /**
+                     * RelocationPrepare deadlineUnixMs.
+                     * @member {number|Long} deadlineUnixMs
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     */
+                    RelocationPrepare.prototype.deadlineUnixMs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                    // OneOf field names bound to virtual getters and setters
+                    var $oneOfFields;
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationPrepare.prototype, "_payloadTotalLength", {
+                        get: $util.oneOfGetter($oneOfFields = ["payloadTotalLength"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationPrepare.prototype, "_payloadChunkCount", {
+                        get: $util.oneOfGetter($oneOfFields = ["payloadChunkCount"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationPrepare.prototype, "_payloadChecksumCrc32c", {
+                        get: $util.oneOfGetter($oneOfFields = ["payloadChecksumCrc32c"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    // Virtual OneOf for proto3 optional field
+                    $Object.defineProperty(RelocationPrepare.prototype, "_applicationVersion", {
+                        get: $util.oneOfGetter($oneOfFields = ["applicationVersion"]),
+                        set: $util.oneOfSetter($oneOfFields)
+                    });
+
+                    /**
+                     * Creates a new RelocationPrepare instance using the specified properties.
+                     * @function create
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties=} [properties] Properties to set
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare} RelocationPrepare instance
+                     * @type {{
+                     *   (properties: zlink.experiment.service.v1.RelocationPrepare.$Shape): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
+                     *   (properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties): zlink.experiment.service.v1.RelocationPrepare;
+                     * }}
+                     */
+                    RelocationPrepare.create = function(properties) {
+                        return new RelocationPrepare(properties);
+                    };
+
+                    /**
+                     * Encodes the specified RelocationPrepare message. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
+                     * @function encode
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties} message RelocationPrepare message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationPrepare.encode = function (message, writer, _depth) {
+                        if (!writer)
+                            writer = $Writer.create();
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation"))
+                            $root.zlink.experiment.service.v1.RelocationId.encode(message.relocation, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
+                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration") && (typeof message.targetAttemptGeneration === "object" ? message.targetAttemptGeneration.low || message.targetAttemptGeneration.high : message.targetAttemptGeneration !== 0))
+                            writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.targetAttemptGeneration);
+                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator"))
+                            $root.zlink.experiment.service.v1.RelocationCoordinatorFence.encode(message.coordinator, writer.uint32(/* id 3, wireType 2 =*/26).fork(), _depth + 1).ldelim();
+                        if (message.target != null && $Object.hasOwnProperty.call(message, "target"))
+                            $root.zlink.experiment.service.v1.RelocationTargetFence.encode(message.target, writer.uint32(/* id 4, wireType 2 =*/34).fork(), _depth + 1).ldelim();
+                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole") && message.initiatorRole !== 0)
+                            writer.uint32(/* id 5, wireType 0 =*/40).int32(message.initiatorRole);
+                        if (message.object != null && $Object.hasOwnProperty.call(message, "object"))
+                            $root.zlink.experiment.service.v1.RelocationObjectIdentity.encode(message.object, writer.uint32(/* id 6, wireType 2 =*/50).fork(), _depth + 1).ldelim();
+                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid") && message.sourceNodeRid.length)
+                            writer.uint32(/* id 7, wireType 2 =*/58).bytes(message.sourceNodeRid);
+                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration") && (typeof message.sourceNodeGeneration === "object" ? message.sourceNodeGeneration.low || message.sourceNodeGeneration.high : message.sourceNodeGeneration !== 0))
+                            writer.uint32(/* id 8, wireType 1 =*/65).fixed64(message.sourceNodeGeneration);
+                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength"))
+                            writer.uint32(/* id 9, wireType 0 =*/72).uint64(message.payloadTotalLength);
+                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount"))
+                            writer.uint32(/* id 10, wireType 0 =*/80).uint32(message.payloadChunkCount);
+                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c"))
+                            writer.uint32(/* id 11, wireType 5 =*/93).fixed32(message.payloadChecksumCrc32c);
+                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion"))
+                            writer.uint32(/* id 12, wireType 0 =*/96).sint64(message.applicationVersion);
+                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs") && (typeof message.deadlineUnixMs === "object" ? message.deadlineUnixMs.low || message.deadlineUnixMs.high : message.deadlineUnixMs !== 0))
+                            writer.uint32(/* id 13, wireType 0 =*/104).uint64(message.deadlineUnixMs);
+                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                            for (var i = 0; i < message.$unknowns.length; ++i)
+                                writer.raw(message.$unknowns[i]);
+                        return writer;
+                    };
+
+                    /**
+                     * Encodes the specified RelocationPrepare message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
+                     * @function encodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties} message RelocationPrepare message or plain object to encode
+                     * @param {$protobuf.Writer} [writer] Writer to encode to
+                     * @returns {$protobuf.Writer} Writer
+                     */
+                    RelocationPrepare.encodeDelimited = function(message, writer) {
+                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
+                    };
+
+                    /**
+                     * Decodes a RelocationPrepare message from the specified reader or buffer.
+                     * @function decode
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @param {number} [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationPrepare.decode = function (reader, length, _end, _depth, _target) {
+                        if (!(reader instanceof $Reader))
+                            reader = $Reader.create(reader);
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $Reader.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var end, message, value;
+                        if (length === $undefined)
+                            end = reader.len;
+                        else {
+                            end = reader.pos + length;
+                            if (end > reader.len)
+                                throw $RangeError("index out of range");
+                            length = reader.len;
+                            reader.len = end;
+                        }
+                        message = _target || new $root.zlink.experiment.service.v1.RelocationPrepare();
+                        while (reader.pos < end) {
+                            var start = reader.pos;
+                            var tag = reader.tag();
+                            if (tag === _end) {
+                                _end = $undefined;
+                                break;
+                            }
+                            var wireType = tag & 7;
+                            switch (tag >>>= 3) {
+                            case 1: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.relocation = $root.zlink.experiment.service.v1.RelocationId.decode(reader, reader.size(), $undefined, _depth + 1, message.relocation);
+                                    continue;
+                                }
+                            case 2: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.targetAttemptGeneration = value;
+                                    else
+                                        delete message.targetAttemptGeneration;
+                                    continue;
+                                }
+                            case 3: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.coordinator = $root.zlink.experiment.service.v1.RelocationCoordinatorFence.decode(reader, reader.size(), $undefined, _depth + 1, message.coordinator);
+                                    continue;
+                                }
+                            case 4: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.target = $root.zlink.experiment.service.v1.RelocationTargetFence.decode(reader, reader.size(), $undefined, _depth + 1, message.target);
+                                    continue;
+                                }
+                            case 5: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (value = reader.int32())
+                                        message.initiatorRole = value;
+                                    else
+                                        delete message.initiatorRole;
+                                    continue;
+                                }
+                            case 6: {
+                                    if (wireType !== 2)
+                                        break;
+                                    message.object = $root.zlink.experiment.service.v1.RelocationObjectIdentity.decode(reader, reader.size(), $undefined, _depth + 1, message.object);
+                                    continue;
+                                }
+                            case 7: {
+                                    if (wireType !== 2)
+                                        break;
+                                    if ((value = reader.bytes()).length)
+                                        message.sourceNodeRid = value;
+                                    else
+                                        delete message.sourceNodeRid;
+                                    continue;
+                                }
+                            case 8: {
+                                    if (wireType !== 1)
+                                        break;
+                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.sourceNodeGeneration = value;
+                                    else
+                                        delete message.sourceNodeGeneration;
+                                    continue;
+                                }
+                            case 9: {
+                                    if (wireType !== 0)
+                                        break;
+                                    message.payloadTotalLength = reader.uint64();
+                                    message._payloadTotalLength = "payloadTotalLength";
+                                    continue;
+                                }
+                            case 10: {
+                                    if (wireType !== 0)
+                                        break;
+                                    message.payloadChunkCount = reader.uint32();
+                                    message._payloadChunkCount = "payloadChunkCount";
+                                    continue;
+                                }
+                            case 11: {
+                                    if (wireType !== 5)
+                                        break;
+                                    message.payloadChecksumCrc32c = reader.fixed32();
+                                    message._payloadChecksumCrc32c = "payloadChecksumCrc32c";
+                                    continue;
+                                }
+                            case 12: {
+                                    if (wireType !== 0)
+                                        break;
+                                    message.applicationVersion = reader.sint64();
+                                    message._applicationVersion = "applicationVersion";
+                                    continue;
+                                }
+                            case 13: {
+                                    if (wireType !== 0)
+                                        break;
+                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
+                                        message.deadlineUnixMs = value;
+                                    else
+                                        delete message.deadlineUnixMs;
+                                    continue;
+                                }
+                            }
+                            reader.skipType(wireType, _depth, tag);
+                            if (!reader.discardUnknown) {
+                                $util.makeProp(message, "$unknowns", false);
+                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                            }
+                        }
+                        if (length !== $undefined) {
+                            if (reader.pos !== end)
+                                throw $RangeError("index out of range");
+                            reader.len = length;
+                        }
+                        if (_end !== $undefined)
+                            throw $Error("missing end group");
+                        return message;
+                    };
+
+                    /**
+                     * Decodes a RelocationPrepare message from the specified reader or buffer, length delimited.
+                     * @function decodeDelimited
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    RelocationPrepare.decodeDelimited = function(reader) {
+                        if (!(reader instanceof $Reader))
+                            reader = new $Reader(reader);
+                        return this.decode(reader, reader.size());
+                    };
+
+                    /**
+                     * Verifies a RelocationPrepare message.
+                     * @function verify
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {Object.<string,*>} message Plain object to verify
+                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                     */
+                    RelocationPrepare.verify = function (message, _depth) {
+                        if (typeof message !== "object" || message === null)
+                            return "object expected";
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            return "max depth exceeded";
+                        var properties = {};
+                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation")) {
+                            var error = $root.zlink.experiment.service.v1.RelocationId.verify(message.relocation, _depth + 1);
+                            if (error)
+                                return "relocation." + error;
+                        }
+                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration"))
+                            if (!$util.isInteger(message.targetAttemptGeneration) && !(message.targetAttemptGeneration && $util.isInteger(message.targetAttemptGeneration.low) && $util.isInteger(message.targetAttemptGeneration.high)))
+                                return "targetAttemptGeneration: integer|Long expected";
+                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator")) {
+                            var error = $root.zlink.experiment.service.v1.RelocationCoordinatorFence.verify(message.coordinator, _depth + 1);
+                            if (error)
+                                return "coordinator." + error;
+                        }
+                        if (message.target != null && $Object.hasOwnProperty.call(message, "target")) {
+                            var error = $root.zlink.experiment.service.v1.RelocationTargetFence.verify(message.target, _depth + 1);
+                            if (error)
+                                return "target." + error;
+                        }
+                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole"))
+                            if (typeof message.initiatorRole !== "number" || (message.initiatorRole | 0) !== message.initiatorRole)
+                                return "initiatorRole: enum value expected";
+                        if (message.object != null && $Object.hasOwnProperty.call(message, "object")) {
+                            var error = $root.zlink.experiment.service.v1.RelocationObjectIdentity.verify(message.object, _depth + 1);
+                            if (error)
+                                return "object." + error;
+                        }
+                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid"))
+                            if (!(message.sourceNodeRid && typeof message.sourceNodeRid.length === "number" || $util.isString(message.sourceNodeRid)))
+                                return "sourceNodeRid: buffer expected";
+                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration"))
+                            if (!$util.isInteger(message.sourceNodeGeneration) && !(message.sourceNodeGeneration && $util.isInteger(message.sourceNodeGeneration.low) && $util.isInteger(message.sourceNodeGeneration.high)))
+                                return "sourceNodeGeneration: integer|Long expected";
+                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength")) {
+                            properties._payloadTotalLength = 1;
+                            if (!$util.isInteger(message.payloadTotalLength) && !(message.payloadTotalLength && $util.isInteger(message.payloadTotalLength.low) && $util.isInteger(message.payloadTotalLength.high)))
+                                return "payloadTotalLength: integer|Long expected";
+                        }
+                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount")) {
+                            properties._payloadChunkCount = 1;
+                            if (!$util.isInteger(message.payloadChunkCount))
+                                return "payloadChunkCount: integer expected";
+                        }
+                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c")) {
+                            properties._payloadChecksumCrc32c = 1;
+                            if (!$util.isInteger(message.payloadChecksumCrc32c))
+                                return "payloadChecksumCrc32c: integer expected";
+                        }
+                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion")) {
+                            properties._applicationVersion = 1;
+                            if (!$util.isInteger(message.applicationVersion) && !(message.applicationVersion && $util.isInteger(message.applicationVersion.low) && $util.isInteger(message.applicationVersion.high)))
+                                return "applicationVersion: integer|Long expected";
+                        }
+                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs"))
+                            if (!$util.isInteger(message.deadlineUnixMs) && !(message.deadlineUnixMs && $util.isInteger(message.deadlineUnixMs.low) && $util.isInteger(message.deadlineUnixMs.high)))
+                                return "deadlineUnixMs: integer|Long expected";
+                        return null;
+                    };
+
+                    /**
+                     * Creates a RelocationPrepare message from a plain object. Also converts values to their respective internal types.
+                     * @function fromObject
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {Object.<string,*>} object Plain object
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare} RelocationPrepare
+                     */
+                    RelocationPrepare.fromObject = function (object, _depth) {
+                        if (object instanceof $root.zlink.experiment.service.v1.RelocationPrepare)
+                            return object;
+                        if (!$util.isObject(object))
+                            throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare: object expected");
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var message = new $root.zlink.experiment.service.v1.RelocationPrepare();
+                        if (object.relocation != null) {
+                            if (!$util.isObject(object.relocation))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.relocation: object expected");
+                            message.relocation = $root.zlink.experiment.service.v1.RelocationId.fromObject(object.relocation, _depth + 1);
+                        }
+                        if (object.targetAttemptGeneration != null)
+                            if (typeof object.targetAttemptGeneration === "object" ? object.targetAttemptGeneration.low || object.targetAttemptGeneration.high : $Number(object.targetAttemptGeneration) !== 0)
+                                if ($util.Long)
+                                    message.targetAttemptGeneration = $util.Long.fromValue(object.targetAttemptGeneration, true);
+                                else if (typeof object.targetAttemptGeneration === "string")
+                                    message.targetAttemptGeneration = $parseInt(object.targetAttemptGeneration, 10);
+                                else if (typeof object.targetAttemptGeneration === "number")
+                                    message.targetAttemptGeneration = object.targetAttemptGeneration;
+                                else if (typeof object.targetAttemptGeneration === "object")
+                                    message.targetAttemptGeneration = new $util.LongBits(object.targetAttemptGeneration.low >>> 0, object.targetAttemptGeneration.high >>> 0).toNumber(true);
+                        if (object.coordinator != null) {
+                            if (!$util.isObject(object.coordinator))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.coordinator: object expected");
+                            message.coordinator = $root.zlink.experiment.service.v1.RelocationCoordinatorFence.fromObject(object.coordinator, _depth + 1);
+                        }
+                        if (object.target != null) {
+                            if (!$util.isObject(object.target))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.target: object expected");
+                            message.target = $root.zlink.experiment.service.v1.RelocationTargetFence.fromObject(object.target, _depth + 1);
+                        }
+                        if (object.initiatorRole !== 0 && (typeof object.initiatorRole !== "string" || $root.zlink.experiment.service.v1.RelocationRole[object.initiatorRole] !== 0))
+                            switch (object.initiatorRole) {
+                            case "RELOCATION_ROLE_UNSPECIFIED":
+                            case 0:
+                                message.initiatorRole = 0;
+                                break;
+                            case "RELOCATION_ROLE_SOURCE":
+                            case 2:
+                                message.initiatorRole = 2;
+                                break;
+                            case "RELOCATION_ROLE_TARGET":
+                            case 3:
+                                message.initiatorRole = 3;
+                                break;
+                            case "RELOCATION_ROLE_COORDINATOR":
+                            case 4:
+                                message.initiatorRole = 4;
+                                break;
+                            default:
+                                if (typeof object.initiatorRole === "number" && (object.initiatorRole | 0) === object.initiatorRole)
+                                    message.initiatorRole = object.initiatorRole;
+                            }
+                        if (object.object != null) {
+                            if (!$util.isObject(object.object))
+                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.object: object expected");
+                            message.object = $root.zlink.experiment.service.v1.RelocationObjectIdentity.fromObject(object.object, _depth + 1);
+                        }
+                        if (object.sourceNodeRid != null)
+                            if (object.sourceNodeRid.length)
+                                if (typeof object.sourceNodeRid === "string")
+                                    $util.base64.decode(object.sourceNodeRid, message.sourceNodeRid = $util.newBuffer($util.base64.length(object.sourceNodeRid)), 0);
+                                else if (object.sourceNodeRid.length >= 0)
+                                    message.sourceNodeRid = object.sourceNodeRid;
+                        if (object.sourceNodeGeneration != null)
+                            if (typeof object.sourceNodeGeneration === "object" ? object.sourceNodeGeneration.low || object.sourceNodeGeneration.high : $Number(object.sourceNodeGeneration) !== 0)
+                                if ($util.Long)
+                                    message.sourceNodeGeneration = $util.Long.fromValue(object.sourceNodeGeneration, true);
+                                else if (typeof object.sourceNodeGeneration === "string")
+                                    message.sourceNodeGeneration = $parseInt(object.sourceNodeGeneration, 10);
+                                else if (typeof object.sourceNodeGeneration === "number")
+                                    message.sourceNodeGeneration = object.sourceNodeGeneration;
+                                else if (typeof object.sourceNodeGeneration === "object")
+                                    message.sourceNodeGeneration = new $util.LongBits(object.sourceNodeGeneration.low >>> 0, object.sourceNodeGeneration.high >>> 0).toNumber(true);
+                        if (object.payloadTotalLength != null)
+                            if ($util.Long)
+                                message.payloadTotalLength = $util.Long.fromValue(object.payloadTotalLength, true);
+                            else if (typeof object.payloadTotalLength === "string")
+                                message.payloadTotalLength = $parseInt(object.payloadTotalLength, 10);
+                            else if (typeof object.payloadTotalLength === "number")
+                                message.payloadTotalLength = object.payloadTotalLength;
+                            else if (typeof object.payloadTotalLength === "object")
+                                message.payloadTotalLength = new $util.LongBits(object.payloadTotalLength.low >>> 0, object.payloadTotalLength.high >>> 0).toNumber(true);
+                        if (object.payloadChunkCount != null)
+                            message.payloadChunkCount = object.payloadChunkCount >>> 0;
+                        if (object.payloadChecksumCrc32c != null)
+                            message.payloadChecksumCrc32c = object.payloadChecksumCrc32c >>> 0;
+                        if (object.applicationVersion != null)
+                            if ($util.Long)
+                                message.applicationVersion = $util.Long.fromValue(object.applicationVersion, false);
+                            else if (typeof object.applicationVersion === "string")
+                                message.applicationVersion = $parseInt(object.applicationVersion, 10);
+                            else if (typeof object.applicationVersion === "number")
+                                message.applicationVersion = object.applicationVersion;
+                            else if (typeof object.applicationVersion === "object")
+                                message.applicationVersion = new $util.LongBits(object.applicationVersion.low >>> 0, object.applicationVersion.high >>> 0).toNumber();
+                        if (object.deadlineUnixMs != null)
+                            if (typeof object.deadlineUnixMs === "object" ? object.deadlineUnixMs.low || object.deadlineUnixMs.high : $Number(object.deadlineUnixMs) !== 0)
+                                if ($util.Long)
+                                    message.deadlineUnixMs = $util.Long.fromValue(object.deadlineUnixMs, true);
+                                else if (typeof object.deadlineUnixMs === "string")
+                                    message.deadlineUnixMs = $parseInt(object.deadlineUnixMs, 10);
+                                else if (typeof object.deadlineUnixMs === "number")
+                                    message.deadlineUnixMs = object.deadlineUnixMs;
+                                else if (typeof object.deadlineUnixMs === "object")
+                                    message.deadlineUnixMs = new $util.LongBits(object.deadlineUnixMs.low >>> 0, object.deadlineUnixMs.high >>> 0).toNumber(true);
+                        return message;
+                    };
+
+                    /**
+                     * Creates a plain object from a RelocationPrepare message. Also converts values to other types if specified.
+                     * @function toObject
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {zlink.experiment.service.v1.RelocationPrepare} message RelocationPrepare
+                     * @param {$protobuf.IConversionOptions} [options] Conversion options
+                     * @returns {Object.<string,*>} Plain object
+                     */
+                    RelocationPrepare.toObject = function (message, options, _depth) {
+                        if (!options)
+                            options = {};
+                        if (_depth === $undefined)
+                            _depth = 0;
+                        if (_depth > $util.recursionLimit)
+                            throw $Error("max depth exceeded");
+                        var object = {};
+                        if (options.defaults) {
+                            object.relocation = null;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.targetAttemptGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.targetAttemptGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            object.coordinator = null;
+                            object.target = null;
+                            object.initiatorRole = options.enums === $String ? "RELOCATION_ROLE_UNSPECIFIED" : 0;
+                            object.object = null;
+                            if (options.bytes === $String)
+                                object.sourceNodeRid = "";
+                            else {
+                                object.sourceNodeRid = [];
+                                if (options.bytes !== $Array)
+                                    object.sourceNodeRid = $util.newBuffer(object.sourceNodeRid);
+                            }
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.sourceNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.sourceNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                            if ($util.Long) {
+                                var long = new $util.Long(0, 0, true);
+                                object.deadlineUnixMs = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
+                            } else
+                                object.deadlineUnixMs = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
+                        }
+                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation"))
+                            object.relocation = $root.zlink.experiment.service.v1.RelocationId.toObject(message.relocation, options, _depth + 1);
+                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.targetAttemptGeneration = typeof message.targetAttemptGeneration === "number" ? $BigInt(message.targetAttemptGeneration) : $util.Long.fromBits(message.targetAttemptGeneration.low >>> 0, message.targetAttemptGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.targetAttemptGeneration === "number")
+                                object.targetAttemptGeneration = options.longs === $String ? $String(message.targetAttemptGeneration) : message.targetAttemptGeneration;
+                            else
+                                object.targetAttemptGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetAttemptGeneration) : options.longs === $Number ? new $util.LongBits(message.targetAttemptGeneration.low >>> 0, message.targetAttemptGeneration.high >>> 0).toNumber(true) : message.targetAttemptGeneration;
+                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator"))
+                            object.coordinator = $root.zlink.experiment.service.v1.RelocationCoordinatorFence.toObject(message.coordinator, options, _depth + 1);
+                        if (message.target != null && $Object.hasOwnProperty.call(message, "target"))
+                            object.target = $root.zlink.experiment.service.v1.RelocationTargetFence.toObject(message.target, options, _depth + 1);
+                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole"))
+                            object.initiatorRole = options.enums === $String ? $root.zlink.experiment.service.v1.RelocationRole[message.initiatorRole] === $undefined ? message.initiatorRole : $root.zlink.experiment.service.v1.RelocationRole[message.initiatorRole] : message.initiatorRole;
+                        if (message.object != null && $Object.hasOwnProperty.call(message, "object"))
+                            object.object = $root.zlink.experiment.service.v1.RelocationObjectIdentity.toObject(message.object, options, _depth + 1);
+                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid"))
+                            object.sourceNodeRid = options.bytes === $String ? $util.base64.encode(message.sourceNodeRid, 0, message.sourceNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.sourceNodeRid) : message.sourceNodeRid;
+                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.sourceNodeGeneration = typeof message.sourceNodeGeneration === "number" ? $BigInt(message.sourceNodeGeneration) : $util.Long.fromBits(message.sourceNodeGeneration.low >>> 0, message.sourceNodeGeneration.high >>> 0, true).toBigInt();
+                            else if (typeof message.sourceNodeGeneration === "number")
+                                object.sourceNodeGeneration = options.longs === $String ? $String(message.sourceNodeGeneration) : message.sourceNodeGeneration;
+                            else
+                                object.sourceNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.sourceNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.sourceNodeGeneration.low >>> 0, message.sourceNodeGeneration.high >>> 0).toNumber(true) : message.sourceNodeGeneration;
+                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.payloadTotalLength = typeof message.payloadTotalLength === "number" ? $BigInt(message.payloadTotalLength) : $util.Long.fromBits(message.payloadTotalLength.low >>> 0, message.payloadTotalLength.high >>> 0, true).toBigInt();
+                            else if (typeof message.payloadTotalLength === "number")
+                                object.payloadTotalLength = options.longs === $String ? $String(message.payloadTotalLength) : message.payloadTotalLength;
+                            else
+                                object.payloadTotalLength = options.longs === $String ? $util.Long.prototype.toString.call(message.payloadTotalLength) : options.longs === $Number ? new $util.LongBits(message.payloadTotalLength.low >>> 0, message.payloadTotalLength.high >>> 0).toNumber(true) : message.payloadTotalLength;
+                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount"))
+                            object.payloadChunkCount = message.payloadChunkCount;
+                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c"))
+                            object.payloadChecksumCrc32c = message.payloadChecksumCrc32c;
+                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.applicationVersion = typeof message.applicationVersion === "number" ? $BigInt(message.applicationVersion) : $util.Long.fromBits(message.applicationVersion.low >>> 0, message.applicationVersion.high >>> 0, false).toBigInt();
+                            else if (typeof message.applicationVersion === "number")
+                                object.applicationVersion = options.longs === $String ? $String(message.applicationVersion) : message.applicationVersion;
+                            else
+                                object.applicationVersion = options.longs === $String ? $util.Long.prototype.toString.call(message.applicationVersion) : options.longs === $Number ? new $util.LongBits(message.applicationVersion.low >>> 0, message.applicationVersion.high >>> 0).toNumber() : message.applicationVersion;
+                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs"))
+                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
+                                object.deadlineUnixMs = typeof message.deadlineUnixMs === "number" ? $BigInt(message.deadlineUnixMs) : $util.Long.fromBits(message.deadlineUnixMs.low >>> 0, message.deadlineUnixMs.high >>> 0, true).toBigInt();
+                            else if (typeof message.deadlineUnixMs === "number")
+                                object.deadlineUnixMs = options.longs === $String ? $String(message.deadlineUnixMs) : message.deadlineUnixMs;
+                            else
+                                object.deadlineUnixMs = options.longs === $String ? $util.Long.prototype.toString.call(message.deadlineUnixMs) : options.longs === $Number ? new $util.LongBits(message.deadlineUnixMs.low >>> 0, message.deadlineUnixMs.high >>> 0).toNumber(true) : message.deadlineUnixMs;
+                        return object;
+                    };
+
+                    /**
+                     * Converts this RelocationPrepare to JSON.
+                     * @function toJSON
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @instance
+                     * @returns {Object.<string,*>} JSON object
+                     */
+                    RelocationPrepare.prototype.toJSON = function() {
+                        return RelocationPrepare.toObject(this, $protobuf.util.toJSONOptions);
+                    };
+
+                    /**
+                     * Gets the type url for RelocationPrepare
+                     * @function getTypeUrl
+                     * @memberof zlink.experiment.service.v1.RelocationPrepare
+                     * @static
+                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns {string} The type url
+                     */
+                    RelocationPrepare.getTypeUrl = function(prefix) {
+                        if (prefix === $undefined)
+                            prefix = "type.googleapis.com";
+                        return prefix + "/zlink.experiment.service.v1.RelocationPrepare";
+                    };
+
+                    return RelocationPrepare;
+                })();
 
                 v1.Hello = (function() {
 
@@ -4933,754 +10195,6 @@ $root.zlink = (function() {
                     return ApplicationPayload;
                 })();
 
-                v1.ActorJoin = (function() {
-
-                    /**
-                     * Properties of an ActorJoin.
-                     * @typedef {Object} zlink.experiment.service.v1.ActorJoin.$Properties
-                     * @property {number|Long|null} [correlation] ActorJoin correlation
-                     * @property {zlink.experiment.service.v1.RouteFence.$Properties|null} [actor] ActorJoin actor
-                     * @property {boolean|null} [entry] ActorJoin entry
-                     * @property {zlink.experiment.service.v1.RouteFence.$Properties|null} [targetSpot] ActorJoin targetSpot
-                     * @property {zlink.experiment.service.v1.ApplicationPayload.$Properties|null} [payload] ActorJoin payload
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-
-                    /**
-                     * Properties of an ActorJoin.
-                     * @memberof zlink.experiment.service.v1
-                     * @interface IActorJoin
-                     * @augments zlink.experiment.service.v1.ActorJoin.$Properties
-                     * @deprecated Use zlink.experiment.service.v1.ActorJoin.$Properties instead.
-                     */
-
-                    /**
-                     * Shape of an ActorJoin.
-                     * @typedef {zlink.experiment.service.v1.ActorJoin.$Properties} zlink.experiment.service.v1.ActorJoin.$Shape
-                     */
-
-                    /**
-                     * Constructs a new ActorJoin.
-                     * @memberof zlink.experiment.service.v1
-                     * @classdesc Represents an ActorJoin.
-                     * @constructor
-                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties=} [properties] Properties to set
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-                    var ActorJoin = function (properties) {
-                        if (properties)
-                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
-                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
-                                    this[keys[i]] = properties[keys[i]];
-                    };
-
-                    /**
-                     * ActorJoin correlation.
-                     * @member {number|Long} correlation
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     */
-                    ActorJoin.prototype.correlation = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * ActorJoin actor.
-                     * @member {zlink.experiment.service.v1.RouteFence.$Properties|null|undefined} actor
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     */
-                    ActorJoin.prototype.actor = null;
-
-                    /**
-                     * ActorJoin entry.
-                     * @member {boolean} entry
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     */
-                    ActorJoin.prototype.entry = false;
-
-                    /**
-                     * ActorJoin targetSpot.
-                     * @member {zlink.experiment.service.v1.RouteFence.$Properties|null|undefined} targetSpot
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     */
-                    ActorJoin.prototype.targetSpot = null;
-
-                    /**
-                     * ActorJoin payload.
-                     * @member {zlink.experiment.service.v1.ApplicationPayload.$Properties|null|undefined} payload
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     */
-                    ActorJoin.prototype.payload = null;
-
-                    /**
-                     * Creates a new ActorJoin instance using the specified properties.
-                     * @function create
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties=} [properties] Properties to set
-                     * @returns {zlink.experiment.service.v1.ActorJoin} ActorJoin instance
-                     * @type {{
-                     *   (properties: zlink.experiment.service.v1.ActorJoin.$Shape): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
-                     *   (properties?: zlink.experiment.service.v1.ActorJoin.$Properties): zlink.experiment.service.v1.ActorJoin;
-                     * }}
-                     */
-                    ActorJoin.create = function(properties) {
-                        return new ActorJoin(properties);
-                    };
-
-                    /**
-                     * Encodes the specified ActorJoin message. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
-                     * @function encode
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties} message ActorJoin message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    ActorJoin.encode = function (message, writer, _depth) {
-                        if (!writer)
-                            writer = $Writer.create();
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation") && (typeof message.correlation === "object" ? message.correlation.low || message.correlation.high : message.correlation !== 0))
-                            writer.uint32(/* id 1, wireType 1 =*/9).fixed64(message.correlation);
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                            $root.zlink.experiment.service.v1.RouteFence.encode(message.actor, writer.uint32(/* id 2, wireType 2 =*/18).fork(), _depth + 1).ldelim();
-                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry") && message.entry !== false)
-                            writer.uint32(/* id 3, wireType 0 =*/24).bool(message.entry);
-                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot"))
-                            $root.zlink.experiment.service.v1.RouteFence.encode(message.targetSpot, writer.uint32(/* id 4, wireType 2 =*/34).fork(), _depth + 1).ldelim();
-                        if (message.payload != null && $Object.hasOwnProperty.call(message, "payload"))
-                            $root.zlink.experiment.service.v1.ApplicationPayload.encode(message.payload, writer.uint32(/* id 5, wireType 2 =*/42).fork(), _depth + 1).ldelim();
-                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
-                            for (var i = 0; i < message.$unknowns.length; ++i)
-                                writer.raw(message.$unknowns[i]);
-                        return writer;
-                    };
-
-                    /**
-                     * Encodes the specified ActorJoin message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
-                     * @function encodeDelimited
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {zlink.experiment.service.v1.ActorJoin.$Properties} message ActorJoin message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    ActorJoin.encodeDelimited = function(message, writer) {
-                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
-                    };
-
-                    /**
-                     * Decodes an ActorJoin message from the specified reader or buffer.
-                     * @function decode
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @param {number} [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    ActorJoin.decode = function (reader, length, _end, _depth, _target) {
-                        if (!(reader instanceof $Reader))
-                            reader = $Reader.create(reader);
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $Reader.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var end, message, value;
-                        if (length === $undefined)
-                            end = reader.len;
-                        else {
-                            end = reader.pos + length;
-                            if (end > reader.len)
-                                throw $RangeError("index out of range");
-                            length = reader.len;
-                            reader.len = end;
-                        }
-                        message = _target || new $root.zlink.experiment.service.v1.ActorJoin();
-                        while (reader.pos < end) {
-                            var start = reader.pos;
-                            var tag = reader.tag();
-                            if (tag === _end) {
-                                _end = $undefined;
-                                break;
-                            }
-                            var wireType = tag & 7;
-                            switch (tag >>>= 3) {
-                            case 1: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.correlation = value;
-                                    else
-                                        delete message.correlation;
-                                    continue;
-                                }
-                            case 2: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.actor = $root.zlink.experiment.service.v1.RouteFence.decode(reader, reader.size(), $undefined, _depth + 1, message.actor);
-                                    continue;
-                                }
-                            case 3: {
-                                    if (wireType !== 0)
-                                        break;
-                                    if (value = reader.bool())
-                                        message.entry = value;
-                                    else
-                                        delete message.entry;
-                                    continue;
-                                }
-                            case 4: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.targetSpot = $root.zlink.experiment.service.v1.RouteFence.decode(reader, reader.size(), $undefined, _depth + 1, message.targetSpot);
-                                    continue;
-                                }
-                            case 5: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.payload = $root.zlink.experiment.service.v1.ApplicationPayload.decode(reader, reader.size(), $undefined, _depth + 1, message.payload);
-                                    continue;
-                                }
-                            }
-                            reader.skipType(wireType, _depth, tag);
-                            if (!reader.discardUnknown) {
-                                $util.makeProp(message, "$unknowns", false);
-                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
-                            }
-                        }
-                        if (length !== $undefined) {
-                            if (reader.pos !== end)
-                                throw $RangeError("index out of range");
-                            reader.len = length;
-                        }
-                        if (_end !== $undefined)
-                            throw $Error("missing end group");
-                        return message;
-                    };
-
-                    /**
-                     * Decodes an ActorJoin message from the specified reader or buffer, length delimited.
-                     * @function decodeDelimited
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    ActorJoin.decodeDelimited = function(reader) {
-                        if (!(reader instanceof $Reader))
-                            reader = new $Reader(reader);
-                        return this.decode(reader, reader.size());
-                    };
-
-                    /**
-                     * Verifies an ActorJoin message.
-                     * @function verify
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {Object.<string,*>} message Plain object to verify
-                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                     */
-                    ActorJoin.verify = function (message, _depth) {
-                        if (typeof message !== "object" || message === null)
-                            return "object expected";
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            return "max depth exceeded";
-                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation"))
-                            if (!$util.isInteger(message.correlation) && !(message.correlation && $util.isInteger(message.correlation.low) && $util.isInteger(message.correlation.high)))
-                                return "correlation: integer|Long expected";
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor")) {
-                            var error = $root.zlink.experiment.service.v1.RouteFence.verify(message.actor, _depth + 1);
-                            if (error)
-                                return "actor." + error;
-                        }
-                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry"))
-                            if (typeof message.entry !== "boolean")
-                                return "entry: boolean expected";
-                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot")) {
-                            var error = $root.zlink.experiment.service.v1.RouteFence.verify(message.targetSpot, _depth + 1);
-                            if (error)
-                                return "targetSpot." + error;
-                        }
-                        if (message.payload != null && $Object.hasOwnProperty.call(message, "payload")) {
-                            var error = $root.zlink.experiment.service.v1.ApplicationPayload.verify(message.payload, _depth + 1);
-                            if (error)
-                                return "payload." + error;
-                        }
-                        return null;
-                    };
-
-                    /**
-                     * Creates an ActorJoin message from a plain object. Also converts values to their respective internal types.
-                     * @function fromObject
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {Object.<string,*>} object Plain object
-                     * @returns {zlink.experiment.service.v1.ActorJoin} ActorJoin
-                     */
-                    ActorJoin.fromObject = function (object, _depth) {
-                        if (object instanceof $root.zlink.experiment.service.v1.ActorJoin)
-                            return object;
-                        if (!$util.isObject(object))
-                            throw $TypeError(".zlink.experiment.service.v1.ActorJoin: object expected");
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var message = new $root.zlink.experiment.service.v1.ActorJoin();
-                        if (object.correlation != null)
-                            if (typeof object.correlation === "object" ? object.correlation.low || object.correlation.high : $Number(object.correlation) !== 0)
-                                if ($util.Long)
-                                    message.correlation = $util.Long.fromValue(object.correlation, true);
-                                else if (typeof object.correlation === "string")
-                                    message.correlation = $parseInt(object.correlation, 10);
-                                else if (typeof object.correlation === "number")
-                                    message.correlation = object.correlation;
-                                else if (typeof object.correlation === "object")
-                                    message.correlation = new $util.LongBits(object.correlation.low >>> 0, object.correlation.high >>> 0).toNumber(true);
-                        if (object.actor != null) {
-                            if (!$util.isObject(object.actor))
-                                throw $TypeError(".zlink.experiment.service.v1.ActorJoin.actor: object expected");
-                            message.actor = $root.zlink.experiment.service.v1.RouteFence.fromObject(object.actor, _depth + 1);
-                        }
-                        if (object.entry != null)
-                            if (object.entry)
-                                message.entry = $Boolean(object.entry);
-                        if (object.targetSpot != null) {
-                            if (!$util.isObject(object.targetSpot))
-                                throw $TypeError(".zlink.experiment.service.v1.ActorJoin.targetSpot: object expected");
-                            message.targetSpot = $root.zlink.experiment.service.v1.RouteFence.fromObject(object.targetSpot, _depth + 1);
-                        }
-                        if (object.payload != null) {
-                            if (!$util.isObject(object.payload))
-                                throw $TypeError(".zlink.experiment.service.v1.ActorJoin.payload: object expected");
-                            message.payload = $root.zlink.experiment.service.v1.ApplicationPayload.fromObject(object.payload, _depth + 1);
-                        }
-                        return message;
-                    };
-
-                    /**
-                     * Creates a plain object from an ActorJoin message. Also converts values to other types if specified.
-                     * @function toObject
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {zlink.experiment.service.v1.ActorJoin} message ActorJoin
-                     * @param {$protobuf.IConversionOptions} [options] Conversion options
-                     * @returns {Object.<string,*>} Plain object
-                     */
-                    ActorJoin.toObject = function (message, options, _depth) {
-                        if (!options)
-                            options = {};
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var object = {};
-                        if (options.defaults) {
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.correlation = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.correlation = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            object.actor = null;
-                            object.entry = false;
-                            object.targetSpot = null;
-                            object.payload = null;
-                        }
-                        if (message.correlation != null && $Object.hasOwnProperty.call(message, "correlation"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.correlation = typeof message.correlation === "number" ? $BigInt(message.correlation) : $util.Long.fromBits(message.correlation.low >>> 0, message.correlation.high >>> 0, true).toBigInt();
-                            else if (typeof message.correlation === "number")
-                                object.correlation = options.longs === $String ? $String(message.correlation) : message.correlation;
-                            else
-                                object.correlation = options.longs === $String ? $util.Long.prototype.toString.call(message.correlation) : options.longs === $Number ? new $util.LongBits(message.correlation.low >>> 0, message.correlation.high >>> 0).toNumber(true) : message.correlation;
-                        if (message.actor != null && $Object.hasOwnProperty.call(message, "actor"))
-                            object.actor = $root.zlink.experiment.service.v1.RouteFence.toObject(message.actor, options, _depth + 1);
-                        if (message.entry != null && $Object.hasOwnProperty.call(message, "entry"))
-                            object.entry = message.entry;
-                        if (message.targetSpot != null && $Object.hasOwnProperty.call(message, "targetSpot"))
-                            object.targetSpot = $root.zlink.experiment.service.v1.RouteFence.toObject(message.targetSpot, options, _depth + 1);
-                        if (message.payload != null && $Object.hasOwnProperty.call(message, "payload"))
-                            object.payload = $root.zlink.experiment.service.v1.ApplicationPayload.toObject(message.payload, options, _depth + 1);
-                        return object;
-                    };
-
-                    /**
-                     * Converts this ActorJoin to JSON.
-                     * @function toJSON
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @instance
-                     * @returns {Object.<string,*>} JSON object
-                     */
-                    ActorJoin.prototype.toJSON = function() {
-                        return ActorJoin.toObject(this, $protobuf.util.toJSONOptions);
-                    };
-
-                    /**
-                     * Gets the type url for ActorJoin
-                     * @function getTypeUrl
-                     * @memberof zlink.experiment.service.v1.ActorJoin
-                     * @static
-                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns {string} The type url
-                     */
-                    ActorJoin.getTypeUrl = function(prefix) {
-                        if (prefix === $undefined)
-                            prefix = "type.googleapis.com";
-                        return prefix + "/zlink.experiment.service.v1.ActorJoin";
-                    };
-
-                    return ActorJoin;
-                })();
-
-                v1.RelocationId = (function() {
-
-                    /**
-                     * Properties of a RelocationId.
-                     * @typedef {Object} zlink.experiment.service.v1.RelocationId.$Properties
-                     * @property {number|Long|null} [high] RelocationId high
-                     * @property {number|Long|null} [low] RelocationId low
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-
-                    /**
-                     * Properties of a RelocationId.
-                     * @memberof zlink.experiment.service.v1
-                     * @interface IRelocationId
-                     * @augments zlink.experiment.service.v1.RelocationId.$Properties
-                     * @deprecated Use zlink.experiment.service.v1.RelocationId.$Properties instead.
-                     */
-
-                    /**
-                     * Shape of a RelocationId.
-                     * @typedef {zlink.experiment.service.v1.RelocationId.$Properties} zlink.experiment.service.v1.RelocationId.$Shape
-                     */
-
-                    /**
-                     * Constructs a new RelocationId.
-                     * @memberof zlink.experiment.service.v1
-                     * @classdesc Represents a RelocationId.
-                     * @constructor
-                     * @param {zlink.experiment.service.v1.RelocationId.$Properties=} [properties] Properties to set
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-                    var RelocationId = function (properties) {
-                        if (properties)
-                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
-                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
-                                    this[keys[i]] = properties[keys[i]];
-                    };
-
-                    /**
-                     * RelocationId high.
-                     * @member {number|Long} high
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @instance
-                     */
-                    RelocationId.prototype.high = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * RelocationId low.
-                     * @member {number|Long} low
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @instance
-                     */
-                    RelocationId.prototype.low = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * Creates a new RelocationId instance using the specified properties.
-                     * @function create
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationId.$Properties=} [properties] Properties to set
-                     * @returns {zlink.experiment.service.v1.RelocationId} RelocationId instance
-                     * @type {{
-                     *   (properties: zlink.experiment.service.v1.RelocationId.$Shape): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
-                     *   (properties?: zlink.experiment.service.v1.RelocationId.$Properties): zlink.experiment.service.v1.RelocationId;
-                     * }}
-                     */
-                    RelocationId.create = function(properties) {
-                        return new RelocationId(properties);
-                    };
-
-                    /**
-                     * Encodes the specified RelocationId message. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
-                     * @function encode
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationId.$Properties} message RelocationId message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    RelocationId.encode = function (message, writer, _depth) {
-                        if (!writer)
-                            writer = $Writer.create();
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        if (message.high != null && $Object.hasOwnProperty.call(message, "high") && (typeof message.high === "object" ? message.high.low || message.high.high : message.high !== 0))
-                            writer.uint32(/* id 1, wireType 1 =*/9).fixed64(message.high);
-                        if (message.low != null && $Object.hasOwnProperty.call(message, "low") && (typeof message.low === "object" ? message.low.low || message.low.high : message.low !== 0))
-                            writer.uint32(/* id 2, wireType 1 =*/17).fixed64(message.low);
-                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
-                            for (var i = 0; i < message.$unknowns.length; ++i)
-                                writer.raw(message.$unknowns[i]);
-                        return writer;
-                    };
-
-                    /**
-                     * Encodes the specified RelocationId message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
-                     * @function encodeDelimited
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationId.$Properties} message RelocationId message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    RelocationId.encodeDelimited = function(message, writer) {
-                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
-                    };
-
-                    /**
-                     * Decodes a RelocationId message from the specified reader or buffer.
-                     * @function decode
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @param {number} [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    RelocationId.decode = function (reader, length, _end, _depth, _target) {
-                        if (!(reader instanceof $Reader))
-                            reader = $Reader.create(reader);
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $Reader.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var end, message, value;
-                        if (length === $undefined)
-                            end = reader.len;
-                        else {
-                            end = reader.pos + length;
-                            if (end > reader.len)
-                                throw $RangeError("index out of range");
-                            length = reader.len;
-                            reader.len = end;
-                        }
-                        message = _target || new $root.zlink.experiment.service.v1.RelocationId();
-                        while (reader.pos < end) {
-                            var start = reader.pos;
-                            var tag = reader.tag();
-                            if (tag === _end) {
-                                _end = $undefined;
-                                break;
-                            }
-                            var wireType = tag & 7;
-                            switch (tag >>>= 3) {
-                            case 1: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.high = value;
-                                    else
-                                        delete message.high;
-                                    continue;
-                                }
-                            case 2: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.low = value;
-                                    else
-                                        delete message.low;
-                                    continue;
-                                }
-                            }
-                            reader.skipType(wireType, _depth, tag);
-                            if (!reader.discardUnknown) {
-                                $util.makeProp(message, "$unknowns", false);
-                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
-                            }
-                        }
-                        if (length !== $undefined) {
-                            if (reader.pos !== end)
-                                throw $RangeError("index out of range");
-                            reader.len = length;
-                        }
-                        if (_end !== $undefined)
-                            throw $Error("missing end group");
-                        return message;
-                    };
-
-                    /**
-                     * Decodes a RelocationId message from the specified reader or buffer, length delimited.
-                     * @function decodeDelimited
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    RelocationId.decodeDelimited = function(reader) {
-                        if (!(reader instanceof $Reader))
-                            reader = new $Reader(reader);
-                        return this.decode(reader, reader.size());
-                    };
-
-                    /**
-                     * Verifies a RelocationId message.
-                     * @function verify
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {Object.<string,*>} message Plain object to verify
-                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                     */
-                    RelocationId.verify = function (message, _depth) {
-                        if (typeof message !== "object" || message === null)
-                            return "object expected";
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            return "max depth exceeded";
-                        if (message.high != null && $Object.hasOwnProperty.call(message, "high"))
-                            if (!$util.isInteger(message.high) && !(message.high && $util.isInteger(message.high.low) && $util.isInteger(message.high.high)))
-                                return "high: integer|Long expected";
-                        if (message.low != null && $Object.hasOwnProperty.call(message, "low"))
-                            if (!$util.isInteger(message.low) && !(message.low && $util.isInteger(message.low.low) && $util.isInteger(message.low.high)))
-                                return "low: integer|Long expected";
-                        return null;
-                    };
-
-                    /**
-                     * Creates a RelocationId message from a plain object. Also converts values to their respective internal types.
-                     * @function fromObject
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {Object.<string,*>} object Plain object
-                     * @returns {zlink.experiment.service.v1.RelocationId} RelocationId
-                     */
-                    RelocationId.fromObject = function (object, _depth) {
-                        if (object instanceof $root.zlink.experiment.service.v1.RelocationId)
-                            return object;
-                        if (!$util.isObject(object))
-                            throw $TypeError(".zlink.experiment.service.v1.RelocationId: object expected");
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var message = new $root.zlink.experiment.service.v1.RelocationId();
-                        if (object.high != null)
-                            if (typeof object.high === "object" ? object.high.low || object.high.high : $Number(object.high) !== 0)
-                                if ($util.Long)
-                                    message.high = $util.Long.fromValue(object.high, true);
-                                else if (typeof object.high === "string")
-                                    message.high = $parseInt(object.high, 10);
-                                else if (typeof object.high === "number")
-                                    message.high = object.high;
-                                else if (typeof object.high === "object")
-                                    message.high = new $util.LongBits(object.high.low >>> 0, object.high.high >>> 0).toNumber(true);
-                        if (object.low != null)
-                            if (typeof object.low === "object" ? object.low.low || object.low.high : $Number(object.low) !== 0)
-                                if ($util.Long)
-                                    message.low = $util.Long.fromValue(object.low, true);
-                                else if (typeof object.low === "string")
-                                    message.low = $parseInt(object.low, 10);
-                                else if (typeof object.low === "number")
-                                    message.low = object.low;
-                                else if (typeof object.low === "object")
-                                    message.low = new $util.LongBits(object.low.low >>> 0, object.low.high >>> 0).toNumber(true);
-                        return message;
-                    };
-
-                    /**
-                     * Creates a plain object from a RelocationId message. Also converts values to other types if specified.
-                     * @function toObject
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationId} message RelocationId
-                     * @param {$protobuf.IConversionOptions} [options] Conversion options
-                     * @returns {Object.<string,*>} Plain object
-                     */
-                    RelocationId.toObject = function (message, options, _depth) {
-                        if (!options)
-                            options = {};
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var object = {};
-                        if (options.defaults) {
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.high = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.high = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.low = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.low = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                        }
-                        if (message.high != null && $Object.hasOwnProperty.call(message, "high"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.high = typeof message.high === "number" ? $BigInt(message.high) : $util.Long.fromBits(message.high.low >>> 0, message.high.high >>> 0, true).toBigInt();
-                            else if (typeof message.high === "number")
-                                object.high = options.longs === $String ? $String(message.high) : message.high;
-                            else
-                                object.high = options.longs === $String ? $util.Long.prototype.toString.call(message.high) : options.longs === $Number ? new $util.LongBits(message.high.low >>> 0, message.high.high >>> 0).toNumber(true) : message.high;
-                        if (message.low != null && $Object.hasOwnProperty.call(message, "low"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.low = typeof message.low === "number" ? $BigInt(message.low) : $util.Long.fromBits(message.low.low >>> 0, message.low.high >>> 0, true).toBigInt();
-                            else if (typeof message.low === "number")
-                                object.low = options.longs === $String ? $String(message.low) : message.low;
-                            else
-                                object.low = options.longs === $String ? $util.Long.prototype.toString.call(message.low) : options.longs === $Number ? new $util.LongBits(message.low.low >>> 0, message.low.high >>> 0).toNumber(true) : message.low;
-                        return object;
-                    };
-
-                    /**
-                     * Converts this RelocationId to JSON.
-                     * @function toJSON
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @instance
-                     * @returns {Object.<string,*>} JSON object
-                     */
-                    RelocationId.prototype.toJSON = function() {
-                        return RelocationId.toObject(this, $protobuf.util.toJSONOptions);
-                    };
-
-                    /**
-                     * Gets the type url for RelocationId
-                     * @function getTypeUrl
-                     * @memberof zlink.experiment.service.v1.RelocationId
-                     * @static
-                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns {string} The type url
-                     */
-                    RelocationId.getTypeUrl = function(prefix) {
-                        if (prefix === $undefined)
-                            prefix = "type.googleapis.com";
-                        return prefix + "/zlink.experiment.service.v1.RelocationId";
-                    };
-
-                    return RelocationId;
-                })();
-
                 v1.CoordinatorFence = (function() {
 
                     /**
@@ -7612,738 +12126,6 @@ $root.zlink = (function() {
                     };
 
                     return ObjectIdentity;
-                })();
-
-                v1.RelocationPrepare = (function() {
-
-                    /**
-                     * Properties of a RelocationPrepare.
-                     * @typedef {Object} zlink.experiment.service.v1.RelocationPrepare.$Properties
-                     * @property {zlink.experiment.service.v1.RelocationId.$Properties|null} [relocation] RelocationPrepare relocation
-                     * @property {number|Long|null} [targetAttemptGeneration] RelocationPrepare targetAttemptGeneration
-                     * @property {zlink.experiment.service.v1.CoordinatorFence.$Properties|null} [coordinator] RelocationPrepare coordinator
-                     * @property {zlink.experiment.service.v1.TargetFence.$Properties|null} [target] RelocationPrepare target
-                     * @property {number|null} [initiatorRole] RelocationPrepare initiatorRole
-                     * @property {zlink.experiment.service.v1.ObjectIdentity.$Properties|null} [object] RelocationPrepare object
-                     * @property {Uint8Array|null} [sourceNodeRid] RelocationPrepare sourceNodeRid
-                     * @property {number|Long|null} [sourceNodeGeneration] RelocationPrepare sourceNodeGeneration
-                     * @property {number|Long|null} [payloadTotalLength] RelocationPrepare payloadTotalLength
-                     * @property {number|null} [payloadChunkCount] RelocationPrepare payloadChunkCount
-                     * @property {number|null} [payloadChecksumCrc32c] RelocationPrepare payloadChecksumCrc32c
-                     * @property {number|Long|null} [applicationVersion] RelocationPrepare applicationVersion
-                     * @property {number|Long|null} [deadlineUnixMs] RelocationPrepare deadlineUnixMs
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-
-                    /**
-                     * Properties of a RelocationPrepare.
-                     * @memberof zlink.experiment.service.v1
-                     * @interface IRelocationPrepare
-                     * @augments zlink.experiment.service.v1.RelocationPrepare.$Properties
-                     * @deprecated Use zlink.experiment.service.v1.RelocationPrepare.$Properties instead.
-                     */
-
-                    /**
-                     * Shape of a RelocationPrepare.
-                     * @typedef {{
-                     *   relocation?: zlink.experiment.service.v1.RelocationId.$Shape|null;
-                     *   targetAttemptGeneration?: number|Long|null;
-                     *   coordinator?: zlink.experiment.service.v1.CoordinatorFence.$Shape|null;
-                     *   target?: zlink.experiment.service.v1.TargetFence.$Shape|null;
-                     *   initiatorRole?: number|null;
-                     *   object?: zlink.experiment.service.v1.ObjectIdentity.$Shape|null;
-                     *   sourceNodeRid?: Uint8Array|null;
-                     *   sourceNodeGeneration?: number|Long|null;
-                     *   payloadTotalLength?: number|Long|null;
-                     *   payloadChunkCount?: number|null;
-                     *   payloadChecksumCrc32c?: number|null;
-                     *   applicationVersion?: number|Long|null;
-                     *   deadlineUnixMs?: number|Long|null;
-                     *   $unknowns?: Array.<Uint8Array>;
-                     * }} zlink.experiment.service.v1.RelocationPrepare.$Shape
-                     */
-
-                    /**
-                     * Constructs a new RelocationPrepare.
-                     * @memberof zlink.experiment.service.v1
-                     * @classdesc Represents a RelocationPrepare.
-                     * @constructor
-                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties=} [properties] Properties to set
-                     * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
-                     */
-                    var RelocationPrepare = function (properties) {
-                        if (properties)
-                            for (var keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
-                                if (properties[keys[i]] != null && keys[i] !== "__proto__")
-                                    this[keys[i]] = properties[keys[i]];
-                    };
-
-                    /**
-                     * RelocationPrepare relocation.
-                     * @member {zlink.experiment.service.v1.RelocationId.$Properties|null|undefined} relocation
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.relocation = null;
-
-                    /**
-                     * RelocationPrepare targetAttemptGeneration.
-                     * @member {number|Long} targetAttemptGeneration
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.targetAttemptGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * RelocationPrepare coordinator.
-                     * @member {zlink.experiment.service.v1.CoordinatorFence.$Properties|null|undefined} coordinator
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.coordinator = null;
-
-                    /**
-                     * RelocationPrepare target.
-                     * @member {zlink.experiment.service.v1.TargetFence.$Properties|null|undefined} target
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.target = null;
-
-                    /**
-                     * RelocationPrepare initiatorRole.
-                     * @member {number} initiatorRole
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.initiatorRole = 0;
-
-                    /**
-                     * RelocationPrepare object.
-                     * @member {zlink.experiment.service.v1.ObjectIdentity.$Properties|null|undefined} object
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.object = null;
-
-                    /**
-                     * RelocationPrepare sourceNodeRid.
-                     * @member {Uint8Array} sourceNodeRid
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.sourceNodeRid = $util.newBuffer([]);
-
-                    /**
-                     * RelocationPrepare sourceNodeGeneration.
-                     * @member {number|Long} sourceNodeGeneration
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.sourceNodeGeneration = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * RelocationPrepare payloadTotalLength.
-                     * @member {number|Long} payloadTotalLength
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.payloadTotalLength = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * RelocationPrepare payloadChunkCount.
-                     * @member {number} payloadChunkCount
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.payloadChunkCount = 0;
-
-                    /**
-                     * RelocationPrepare payloadChecksumCrc32c.
-                     * @member {number} payloadChecksumCrc32c
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.payloadChecksumCrc32c = 0;
-
-                    /**
-                     * RelocationPrepare applicationVersion.
-                     * @member {number|Long} applicationVersion
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.applicationVersion = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * RelocationPrepare deadlineUnixMs.
-                     * @member {number|Long} deadlineUnixMs
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     */
-                    RelocationPrepare.prototype.deadlineUnixMs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
-
-                    /**
-                     * Creates a new RelocationPrepare instance using the specified properties.
-                     * @function create
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties=} [properties] Properties to set
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare} RelocationPrepare instance
-                     * @type {{
-                     *   (properties: zlink.experiment.service.v1.RelocationPrepare.$Shape): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
-                     *   (properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties): zlink.experiment.service.v1.RelocationPrepare;
-                     * }}
-                     */
-                    RelocationPrepare.create = function(properties) {
-                        return new RelocationPrepare(properties);
-                    };
-
-                    /**
-                     * Encodes the specified RelocationPrepare message. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
-                     * @function encode
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties} message RelocationPrepare message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    RelocationPrepare.encode = function (message, writer, _depth) {
-                        if (!writer)
-                            writer = $Writer.create();
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation"))
-                            $root.zlink.experiment.service.v1.RelocationId.encode(message.relocation, writer.uint32(/* id 1, wireType 2 =*/10).fork(), _depth + 1).ldelim();
-                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration") && (typeof message.targetAttemptGeneration === "object" ? message.targetAttemptGeneration.low || message.targetAttemptGeneration.high : message.targetAttemptGeneration !== 0))
-                            writer.uint32(/* id 2, wireType 1 =*/17).fixed64(message.targetAttemptGeneration);
-                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator"))
-                            $root.zlink.experiment.service.v1.CoordinatorFence.encode(message.coordinator, writer.uint32(/* id 3, wireType 2 =*/26).fork(), _depth + 1).ldelim();
-                        if (message.target != null && $Object.hasOwnProperty.call(message, "target"))
-                            $root.zlink.experiment.service.v1.TargetFence.encode(message.target, writer.uint32(/* id 4, wireType 2 =*/34).fork(), _depth + 1).ldelim();
-                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole") && message.initiatorRole !== 0)
-                            writer.uint32(/* id 5, wireType 0 =*/40).uint32(message.initiatorRole);
-                        if (message.object != null && $Object.hasOwnProperty.call(message, "object"))
-                            $root.zlink.experiment.service.v1.ObjectIdentity.encode(message.object, writer.uint32(/* id 6, wireType 2 =*/50).fork(), _depth + 1).ldelim();
-                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid") && message.sourceNodeRid.length)
-                            writer.uint32(/* id 7, wireType 2 =*/58).bytes(message.sourceNodeRid);
-                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration") && (typeof message.sourceNodeGeneration === "object" ? message.sourceNodeGeneration.low || message.sourceNodeGeneration.high : message.sourceNodeGeneration !== 0))
-                            writer.uint32(/* id 8, wireType 1 =*/65).fixed64(message.sourceNodeGeneration);
-                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength") && (typeof message.payloadTotalLength === "object" ? message.payloadTotalLength.low || message.payloadTotalLength.high : message.payloadTotalLength !== 0))
-                            writer.uint32(/* id 9, wireType 1 =*/73).fixed64(message.payloadTotalLength);
-                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount") && message.payloadChunkCount !== 0)
-                            writer.uint32(/* id 10, wireType 0 =*/80).uint32(message.payloadChunkCount);
-                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c") && message.payloadChecksumCrc32c !== 0)
-                            writer.uint32(/* id 11, wireType 5 =*/93).fixed32(message.payloadChecksumCrc32c);
-                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion") && (typeof message.applicationVersion === "object" ? message.applicationVersion.low || message.applicationVersion.high : message.applicationVersion !== 0))
-                            writer.uint32(/* id 12, wireType 0 =*/96).uint64(message.applicationVersion);
-                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs") && (typeof message.deadlineUnixMs === "object" ? message.deadlineUnixMs.low || message.deadlineUnixMs.high : message.deadlineUnixMs !== 0))
-                            writer.uint32(/* id 13, wireType 1 =*/105).fixed64(message.deadlineUnixMs);
-                        if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
-                            for (var i = 0; i < message.$unknowns.length; ++i)
-                                writer.raw(message.$unknowns[i]);
-                        return writer;
-                    };
-
-                    /**
-                     * Encodes the specified RelocationPrepare message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
-                     * @function encodeDelimited
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationPrepare.$Properties} message RelocationPrepare message or plain object to encode
-                     * @param {$protobuf.Writer} [writer] Writer to encode to
-                     * @returns {$protobuf.Writer} Writer
-                     */
-                    RelocationPrepare.encodeDelimited = function(message, writer) {
-                        return this.encode(message, (writer || $Writer.create()).fork()).ldelim();
-                    };
-
-                    /**
-                     * Decodes a RelocationPrepare message from the specified reader or buffer.
-                     * @function decode
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @param {number} [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    RelocationPrepare.decode = function (reader, length, _end, _depth, _target) {
-                        if (!(reader instanceof $Reader))
-                            reader = $Reader.create(reader);
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $Reader.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var end, message, value;
-                        if (length === $undefined)
-                            end = reader.len;
-                        else {
-                            end = reader.pos + length;
-                            if (end > reader.len)
-                                throw $RangeError("index out of range");
-                            length = reader.len;
-                            reader.len = end;
-                        }
-                        message = _target || new $root.zlink.experiment.service.v1.RelocationPrepare();
-                        while (reader.pos < end) {
-                            var start = reader.pos;
-                            var tag = reader.tag();
-                            if (tag === _end) {
-                                _end = $undefined;
-                                break;
-                            }
-                            var wireType = tag & 7;
-                            switch (tag >>>= 3) {
-                            case 1: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.relocation = $root.zlink.experiment.service.v1.RelocationId.decode(reader, reader.size(), $undefined, _depth + 1, message.relocation);
-                                    continue;
-                                }
-                            case 2: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.targetAttemptGeneration = value;
-                                    else
-                                        delete message.targetAttemptGeneration;
-                                    continue;
-                                }
-                            case 3: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.coordinator = $root.zlink.experiment.service.v1.CoordinatorFence.decode(reader, reader.size(), $undefined, _depth + 1, message.coordinator);
-                                    continue;
-                                }
-                            case 4: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.target = $root.zlink.experiment.service.v1.TargetFence.decode(reader, reader.size(), $undefined, _depth + 1, message.target);
-                                    continue;
-                                }
-                            case 5: {
-                                    if (wireType !== 0)
-                                        break;
-                                    if (value = reader.uint32())
-                                        message.initiatorRole = value;
-                                    else
-                                        delete message.initiatorRole;
-                                    continue;
-                                }
-                            case 6: {
-                                    if (wireType !== 2)
-                                        break;
-                                    message.object = $root.zlink.experiment.service.v1.ObjectIdentity.decode(reader, reader.size(), $undefined, _depth + 1, message.object);
-                                    continue;
-                                }
-                            case 7: {
-                                    if (wireType !== 2)
-                                        break;
-                                    if ((value = reader.bytes()).length)
-                                        message.sourceNodeRid = value;
-                                    else
-                                        delete message.sourceNodeRid;
-                                    continue;
-                                }
-                            case 8: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.sourceNodeGeneration = value;
-                                    else
-                                        delete message.sourceNodeGeneration;
-                                    continue;
-                                }
-                            case 9: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.payloadTotalLength = value;
-                                    else
-                                        delete message.payloadTotalLength;
-                                    continue;
-                                }
-                            case 10: {
-                                    if (wireType !== 0)
-                                        break;
-                                    if (value = reader.uint32())
-                                        message.payloadChunkCount = value;
-                                    else
-                                        delete message.payloadChunkCount;
-                                    continue;
-                                }
-                            case 11: {
-                                    if (wireType !== 5)
-                                        break;
-                                    if (value = reader.fixed32())
-                                        message.payloadChecksumCrc32c = value;
-                                    else
-                                        delete message.payloadChecksumCrc32c;
-                                    continue;
-                                }
-                            case 12: {
-                                    if (wireType !== 0)
-                                        break;
-                                    if (typeof (value = reader.uint64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.applicationVersion = value;
-                                    else
-                                        delete message.applicationVersion;
-                                    continue;
-                                }
-                            case 13: {
-                                    if (wireType !== 1)
-                                        break;
-                                    if (typeof (value = reader.fixed64()) === "object" ? value.low || value.high : value !== 0)
-                                        message.deadlineUnixMs = value;
-                                    else
-                                        delete message.deadlineUnixMs;
-                                    continue;
-                                }
-                            }
-                            reader.skipType(wireType, _depth, tag);
-                            if (!reader.discardUnknown) {
-                                $util.makeProp(message, "$unknowns", false);
-                                (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
-                            }
-                        }
-                        if (length !== $undefined) {
-                            if (reader.pos !== end)
-                                throw $RangeError("index out of range");
-                            reader.len = length;
-                        }
-                        if (_end !== $undefined)
-                            throw $Error("missing end group");
-                        return message;
-                    };
-
-                    /**
-                     * Decodes a RelocationPrepare message from the specified reader or buffer, length delimited.
-                     * @function decodeDelimited
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    RelocationPrepare.decodeDelimited = function(reader) {
-                        if (!(reader instanceof $Reader))
-                            reader = new $Reader(reader);
-                        return this.decode(reader, reader.size());
-                    };
-
-                    /**
-                     * Verifies a RelocationPrepare message.
-                     * @function verify
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {Object.<string,*>} message Plain object to verify
-                     * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                     */
-                    RelocationPrepare.verify = function (message, _depth) {
-                        if (typeof message !== "object" || message === null)
-                            return "object expected";
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            return "max depth exceeded";
-                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation")) {
-                            var error = $root.zlink.experiment.service.v1.RelocationId.verify(message.relocation, _depth + 1);
-                            if (error)
-                                return "relocation." + error;
-                        }
-                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration"))
-                            if (!$util.isInteger(message.targetAttemptGeneration) && !(message.targetAttemptGeneration && $util.isInteger(message.targetAttemptGeneration.low) && $util.isInteger(message.targetAttemptGeneration.high)))
-                                return "targetAttemptGeneration: integer|Long expected";
-                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator")) {
-                            var error = $root.zlink.experiment.service.v1.CoordinatorFence.verify(message.coordinator, _depth + 1);
-                            if (error)
-                                return "coordinator." + error;
-                        }
-                        if (message.target != null && $Object.hasOwnProperty.call(message, "target")) {
-                            var error = $root.zlink.experiment.service.v1.TargetFence.verify(message.target, _depth + 1);
-                            if (error)
-                                return "target." + error;
-                        }
-                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole"))
-                            if (!$util.isInteger(message.initiatorRole))
-                                return "initiatorRole: integer expected";
-                        if (message.object != null && $Object.hasOwnProperty.call(message, "object")) {
-                            var error = $root.zlink.experiment.service.v1.ObjectIdentity.verify(message.object, _depth + 1);
-                            if (error)
-                                return "object." + error;
-                        }
-                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid"))
-                            if (!(message.sourceNodeRid && typeof message.sourceNodeRid.length === "number" || $util.isString(message.sourceNodeRid)))
-                                return "sourceNodeRid: buffer expected";
-                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration"))
-                            if (!$util.isInteger(message.sourceNodeGeneration) && !(message.sourceNodeGeneration && $util.isInteger(message.sourceNodeGeneration.low) && $util.isInteger(message.sourceNodeGeneration.high)))
-                                return "sourceNodeGeneration: integer|Long expected";
-                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength"))
-                            if (!$util.isInteger(message.payloadTotalLength) && !(message.payloadTotalLength && $util.isInteger(message.payloadTotalLength.low) && $util.isInteger(message.payloadTotalLength.high)))
-                                return "payloadTotalLength: integer|Long expected";
-                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount"))
-                            if (!$util.isInteger(message.payloadChunkCount))
-                                return "payloadChunkCount: integer expected";
-                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c"))
-                            if (!$util.isInteger(message.payloadChecksumCrc32c))
-                                return "payloadChecksumCrc32c: integer expected";
-                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion"))
-                            if (!$util.isInteger(message.applicationVersion) && !(message.applicationVersion && $util.isInteger(message.applicationVersion.low) && $util.isInteger(message.applicationVersion.high)))
-                                return "applicationVersion: integer|Long expected";
-                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs"))
-                            if (!$util.isInteger(message.deadlineUnixMs) && !(message.deadlineUnixMs && $util.isInteger(message.deadlineUnixMs.low) && $util.isInteger(message.deadlineUnixMs.high)))
-                                return "deadlineUnixMs: integer|Long expected";
-                        return null;
-                    };
-
-                    /**
-                     * Creates a RelocationPrepare message from a plain object. Also converts values to their respective internal types.
-                     * @function fromObject
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {Object.<string,*>} object Plain object
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare} RelocationPrepare
-                     */
-                    RelocationPrepare.fromObject = function (object, _depth) {
-                        if (object instanceof $root.zlink.experiment.service.v1.RelocationPrepare)
-                            return object;
-                        if (!$util.isObject(object))
-                            throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare: object expected");
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var message = new $root.zlink.experiment.service.v1.RelocationPrepare();
-                        if (object.relocation != null) {
-                            if (!$util.isObject(object.relocation))
-                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.relocation: object expected");
-                            message.relocation = $root.zlink.experiment.service.v1.RelocationId.fromObject(object.relocation, _depth + 1);
-                        }
-                        if (object.targetAttemptGeneration != null)
-                            if (typeof object.targetAttemptGeneration === "object" ? object.targetAttemptGeneration.low || object.targetAttemptGeneration.high : $Number(object.targetAttemptGeneration) !== 0)
-                                if ($util.Long)
-                                    message.targetAttemptGeneration = $util.Long.fromValue(object.targetAttemptGeneration, true);
-                                else if (typeof object.targetAttemptGeneration === "string")
-                                    message.targetAttemptGeneration = $parseInt(object.targetAttemptGeneration, 10);
-                                else if (typeof object.targetAttemptGeneration === "number")
-                                    message.targetAttemptGeneration = object.targetAttemptGeneration;
-                                else if (typeof object.targetAttemptGeneration === "object")
-                                    message.targetAttemptGeneration = new $util.LongBits(object.targetAttemptGeneration.low >>> 0, object.targetAttemptGeneration.high >>> 0).toNumber(true);
-                        if (object.coordinator != null) {
-                            if (!$util.isObject(object.coordinator))
-                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.coordinator: object expected");
-                            message.coordinator = $root.zlink.experiment.service.v1.CoordinatorFence.fromObject(object.coordinator, _depth + 1);
-                        }
-                        if (object.target != null) {
-                            if (!$util.isObject(object.target))
-                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.target: object expected");
-                            message.target = $root.zlink.experiment.service.v1.TargetFence.fromObject(object.target, _depth + 1);
-                        }
-                        if (object.initiatorRole != null)
-                            if ($Number(object.initiatorRole) !== 0)
-                                message.initiatorRole = object.initiatorRole >>> 0;
-                        if (object.object != null) {
-                            if (!$util.isObject(object.object))
-                                throw $TypeError(".zlink.experiment.service.v1.RelocationPrepare.object: object expected");
-                            message.object = $root.zlink.experiment.service.v1.ObjectIdentity.fromObject(object.object, _depth + 1);
-                        }
-                        if (object.sourceNodeRid != null)
-                            if (object.sourceNodeRid.length)
-                                if (typeof object.sourceNodeRid === "string")
-                                    $util.base64.decode(object.sourceNodeRid, message.sourceNodeRid = $util.newBuffer($util.base64.length(object.sourceNodeRid)), 0);
-                                else if (object.sourceNodeRid.length >= 0)
-                                    message.sourceNodeRid = object.sourceNodeRid;
-                        if (object.sourceNodeGeneration != null)
-                            if (typeof object.sourceNodeGeneration === "object" ? object.sourceNodeGeneration.low || object.sourceNodeGeneration.high : $Number(object.sourceNodeGeneration) !== 0)
-                                if ($util.Long)
-                                    message.sourceNodeGeneration = $util.Long.fromValue(object.sourceNodeGeneration, true);
-                                else if (typeof object.sourceNodeGeneration === "string")
-                                    message.sourceNodeGeneration = $parseInt(object.sourceNodeGeneration, 10);
-                                else if (typeof object.sourceNodeGeneration === "number")
-                                    message.sourceNodeGeneration = object.sourceNodeGeneration;
-                                else if (typeof object.sourceNodeGeneration === "object")
-                                    message.sourceNodeGeneration = new $util.LongBits(object.sourceNodeGeneration.low >>> 0, object.sourceNodeGeneration.high >>> 0).toNumber(true);
-                        if (object.payloadTotalLength != null)
-                            if (typeof object.payloadTotalLength === "object" ? object.payloadTotalLength.low || object.payloadTotalLength.high : $Number(object.payloadTotalLength) !== 0)
-                                if ($util.Long)
-                                    message.payloadTotalLength = $util.Long.fromValue(object.payloadTotalLength, true);
-                                else if (typeof object.payloadTotalLength === "string")
-                                    message.payloadTotalLength = $parseInt(object.payloadTotalLength, 10);
-                                else if (typeof object.payloadTotalLength === "number")
-                                    message.payloadTotalLength = object.payloadTotalLength;
-                                else if (typeof object.payloadTotalLength === "object")
-                                    message.payloadTotalLength = new $util.LongBits(object.payloadTotalLength.low >>> 0, object.payloadTotalLength.high >>> 0).toNumber(true);
-                        if (object.payloadChunkCount != null)
-                            if ($Number(object.payloadChunkCount) !== 0)
-                                message.payloadChunkCount = object.payloadChunkCount >>> 0;
-                        if (object.payloadChecksumCrc32c != null)
-                            if ($Number(object.payloadChecksumCrc32c) !== 0)
-                                message.payloadChecksumCrc32c = object.payloadChecksumCrc32c >>> 0;
-                        if (object.applicationVersion != null)
-                            if (typeof object.applicationVersion === "object" ? object.applicationVersion.low || object.applicationVersion.high : $Number(object.applicationVersion) !== 0)
-                                if ($util.Long)
-                                    message.applicationVersion = $util.Long.fromValue(object.applicationVersion, true);
-                                else if (typeof object.applicationVersion === "string")
-                                    message.applicationVersion = $parseInt(object.applicationVersion, 10);
-                                else if (typeof object.applicationVersion === "number")
-                                    message.applicationVersion = object.applicationVersion;
-                                else if (typeof object.applicationVersion === "object")
-                                    message.applicationVersion = new $util.LongBits(object.applicationVersion.low >>> 0, object.applicationVersion.high >>> 0).toNumber(true);
-                        if (object.deadlineUnixMs != null)
-                            if (typeof object.deadlineUnixMs === "object" ? object.deadlineUnixMs.low || object.deadlineUnixMs.high : $Number(object.deadlineUnixMs) !== 0)
-                                if ($util.Long)
-                                    message.deadlineUnixMs = $util.Long.fromValue(object.deadlineUnixMs, true);
-                                else if (typeof object.deadlineUnixMs === "string")
-                                    message.deadlineUnixMs = $parseInt(object.deadlineUnixMs, 10);
-                                else if (typeof object.deadlineUnixMs === "number")
-                                    message.deadlineUnixMs = object.deadlineUnixMs;
-                                else if (typeof object.deadlineUnixMs === "object")
-                                    message.deadlineUnixMs = new $util.LongBits(object.deadlineUnixMs.low >>> 0, object.deadlineUnixMs.high >>> 0).toNumber(true);
-                        return message;
-                    };
-
-                    /**
-                     * Creates a plain object from a RelocationPrepare message. Also converts values to other types if specified.
-                     * @function toObject
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {zlink.experiment.service.v1.RelocationPrepare} message RelocationPrepare
-                     * @param {$protobuf.IConversionOptions} [options] Conversion options
-                     * @returns {Object.<string,*>} Plain object
-                     */
-                    RelocationPrepare.toObject = function (message, options, _depth) {
-                        if (!options)
-                            options = {};
-                        if (_depth === $undefined)
-                            _depth = 0;
-                        if (_depth > $util.recursionLimit)
-                            throw $Error("max depth exceeded");
-                        var object = {};
-                        if (options.defaults) {
-                            object.relocation = null;
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.targetAttemptGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.targetAttemptGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            object.coordinator = null;
-                            object.target = null;
-                            object.initiatorRole = 0;
-                            object.object = null;
-                            if (options.bytes === $String)
-                                object.sourceNodeRid = "";
-                            else {
-                                object.sourceNodeRid = [];
-                                if (options.bytes !== $Array)
-                                    object.sourceNodeRid = $util.newBuffer(object.sourceNodeRid);
-                            }
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.sourceNodeGeneration = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.sourceNodeGeneration = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.payloadTotalLength = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.payloadTotalLength = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            object.payloadChunkCount = 0;
-                            object.payloadChecksumCrc32c = 0;
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.applicationVersion = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.applicationVersion = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                            if ($util.Long) {
-                                var long = new $util.Long(0, 0, true);
-                                object.deadlineUnixMs = options.longs === $String ? long.toString() : options.longs === $Number ? long.toNumber() : typeof $BigInt !== "undefined" && options.longs === $BigInt ? long.toBigInt() : long;
-                            } else
-                                object.deadlineUnixMs = options.longs === $String ? "0" : typeof $BigInt !== "undefined" && options.longs === $BigInt ? $BigInt("0") : 0;
-                        }
-                        if (message.relocation != null && $Object.hasOwnProperty.call(message, "relocation"))
-                            object.relocation = $root.zlink.experiment.service.v1.RelocationId.toObject(message.relocation, options, _depth + 1);
-                        if (message.targetAttemptGeneration != null && $Object.hasOwnProperty.call(message, "targetAttemptGeneration"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.targetAttemptGeneration = typeof message.targetAttemptGeneration === "number" ? $BigInt(message.targetAttemptGeneration) : $util.Long.fromBits(message.targetAttemptGeneration.low >>> 0, message.targetAttemptGeneration.high >>> 0, true).toBigInt();
-                            else if (typeof message.targetAttemptGeneration === "number")
-                                object.targetAttemptGeneration = options.longs === $String ? $String(message.targetAttemptGeneration) : message.targetAttemptGeneration;
-                            else
-                                object.targetAttemptGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.targetAttemptGeneration) : options.longs === $Number ? new $util.LongBits(message.targetAttemptGeneration.low >>> 0, message.targetAttemptGeneration.high >>> 0).toNumber(true) : message.targetAttemptGeneration;
-                        if (message.coordinator != null && $Object.hasOwnProperty.call(message, "coordinator"))
-                            object.coordinator = $root.zlink.experiment.service.v1.CoordinatorFence.toObject(message.coordinator, options, _depth + 1);
-                        if (message.target != null && $Object.hasOwnProperty.call(message, "target"))
-                            object.target = $root.zlink.experiment.service.v1.TargetFence.toObject(message.target, options, _depth + 1);
-                        if (message.initiatorRole != null && $Object.hasOwnProperty.call(message, "initiatorRole"))
-                            object.initiatorRole = message.initiatorRole;
-                        if (message.object != null && $Object.hasOwnProperty.call(message, "object"))
-                            object.object = $root.zlink.experiment.service.v1.ObjectIdentity.toObject(message.object, options, _depth + 1);
-                        if (message.sourceNodeRid != null && $Object.hasOwnProperty.call(message, "sourceNodeRid"))
-                            object.sourceNodeRid = options.bytes === $String ? $util.base64.encode(message.sourceNodeRid, 0, message.sourceNodeRid.length) : options.bytes === $Array ? $Array.prototype.slice.call(message.sourceNodeRid) : message.sourceNodeRid;
-                        if (message.sourceNodeGeneration != null && $Object.hasOwnProperty.call(message, "sourceNodeGeneration"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.sourceNodeGeneration = typeof message.sourceNodeGeneration === "number" ? $BigInt(message.sourceNodeGeneration) : $util.Long.fromBits(message.sourceNodeGeneration.low >>> 0, message.sourceNodeGeneration.high >>> 0, true).toBigInt();
-                            else if (typeof message.sourceNodeGeneration === "number")
-                                object.sourceNodeGeneration = options.longs === $String ? $String(message.sourceNodeGeneration) : message.sourceNodeGeneration;
-                            else
-                                object.sourceNodeGeneration = options.longs === $String ? $util.Long.prototype.toString.call(message.sourceNodeGeneration) : options.longs === $Number ? new $util.LongBits(message.sourceNodeGeneration.low >>> 0, message.sourceNodeGeneration.high >>> 0).toNumber(true) : message.sourceNodeGeneration;
-                        if (message.payloadTotalLength != null && $Object.hasOwnProperty.call(message, "payloadTotalLength"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.payloadTotalLength = typeof message.payloadTotalLength === "number" ? $BigInt(message.payloadTotalLength) : $util.Long.fromBits(message.payloadTotalLength.low >>> 0, message.payloadTotalLength.high >>> 0, true).toBigInt();
-                            else if (typeof message.payloadTotalLength === "number")
-                                object.payloadTotalLength = options.longs === $String ? $String(message.payloadTotalLength) : message.payloadTotalLength;
-                            else
-                                object.payloadTotalLength = options.longs === $String ? $util.Long.prototype.toString.call(message.payloadTotalLength) : options.longs === $Number ? new $util.LongBits(message.payloadTotalLength.low >>> 0, message.payloadTotalLength.high >>> 0).toNumber(true) : message.payloadTotalLength;
-                        if (message.payloadChunkCount != null && $Object.hasOwnProperty.call(message, "payloadChunkCount"))
-                            object.payloadChunkCount = message.payloadChunkCount;
-                        if (message.payloadChecksumCrc32c != null && $Object.hasOwnProperty.call(message, "payloadChecksumCrc32c"))
-                            object.payloadChecksumCrc32c = message.payloadChecksumCrc32c;
-                        if (message.applicationVersion != null && $Object.hasOwnProperty.call(message, "applicationVersion"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.applicationVersion = typeof message.applicationVersion === "number" ? $BigInt(message.applicationVersion) : $util.Long.fromBits(message.applicationVersion.low >>> 0, message.applicationVersion.high >>> 0, true).toBigInt();
-                            else if (typeof message.applicationVersion === "number")
-                                object.applicationVersion = options.longs === $String ? $String(message.applicationVersion) : message.applicationVersion;
-                            else
-                                object.applicationVersion = options.longs === $String ? $util.Long.prototype.toString.call(message.applicationVersion) : options.longs === $Number ? new $util.LongBits(message.applicationVersion.low >>> 0, message.applicationVersion.high >>> 0).toNumber(true) : message.applicationVersion;
-                        if (message.deadlineUnixMs != null && $Object.hasOwnProperty.call(message, "deadlineUnixMs"))
-                            if (typeof $BigInt !== "undefined" && options.longs === $BigInt)
-                                object.deadlineUnixMs = typeof message.deadlineUnixMs === "number" ? $BigInt(message.deadlineUnixMs) : $util.Long.fromBits(message.deadlineUnixMs.low >>> 0, message.deadlineUnixMs.high >>> 0, true).toBigInt();
-                            else if (typeof message.deadlineUnixMs === "number")
-                                object.deadlineUnixMs = options.longs === $String ? $String(message.deadlineUnixMs) : message.deadlineUnixMs;
-                            else
-                                object.deadlineUnixMs = options.longs === $String ? $util.Long.prototype.toString.call(message.deadlineUnixMs) : options.longs === $Number ? new $util.LongBits(message.deadlineUnixMs.low >>> 0, message.deadlineUnixMs.high >>> 0).toNumber(true) : message.deadlineUnixMs;
-                        return object;
-                    };
-
-                    /**
-                     * Converts this RelocationPrepare to JSON.
-                     * @function toJSON
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @instance
-                     * @returns {Object.<string,*>} JSON object
-                     */
-                    RelocationPrepare.prototype.toJSON = function() {
-                        return RelocationPrepare.toObject(this, $protobuf.util.toJSONOptions);
-                    };
-
-                    /**
-                     * Gets the type url for RelocationPrepare
-                     * @function getTypeUrl
-                     * @memberof zlink.experiment.service.v1.RelocationPrepare
-                     * @static
-                     * @param {string} [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns {string} The type url
-                     */
-                    RelocationPrepare.getTypeUrl = function(prefix) {
-                        if (prefix === $undefined)
-                            prefix = "type.googleapis.com";
-                        return prefix + "/zlink.experiment.service.v1.RelocationPrepare";
-                    };
-
-                    return RelocationPrepare;
                 })();
 
                 return v1;

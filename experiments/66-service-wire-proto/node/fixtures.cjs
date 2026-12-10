@@ -76,8 +76,9 @@ function actorJoin(set) {
       ...payload,
     },
     {
-      correlation, entry, actor: { id: actorId, generation, ...fence },
-      targetSpot: { id: spotId, generation, ...fence }, ...payload,
+      correlation, entry,
+      actor: { actor: { actorId, objectGeneration: generation }, ...fence },
+      targetSpot: { spot: { spotId, objectGeneration: generation }, ...fence },
     },
   ];
 }
@@ -95,16 +96,18 @@ function relocationPrepare(set) {
     small: [
       { objectKind: 'actor', actor: { actorId: 'actor', objectGeneration: generation },
         expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration },
-      { actor: { id: 'actor', ...object } },
+      { case_1: { actor: { actorId: 'actor', objectGeneration: generation },
+        expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration } },
     ],
     'large-id': [
       { objectKind: 'userSpot', spot: { spotId: 'spot', objectGeneration: generation },
         expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration },
-      { userSpot: { id: 'spot', ...object } },
+      { case_2: { spot: { spotId: 'spot', objectGeneration: generation },
+        expectedAuthorityOwnerGeneration: object.expectedAuthorityOwnerGeneration } },
     ],
     'long-text': [
       { objectKind: 'instanceSpot', instanceType: text, spotId: text, objectGeneration: generation },
-      { instanceSpot: { instanceType: text, spotId: text, objectGeneration: generation } },
+      { case_3: { instanceType: text, spotId: text, objectGeneration: generation } },
     ],
   };
   const [legacyObject, protobufObject] = identities[set];
@@ -123,10 +126,12 @@ function relocationPrepare(set) {
       target: { targetNodeRid: nodeRid, targetNodeGeneration: generation,
         targetOwnerId: ownerId, targetOwnerLeaseGeneration: generation },
     },
-    { ...common, initiatorRole: 1, object: protobufObject,
-      coordinator: { ownerId, leaseGeneration: generation, nodeRid, nodeGeneration: generation,
-        expectedStoreVersion: storeVersion },
-      target: { nodeRid, nodeGeneration: generation, ownerId, ownerLeaseGeneration: generation },
+    { ...common, initiatorRole: 2, object: protobufObject,
+      coordinator: { coordinatorOwnerId: ownerId, coordinatorLeaseGeneration: generation,
+        coordinatorNodeRid: nodeRid, coordinatorNodeGeneration: generation,
+        expectedAuthorityStoreVersion: storeVersion },
+      target: { targetNodeRid: nodeRid, targetNodeGeneration: generation,
+        targetOwnerId: ownerId, targetOwnerLeaseGeneration: generation },
     },
   ];
 }

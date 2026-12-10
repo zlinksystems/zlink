@@ -5,6 +5,156 @@ option csharp_namespace = "Zlink.Experiments.ServiceWire.V1";
 // Field numbers follow schema order within each message or union. All fit in
 // one-byte tags. oneof tags replace closed-union discriminators and lengths.
 // The harness retains the common five-byte command header for both codecs.
+message ActorRef {
+  // text8; /types/69/fields/0
+  string actor_id = 1;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+  uint64 object_generation = 2;
+}
+
+message SpotRef {
+  // text8; /types/70/fields/0
+  string spot_id = 1;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+  uint64 object_generation = 2;
+}
+
+message ActorRouteFence {
+  // actor-ref; /types/92/fields/0
+  ActorRef actor = 1;
+  // rid; /types/92/fields/1
+  bytes target_node_rid = 2;
+  // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+  fixed64 target_node_generation = 3;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+  uint64 expected_authority_owner_generation = 4;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+  uint64 expected_owner_lease_generation = 5;
+}
+
+message SpotRouteFence {
+  // spot-ref; /types/93/fields/0
+  SpotRef spot = 1;
+  // rid; /types/93/fields/1
+  bytes target_node_rid = 2;
+  // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+  fixed64 target_node_generation = 3;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+  uint64 expected_authority_owner_generation = 4;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+  uint64 expected_owner_lease_generation = 5;
+}
+
+message ActorJoin {
+  // counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+  uint64 correlation = 1;
+  // actor-route-fence; /commands/18/body/1
+  ActorRouteFence actor = 2;
+  // bool8; /commands/18/body/2
+  // optional distinguishes absent from valid empty/zero; /commands/18/body/2
+  optional bool entry = 3;
+  // spot-route-fence; /commands/18/body/3
+  SpotRouteFence target_spot = 4;
+}
+
+message RelocationId {
+  // random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+  optional fixed64 high = 1;
+  // random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+  optional fixed64 low = 2;
+}
+
+message RelocationCoordinatorFence {
+  // text8; /types/108/fields/0
+  string coordinator_owner_id = 1;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+  uint64 coordinator_lease_generation = 2;
+  // rid; /types/108/fields/2
+  bytes coordinator_node_rid = 3;
+  // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+  fixed64 coordinator_node_generation = 4;
+  // authority-store-version; /types/108/fields/4
+  string expected_authority_store_version = 5;
+}
+
+message RelocationTargetFence {
+  // rid; /types/109/fields/0
+  bytes target_node_rid = 1;
+  // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+  fixed64 target_node_generation = 2;
+  // text8; /types/109/fields/2
+  string target_owner_id = 3;
+  // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+  uint64 target_owner_lease_generation = 4;
+}
+
+enum RelocationRole {
+  RELOCATION_ROLE_UNSPECIFIED = 0;
+  RELOCATION_ROLE_SOURCE = 2; // source 1
+  RELOCATION_ROLE_TARGET = 3; // source 2
+  RELOCATION_ROLE_COORDINATOR = 4; // source 3
+}
+
+message RelocationObjectIdentity {
+  // Case 1 when {"objectKind":"actor"}; source condition maps to this oneof case; /types/97/cases/0
+  message Case1 {
+    // actor-ref; /types/97/cases/0/fields/0
+    ActorRef actor = 1;
+    // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+    uint64 expected_authority_owner_generation = 2;
+  }
+  // Case 2 when {"objectKind":"userSpot"}; source condition maps to this oneof case; /types/97/cases/1
+  message Case2 {
+    // spot-ref; /types/97/cases/1/fields/0
+    SpotRef spot = 1;
+    // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+    uint64 expected_authority_owner_generation = 2;
+  }
+  // Case 3 when {"objectKind":"instanceSpot"}; source condition maps to this oneof case; /types/97/cases/2
+  message Case3 {
+    // text8; /types/97/cases/2/fields/0
+    string instance_type = 1;
+    // text8; /types/97/cases/2/fields/1
+    string spot_id = 2;
+    // counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+    uint64 object_generation = 3;
+  }
+  oneof selected_case {
+    Case1 case_1 = 1;
+    Case2 case_2 = 2;
+    Case3 case_3 = 3;
+  }
+}
+
+message RelocationPrepare {
+  // relocation-id; /commands/28/body/0
+  RelocationId relocation = 1;
+  // counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+  uint64 target_attempt_generation = 2;
+  // relocation-coordinator-fence; /commands/28/body/2
+  RelocationCoordinatorFence coordinator = 3;
+  // relocation-target-fence; /commands/28/body/3
+  RelocationTargetFence target = 4;
+  // relocation-role; /commands/28/body/4
+  RelocationRole initiator_role = 5;
+  // relocation-object-identity; /commands/28/body/5
+  RelocationObjectIdentity object = 6;
+  // rid; /commands/28/body/6
+  bytes source_node_rid = 7;
+  // random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+  fixed64 source_node_generation = 8;
+  // length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+  optional uint64 payload_total_length = 9;
+  // count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+  optional uint32 payload_chunk_count = 10;
+  // hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+  optional fixed32 payload_checksum_crc32c = 11;
+  // signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+  optional sint64 application_version = 12;
+  // timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+  uint64 deadline_unix_ms = 13;
+}
+
 message Hello {
   oneof admission {
     RouteMeshAdmission route_mesh = 1; // 1 maps topology 1 (mesh) to a nested admission.
@@ -101,18 +251,6 @@ message ApplicationPayload {
   bytes payload = 3; // 3 holds the opaque payload bytes last.
 }
 
-message ActorJoin {
-  fixed64 correlation = 1; // 1 is the first field and retains the fixed-width correlation ID.
-  RouteFence actor = 2; // 2 keeps the actor fence as a nested record.
-  bool entry = 3; // 3 keeps the entry bit as a protobuf boolean.
-  RouteFence target_spot = 4; // 4 keeps the spot fence as a nested record.
-  ApplicationPayload payload = 5; // 5 follows the header fields and preserves optional payload presence.
-}
-
-message RelocationId {
-  fixed64 high = 1; // 1 retains the high 64-bit word of the opaque identifier.
-  fixed64 low = 2; // 2 retains the low 64-bit word of the opaque identifier.
-}
 message CoordinatorFence {
   string owner_id = 1; // 1 is the UTF-8 coordinator owner identity.
   fixed64 lease_generation = 2; // 2 keeps the lease generation's fixed 64-bit width.
@@ -145,20 +283,4 @@ message ObjectIdentity {
     OwnedObject user_spot = 2; // 2 maps object kind 2 to the user spot identity record.
     InstanceSpot instance_spot = 3; // 3 maps object kind 3 to its distinct identity record.
   }
-}
-
-message RelocationPrepare {
-  RelocationId relocation = 1; // 1 carries the two-word ID as a nested record.
-  fixed64 target_attempt_generation = 2; // 2 keeps the attempt generation's fixed 64-bit width.
-  CoordinatorFence coordinator = 3; // 3 groups the coordinator fence.
-  TargetFence target = 4; // 4 groups the target fence after the coordinator.
-  uint32 initiator_role = 5; // 5 preserves the small numeric role enum; prepare requires source.
-  ObjectIdentity object = 6; // 6 holds the nested object identity union.
-  bytes source_node_rid = 7; // 7 follows object identity; routing IDs are opaque bytes.
-  fixed64 source_node_generation = 8; // 8 keeps the source generation's fixed 64-bit width.
-  fixed64 payload_total_length = 9; // 9 retains the fixed 64-bit length used by the legacy layout.
-  uint32 payload_chunk_count = 10; // 10 preserves the unsigned count; varint favors small counts.
-  fixed32 payload_checksum_crc32c = 11; // 11 keeps the CRC's fixed 32 random-looking bits.
-  uint64 application_version = 12; // 12 uses varint for often-small nonnegative i64 versions.
-  fixed64 deadline_unix_ms = 13; // 13 retains the fixed 64-bit deadline used by the legacy layout.
 }

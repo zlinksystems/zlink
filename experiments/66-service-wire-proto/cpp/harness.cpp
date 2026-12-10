@@ -69,9 +69,14 @@ void loop(std::string_view label, bool measure, int iterations, Operation operat
 
 template<class Proto, class Encode, class Decode>
 void check(const std::string& label, std::uint8_t id, const Frames& legacy,
-           const Bytes& protobuf, bool measure, int iterations, Encode encode, Decode decode)
+           const Frames& protobuf_frames, bool measure, int iterations, Encode encode, Decode decode)
 {
     const std::array<std::uint8_t, 5> header{0x5a, 0x4d, 1, id, 0};
+    if (protobuf_frames.empty())
+        throw std::runtime_error(label + " missing protobuf command frame");
+    if (protobuf_frames.size() != legacy.size() ||
+        !std::equal(protobuf_frames.begin() + 1, protobuf_frames.end(), legacy.begin() + 1))
+        throw std::runtime_error(label + " opaque payload frames");
     const auto encode_proto = [&](const Proto& value) {
         const auto size = value.ByteSizeLong();
         Bytes frame(header.size() + size);
@@ -92,9 +97,9 @@ void check(const std::string& label, std::uint8_t id, const Frames& legacy,
     const auto legacy_encoded = checked(encode(legacy_value), label);
     if (legacy_encoded != legacy)
         throw std::runtime_error(label + " legacy round trip");
-    const auto protobuf_value = decode_proto(protobuf);
+    const auto protobuf_value = decode_proto(protobuf_frames.front());
     const auto protobuf_encoded = encode_proto(protobuf_value);
-    if (protobuf_encoded != protobuf ||
+    if (protobuf_encoded != protobuf_frames.front() ||
         !google::protobuf::util::MessageDifferencer::Equals(protobuf_value, decode_proto(protobuf_encoded)))
         throw std::runtime_error(label + " protobuf round trip");
 
@@ -108,7 +113,7 @@ void check(const std::string& label, std::uint8_t id, const Frames& legacy,
     };
     const auto protobuf_operations = [&] {
         loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
-        loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_encoded); });
+        loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_frames.front()); });
     };
     if (protobuf_first) { protobuf_operations(); legacy_operations(); }
     else { legacy_operations(); protobuf_operations(); }
@@ -140,7 +145,10 @@ int main(int argc, char** argv)
             std::istringstream legacy_frames(legacy_hex);
             for (std::string frame; std::getline(legacy_frames, frame, ',');)
                 legacy.push_back(from_hex(frame));
-            const auto protobuf = from_hex(protobuf_hex);
+            Frames protobuf;
+            std::istringstream protobuf_frames(protobuf_hex);
+            for (std::string frame; std::getline(protobuf_frames, frame, ',');)
+                protobuf.push_back(from_hex(frame));
             const auto label = command + " " + set;
 
             if (command == "hello") {
@@ -160,7 +168,9 @@ int main(int argc, char** argv)
             }
             const auto size = std::accumulate(legacy.begin(), legacy.end(), std::size_t{},
                 [](std::size_t sum, const Bytes& frame) { return sum + frame.size(); });
-            std::cout << label << ' ' << size << ' ' << protobuf.size() << '\n';
+            const auto protobuf_size = std::accumulate(protobuf.begin(), protobuf.end(), std::size_t{},
+                [](std::size_t sum, const Bytes& frame) { return sum + frame.size(); });
+            std::cout << label << ' ' << size << ' ' << protobuf_size << '\n';
         }
         if (count != 9)
             throw std::runtime_error("Expected 9 fixtures");

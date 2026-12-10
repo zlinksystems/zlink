@@ -21,7 +21,7 @@ foreach (var row in File.ReadLines(args[0]))
     var command = fields[0];
     var label = command + " " + fields[1];
     var legacy = fields[2].Split(',').Select(Convert.FromHexString).ToArray();
-    var protobuf = Convert.FromHexString(fields[3]);
+    var protobufFrames = fields[3].Split(',').Select(Convert.FromHexString).ToArray();
     var context = new Wire.DecodeContext(null, null, null, 65536 - int.Parse(fields[4]), 65536);
     switch (command)
     {
@@ -37,7 +37,7 @@ foreach (var row in File.ReadLines(args[0]))
         default:
             throw new InvalidDataException(command);
     }
-    Console.WriteLine($"{label} {legacy.Sum(frame => frame.Length)} {protobuf.Length}");
+    Console.WriteLine($"{label} {legacy.Sum(frame => frame.Length)} {protobufFrames.Sum(frame => frame.Length)}");
     count++;
 
     void Check<TLegacy, TProto>(byte id, MessageParser<TProto> parser,
@@ -52,9 +52,12 @@ foreach (var row in File.ReadLines(args[0]))
             !legacyEncoded.Zip(legacy).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second)))
             throw new InvalidDataException($"{label} legacy round trip");
 
-        var protobufValue = DecodeProto(protobuf);
+        if (protobufFrames.Length != legacy.Length ||
+            !protobufFrames.Skip(1).Zip(legacy.Skip(1)).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second)))
+            throw new InvalidDataException($"{label} opaque payload frames");
+        var protobufValue = DecodeProto(protobufFrames[0]);
         var protobufEncoded = EncodeProto(protobufValue);
-        if (!protobufEncoded.AsSpan().SequenceEqual(protobuf) || !protobufValue.Equals(DecodeProto(protobufEncoded)))
+        if (!protobufEncoded.AsSpan().SequenceEqual(protobufFrames[0]) || !protobufValue.Equals(DecodeProto(protobufEncoded)))
             throw new InvalidDataException($"{label} protobuf round trip");
 
         void LegacyOperations()
@@ -65,7 +68,7 @@ foreach (var row in File.ReadLines(args[0]))
         void ProtobufOperations()
         {
             Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
-            Loop(label + " protobuf decode", () => DecodeProto(protobufEncoded));
+            Loop(label + " protobuf decode", () => DecodeProto(protobufFrames[0]));
         }
         if (protobufFirst) { ProtobufOperations(); LegacyOperations(); }
         else { LegacyOperations(); ProtobufOperations(); }

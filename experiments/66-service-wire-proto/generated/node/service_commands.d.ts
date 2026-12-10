@@ -14,6 +14,1805 @@ export namespace zlink {
             namespace v1 {
 
                 /**
+                 * Properties of an ActorRef.
+                 * @deprecated Use zlink.experiment.service.v1.ActorRef.$Properties instead.
+                 */
+                interface IActorRef extends zlink.experiment.service.v1.ActorRef.$Properties {
+                }
+
+                /** Represents an ActorRef. */
+                class ActorRef {
+
+                    /**
+                     * Constructs a new ActorRef.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.ActorRef.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** ActorRef actorId. */
+                    actorId: string;
+
+                    /** ActorRef objectGeneration. */
+                    objectGeneration: (number|Long);
+
+                    /**
+                     * Creates a new ActorRef instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns ActorRef instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.ActorRef.$Shape): zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.ActorRef.$Properties): zlink.experiment.service.v1.ActorRef;
+
+                    /**
+                     * Encodes the specified ActorRef message. Does not implicitly {@link zlink.experiment.service.v1.ActorRef.verify|verify} messages.
+                     * @param message ActorRef message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.ActorRef.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified ActorRef message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorRef.verify|verify} messages.
+                     * @param message ActorRef message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.ActorRef.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes an ActorRef message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape} ActorRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape;
+
+                    /**
+                     * Decodes an ActorRef message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape} ActorRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.ActorRef & zlink.experiment.service.v1.ActorRef.$Shape;
+
+                    /**
+                     * Verifies an ActorRef message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates an ActorRef message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns ActorRef
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.ActorRef;
+
+                    /**
+                     * Creates a plain object from an ActorRef message. Also converts values to other types if specified.
+                     * @param message ActorRef
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.ActorRef, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this ActorRef to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for ActorRef
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace ActorRef {
+
+                    /** Properties of an ActorRef. */
+                    interface $Properties {
+
+                        /** ActorRef actorId */
+                        actorId?: (string|null);
+
+                        /** ActorRef objectGeneration */
+                        objectGeneration?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of an ActorRef. */
+                    type $Shape = zlink.experiment.service.v1.ActorRef.$Properties;
+                }
+
+                /**
+                 * Properties of a SpotRef.
+                 * @deprecated Use zlink.experiment.service.v1.SpotRef.$Properties instead.
+                 */
+                interface ISpotRef extends zlink.experiment.service.v1.SpotRef.$Properties {
+                }
+
+                /** Represents a SpotRef. */
+                class SpotRef {
+
+                    /**
+                     * Constructs a new SpotRef.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.SpotRef.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** SpotRef spotId. */
+                    spotId: string;
+
+                    /** SpotRef objectGeneration. */
+                    objectGeneration: (number|Long);
+
+                    /**
+                     * Creates a new SpotRef instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns SpotRef instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.SpotRef.$Shape): zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.SpotRef.$Properties): zlink.experiment.service.v1.SpotRef;
+
+                    /**
+                     * Encodes the specified SpotRef message. Does not implicitly {@link zlink.experiment.service.v1.SpotRef.verify|verify} messages.
+                     * @param message SpotRef message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.SpotRef.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified SpotRef message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.SpotRef.verify|verify} messages.
+                     * @param message SpotRef message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.SpotRef.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a SpotRef message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape} SpotRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape;
+
+                    /**
+                     * Decodes a SpotRef message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape} SpotRef
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.SpotRef & zlink.experiment.service.v1.SpotRef.$Shape;
+
+                    /**
+                     * Verifies a SpotRef message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a SpotRef message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns SpotRef
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.SpotRef;
+
+                    /**
+                     * Creates a plain object from a SpotRef message. Also converts values to other types if specified.
+                     * @param message SpotRef
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.SpotRef, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this SpotRef to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for SpotRef
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace SpotRef {
+
+                    /** Properties of a SpotRef. */
+                    interface $Properties {
+
+                        /** SpotRef spotId */
+                        spotId?: (string|null);
+
+                        /** SpotRef objectGeneration */
+                        objectGeneration?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a SpotRef. */
+                    type $Shape = zlink.experiment.service.v1.SpotRef.$Properties;
+                }
+
+                /**
+                 * Properties of an ActorRouteFence.
+                 * @deprecated Use zlink.experiment.service.v1.ActorRouteFence.$Properties instead.
+                 */
+                interface IActorRouteFence extends zlink.experiment.service.v1.ActorRouteFence.$Properties {
+                }
+
+                /** Represents an ActorRouteFence. */
+                class ActorRouteFence {
+
+                    /**
+                     * Constructs a new ActorRouteFence.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.ActorRouteFence.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** ActorRouteFence actor. */
+                    actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+
+                    /** ActorRouteFence targetNodeRid. */
+                    targetNodeRid: Uint8Array;
+
+                    /** ActorRouteFence targetNodeGeneration. */
+                    targetNodeGeneration: (number|Long);
+
+                    /** ActorRouteFence expectedAuthorityOwnerGeneration. */
+                    expectedAuthorityOwnerGeneration: (number|Long);
+
+                    /** ActorRouteFence expectedOwnerLeaseGeneration. */
+                    expectedOwnerLeaseGeneration: (number|Long);
+
+                    /**
+                     * Creates a new ActorRouteFence instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns ActorRouteFence instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.ActorRouteFence.$Shape): zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.ActorRouteFence.$Properties): zlink.experiment.service.v1.ActorRouteFence;
+
+                    /**
+                     * Encodes the specified ActorRouteFence message. Does not implicitly {@link zlink.experiment.service.v1.ActorRouteFence.verify|verify} messages.
+                     * @param message ActorRouteFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.ActorRouteFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified ActorRouteFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorRouteFence.verify|verify} messages.
+                     * @param message ActorRouteFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.ActorRouteFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes an ActorRouteFence message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape} ActorRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape;
+
+                    /**
+                     * Decodes an ActorRouteFence message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape} ActorRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.ActorRouteFence & zlink.experiment.service.v1.ActorRouteFence.$Shape;
+
+                    /**
+                     * Verifies an ActorRouteFence message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates an ActorRouteFence message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns ActorRouteFence
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.ActorRouteFence;
+
+                    /**
+                     * Creates a plain object from an ActorRouteFence message. Also converts values to other types if specified.
+                     * @param message ActorRouteFence
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.ActorRouteFence, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this ActorRouteFence to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for ActorRouteFence
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace ActorRouteFence {
+
+                    /** Properties of an ActorRouteFence. */
+                    interface $Properties {
+
+                        /** ActorRouteFence actor */
+                        actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+
+                        /** ActorRouteFence targetNodeRid */
+                        targetNodeRid?: (Uint8Array|null);
+
+                        /** ActorRouteFence targetNodeGeneration */
+                        targetNodeGeneration?: (number|Long|null);
+
+                        /** ActorRouteFence expectedAuthorityOwnerGeneration */
+                        expectedAuthorityOwnerGeneration?: (number|Long|null);
+
+                        /** ActorRouteFence expectedOwnerLeaseGeneration */
+                        expectedOwnerLeaseGeneration?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of an ActorRouteFence. */
+                    type $Shape = zlink.experiment.service.v1.ActorRouteFence.$Properties;
+                }
+
+                /**
+                 * Properties of a SpotRouteFence.
+                 * @deprecated Use zlink.experiment.service.v1.SpotRouteFence.$Properties instead.
+                 */
+                interface ISpotRouteFence extends zlink.experiment.service.v1.SpotRouteFence.$Properties {
+                }
+
+                /** Represents a SpotRouteFence. */
+                class SpotRouteFence {
+
+                    /**
+                     * Constructs a new SpotRouteFence.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.SpotRouteFence.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** SpotRouteFence spot. */
+                    spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+
+                    /** SpotRouteFence targetNodeRid. */
+                    targetNodeRid: Uint8Array;
+
+                    /** SpotRouteFence targetNodeGeneration. */
+                    targetNodeGeneration: (number|Long);
+
+                    /** SpotRouteFence expectedAuthorityOwnerGeneration. */
+                    expectedAuthorityOwnerGeneration: (number|Long);
+
+                    /** SpotRouteFence expectedOwnerLeaseGeneration. */
+                    expectedOwnerLeaseGeneration: (number|Long);
+
+                    /**
+                     * Creates a new SpotRouteFence instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns SpotRouteFence instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.SpotRouteFence.$Shape): zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.SpotRouteFence.$Properties): zlink.experiment.service.v1.SpotRouteFence;
+
+                    /**
+                     * Encodes the specified SpotRouteFence message. Does not implicitly {@link zlink.experiment.service.v1.SpotRouteFence.verify|verify} messages.
+                     * @param message SpotRouteFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.SpotRouteFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified SpotRouteFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.SpotRouteFence.verify|verify} messages.
+                     * @param message SpotRouteFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.SpotRouteFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a SpotRouteFence message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape} SpotRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape;
+
+                    /**
+                     * Decodes a SpotRouteFence message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape} SpotRouteFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.SpotRouteFence & zlink.experiment.service.v1.SpotRouteFence.$Shape;
+
+                    /**
+                     * Verifies a SpotRouteFence message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a SpotRouteFence message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns SpotRouteFence
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.SpotRouteFence;
+
+                    /**
+                     * Creates a plain object from a SpotRouteFence message. Also converts values to other types if specified.
+                     * @param message SpotRouteFence
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.SpotRouteFence, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this SpotRouteFence to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for SpotRouteFence
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace SpotRouteFence {
+
+                    /** Properties of a SpotRouteFence. */
+                    interface $Properties {
+
+                        /** SpotRouteFence spot */
+                        spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+
+                        /** SpotRouteFence targetNodeRid */
+                        targetNodeRid?: (Uint8Array|null);
+
+                        /** SpotRouteFence targetNodeGeneration */
+                        targetNodeGeneration?: (number|Long|null);
+
+                        /** SpotRouteFence expectedAuthorityOwnerGeneration */
+                        expectedAuthorityOwnerGeneration?: (number|Long|null);
+
+                        /** SpotRouteFence expectedOwnerLeaseGeneration */
+                        expectedOwnerLeaseGeneration?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a SpotRouteFence. */
+                    type $Shape = zlink.experiment.service.v1.SpotRouteFence.$Properties;
+                }
+
+                /**
+                 * Properties of an ActorJoin.
+                 * @deprecated Use zlink.experiment.service.v1.ActorJoin.$Properties instead.
+                 */
+                interface IActorJoin extends zlink.experiment.service.v1.ActorJoin.$Properties {
+                }
+
+                /** Represents an ActorJoin. */
+                class ActorJoin {
+
+                    /**
+                     * Constructs a new ActorJoin.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.ActorJoin.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** ActorJoin correlation. */
+                    correlation: (number|Long);
+
+                    /** ActorJoin actor. */
+                    actor?: (zlink.experiment.service.v1.ActorRouteFence.$Properties|null);
+
+                    /** ActorJoin entry. */
+                    entry?: (boolean|null);
+
+                    /** ActorJoin targetSpot. */
+                    targetSpot?: (zlink.experiment.service.v1.SpotRouteFence.$Properties|null);
+
+                    /**
+                     * Creates a new ActorJoin instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns ActorJoin instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.ActorJoin.$Shape): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.ActorJoin.$Properties): zlink.experiment.service.v1.ActorJoin;
+
+                    /**
+                     * Encodes the specified ActorJoin message. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
+                     * @param message ActorJoin message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.ActorJoin.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified ActorJoin message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
+                     * @param message ActorJoin message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.ActorJoin.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes an ActorJoin message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
+
+                    /**
+                     * Decodes an ActorJoin message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
+
+                    /**
+                     * Verifies an ActorJoin message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates an ActorJoin message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns ActorJoin
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.ActorJoin;
+
+                    /**
+                     * Creates a plain object from an ActorJoin message. Also converts values to other types if specified.
+                     * @param message ActorJoin
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.ActorJoin, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this ActorJoin to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for ActorJoin
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace ActorJoin {
+
+                    /** Properties of an ActorJoin. */
+                    interface $Properties {
+
+                        /** ActorJoin correlation */
+                        correlation?: (number|Long|null);
+
+                        /** ActorJoin actor */
+                        actor?: (zlink.experiment.service.v1.ActorRouteFence.$Properties|null);
+
+                        /** ActorJoin entry */
+                        entry?: (boolean|null);
+
+                        /** ActorJoin targetSpot */
+                        targetSpot?: (zlink.experiment.service.v1.SpotRouteFence.$Properties|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of an ActorJoin. */
+                    type $Shape = zlink.experiment.service.v1.ActorJoin.$Properties;
+                }
+
+                /**
+                 * Properties of a RelocationId.
+                 * @deprecated Use zlink.experiment.service.v1.RelocationId.$Properties instead.
+                 */
+                interface IRelocationId extends zlink.experiment.service.v1.RelocationId.$Properties {
+                }
+
+                /** Represents a RelocationId. */
+                class RelocationId {
+
+                    /**
+                     * Constructs a new RelocationId.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.RelocationId.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** RelocationId high. */
+                    high?: (number|Long|null);
+
+                    /** RelocationId low. */
+                    low?: (number|Long|null);
+
+                    /**
+                     * Creates a new RelocationId instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns RelocationId instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.RelocationId.$Shape): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.RelocationId.$Properties): zlink.experiment.service.v1.RelocationId;
+
+                    /**
+                     * Encodes the specified RelocationId message. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
+                     * @param message RelocationId message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.RelocationId.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified RelocationId message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
+                     * @param message RelocationId message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationId.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a RelocationId message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
+
+                    /**
+                     * Decodes a RelocationId message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
+
+                    /**
+                     * Verifies a RelocationId message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a RelocationId message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns RelocationId
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationId;
+
+                    /**
+                     * Creates a plain object from a RelocationId message. Also converts values to other types if specified.
+                     * @param message RelocationId
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.RelocationId, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this RelocationId to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for RelocationId
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace RelocationId {
+
+                    /** Properties of a RelocationId. */
+                    interface $Properties {
+
+                        /** RelocationId high */
+                        high?: (number|Long|null);
+
+                        /** RelocationId low */
+                        low?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a RelocationId. */
+                    type $Shape = zlink.experiment.service.v1.RelocationId.$Properties;
+                }
+
+                /**
+                 * Properties of a RelocationCoordinatorFence.
+                 * @deprecated Use zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties instead.
+                 */
+                interface IRelocationCoordinatorFence extends zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties {
+                }
+
+                /** Represents a RelocationCoordinatorFence. */
+                class RelocationCoordinatorFence {
+
+                    /**
+                     * Constructs a new RelocationCoordinatorFence.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** RelocationCoordinatorFence coordinatorOwnerId. */
+                    coordinatorOwnerId: string;
+
+                    /** RelocationCoordinatorFence coordinatorLeaseGeneration. */
+                    coordinatorLeaseGeneration: (number|Long);
+
+                    /** RelocationCoordinatorFence coordinatorNodeRid. */
+                    coordinatorNodeRid: Uint8Array;
+
+                    /** RelocationCoordinatorFence coordinatorNodeGeneration. */
+                    coordinatorNodeGeneration: (number|Long);
+
+                    /** RelocationCoordinatorFence expectedAuthorityStoreVersion. */
+                    expectedAuthorityStoreVersion: string;
+
+                    /**
+                     * Creates a new RelocationCoordinatorFence instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns RelocationCoordinatorFence instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape): zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties): zlink.experiment.service.v1.RelocationCoordinatorFence;
+
+                    /**
+                     * Encodes the specified RelocationCoordinatorFence message. Does not implicitly {@link zlink.experiment.service.v1.RelocationCoordinatorFence.verify|verify} messages.
+                     * @param message RelocationCoordinatorFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified RelocationCoordinatorFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationCoordinatorFence.verify|verify} messages.
+                     * @param message RelocationCoordinatorFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a RelocationCoordinatorFence message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape} RelocationCoordinatorFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape;
+
+                    /**
+                     * Decodes a RelocationCoordinatorFence message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape} RelocationCoordinatorFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationCoordinatorFence & zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape;
+
+                    /**
+                     * Verifies a RelocationCoordinatorFence message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a RelocationCoordinatorFence message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns RelocationCoordinatorFence
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationCoordinatorFence;
+
+                    /**
+                     * Creates a plain object from a RelocationCoordinatorFence message. Also converts values to other types if specified.
+                     * @param message RelocationCoordinatorFence
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.RelocationCoordinatorFence, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this RelocationCoordinatorFence to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for RelocationCoordinatorFence
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace RelocationCoordinatorFence {
+
+                    /** Properties of a RelocationCoordinatorFence. */
+                    interface $Properties {
+
+                        /** RelocationCoordinatorFence coordinatorOwnerId */
+                        coordinatorOwnerId?: (string|null);
+
+                        /** RelocationCoordinatorFence coordinatorLeaseGeneration */
+                        coordinatorLeaseGeneration?: (number|Long|null);
+
+                        /** RelocationCoordinatorFence coordinatorNodeRid */
+                        coordinatorNodeRid?: (Uint8Array|null);
+
+                        /** RelocationCoordinatorFence coordinatorNodeGeneration */
+                        coordinatorNodeGeneration?: (number|Long|null);
+
+                        /** RelocationCoordinatorFence expectedAuthorityStoreVersion */
+                        expectedAuthorityStoreVersion?: (string|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a RelocationCoordinatorFence. */
+                    type $Shape = zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties;
+                }
+
+                /**
+                 * Properties of a RelocationTargetFence.
+                 * @deprecated Use zlink.experiment.service.v1.RelocationTargetFence.$Properties instead.
+                 */
+                interface IRelocationTargetFence extends zlink.experiment.service.v1.RelocationTargetFence.$Properties {
+                }
+
+                /** Represents a RelocationTargetFence. */
+                class RelocationTargetFence {
+
+                    /**
+                     * Constructs a new RelocationTargetFence.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.RelocationTargetFence.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** RelocationTargetFence targetNodeRid. */
+                    targetNodeRid: Uint8Array;
+
+                    /** RelocationTargetFence targetNodeGeneration. */
+                    targetNodeGeneration: (number|Long);
+
+                    /** RelocationTargetFence targetOwnerId. */
+                    targetOwnerId: string;
+
+                    /** RelocationTargetFence targetOwnerLeaseGeneration. */
+                    targetOwnerLeaseGeneration: (number|Long);
+
+                    /**
+                     * Creates a new RelocationTargetFence instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns RelocationTargetFence instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.RelocationTargetFence.$Shape): zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.RelocationTargetFence.$Properties): zlink.experiment.service.v1.RelocationTargetFence;
+
+                    /**
+                     * Encodes the specified RelocationTargetFence message. Does not implicitly {@link zlink.experiment.service.v1.RelocationTargetFence.verify|verify} messages.
+                     * @param message RelocationTargetFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.RelocationTargetFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified RelocationTargetFence message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationTargetFence.verify|verify} messages.
+                     * @param message RelocationTargetFence message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationTargetFence.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a RelocationTargetFence message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape} RelocationTargetFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape;
+
+                    /**
+                     * Decodes a RelocationTargetFence message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape} RelocationTargetFence
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationTargetFence & zlink.experiment.service.v1.RelocationTargetFence.$Shape;
+
+                    /**
+                     * Verifies a RelocationTargetFence message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a RelocationTargetFence message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns RelocationTargetFence
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationTargetFence;
+
+                    /**
+                     * Creates a plain object from a RelocationTargetFence message. Also converts values to other types if specified.
+                     * @param message RelocationTargetFence
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.RelocationTargetFence, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this RelocationTargetFence to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for RelocationTargetFence
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace RelocationTargetFence {
+
+                    /** Properties of a RelocationTargetFence. */
+                    interface $Properties {
+
+                        /** RelocationTargetFence targetNodeRid */
+                        targetNodeRid?: (Uint8Array|null);
+
+                        /** RelocationTargetFence targetNodeGeneration */
+                        targetNodeGeneration?: (number|Long|null);
+
+                        /** RelocationTargetFence targetOwnerId */
+                        targetOwnerId?: (string|null);
+
+                        /** RelocationTargetFence targetOwnerLeaseGeneration */
+                        targetOwnerLeaseGeneration?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a RelocationTargetFence. */
+                    type $Shape = zlink.experiment.service.v1.RelocationTargetFence.$Properties;
+                }
+
+                /** RelocationRole enum. */
+                enum RelocationRole {
+
+                    /** RELOCATION_ROLE_UNSPECIFIED value */
+                    RELOCATION_ROLE_UNSPECIFIED = 0,
+
+                    /** RELOCATION_ROLE_SOURCE value */
+                    RELOCATION_ROLE_SOURCE = 2,
+
+                    /** RELOCATION_ROLE_TARGET value */
+                    RELOCATION_ROLE_TARGET = 3,
+
+                    /** RELOCATION_ROLE_COORDINATOR value */
+                    RELOCATION_ROLE_COORDINATOR = 4
+                }
+
+                /**
+                 * Properties of a RelocationObjectIdentity.
+                 * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.$Properties instead.
+                 */
+                interface IRelocationObjectIdentity extends zlink.experiment.service.v1.RelocationObjectIdentity.$Properties {
+                }
+
+                /** Represents a RelocationObjectIdentity. */
+                class RelocationObjectIdentity {
+
+                    /**
+                     * Constructs a new RelocationObjectIdentity.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** RelocationObjectIdentity case_1. */
+                    case_1?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties|null);
+
+                    /** RelocationObjectIdentity case_2. */
+                    case_2?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties|null);
+
+                    /** RelocationObjectIdentity case_3. */
+                    case_3?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties|null);
+
+                    /** RelocationObjectIdentity selectedCase. */
+                    selectedCase?: ("case_1"|"case_2"|"case_3");
+
+                    /**
+                     * Creates a new RelocationObjectIdentity instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns RelocationObjectIdentity instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.RelocationObjectIdentity.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity;
+
+                    /**
+                     * Encodes the specified RelocationObjectIdentity message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.verify|verify} messages.
+                     * @param message RelocationObjectIdentity message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.RelocationObjectIdentity.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified RelocationObjectIdentity message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.verify|verify} messages.
+                     * @param message RelocationObjectIdentity message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationObjectIdentity.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a RelocationObjectIdentity message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape} RelocationObjectIdentity
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape;
+
+                    /**
+                     * Decodes a RelocationObjectIdentity message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape} RelocationObjectIdentity
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationObjectIdentity & zlink.experiment.service.v1.RelocationObjectIdentity.$Shape;
+
+                    /**
+                     * Verifies a RelocationObjectIdentity message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a RelocationObjectIdentity message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns RelocationObjectIdentity
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationObjectIdentity;
+
+                    /**
+                     * Creates a plain object from a RelocationObjectIdentity message. Also converts values to other types if specified.
+                     * @param message RelocationObjectIdentity
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.RelocationObjectIdentity, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this RelocationObjectIdentity to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for RelocationObjectIdentity
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace RelocationObjectIdentity {
+
+                    /** Properties of a RelocationObjectIdentity. */
+                    interface $Properties {
+
+                        /** RelocationObjectIdentity case_1 */
+                        case_1?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties|null);
+
+                        /** RelocationObjectIdentity case_2 */
+                        case_2?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties|null);
+
+                        /** RelocationObjectIdentity case_3 */
+                        case_3?: (zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties|null);
+
+                        /** RelocationObjectIdentity selectedCase */
+                        selectedCase?: ("case_1"|"case_2"|"case_3");
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Narrowed shape of a RelocationObjectIdentity. */
+                    type $Shape = {
+                      case_1?: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape|null;
+                      case_2?: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape|null;
+                      case_3?: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape|null;
+                      $unknowns?: Uint8Array[];
+                    } & (
+                      ({ selectedCase?: undefined; case_1?: null; case_2?: null; case_3?: null }|{ selectedCase?: "case_1"; case_1: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape; case_2?: null; case_3?: null }|{ selectedCase?: "case_2"; case_1?: null; case_2: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape; case_3?: null }|{ selectedCase?: "case_3"; case_1?: null; case_2?: null; case_3: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape })
+                    );
+
+                    /**
+                     * Properties of a Case1.
+                     * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties instead.
+                     */
+                    interface ICase1 extends zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties {
+                    }
+
+                    /** Represents a Case1. */
+                    class Case1 {
+
+                        /**
+                         * Constructs a new Case1.
+                         * @param [properties] Properties to set
+                         */
+                        constructor(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+
+                        /** Case1 actor. */
+                        actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+
+                        /** Case1 expectedAuthorityOwnerGeneration. */
+                        expectedAuthorityOwnerGeneration: (number|Long);
+
+                        /**
+                         * Creates a new Case1 instance using the specified properties.
+                         * @param [properties] Properties to set
+                         * @returns Case1 instance
+                         */
+                        static create(properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape;
+                        static create(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case1;
+
+                        /**
+                         * Encodes the specified Case1 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case1.verify|verify} messages.
+                         * @param message Case1 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encode(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Encodes the specified Case1 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case1.verify|verify} messages.
+                         * @param message Case1 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encodeDelimited(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Decodes a Case1 message from the specified reader or buffer.
+                         * @param reader Reader or buffer to decode from
+                         * @param [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape} Case1
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape;
+
+                        /**
+                         * Decodes a Case1 message from the specified reader or buffer, length delimited.
+                         * @param reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape} Case1
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationObjectIdentity.Case1 & zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Shape;
+
+                        /**
+                         * Verifies a Case1 message.
+                         * @param message Plain object to verify
+                         * @returns `null` if valid, otherwise the reason why it is not
+                         */
+                        static verify(message: { [k: string]: any }): (string|null);
+
+                        /**
+                         * Creates a Case1 message from a plain object. Also converts values to their respective internal types.
+                         * @param object Plain object
+                         * @returns Case1
+                         */
+                        static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationObjectIdentity.Case1;
+
+                        /**
+                         * Creates a plain object from a Case1 message. Also converts values to other types if specified.
+                         * @param message Case1
+                         * @param [options] Conversion options
+                         * @returns Plain object
+                         */
+                        static toObject(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case1, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                        /**
+                         * Converts this Case1 to JSON.
+                         * @returns JSON object
+                         */
+                        toJSON(): { [k: string]: any };
+
+                        /**
+                         * Gets the type url for Case1
+                         * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns The type url
+                         */
+                        static getTypeUrl(prefix?: string): string;
+                    }
+
+                    namespace Case1 {
+
+                        /** Properties of a Case1. */
+                        interface $Properties {
+
+                            /** Case1 actor */
+                            actor?: (zlink.experiment.service.v1.ActorRef.$Properties|null);
+
+                            /** Case1 expectedAuthorityOwnerGeneration */
+                            expectedAuthorityOwnerGeneration?: (number|Long|null);
+
+                            /** Unknown fields preserved while decoding when enabled */
+                            $unknowns?: Uint8Array[];
+                        }
+
+                        /** Shape of a Case1. */
+                        type $Shape = zlink.experiment.service.v1.RelocationObjectIdentity.Case1.$Properties;
+                    }
+
+                    /**
+                     * Properties of a Case2.
+                     * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties instead.
+                     */
+                    interface ICase2 extends zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties {
+                    }
+
+                    /** Represents a Case2. */
+                    class Case2 {
+
+                        /**
+                         * Constructs a new Case2.
+                         * @param [properties] Properties to set
+                         */
+                        constructor(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+
+                        /** Case2 spot. */
+                        spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+
+                        /** Case2 expectedAuthorityOwnerGeneration. */
+                        expectedAuthorityOwnerGeneration: (number|Long);
+
+                        /**
+                         * Creates a new Case2 instance using the specified properties.
+                         * @param [properties] Properties to set
+                         * @returns Case2 instance
+                         */
+                        static create(properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape;
+                        static create(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case2;
+
+                        /**
+                         * Encodes the specified Case2 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case2.verify|verify} messages.
+                         * @param message Case2 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encode(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Encodes the specified Case2 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case2.verify|verify} messages.
+                         * @param message Case2 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encodeDelimited(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Decodes a Case2 message from the specified reader or buffer.
+                         * @param reader Reader or buffer to decode from
+                         * @param [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape} Case2
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape;
+
+                        /**
+                         * Decodes a Case2 message from the specified reader or buffer, length delimited.
+                         * @param reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape} Case2
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationObjectIdentity.Case2 & zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Shape;
+
+                        /**
+                         * Verifies a Case2 message.
+                         * @param message Plain object to verify
+                         * @returns `null` if valid, otherwise the reason why it is not
+                         */
+                        static verify(message: { [k: string]: any }): (string|null);
+
+                        /**
+                         * Creates a Case2 message from a plain object. Also converts values to their respective internal types.
+                         * @param object Plain object
+                         * @returns Case2
+                         */
+                        static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationObjectIdentity.Case2;
+
+                        /**
+                         * Creates a plain object from a Case2 message. Also converts values to other types if specified.
+                         * @param message Case2
+                         * @param [options] Conversion options
+                         * @returns Plain object
+                         */
+                        static toObject(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case2, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                        /**
+                         * Converts this Case2 to JSON.
+                         * @returns JSON object
+                         */
+                        toJSON(): { [k: string]: any };
+
+                        /**
+                         * Gets the type url for Case2
+                         * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns The type url
+                         */
+                        static getTypeUrl(prefix?: string): string;
+                    }
+
+                    namespace Case2 {
+
+                        /** Properties of a Case2. */
+                        interface $Properties {
+
+                            /** Case2 spot */
+                            spot?: (zlink.experiment.service.v1.SpotRef.$Properties|null);
+
+                            /** Case2 expectedAuthorityOwnerGeneration */
+                            expectedAuthorityOwnerGeneration?: (number|Long|null);
+
+                            /** Unknown fields preserved while decoding when enabled */
+                            $unknowns?: Uint8Array[];
+                        }
+
+                        /** Shape of a Case2. */
+                        type $Shape = zlink.experiment.service.v1.RelocationObjectIdentity.Case2.$Properties;
+                    }
+
+                    /**
+                     * Properties of a Case3.
+                     * @deprecated Use zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties instead.
+                     */
+                    interface ICase3 extends zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties {
+                    }
+
+                    /** Represents a Case3. */
+                    class Case3 {
+
+                        /**
+                         * Constructs a new Case3.
+                         * @param [properties] Properties to set
+                         */
+                        constructor(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+
+                        /** Case3 instanceType. */
+                        instanceType: string;
+
+                        /** Case3 spotId. */
+                        spotId: string;
+
+                        /** Case3 objectGeneration. */
+                        objectGeneration: (number|Long);
+
+                        /**
+                         * Creates a new Case3 instance using the specified properties.
+                         * @param [properties] Properties to set
+                         * @returns Case3 instance
+                         */
+                        static create(properties: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape): zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape;
+                        static create(properties?: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties): zlink.experiment.service.v1.RelocationObjectIdentity.Case3;
+
+                        /**
+                         * Encodes the specified Case3 message. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case3.verify|verify} messages.
+                         * @param message Case3 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encode(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Encodes the specified Case3 message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationObjectIdentity.Case3.verify|verify} messages.
+                         * @param message Case3 message or plain object to encode
+                         * @param [writer] Writer to encode to
+                         * @returns Writer
+                         */
+                        static encodeDelimited(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                        /**
+                         * Decodes a Case3 message from the specified reader or buffer.
+                         * @param reader Reader or buffer to decode from
+                         * @param [length] Message length if known beforehand
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape} Case3
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape;
+
+                        /**
+                         * Decodes a Case3 message from the specified reader or buffer, length delimited.
+                         * @param reader Reader or buffer to decode from
+                         * @returns {zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape} Case3
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationObjectIdentity.Case3 & zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Shape;
+
+                        /**
+                         * Verifies a Case3 message.
+                         * @param message Plain object to verify
+                         * @returns `null` if valid, otherwise the reason why it is not
+                         */
+                        static verify(message: { [k: string]: any }): (string|null);
+
+                        /**
+                         * Creates a Case3 message from a plain object. Also converts values to their respective internal types.
+                         * @param object Plain object
+                         * @returns Case3
+                         */
+                        static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationObjectIdentity.Case3;
+
+                        /**
+                         * Creates a plain object from a Case3 message. Also converts values to other types if specified.
+                         * @param message Case3
+                         * @param [options] Conversion options
+                         * @returns Plain object
+                         */
+                        static toObject(message: zlink.experiment.service.v1.RelocationObjectIdentity.Case3, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                        /**
+                         * Converts this Case3 to JSON.
+                         * @returns JSON object
+                         */
+                        toJSON(): { [k: string]: any };
+
+                        /**
+                         * Gets the type url for Case3
+                         * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                         * @returns The type url
+                         */
+                        static getTypeUrl(prefix?: string): string;
+                    }
+
+                    namespace Case3 {
+
+                        /** Properties of a Case3. */
+                        interface $Properties {
+
+                            /** Case3 instanceType */
+                            instanceType?: (string|null);
+
+                            /** Case3 spotId */
+                            spotId?: (string|null);
+
+                            /** Case3 objectGeneration */
+                            objectGeneration?: (number|Long|null);
+
+                            /** Unknown fields preserved while decoding when enabled */
+                            $unknowns?: Uint8Array[];
+                        }
+
+                        /** Shape of a Case3. */
+                        type $Shape = zlink.experiment.service.v1.RelocationObjectIdentity.Case3.$Properties;
+                    }
+                }
+
+                /**
+                 * Properties of a RelocationPrepare.
+                 * @deprecated Use zlink.experiment.service.v1.RelocationPrepare.$Properties instead.
+                 */
+                interface IRelocationPrepare extends zlink.experiment.service.v1.RelocationPrepare.$Properties {
+                }
+
+                /** Represents a RelocationPrepare. */
+                class RelocationPrepare {
+
+                    /**
+                     * Constructs a new RelocationPrepare.
+                     * @param [properties] Properties to set
+                     */
+                    constructor(properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties);
+
+                    /** Unknown fields preserved while decoding when enabled */
+                    $unknowns?: Uint8Array[];
+
+                    /** RelocationPrepare relocation. */
+                    relocation?: (zlink.experiment.service.v1.RelocationId.$Properties|null);
+
+                    /** RelocationPrepare targetAttemptGeneration. */
+                    targetAttemptGeneration: (number|Long);
+
+                    /** RelocationPrepare coordinator. */
+                    coordinator?: (zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties|null);
+
+                    /** RelocationPrepare target. */
+                    target?: (zlink.experiment.service.v1.RelocationTargetFence.$Properties|null);
+
+                    /** RelocationPrepare initiatorRole. */
+                    initiatorRole: zlink.experiment.service.v1.RelocationRole;
+
+                    /** RelocationPrepare object. */
+                    object?: (zlink.experiment.service.v1.RelocationObjectIdentity.$Properties|null);
+
+                    /** RelocationPrepare sourceNodeRid. */
+                    sourceNodeRid: Uint8Array;
+
+                    /** RelocationPrepare sourceNodeGeneration. */
+                    sourceNodeGeneration: (number|Long);
+
+                    /** RelocationPrepare payloadTotalLength. */
+                    payloadTotalLength?: (number|Long|null);
+
+                    /** RelocationPrepare payloadChunkCount. */
+                    payloadChunkCount?: (number|null);
+
+                    /** RelocationPrepare payloadChecksumCrc32c. */
+                    payloadChecksumCrc32c?: (number|null);
+
+                    /** RelocationPrepare applicationVersion. */
+                    applicationVersion?: (number|Long|null);
+
+                    /** RelocationPrepare deadlineUnixMs. */
+                    deadlineUnixMs: (number|Long);
+
+                    /**
+                     * Creates a new RelocationPrepare instance using the specified properties.
+                     * @param [properties] Properties to set
+                     * @returns RelocationPrepare instance
+                     */
+                    static create(properties: zlink.experiment.service.v1.RelocationPrepare.$Shape): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
+                    static create(properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties): zlink.experiment.service.v1.RelocationPrepare;
+
+                    /**
+                     * Encodes the specified RelocationPrepare message. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
+                     * @param message RelocationPrepare message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encode(message: zlink.experiment.service.v1.RelocationPrepare.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Encodes the specified RelocationPrepare message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
+                     * @param message RelocationPrepare message or plain object to encode
+                     * @param [writer] Writer to encode to
+                     * @returns Writer
+                     */
+                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationPrepare.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
+
+                    /**
+                     * Decodes a RelocationPrepare message from the specified reader or buffer.
+                     * @param reader Reader or buffer to decode from
+                     * @param [length] Message length if known beforehand
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
+
+                    /**
+                     * Decodes a RelocationPrepare message from the specified reader or buffer, length delimited.
+                     * @param reader Reader or buffer to decode from
+                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
+                     * @throws {Error} If the payload is not a reader or valid buffer
+                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                     */
+                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
+
+                    /**
+                     * Verifies a RelocationPrepare message.
+                     * @param message Plain object to verify
+                     * @returns `null` if valid, otherwise the reason why it is not
+                     */
+                    static verify(message: { [k: string]: any }): (string|null);
+
+                    /**
+                     * Creates a RelocationPrepare message from a plain object. Also converts values to their respective internal types.
+                     * @param object Plain object
+                     * @returns RelocationPrepare
+                     */
+                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationPrepare;
+
+                    /**
+                     * Creates a plain object from a RelocationPrepare message. Also converts values to other types if specified.
+                     * @param message RelocationPrepare
+                     * @param [options] Conversion options
+                     * @returns Plain object
+                     */
+                    static toObject(message: zlink.experiment.service.v1.RelocationPrepare, options?: $protobuf.IConversionOptions): { [k: string]: any };
+
+                    /**
+                     * Converts this RelocationPrepare to JSON.
+                     * @returns JSON object
+                     */
+                    toJSON(): { [k: string]: any };
+
+                    /**
+                     * Gets the type url for RelocationPrepare
+                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
+                     * @returns The type url
+                     */
+                    static getTypeUrl(prefix?: string): string;
+                }
+
+                namespace RelocationPrepare {
+
+                    /** Properties of a RelocationPrepare. */
+                    interface $Properties {
+
+                        /** RelocationPrepare relocation */
+                        relocation?: (zlink.experiment.service.v1.RelocationId.$Properties|null);
+
+                        /** RelocationPrepare targetAttemptGeneration */
+                        targetAttemptGeneration?: (number|Long|null);
+
+                        /** RelocationPrepare coordinator */
+                        coordinator?: (zlink.experiment.service.v1.RelocationCoordinatorFence.$Properties|null);
+
+                        /** RelocationPrepare target */
+                        target?: (zlink.experiment.service.v1.RelocationTargetFence.$Properties|null);
+
+                        /** RelocationPrepare initiatorRole */
+                        initiatorRole?: (zlink.experiment.service.v1.RelocationRole|null);
+
+                        /** RelocationPrepare object */
+                        object?: (zlink.experiment.service.v1.RelocationObjectIdentity.$Properties|null);
+
+                        /** RelocationPrepare sourceNodeRid */
+                        sourceNodeRid?: (Uint8Array|null);
+
+                        /** RelocationPrepare sourceNodeGeneration */
+                        sourceNodeGeneration?: (number|Long|null);
+
+                        /** RelocationPrepare payloadTotalLength */
+                        payloadTotalLength?: (number|Long|null);
+
+                        /** RelocationPrepare payloadChunkCount */
+                        payloadChunkCount?: (number|null);
+
+                        /** RelocationPrepare payloadChecksumCrc32c */
+                        payloadChecksumCrc32c?: (number|null);
+
+                        /** RelocationPrepare applicationVersion */
+                        applicationVersion?: (number|Long|null);
+
+                        /** RelocationPrepare deadlineUnixMs */
+                        deadlineUnixMs?: (number|Long|null);
+
+                        /** Unknown fields preserved while decoding when enabled */
+                        $unknowns?: Uint8Array[];
+                    }
+
+                    /** Shape of a RelocationPrepare. */
+                    type $Shape = {
+                      relocation?: zlink.experiment.service.v1.RelocationId.$Shape|null;
+                      targetAttemptGeneration?: number|Long|null;
+                      coordinator?: zlink.experiment.service.v1.RelocationCoordinatorFence.$Shape|null;
+                      target?: zlink.experiment.service.v1.RelocationTargetFence.$Shape|null;
+                      initiatorRole?: zlink.experiment.service.v1.RelocationRole|null;
+                      object?: zlink.experiment.service.v1.RelocationObjectIdentity.$Shape|null;
+                      sourceNodeRid?: Uint8Array|null;
+                      sourceNodeGeneration?: number|Long|null;
+                      payloadTotalLength?: number|Long|null;
+                      payloadChunkCount?: number|null;
+                      payloadChecksumCrc32c?: number|null;
+                      applicationVersion?: number|Long|null;
+                      deadlineUnixMs?: number|Long|null;
+                      $unknowns?: Uint8Array[];
+                    };
+                }
+
+                /**
                  * Properties of a Hello.
                  * @deprecated Use zlink.experiment.service.v1.Hello.$Properties instead.
                  */
@@ -1700,270 +3499,6 @@ export namespace zlink {
                 }
 
                 /**
-                 * Properties of an ActorJoin.
-                 * @deprecated Use zlink.experiment.service.v1.ActorJoin.$Properties instead.
-                 */
-                interface IActorJoin extends zlink.experiment.service.v1.ActorJoin.$Properties {
-                }
-
-                /** Represents an ActorJoin. */
-                class ActorJoin {
-
-                    /**
-                     * Constructs a new ActorJoin.
-                     * @param [properties] Properties to set
-                     */
-                    constructor(properties?: zlink.experiment.service.v1.ActorJoin.$Properties);
-
-                    /** Unknown fields preserved while decoding when enabled */
-                    $unknowns?: Uint8Array[];
-
-                    /** ActorJoin correlation. */
-                    correlation: (number|Long);
-
-                    /** ActorJoin actor. */
-                    actor?: (zlink.experiment.service.v1.RouteFence.$Properties|null);
-
-                    /** ActorJoin entry. */
-                    entry: boolean;
-
-                    /** ActorJoin targetSpot. */
-                    targetSpot?: (zlink.experiment.service.v1.RouteFence.$Properties|null);
-
-                    /** ActorJoin payload. */
-                    payload?: (zlink.experiment.service.v1.ApplicationPayload.$Properties|null);
-
-                    /**
-                     * Creates a new ActorJoin instance using the specified properties.
-                     * @param [properties] Properties to set
-                     * @returns ActorJoin instance
-                     */
-                    static create(properties: zlink.experiment.service.v1.ActorJoin.$Shape): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
-                    static create(properties?: zlink.experiment.service.v1.ActorJoin.$Properties): zlink.experiment.service.v1.ActorJoin;
-
-                    /**
-                     * Encodes the specified ActorJoin message. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
-                     * @param message ActorJoin message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encode(message: zlink.experiment.service.v1.ActorJoin.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Encodes the specified ActorJoin message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.ActorJoin.verify|verify} messages.
-                     * @param message ActorJoin message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encodeDelimited(message: zlink.experiment.service.v1.ActorJoin.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Decodes an ActorJoin message from the specified reader or buffer.
-                     * @param reader Reader or buffer to decode from
-                     * @param [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
-
-                    /**
-                     * Decodes an ActorJoin message from the specified reader or buffer, length delimited.
-                     * @param reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape} ActorJoin
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.ActorJoin & zlink.experiment.service.v1.ActorJoin.$Shape;
-
-                    /**
-                     * Verifies an ActorJoin message.
-                     * @param message Plain object to verify
-                     * @returns `null` if valid, otherwise the reason why it is not
-                     */
-                    static verify(message: { [k: string]: any }): (string|null);
-
-                    /**
-                     * Creates an ActorJoin message from a plain object. Also converts values to their respective internal types.
-                     * @param object Plain object
-                     * @returns ActorJoin
-                     */
-                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.ActorJoin;
-
-                    /**
-                     * Creates a plain object from an ActorJoin message. Also converts values to other types if specified.
-                     * @param message ActorJoin
-                     * @param [options] Conversion options
-                     * @returns Plain object
-                     */
-                    static toObject(message: zlink.experiment.service.v1.ActorJoin, options?: $protobuf.IConversionOptions): { [k: string]: any };
-
-                    /**
-                     * Converts this ActorJoin to JSON.
-                     * @returns JSON object
-                     */
-                    toJSON(): { [k: string]: any };
-
-                    /**
-                     * Gets the type url for ActorJoin
-                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns The type url
-                     */
-                    static getTypeUrl(prefix?: string): string;
-                }
-
-                namespace ActorJoin {
-
-                    /** Properties of an ActorJoin. */
-                    interface $Properties {
-
-                        /** ActorJoin correlation */
-                        correlation?: (number|Long|null);
-
-                        /** ActorJoin actor */
-                        actor?: (zlink.experiment.service.v1.RouteFence.$Properties|null);
-
-                        /** ActorJoin entry */
-                        entry?: (boolean|null);
-
-                        /** ActorJoin targetSpot */
-                        targetSpot?: (zlink.experiment.service.v1.RouteFence.$Properties|null);
-
-                        /** ActorJoin payload */
-                        payload?: (zlink.experiment.service.v1.ApplicationPayload.$Properties|null);
-
-                        /** Unknown fields preserved while decoding when enabled */
-                        $unknowns?: Uint8Array[];
-                    }
-
-                    /** Shape of an ActorJoin. */
-                    type $Shape = zlink.experiment.service.v1.ActorJoin.$Properties;
-                }
-
-                /**
-                 * Properties of a RelocationId.
-                 * @deprecated Use zlink.experiment.service.v1.RelocationId.$Properties instead.
-                 */
-                interface IRelocationId extends zlink.experiment.service.v1.RelocationId.$Properties {
-                }
-
-                /** Represents a RelocationId. */
-                class RelocationId {
-
-                    /**
-                     * Constructs a new RelocationId.
-                     * @param [properties] Properties to set
-                     */
-                    constructor(properties?: zlink.experiment.service.v1.RelocationId.$Properties);
-
-                    /** Unknown fields preserved while decoding when enabled */
-                    $unknowns?: Uint8Array[];
-
-                    /** RelocationId high. */
-                    high: (number|Long);
-
-                    /** RelocationId low. */
-                    low: (number|Long);
-
-                    /**
-                     * Creates a new RelocationId instance using the specified properties.
-                     * @param [properties] Properties to set
-                     * @returns RelocationId instance
-                     */
-                    static create(properties: zlink.experiment.service.v1.RelocationId.$Shape): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
-                    static create(properties?: zlink.experiment.service.v1.RelocationId.$Properties): zlink.experiment.service.v1.RelocationId;
-
-                    /**
-                     * Encodes the specified RelocationId message. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
-                     * @param message RelocationId message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encode(message: zlink.experiment.service.v1.RelocationId.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Encodes the specified RelocationId message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationId.verify|verify} messages.
-                     * @param message RelocationId message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationId.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Decodes a RelocationId message from the specified reader or buffer.
-                     * @param reader Reader or buffer to decode from
-                     * @param [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
-
-                    /**
-                     * Decodes a RelocationId message from the specified reader or buffer, length delimited.
-                     * @param reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape} RelocationId
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationId & zlink.experiment.service.v1.RelocationId.$Shape;
-
-                    /**
-                     * Verifies a RelocationId message.
-                     * @param message Plain object to verify
-                     * @returns `null` if valid, otherwise the reason why it is not
-                     */
-                    static verify(message: { [k: string]: any }): (string|null);
-
-                    /**
-                     * Creates a RelocationId message from a plain object. Also converts values to their respective internal types.
-                     * @param object Plain object
-                     * @returns RelocationId
-                     */
-                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationId;
-
-                    /**
-                     * Creates a plain object from a RelocationId message. Also converts values to other types if specified.
-                     * @param message RelocationId
-                     * @param [options] Conversion options
-                     * @returns Plain object
-                     */
-                    static toObject(message: zlink.experiment.service.v1.RelocationId, options?: $protobuf.IConversionOptions): { [k: string]: any };
-
-                    /**
-                     * Converts this RelocationId to JSON.
-                     * @returns JSON object
-                     */
-                    toJSON(): { [k: string]: any };
-
-                    /**
-                     * Gets the type url for RelocationId
-                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns The type url
-                     */
-                    static getTypeUrl(prefix?: string): string;
-                }
-
-                namespace RelocationId {
-
-                    /** Properties of a RelocationId. */
-                    interface $Properties {
-
-                        /** RelocationId high */
-                        high?: (number|Long|null);
-
-                        /** RelocationId low */
-                        low?: (number|Long|null);
-
-                        /** Unknown fields preserved while decoding when enabled */
-                        $unknowns?: Uint8Array[];
-                    }
-
-                    /** Shape of a RelocationId. */
-                    type $Shape = zlink.experiment.service.v1.RelocationId.$Properties;
-                }
-
-                /**
                  * Properties of a CoordinatorFence.
                  * @deprecated Use zlink.experiment.service.v1.CoordinatorFence.$Properties instead.
                  */
@@ -2637,210 +4172,6 @@ export namespace zlink {
                     } & (
                       ({ kind?: undefined; actor?: null; userSpot?: null; instanceSpot?: null }|{ kind?: "actor"; actor: zlink.experiment.service.v1.OwnedObject.$Shape; userSpot?: null; instanceSpot?: null }|{ kind?: "userSpot"; actor?: null; userSpot: zlink.experiment.service.v1.OwnedObject.$Shape; instanceSpot?: null }|{ kind?: "instanceSpot"; actor?: null; userSpot?: null; instanceSpot: zlink.experiment.service.v1.InstanceSpot.$Shape })
                     );
-                }
-
-                /**
-                 * Properties of a RelocationPrepare.
-                 * @deprecated Use zlink.experiment.service.v1.RelocationPrepare.$Properties instead.
-                 */
-                interface IRelocationPrepare extends zlink.experiment.service.v1.RelocationPrepare.$Properties {
-                }
-
-                /** Represents a RelocationPrepare. */
-                class RelocationPrepare {
-
-                    /**
-                     * Constructs a new RelocationPrepare.
-                     * @param [properties] Properties to set
-                     */
-                    constructor(properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties);
-
-                    /** Unknown fields preserved while decoding when enabled */
-                    $unknowns?: Uint8Array[];
-
-                    /** RelocationPrepare relocation. */
-                    relocation?: (zlink.experiment.service.v1.RelocationId.$Properties|null);
-
-                    /** RelocationPrepare targetAttemptGeneration. */
-                    targetAttemptGeneration: (number|Long);
-
-                    /** RelocationPrepare coordinator. */
-                    coordinator?: (zlink.experiment.service.v1.CoordinatorFence.$Properties|null);
-
-                    /** RelocationPrepare target. */
-                    target?: (zlink.experiment.service.v1.TargetFence.$Properties|null);
-
-                    /** RelocationPrepare initiatorRole. */
-                    initiatorRole: number;
-
-                    /** RelocationPrepare object. */
-                    object?: (zlink.experiment.service.v1.ObjectIdentity.$Properties|null);
-
-                    /** RelocationPrepare sourceNodeRid. */
-                    sourceNodeRid: Uint8Array;
-
-                    /** RelocationPrepare sourceNodeGeneration. */
-                    sourceNodeGeneration: (number|Long);
-
-                    /** RelocationPrepare payloadTotalLength. */
-                    payloadTotalLength: (number|Long);
-
-                    /** RelocationPrepare payloadChunkCount. */
-                    payloadChunkCount: number;
-
-                    /** RelocationPrepare payloadChecksumCrc32c. */
-                    payloadChecksumCrc32c: number;
-
-                    /** RelocationPrepare applicationVersion. */
-                    applicationVersion: (number|Long);
-
-                    /** RelocationPrepare deadlineUnixMs. */
-                    deadlineUnixMs: (number|Long);
-
-                    /**
-                     * Creates a new RelocationPrepare instance using the specified properties.
-                     * @param [properties] Properties to set
-                     * @returns RelocationPrepare instance
-                     */
-                    static create(properties: zlink.experiment.service.v1.RelocationPrepare.$Shape): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
-                    static create(properties?: zlink.experiment.service.v1.RelocationPrepare.$Properties): zlink.experiment.service.v1.RelocationPrepare;
-
-                    /**
-                     * Encodes the specified RelocationPrepare message. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
-                     * @param message RelocationPrepare message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encode(message: zlink.experiment.service.v1.RelocationPrepare.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Encodes the specified RelocationPrepare message, length delimited. Does not implicitly {@link zlink.experiment.service.v1.RelocationPrepare.verify|verify} messages.
-                     * @param message RelocationPrepare message or plain object to encode
-                     * @param [writer] Writer to encode to
-                     * @returns Writer
-                     */
-                    static encodeDelimited(message: zlink.experiment.service.v1.RelocationPrepare.$Properties, writer?: $protobuf.Writer): $protobuf.Writer;
-
-                    /**
-                     * Decodes a RelocationPrepare message from the specified reader or buffer.
-                     * @param reader Reader or buffer to decode from
-                     * @param [length] Message length if known beforehand
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decode(reader: ($protobuf.Reader|Uint8Array), length?: number): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
-
-                    /**
-                     * Decodes a RelocationPrepare message from the specified reader or buffer, length delimited.
-                     * @param reader Reader or buffer to decode from
-                     * @returns {zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape} RelocationPrepare
-                     * @throws {Error} If the payload is not a reader or valid buffer
-                     * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                     */
-                    static decodeDelimited(reader: ($protobuf.Reader|Uint8Array)): zlink.experiment.service.v1.RelocationPrepare & zlink.experiment.service.v1.RelocationPrepare.$Shape;
-
-                    /**
-                     * Verifies a RelocationPrepare message.
-                     * @param message Plain object to verify
-                     * @returns `null` if valid, otherwise the reason why it is not
-                     */
-                    static verify(message: { [k: string]: any }): (string|null);
-
-                    /**
-                     * Creates a RelocationPrepare message from a plain object. Also converts values to their respective internal types.
-                     * @param object Plain object
-                     * @returns RelocationPrepare
-                     */
-                    static fromObject(object: { [k: string]: any }): zlink.experiment.service.v1.RelocationPrepare;
-
-                    /**
-                     * Creates a plain object from a RelocationPrepare message. Also converts values to other types if specified.
-                     * @param message RelocationPrepare
-                     * @param [options] Conversion options
-                     * @returns Plain object
-                     */
-                    static toObject(message: zlink.experiment.service.v1.RelocationPrepare, options?: $protobuf.IConversionOptions): { [k: string]: any };
-
-                    /**
-                     * Converts this RelocationPrepare to JSON.
-                     * @returns JSON object
-                     */
-                    toJSON(): { [k: string]: any };
-
-                    /**
-                     * Gets the type url for RelocationPrepare
-                     * @param [prefix] Custom type url prefix, defaults to `"type.googleapis.com"`
-                     * @returns The type url
-                     */
-                    static getTypeUrl(prefix?: string): string;
-                }
-
-                namespace RelocationPrepare {
-
-                    /** Properties of a RelocationPrepare. */
-                    interface $Properties {
-
-                        /** RelocationPrepare relocation */
-                        relocation?: (zlink.experiment.service.v1.RelocationId.$Properties|null);
-
-                        /** RelocationPrepare targetAttemptGeneration */
-                        targetAttemptGeneration?: (number|Long|null);
-
-                        /** RelocationPrepare coordinator */
-                        coordinator?: (zlink.experiment.service.v1.CoordinatorFence.$Properties|null);
-
-                        /** RelocationPrepare target */
-                        target?: (zlink.experiment.service.v1.TargetFence.$Properties|null);
-
-                        /** RelocationPrepare initiatorRole */
-                        initiatorRole?: (number|null);
-
-                        /** RelocationPrepare object */
-                        object?: (zlink.experiment.service.v1.ObjectIdentity.$Properties|null);
-
-                        /** RelocationPrepare sourceNodeRid */
-                        sourceNodeRid?: (Uint8Array|null);
-
-                        /** RelocationPrepare sourceNodeGeneration */
-                        sourceNodeGeneration?: (number|Long|null);
-
-                        /** RelocationPrepare payloadTotalLength */
-                        payloadTotalLength?: (number|Long|null);
-
-                        /** RelocationPrepare payloadChunkCount */
-                        payloadChunkCount?: (number|null);
-
-                        /** RelocationPrepare payloadChecksumCrc32c */
-                        payloadChecksumCrc32c?: (number|null);
-
-                        /** RelocationPrepare applicationVersion */
-                        applicationVersion?: (number|Long|null);
-
-                        /** RelocationPrepare deadlineUnixMs */
-                        deadlineUnixMs?: (number|Long|null);
-
-                        /** Unknown fields preserved while decoding when enabled */
-                        $unknowns?: Uint8Array[];
-                    }
-
-                    /** Shape of a RelocationPrepare. */
-                    type $Shape = {
-                      relocation?: zlink.experiment.service.v1.RelocationId.$Shape|null;
-                      targetAttemptGeneration?: number|Long|null;
-                      coordinator?: zlink.experiment.service.v1.CoordinatorFence.$Shape|null;
-                      target?: zlink.experiment.service.v1.TargetFence.$Shape|null;
-                      initiatorRole?: number|null;
-                      object?: zlink.experiment.service.v1.ObjectIdentity.$Shape|null;
-                      sourceNodeRid?: Uint8Array|null;
-                      sourceNodeGeneration?: number|Long|null;
-                      payloadTotalLength?: number|Long|null;
-                      payloadChunkCount?: number|null;
-                      payloadChecksumCrc32c?: number|null;
-                      applicationVersion?: number|Long|null;
-                      deadlineUnixMs?: number|Long|null;
-                      $unknowns?: Uint8Array[];
-                    };
                 }
             }
         }

@@ -72,7 +72,8 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
       return type.decode(frame.subarray(5));
     };
     const legacyFrames = encodeLegacy(legacyValue, context);
-    const protoFrame = encodeProto(protobufValue);
+    const protoFrames = [encodeProto(protobufValue), ...legacyFrames.slice(1)];
+    const protoFrame = protoFrames[0];
 
     // Use a shared byte/Long representation so wrapper types and absent default
     // serialization do not affect the field-by-field assertions.
@@ -92,8 +93,9 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
     truncatedLegacy[truncatedLegacy.length - 1] = truncatedLegacy.at(-1).subarray(0, -1);
     assert.throws(() => decodeLegacy(truncatedLegacy, context));
     assert.throws(() => decodeProto(protoFrame.subarray(0, -1)));
+    assert.deepEqual(protoFrames.slice(1), legacyFrames.slice(1), `${command} ${set} opaque payload frames`);
     rows.push([command, set, legacyFrames.map(frame => Buffer.from(frame).toString('hex')).join(','),
-      protoFrame.toString('hex'), overhead].join('\t'));
+      protoFrames.map(frame => Buffer.from(frame).toString('hex')).join(','), overhead].join('\t'));
 
     if (verifyFixtures) {
       const legacyRun = () => benchmark(`${command} ${set} legacy`, value => encodeLegacy(value, context),
@@ -101,7 +103,7 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
       const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeProto, protobufValue, protoFrame);
       if (protobufFirst) { protobufRun(); legacyRun(); }
       else { legacyRun(); protobufRun(); }
-      console.log(command, set, legacyFrames.reduce((sum, frame) => sum + frame.length, 0), protoFrame.length);
+      console.log(command, set, legacyFrames.reduce((sum, frame) => sum + frame.length, 0), protoFrames.reduce((sum, frame) => sum + frame.length, 0));
     }
   }
 }

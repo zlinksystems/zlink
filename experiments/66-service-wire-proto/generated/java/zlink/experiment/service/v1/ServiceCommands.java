@@ -25,6 +25,12895 @@ public final class ServiceCommands {
     registerAllExtensions(
         (com.google.protobuf.ExtensionRegistryLite) registry);
   }
+  /**
+   * Protobuf enum {@code zlink.experiment.service.v1.RelocationRole}
+   */
+  public enum RelocationRole
+      implements com.google.protobuf.ProtocolMessageEnum {
+    /**
+     * <code>RELOCATION_ROLE_UNSPECIFIED = 0;</code>
+     */
+    RELOCATION_ROLE_UNSPECIFIED(0),
+    /**
+     * <pre>
+     * source 1
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_SOURCE = 2;</code>
+     */
+    RELOCATION_ROLE_SOURCE(2),
+    /**
+     * <pre>
+     * source 2
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_TARGET = 3;</code>
+     */
+    RELOCATION_ROLE_TARGET(3),
+    /**
+     * <pre>
+     * source 3
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_COORDINATOR = 4;</code>
+     */
+    RELOCATION_ROLE_COORDINATOR(4),
+    UNRECOGNIZED(-1),
+    ;
+
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationRole.class.getName());
+    }
+    /**
+     * <code>RELOCATION_ROLE_UNSPECIFIED = 0;</code>
+     */
+    public static final int RELOCATION_ROLE_UNSPECIFIED_VALUE = 0;
+    /**
+     * <pre>
+     * source 1
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_SOURCE = 2;</code>
+     */
+    public static final int RELOCATION_ROLE_SOURCE_VALUE = 2;
+    /**
+     * <pre>
+     * source 2
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_TARGET = 3;</code>
+     */
+    public static final int RELOCATION_ROLE_TARGET_VALUE = 3;
+    /**
+     * <pre>
+     * source 3
+     * </pre>
+     *
+     * <code>RELOCATION_ROLE_COORDINATOR = 4;</code>
+     */
+    public static final int RELOCATION_ROLE_COORDINATOR_VALUE = 4;
+
+
+    public final int getNumber() {
+      if (this == UNRECOGNIZED) {
+        throw new java.lang.IllegalArgumentException(
+            "Can't get the number of an unknown enum value.");
+      }
+      return value;
+    }
+
+    /**
+     * @param value The numeric wire value of the corresponding enum entry.
+     * @return The enum associated with the given numeric wire value.
+     * @deprecated Use {@link #forNumber(int)} instead.
+     */
+    @java.lang.Deprecated
+    public static RelocationRole valueOf(int value) {
+      return forNumber(value);
+    }
+
+    /**
+     * @param value The numeric wire value of the corresponding enum entry.
+     * @return The enum associated with the given numeric wire value.
+     */
+    public static RelocationRole forNumber(int value) {
+      switch (value) {
+        case 0: return RELOCATION_ROLE_UNSPECIFIED;
+        case 2: return RELOCATION_ROLE_SOURCE;
+        case 3: return RELOCATION_ROLE_TARGET;
+        case 4: return RELOCATION_ROLE_COORDINATOR;
+        default: return null;
+      }
+    }
+
+    public static com.google.protobuf.Internal.EnumLiteMap<RelocationRole>
+        internalGetValueMap() {
+      return internalValueMap;
+    }
+    private static final com.google.protobuf.Internal.EnumLiteMap<
+        RelocationRole> internalValueMap =
+          new com.google.protobuf.Internal.EnumLiteMap<RelocationRole>() {
+            public RelocationRole findValueByNumber(int number) {
+              return RelocationRole.forNumber(number);
+            }
+          };
+
+    public final com.google.protobuf.Descriptors.EnumValueDescriptor
+        getValueDescriptor() {
+      if (this == UNRECOGNIZED) {
+        throw new java.lang.IllegalStateException(
+            "Can't get the descriptor of an unrecognized enum value.");
+      }
+      return getDescriptor().getValues().get(ordinal());
+    }
+    public final com.google.protobuf.Descriptors.EnumDescriptor
+        getDescriptorForType() {
+      return getDescriptor();
+    }
+    public static final com.google.protobuf.Descriptors.EnumDescriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.getDescriptor().getEnumTypes().get(0);
+    }
+
+    private static final RelocationRole[] VALUES = values();
+
+    public static RelocationRole valueOf(
+        com.google.protobuf.Descriptors.EnumValueDescriptor desc) {
+      if (desc.getType() != getDescriptor()) {
+        throw new java.lang.IllegalArgumentException(
+          "EnumValueDescriptor is not for this type.");
+      }
+      if (desc.getIndex() == -1) {
+        return UNRECOGNIZED;
+      }
+      return VALUES[desc.getIndex()];
+    }
+
+    private final int value;
+
+    private RelocationRole(int value) {
+      this.value = value;
+    }
+
+    // @@protoc_insertion_point(enum_scope:zlink.experiment.service.v1.RelocationRole)
+  }
+
+  public interface ActorRefOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.ActorRef)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * text8; /types/69/fields/0
+     * </pre>
+     *
+     * <code>string actor_id = 1;</code>
+     * @return The actorId.
+     */
+    java.lang.String getActorId();
+    /**
+     * <pre>
+     * text8; /types/69/fields/0
+     * </pre>
+     *
+     * <code>string actor_id = 1;</code>
+     * @return The bytes for actorId.
+     */
+    com.google.protobuf.ByteString
+        getActorIdBytes();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+     * </pre>
+     *
+     * <code>uint64 object_generation = 2;</code>
+     * @return The objectGeneration.
+     */
+    long getObjectGeneration();
+  }
+  /**
+   * <pre>
+   * Field numbers follow schema order within each message or union. All fit in
+   * one-byte tags. oneof tags replace closed-union discriminators and lengths.
+   * The harness retains the common five-byte command header for both codecs.
+   * </pre>
+   *
+   * Protobuf type {@code zlink.experiment.service.v1.ActorRef}
+   */
+  public static final class ActorRef extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.ActorRef)
+      ActorRefOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        ActorRef.class.getName());
+    }
+    // Use ActorRef.newBuilder() to construct.
+    private ActorRef(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private ActorRef() {
+      actorId_ = "";
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRef_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRef_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.ActorRef.class, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder.class);
+    }
+
+    public static final int ACTOR_ID_FIELD_NUMBER = 1;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object actorId_ = "";
+    /**
+     * <pre>
+     * text8; /types/69/fields/0
+     * </pre>
+     *
+     * <code>string actor_id = 1;</code>
+     * @return The actorId.
+     */
+    @java.lang.Override
+    public java.lang.String getActorId() {
+      java.lang.Object ref = actorId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        actorId_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * text8; /types/69/fields/0
+     * </pre>
+     *
+     * <code>string actor_id = 1;</code>
+     * @return The bytes for actorId.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getActorIdBytes() {
+      java.lang.Object ref = actorId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        actorId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int OBJECT_GENERATION_FIELD_NUMBER = 2;
+    private long objectGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+     * </pre>
+     *
+     * <code>uint64 object_generation = 2;</code>
+     * @return The objectGeneration.
+     */
+    @java.lang.Override
+    public long getObjectGeneration() {
+      return objectGeneration_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 1, actorId_);
+      }
+      if (objectGeneration_ != 0L) {
+        output.writeUInt64(2, objectGeneration_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(actorId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(1, actorId_);
+      }
+      if (objectGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(2, objectGeneration_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.ActorRef)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.ActorRef other = (zlink.experiment.service.v1.ServiceCommands.ActorRef) obj;
+
+      if (!getActorId()
+          .equals(other.getActorId())) return false;
+      if (getObjectGeneration()
+          != other.getObjectGeneration()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + ACTOR_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getActorId().hashCode();
+      hash = (37 * hash) + OBJECT_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getObjectGeneration());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.ActorRef prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * <pre>
+     * Field numbers follow schema order within each message or union. All fit in
+     * one-byte tags. oneof tags replace closed-union discriminators and lengths.
+     * The harness retains the common five-byte command header for both codecs.
+     * </pre>
+     *
+     * Protobuf type {@code zlink.experiment.service.v1.ActorRef}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.ActorRef)
+        zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRef_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRef_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.ActorRef.class, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.ActorRef.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        actorId_ = "";
+        objectGeneration_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRef_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef build() {
+        zlink.experiment.service.v1.ServiceCommands.ActorRef result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.ActorRef result = new zlink.experiment.service.v1.ServiceCommands.ActorRef(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.ActorRef result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.actorId_ = actorId_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.objectGeneration_ = objectGeneration_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.ActorRef) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.ActorRef)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.ActorRef other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance()) return this;
+        if (!other.getActorId().isEmpty()) {
+          actorId_ = other.actorId_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getObjectGeneration() != 0L) {
+          setObjectGeneration(other.getObjectGeneration());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                actorId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 16: {
+                objectGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private java.lang.Object actorId_ = "";
+      /**
+       * <pre>
+       * text8; /types/69/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 1;</code>
+       * @return The actorId.
+       */
+      public java.lang.String getActorId() {
+        java.lang.Object ref = actorId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          actorId_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/69/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 1;</code>
+       * @return The bytes for actorId.
+       */
+      public com.google.protobuf.ByteString
+          getActorIdBytes() {
+        java.lang.Object ref = actorId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          actorId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/69/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 1;</code>
+       * @param value The actorId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setActorId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        actorId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/69/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearActorId() {
+        actorId_ = getDefaultInstance().getActorId();
+        bitField0_ = (bitField0_ & ~0x00000001);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/69/fields/0
+       * </pre>
+       *
+       * <code>string actor_id = 1;</code>
+       * @param value The bytes for actorId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setActorIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        actorId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+
+      private long objectGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @return The objectGeneration.
+       */
+      @java.lang.Override
+      public long getObjectGeneration() {
+        return objectGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @param value The objectGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setObjectGeneration(long value) {
+
+        objectGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearObjectGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        objectGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.ActorRef)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorRef)
+    private static final zlink.experiment.service.v1.ServiceCommands.ActorRef DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.ActorRef();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRef getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<ActorRef>
+        PARSER = new com.google.protobuf.AbstractParser<ActorRef>() {
+      @java.lang.Override
+      public ActorRef parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<ActorRef> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<ActorRef> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRef getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface SpotRefOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.SpotRef)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * text8; /types/70/fields/0
+     * </pre>
+     *
+     * <code>string spot_id = 1;</code>
+     * @return The spotId.
+     */
+    java.lang.String getSpotId();
+    /**
+     * <pre>
+     * text8; /types/70/fields/0
+     * </pre>
+     *
+     * <code>string spot_id = 1;</code>
+     * @return The bytes for spotId.
+     */
+    com.google.protobuf.ByteString
+        getSpotIdBytes();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+     * </pre>
+     *
+     * <code>uint64 object_generation = 2;</code>
+     * @return The objectGeneration.
+     */
+    long getObjectGeneration();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.SpotRef}
+   */
+  public static final class SpotRef extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.SpotRef)
+      SpotRefOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        SpotRef.class.getName());
+    }
+    // Use SpotRef.newBuilder() to construct.
+    private SpotRef(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private SpotRef() {
+      spotId_ = "";
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRef_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRef_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.SpotRef.class, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder.class);
+    }
+
+    public static final int SPOT_ID_FIELD_NUMBER = 1;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object spotId_ = "";
+    /**
+     * <pre>
+     * text8; /types/70/fields/0
+     * </pre>
+     *
+     * <code>string spot_id = 1;</code>
+     * @return The spotId.
+     */
+    @java.lang.Override
+    public java.lang.String getSpotId() {
+      java.lang.Object ref = spotId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        spotId_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * text8; /types/70/fields/0
+     * </pre>
+     *
+     * <code>string spot_id = 1;</code>
+     * @return The bytes for spotId.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getSpotIdBytes() {
+      java.lang.Object ref = spotId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        spotId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int OBJECT_GENERATION_FIELD_NUMBER = 2;
+    private long objectGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+     * </pre>
+     *
+     * <code>uint64 object_generation = 2;</code>
+     * @return The objectGeneration.
+     */
+    @java.lang.Override
+    public long getObjectGeneration() {
+      return objectGeneration_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 1, spotId_);
+      }
+      if (objectGeneration_ != 0L) {
+        output.writeUInt64(2, objectGeneration_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(1, spotId_);
+      }
+      if (objectGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(2, objectGeneration_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.SpotRef)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.SpotRef other = (zlink.experiment.service.v1.ServiceCommands.SpotRef) obj;
+
+      if (!getSpotId()
+          .equals(other.getSpotId())) return false;
+      if (getObjectGeneration()
+          != other.getObjectGeneration()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + SPOT_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getSpotId().hashCode();
+      hash = (37 * hash) + OBJECT_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getObjectGeneration());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.SpotRef prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.SpotRef}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.SpotRef)
+        zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRef_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRef_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.SpotRef.class, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.SpotRef.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        spotId_ = "";
+        objectGeneration_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRef_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef build() {
+        zlink.experiment.service.v1.ServiceCommands.SpotRef result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.SpotRef result = new zlink.experiment.service.v1.ServiceCommands.SpotRef(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.SpotRef result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.spotId_ = spotId_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.objectGeneration_ = objectGeneration_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.SpotRef) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.SpotRef)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.SpotRef other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance()) return this;
+        if (!other.getSpotId().isEmpty()) {
+          spotId_ = other.spotId_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getObjectGeneration() != 0L) {
+          setObjectGeneration(other.getObjectGeneration());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                spotId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 16: {
+                objectGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private java.lang.Object spotId_ = "";
+      /**
+       * <pre>
+       * text8; /types/70/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 1;</code>
+       * @return The spotId.
+       */
+      public java.lang.String getSpotId() {
+        java.lang.Object ref = spotId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          spotId_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/70/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 1;</code>
+       * @return The bytes for spotId.
+       */
+      public com.google.protobuf.ByteString
+          getSpotIdBytes() {
+        java.lang.Object ref = spotId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          spotId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/70/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 1;</code>
+       * @param value The spotId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSpotId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        spotId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/70/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSpotId() {
+        spotId_ = getDefaultInstance().getSpotId();
+        bitField0_ = (bitField0_ & ~0x00000001);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/70/fields/0
+       * </pre>
+       *
+       * <code>string spot_id = 1;</code>
+       * @param value The bytes for spotId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSpotIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        spotId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+
+      private long objectGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @return The objectGeneration.
+       */
+      @java.lang.Override
+      public long getObjectGeneration() {
+        return objectGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @param value The objectGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setObjectGeneration(long value) {
+
+        objectGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearObjectGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        objectGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.SpotRef)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.SpotRef)
+    private static final zlink.experiment.service.v1.ServiceCommands.SpotRef DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.SpotRef();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRef getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<SpotRef>
+        PARSER = new com.google.protobuf.AbstractParser<SpotRef>() {
+      @java.lang.Override
+      public SpotRef parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<SpotRef> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<SpotRef> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRef getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface ActorRouteFenceOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.ActorRouteFence)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * @return Whether the actor field is set.
+     */
+    boolean hasActor();
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * @return The actor.
+     */
+    zlink.experiment.service.v1.ServiceCommands.ActorRef getActor();
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder();
+
+    /**
+     * <pre>
+     * rid; /types/92/fields/1
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 2;</code>
+     * @return The targetNodeRid.
+     */
+    com.google.protobuf.ByteString getTargetNodeRid();
+
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 3;</code>
+     * @return The targetNodeGeneration.
+     */
+    long getTargetNodeGeneration();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+     * </pre>
+     *
+     * <code>uint64 expected_authority_owner_generation = 4;</code>
+     * @return The expectedAuthorityOwnerGeneration.
+     */
+    long getExpectedAuthorityOwnerGeneration();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 expected_owner_lease_generation = 5;</code>
+     * @return The expectedOwnerLeaseGeneration.
+     */
+    long getExpectedOwnerLeaseGeneration();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.ActorRouteFence}
+   */
+  public static final class ActorRouteFence extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.ActorRouteFence)
+      ActorRouteFenceOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        ActorRouteFence.class.getName());
+    }
+    // Use ActorRouteFence.newBuilder() to construct.
+    private ActorRouteFence(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private ActorRouteFence() {
+      targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.class, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int ACTOR_FIELD_NUMBER = 1;
+    private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * @return Whether the actor field is set.
+     */
+    @java.lang.Override
+    public boolean hasActor() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     * @return The actor.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
+      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+    }
+    /**
+     * <pre>
+     * actor-ref; /types/92/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
+      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+    }
+
+    public static final int TARGET_NODE_RID_FIELD_NUMBER = 2;
+    private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    /**
+     * <pre>
+     * rid; /types/92/fields/1
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 2;</code>
+     * @return The targetNodeRid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString getTargetNodeRid() {
+      return targetNodeRid_;
+    }
+
+    public static final int TARGET_NODE_GENERATION_FIELD_NUMBER = 3;
+    private long targetNodeGeneration_ = 0L;
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 3;</code>
+     * @return The targetNodeGeneration.
+     */
+    @java.lang.Override
+    public long getTargetNodeGeneration() {
+      return targetNodeGeneration_;
+    }
+
+    public static final int EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER = 4;
+    private long expectedAuthorityOwnerGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+     * </pre>
+     *
+     * <code>uint64 expected_authority_owner_generation = 4;</code>
+     * @return The expectedAuthorityOwnerGeneration.
+     */
+    @java.lang.Override
+    public long getExpectedAuthorityOwnerGeneration() {
+      return expectedAuthorityOwnerGeneration_;
+    }
+
+    public static final int EXPECTED_OWNER_LEASE_GENERATION_FIELD_NUMBER = 5;
+    private long expectedOwnerLeaseGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 expected_owner_lease_generation = 5;</code>
+     * @return The expectedOwnerLeaseGeneration.
+     */
+    @java.lang.Override
+    public long getExpectedOwnerLeaseGeneration() {
+      return expectedOwnerLeaseGeneration_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(1, getActor());
+      }
+      if (!targetNodeRid_.isEmpty()) {
+        output.writeBytes(2, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        output.writeFixed64(3, targetNodeGeneration_);
+      }
+      if (expectedAuthorityOwnerGeneration_ != 0L) {
+        output.writeUInt64(4, expectedAuthorityOwnerGeneration_);
+      }
+      if (expectedOwnerLeaseGeneration_ != 0L) {
+        output.writeUInt64(5, expectedOwnerLeaseGeneration_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(1, getActor());
+      }
+      if (!targetNodeRid_.isEmpty()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBytesSize(2, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(3, targetNodeGeneration_);
+      }
+      if (expectedAuthorityOwnerGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(4, expectedAuthorityOwnerGeneration_);
+      }
+      if (expectedOwnerLeaseGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(5, expectedOwnerLeaseGeneration_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.ActorRouteFence)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.ActorRouteFence other = (zlink.experiment.service.v1.ServiceCommands.ActorRouteFence) obj;
+
+      if (hasActor() != other.hasActor()) return false;
+      if (hasActor()) {
+        if (!getActor()
+            .equals(other.getActor())) return false;
+      }
+      if (!getTargetNodeRid()
+          .equals(other.getTargetNodeRid())) return false;
+      if (getTargetNodeGeneration()
+          != other.getTargetNodeGeneration()) return false;
+      if (getExpectedAuthorityOwnerGeneration()
+          != other.getExpectedAuthorityOwnerGeneration()) return false;
+      if (getExpectedOwnerLeaseGeneration()
+          != other.getExpectedOwnerLeaseGeneration()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      if (hasActor()) {
+        hash = (37 * hash) + ACTOR_FIELD_NUMBER;
+        hash = (53 * hash) + getActor().hashCode();
+      }
+      hash = (37 * hash) + TARGET_NODE_RID_FIELD_NUMBER;
+      hash = (53 * hash) + getTargetNodeRid().hashCode();
+      hash = (37 * hash) + TARGET_NODE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getTargetNodeGeneration());
+      hash = (37 * hash) + EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getExpectedAuthorityOwnerGeneration());
+      hash = (37 * hash) + EXPECTED_OWNER_LEASE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getExpectedOwnerLeaseGeneration());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.ActorRouteFence}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.ActorRouteFence)
+        zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.class, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.newBuilder()
+      private Builder() {
+        maybeForceBuilderInitialization();
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessage
+                .alwaysUseFieldBuilders) {
+          internalGetActorFieldBuilder();
+        }
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        actor_ = null;
+        if (actorBuilder_ != null) {
+          actorBuilder_.dispose();
+          actorBuilder_ = null;
+        }
+        targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+        targetNodeGeneration_ = 0L;
+        expectedAuthorityOwnerGeneration_ = 0L;
+        expectedOwnerLeaseGeneration_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence build() {
+        zlink.experiment.service.v1.ServiceCommands.ActorRouteFence result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.ActorRouteFence result = new zlink.experiment.service.v1.ServiceCommands.ActorRouteFence(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence result) {
+        int from_bitField0_ = bitField0_;
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.actor_ = actorBuilder_ == null
+              ? actor_
+              : actorBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.targetNodeRid_ = targetNodeRid_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.targetNodeGeneration_ = targetNodeGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.expectedOwnerLeaseGeneration_ = expectedOwnerLeaseGeneration_;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.ActorRouteFence) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.ActorRouteFence)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance()) return this;
+        if (other.hasActor()) {
+          mergeActor(other.getActor());
+        }
+        if (!other.getTargetNodeRid().isEmpty()) {
+          setTargetNodeRid(other.getTargetNodeRid());
+        }
+        if (other.getTargetNodeGeneration() != 0L) {
+          setTargetNodeGeneration(other.getTargetNodeGeneration());
+        }
+        if (other.getExpectedAuthorityOwnerGeneration() != 0L) {
+          setExpectedAuthorityOwnerGeneration(other.getExpectedAuthorityOwnerGeneration());
+        }
+        if (other.getExpectedOwnerLeaseGeneration() != 0L) {
+          setExpectedOwnerLeaseGeneration(other.getExpectedOwnerLeaseGeneration());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                input.readMessage(
+                    internalGetActorFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 18: {
+                targetNodeRid_ = input.readBytes();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 18
+              case 25: {
+                targetNodeGeneration_ = input.readFixed64();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 25
+              case 32: {
+                expectedAuthorityOwnerGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              case 40: {
+                expectedOwnerLeaseGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 40
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> actorBuilder_;
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return Whether the actor field is set.
+       */
+      public boolean hasActor() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return The actor.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
+        if (actorBuilder_ == null) {
+          return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+        } else {
+          return actorBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public Builder setActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
+        if (actorBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          actor_ = value;
+        } else {
+          actorBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public Builder setActor(
+          zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder builderForValue) {
+        if (actorBuilder_ == null) {
+          actor_ = builderForValue.build();
+        } else {
+          actorBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
+        if (actorBuilder_ == null) {
+          if (((bitField0_ & 0x00000001) != 0) &&
+            actor_ != null &&
+            actor_ != zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance()) {
+            getActorBuilder().mergeFrom(value);
+          } else {
+            actor_ = value;
+          }
+        } else {
+          actorBuilder_.mergeFrom(value);
+        }
+        if (actor_ != null) {
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public Builder clearActor() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        actor_ = null;
+        if (actorBuilder_ != null) {
+          actorBuilder_.dispose();
+          actorBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder getActorBuilder() {
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return internalGetActorFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
+        if (actorBuilder_ != null) {
+          return actorBuilder_.getMessageOrBuilder();
+        } else {
+          return actor_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+        }
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/92/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> 
+          internalGetActorFieldBuilder() {
+        if (actorBuilder_ == null) {
+          actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder>(
+                  getActor(),
+                  getParentForChildren(),
+                  isClean());
+          actor_ = null;
+        }
+        return actorBuilder_;
+      }
+
+      private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      /**
+       * <pre>
+       * rid; /types/92/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @return The targetNodeRid.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString getTargetNodeRid() {
+        return targetNodeRid_;
+      }
+      /**
+       * <pre>
+       * rid; /types/92/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @param value The targetNodeRid to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeRid(com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        targetNodeRid_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * rid; /types/92/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeRid() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        targetNodeRid_ = getDefaultInstance().getTargetNodeRid();
+        onChanged();
+        return this;
+      }
+
+      private long targetNodeGeneration_ ;
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @return The targetNodeGeneration.
+       */
+      @java.lang.Override
+      public long getTargetNodeGeneration() {
+        return targetNodeGeneration_;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @param value The targetNodeGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeGeneration(long value) {
+
+        targetNodeGeneration_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        targetNodeGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long expectedAuthorityOwnerGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedAuthorityOwnerGeneration() {
+        return expectedAuthorityOwnerGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @param value The expectedAuthorityOwnerGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedAuthorityOwnerGeneration(long value) {
+
+        expectedAuthorityOwnerGeneration_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearExpectedAuthorityOwnerGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        expectedAuthorityOwnerGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long expectedOwnerLeaseGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @return The expectedOwnerLeaseGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedOwnerLeaseGeneration() {
+        return expectedOwnerLeaseGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @param value The expectedOwnerLeaseGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedOwnerLeaseGeneration(long value) {
+
+        expectedOwnerLeaseGeneration_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearExpectedOwnerLeaseGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000010);
+        expectedOwnerLeaseGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.ActorRouteFence)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorRouteFence)
+    private static final zlink.experiment.service.v1.ServiceCommands.ActorRouteFence DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.ActorRouteFence();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<ActorRouteFence>
+        PARSER = new com.google.protobuf.AbstractParser<ActorRouteFence>() {
+      @java.lang.Override
+      public ActorRouteFence parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<ActorRouteFence> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<ActorRouteFence> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface SpotRouteFenceOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.SpotRouteFence)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * @return Whether the spot field is set.
+     */
+    boolean hasSpot();
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * @return The spot.
+     */
+    zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot();
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder();
+
+    /**
+     * <pre>
+     * rid; /types/93/fields/1
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 2;</code>
+     * @return The targetNodeRid.
+     */
+    com.google.protobuf.ByteString getTargetNodeRid();
+
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 3;</code>
+     * @return The targetNodeGeneration.
+     */
+    long getTargetNodeGeneration();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+     * </pre>
+     *
+     * <code>uint64 expected_authority_owner_generation = 4;</code>
+     * @return The expectedAuthorityOwnerGeneration.
+     */
+    long getExpectedAuthorityOwnerGeneration();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 expected_owner_lease_generation = 5;</code>
+     * @return The expectedOwnerLeaseGeneration.
+     */
+    long getExpectedOwnerLeaseGeneration();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.SpotRouteFence}
+   */
+  public static final class SpotRouteFence extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.SpotRouteFence)
+      SpotRouteFenceOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        SpotRouteFence.class.getName());
+    }
+    // Use SpotRouteFence.newBuilder() to construct.
+    private SpotRouteFence(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private SpotRouteFence() {
+      targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.class, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int SPOT_FIELD_NUMBER = 1;
+    private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * @return Whether the spot field is set.
+     */
+    @java.lang.Override
+    public boolean hasSpot() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     * @return The spot.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
+      return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+    }
+    /**
+     * <pre>
+     * spot-ref; /types/93/fields/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
+      return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+    }
+
+    public static final int TARGET_NODE_RID_FIELD_NUMBER = 2;
+    private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    /**
+     * <pre>
+     * rid; /types/93/fields/1
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 2;</code>
+     * @return The targetNodeRid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString getTargetNodeRid() {
+      return targetNodeRid_;
+    }
+
+    public static final int TARGET_NODE_GENERATION_FIELD_NUMBER = 3;
+    private long targetNodeGeneration_ = 0L;
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 3;</code>
+     * @return The targetNodeGeneration.
+     */
+    @java.lang.Override
+    public long getTargetNodeGeneration() {
+      return targetNodeGeneration_;
+    }
+
+    public static final int EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER = 4;
+    private long expectedAuthorityOwnerGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+     * </pre>
+     *
+     * <code>uint64 expected_authority_owner_generation = 4;</code>
+     * @return The expectedAuthorityOwnerGeneration.
+     */
+    @java.lang.Override
+    public long getExpectedAuthorityOwnerGeneration() {
+      return expectedAuthorityOwnerGeneration_;
+    }
+
+    public static final int EXPECTED_OWNER_LEASE_GENERATION_FIELD_NUMBER = 5;
+    private long expectedOwnerLeaseGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 expected_owner_lease_generation = 5;</code>
+     * @return The expectedOwnerLeaseGeneration.
+     */
+    @java.lang.Override
+    public long getExpectedOwnerLeaseGeneration() {
+      return expectedOwnerLeaseGeneration_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(1, getSpot());
+      }
+      if (!targetNodeRid_.isEmpty()) {
+        output.writeBytes(2, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        output.writeFixed64(3, targetNodeGeneration_);
+      }
+      if (expectedAuthorityOwnerGeneration_ != 0L) {
+        output.writeUInt64(4, expectedAuthorityOwnerGeneration_);
+      }
+      if (expectedOwnerLeaseGeneration_ != 0L) {
+        output.writeUInt64(5, expectedOwnerLeaseGeneration_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(1, getSpot());
+      }
+      if (!targetNodeRid_.isEmpty()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBytesSize(2, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(3, targetNodeGeneration_);
+      }
+      if (expectedAuthorityOwnerGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(4, expectedAuthorityOwnerGeneration_);
+      }
+      if (expectedOwnerLeaseGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(5, expectedOwnerLeaseGeneration_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.SpotRouteFence)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.SpotRouteFence other = (zlink.experiment.service.v1.ServiceCommands.SpotRouteFence) obj;
+
+      if (hasSpot() != other.hasSpot()) return false;
+      if (hasSpot()) {
+        if (!getSpot()
+            .equals(other.getSpot())) return false;
+      }
+      if (!getTargetNodeRid()
+          .equals(other.getTargetNodeRid())) return false;
+      if (getTargetNodeGeneration()
+          != other.getTargetNodeGeneration()) return false;
+      if (getExpectedAuthorityOwnerGeneration()
+          != other.getExpectedAuthorityOwnerGeneration()) return false;
+      if (getExpectedOwnerLeaseGeneration()
+          != other.getExpectedOwnerLeaseGeneration()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      if (hasSpot()) {
+        hash = (37 * hash) + SPOT_FIELD_NUMBER;
+        hash = (53 * hash) + getSpot().hashCode();
+      }
+      hash = (37 * hash) + TARGET_NODE_RID_FIELD_NUMBER;
+      hash = (53 * hash) + getTargetNodeRid().hashCode();
+      hash = (37 * hash) + TARGET_NODE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getTargetNodeGeneration());
+      hash = (37 * hash) + EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getExpectedAuthorityOwnerGeneration());
+      hash = (37 * hash) + EXPECTED_OWNER_LEASE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getExpectedOwnerLeaseGeneration());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.SpotRouteFence}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.SpotRouteFence)
+        zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.class, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.newBuilder()
+      private Builder() {
+        maybeForceBuilderInitialization();
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessage
+                .alwaysUseFieldBuilders) {
+          internalGetSpotFieldBuilder();
+        }
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        spot_ = null;
+        if (spotBuilder_ != null) {
+          spotBuilder_.dispose();
+          spotBuilder_ = null;
+        }
+        targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+        targetNodeGeneration_ = 0L;
+        expectedAuthorityOwnerGeneration_ = 0L;
+        expectedOwnerLeaseGeneration_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence build() {
+        zlink.experiment.service.v1.ServiceCommands.SpotRouteFence result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.SpotRouteFence result = new zlink.experiment.service.v1.ServiceCommands.SpotRouteFence(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence result) {
+        int from_bitField0_ = bitField0_;
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.spot_ = spotBuilder_ == null
+              ? spot_
+              : spotBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.targetNodeRid_ = targetNodeRid_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.targetNodeGeneration_ = targetNodeGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.expectedOwnerLeaseGeneration_ = expectedOwnerLeaseGeneration_;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.SpotRouteFence) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.SpotRouteFence)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance()) return this;
+        if (other.hasSpot()) {
+          mergeSpot(other.getSpot());
+        }
+        if (!other.getTargetNodeRid().isEmpty()) {
+          setTargetNodeRid(other.getTargetNodeRid());
+        }
+        if (other.getTargetNodeGeneration() != 0L) {
+          setTargetNodeGeneration(other.getTargetNodeGeneration());
+        }
+        if (other.getExpectedAuthorityOwnerGeneration() != 0L) {
+          setExpectedAuthorityOwnerGeneration(other.getExpectedAuthorityOwnerGeneration());
+        }
+        if (other.getExpectedOwnerLeaseGeneration() != 0L) {
+          setExpectedOwnerLeaseGeneration(other.getExpectedOwnerLeaseGeneration());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                input.readMessage(
+                    internalGetSpotFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 18: {
+                targetNodeRid_ = input.readBytes();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 18
+              case 25: {
+                targetNodeGeneration_ = input.readFixed64();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 25
+              case 32: {
+                expectedAuthorityOwnerGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              case 40: {
+                expectedOwnerLeaseGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 40
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> spotBuilder_;
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return Whether the spot field is set.
+       */
+      public boolean hasSpot() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return The spot.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
+        if (spotBuilder_ == null) {
+          return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+        } else {
+          return spotBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public Builder setSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
+        if (spotBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          spot_ = value;
+        } else {
+          spotBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public Builder setSpot(
+          zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder builderForValue) {
+        if (spotBuilder_ == null) {
+          spot_ = builderForValue.build();
+        } else {
+          spotBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public Builder mergeSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
+        if (spotBuilder_ == null) {
+          if (((bitField0_ & 0x00000001) != 0) &&
+            spot_ != null &&
+            spot_ != zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance()) {
+            getSpotBuilder().mergeFrom(value);
+          } else {
+            spot_ = value;
+          }
+        } else {
+          spotBuilder_.mergeFrom(value);
+        }
+        if (spot_ != null) {
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public Builder clearSpot() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        spot_ = null;
+        if (spotBuilder_ != null) {
+          spotBuilder_.dispose();
+          spotBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder getSpotBuilder() {
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return internalGetSpotFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
+        if (spotBuilder_ != null) {
+          return spotBuilder_.getMessageOrBuilder();
+        } else {
+          return spot_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+        }
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/93/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> 
+          internalGetSpotFieldBuilder() {
+        if (spotBuilder_ == null) {
+          spotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder>(
+                  getSpot(),
+                  getParentForChildren(),
+                  isClean());
+          spot_ = null;
+        }
+        return spotBuilder_;
+      }
+
+      private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      /**
+       * <pre>
+       * rid; /types/93/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @return The targetNodeRid.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString getTargetNodeRid() {
+        return targetNodeRid_;
+      }
+      /**
+       * <pre>
+       * rid; /types/93/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @param value The targetNodeRid to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeRid(com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        targetNodeRid_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * rid; /types/93/fields/1
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeRid() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        targetNodeRid_ = getDefaultInstance().getTargetNodeRid();
+        onChanged();
+        return this;
+      }
+
+      private long targetNodeGeneration_ ;
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @return The targetNodeGeneration.
+       */
+      @java.lang.Override
+      public long getTargetNodeGeneration() {
+        return targetNodeGeneration_;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @param value The targetNodeGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeGeneration(long value) {
+
+        targetNodeGeneration_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        targetNodeGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long expectedAuthorityOwnerGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedAuthorityOwnerGeneration() {
+        return expectedAuthorityOwnerGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @param value The expectedAuthorityOwnerGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedAuthorityOwnerGeneration(long value) {
+
+        expectedAuthorityOwnerGeneration_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearExpectedAuthorityOwnerGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        expectedAuthorityOwnerGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long expectedOwnerLeaseGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @return The expectedOwnerLeaseGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedOwnerLeaseGeneration() {
+        return expectedOwnerLeaseGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @param value The expectedOwnerLeaseGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedOwnerLeaseGeneration(long value) {
+
+        expectedOwnerLeaseGeneration_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 expected_owner_lease_generation = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearExpectedOwnerLeaseGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000010);
+        expectedOwnerLeaseGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.SpotRouteFence)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.SpotRouteFence)
+    private static final zlink.experiment.service.v1.ServiceCommands.SpotRouteFence DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.SpotRouteFence();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<SpotRouteFence>
+        PARSER = new com.google.protobuf.AbstractParser<SpotRouteFence>() {
+      @java.lang.Override
+      public SpotRouteFence parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<SpotRouteFence> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<SpotRouteFence> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface ActorJoinOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.ActorJoin)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+     * </pre>
+     *
+     * <code>uint64 correlation = 1;</code>
+     * @return The correlation.
+     */
+    long getCorrelation();
+
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     * @return Whether the actor field is set.
+     */
+    boolean hasActor();
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     * @return The actor.
+     */
+    zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getActor();
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder getActorOrBuilder();
+
+    /**
+     * <pre>
+     * bool8; /commands/18/body/2
+     * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+     * </pre>
+     *
+     * <code>optional bool entry = 3;</code>
+     * @return Whether the entry field is set.
+     */
+    boolean hasEntry();
+    /**
+     * <pre>
+     * bool8; /commands/18/body/2
+     * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+     * </pre>
+     *
+     * <code>optional bool entry = 3;</code>
+     * @return The entry.
+     */
+    boolean getEntry();
+
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     * @return Whether the targetSpot field is set.
+     */
+    boolean hasTargetSpot();
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     * @return The targetSpot.
+     */
+    zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getTargetSpot();
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder getTargetSpotOrBuilder();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.ActorJoin}
+   */
+  public static final class ActorJoin extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.ActorJoin)
+      ActorJoinOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        ActorJoin.class.getName());
+    }
+    // Use ActorJoin.newBuilder() to construct.
+    private ActorJoin(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private ActorJoin() {
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.ActorJoin.class, zlink.experiment.service.v1.ServiceCommands.ActorJoin.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int CORRELATION_FIELD_NUMBER = 1;
+    private long correlation_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+     * </pre>
+     *
+     * <code>uint64 correlation = 1;</code>
+     * @return The correlation.
+     */
+    @java.lang.Override
+    public long getCorrelation() {
+      return correlation_;
+    }
+
+    public static final int ACTOR_FIELD_NUMBER = 2;
+    private zlink.experiment.service.v1.ServiceCommands.ActorRouteFence actor_;
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     * @return Whether the actor field is set.
+     */
+    @java.lang.Override
+    public boolean hasActor() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     * @return The actor.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getActor() {
+      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance() : actor_;
+    }
+    /**
+     * <pre>
+     * actor-route-fence; /commands/18/body/1
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder getActorOrBuilder() {
+      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance() : actor_;
+    }
+
+    public static final int ENTRY_FIELD_NUMBER = 3;
+    private boolean entry_ = false;
+    /**
+     * <pre>
+     * bool8; /commands/18/body/2
+     * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+     * </pre>
+     *
+     * <code>optional bool entry = 3;</code>
+     * @return Whether the entry field is set.
+     */
+    @java.lang.Override
+    public boolean hasEntry() {
+      return ((bitField0_ & 0x00000002) != 0);
+    }
+    /**
+     * <pre>
+     * bool8; /commands/18/body/2
+     * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+     * </pre>
+     *
+     * <code>optional bool entry = 3;</code>
+     * @return The entry.
+     */
+    @java.lang.Override
+    public boolean getEntry() {
+      return entry_;
+    }
+
+    public static final int TARGET_SPOT_FIELD_NUMBER = 4;
+    private zlink.experiment.service.v1.ServiceCommands.SpotRouteFence targetSpot_;
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     * @return Whether the targetSpot field is set.
+     */
+    @java.lang.Override
+    public boolean hasTargetSpot() {
+      return ((bitField0_ & 0x00000004) != 0);
+    }
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     * @return The targetSpot.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getTargetSpot() {
+      return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance() : targetSpot_;
+    }
+    /**
+     * <pre>
+     * spot-route-fence; /commands/18/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder getTargetSpotOrBuilder() {
+      return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance() : targetSpot_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (correlation_ != 0L) {
+        output.writeUInt64(1, correlation_);
+      }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(2, getActor());
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        output.writeBool(3, entry_);
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        output.writeMessage(4, getTargetSpot());
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (correlation_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(1, correlation_);
+      }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(2, getActor());
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBoolSize(3, entry_);
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(4, getTargetSpot());
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.ActorJoin)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.ActorJoin other = (zlink.experiment.service.v1.ServiceCommands.ActorJoin) obj;
+
+      if (getCorrelation()
+          != other.getCorrelation()) return false;
+      if (hasActor() != other.hasActor()) return false;
+      if (hasActor()) {
+        if (!getActor()
+            .equals(other.getActor())) return false;
+      }
+      if (hasEntry() != other.hasEntry()) return false;
+      if (hasEntry()) {
+        if (getEntry()
+            != other.getEntry()) return false;
+      }
+      if (hasTargetSpot() != other.hasTargetSpot()) return false;
+      if (hasTargetSpot()) {
+        if (!getTargetSpot()
+            .equals(other.getTargetSpot())) return false;
+      }
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + CORRELATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getCorrelation());
+      if (hasActor()) {
+        hash = (37 * hash) + ACTOR_FIELD_NUMBER;
+        hash = (53 * hash) + getActor().hashCode();
+      }
+      if (hasEntry()) {
+        hash = (37 * hash) + ENTRY_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+            getEntry());
+      }
+      if (hasTargetSpot()) {
+        hash = (37 * hash) + TARGET_SPOT_FIELD_NUMBER;
+        hash = (53 * hash) + getTargetSpot().hashCode();
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.ActorJoin prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.ActorJoin}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.ActorJoin)
+        zlink.experiment.service.v1.ServiceCommands.ActorJoinOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.ActorJoin.class, zlink.experiment.service.v1.ServiceCommands.ActorJoin.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.ActorJoin.newBuilder()
+      private Builder() {
+        maybeForceBuilderInitialization();
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessage
+                .alwaysUseFieldBuilders) {
+          internalGetActorFieldBuilder();
+          internalGetTargetSpotFieldBuilder();
+        }
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        correlation_ = 0L;
+        actor_ = null;
+        if (actorBuilder_ != null) {
+          actorBuilder_.dispose();
+          actorBuilder_ = null;
+        }
+        entry_ = false;
+        targetSpot_ = null;
+        if (targetSpotBuilder_ != null) {
+          targetSpotBuilder_.dispose();
+          targetSpotBuilder_ = null;
+        }
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.ActorJoin.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorJoin build() {
+        zlink.experiment.service.v1.ServiceCommands.ActorJoin result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorJoin buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.ActorJoin result = new zlink.experiment.service.v1.ServiceCommands.ActorJoin(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.ActorJoin result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.correlation_ = correlation_;
+        }
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.actor_ = actorBuilder_ == null
+              ? actor_
+              : actorBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.entry_ = entry_;
+          to_bitField0_ |= 0x00000002;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.targetSpot_ = targetSpotBuilder_ == null
+              ? targetSpot_
+              : targetSpotBuilder_.build();
+          to_bitField0_ |= 0x00000004;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.ActorJoin) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.ActorJoin)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.ActorJoin other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.ActorJoin.getDefaultInstance()) return this;
+        if (other.getCorrelation() != 0L) {
+          setCorrelation(other.getCorrelation());
+        }
+        if (other.hasActor()) {
+          mergeActor(other.getActor());
+        }
+        if (other.hasEntry()) {
+          setEntry(other.getEntry());
+        }
+        if (other.hasTargetSpot()) {
+          mergeTargetSpot(other.getTargetSpot());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 8: {
+                correlation_ = input.readUInt64();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 8
+              case 18: {
+                input.readMessage(
+                    internalGetActorFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 18
+              case 24: {
+                entry_ = input.readBool();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 24
+              case 34: {
+                input.readMessage(
+                    internalGetTargetSpotFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 34
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private long correlation_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+       * </pre>
+       *
+       * <code>uint64 correlation = 1;</code>
+       * @return The correlation.
+       */
+      @java.lang.Override
+      public long getCorrelation() {
+        return correlation_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+       * </pre>
+       *
+       * <code>uint64 correlation = 1;</code>
+       * @param value The correlation to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCorrelation(long value) {
+
+        correlation_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/raw_mesh_node_owner.cpp:3129
+       * </pre>
+       *
+       * <code>uint64 correlation = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearCorrelation() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        correlation_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private zlink.experiment.service.v1.ServiceCommands.ActorRouteFence actor_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.ActorRouteFence, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder> actorBuilder_;
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       * @return Whether the actor field is set.
+       */
+      public boolean hasActor() {
+        return ((bitField0_ & 0x00000002) != 0);
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       * @return The actor.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence getActor() {
+        if (actorBuilder_ == null) {
+          return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance() : actor_;
+        } else {
+          return actorBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public Builder setActor(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence value) {
+        if (actorBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          actor_ = value;
+        } else {
+          actorBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public Builder setActor(
+          zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder builderForValue) {
+        if (actorBuilder_ == null) {
+          actor_ = builderForValue.build();
+        } else {
+          actorBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.ActorRouteFence value) {
+        if (actorBuilder_ == null) {
+          if (((bitField0_ & 0x00000002) != 0) &&
+            actor_ != null &&
+            actor_ != zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance()) {
+            getActorBuilder().mergeFrom(value);
+          } else {
+            actor_ = value;
+          }
+        } else {
+          actorBuilder_.mergeFrom(value);
+        }
+        if (actor_ != null) {
+          bitField0_ |= 0x00000002;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public Builder clearActor() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        actor_ = null;
+        if (actorBuilder_ != null) {
+          actorBuilder_.dispose();
+          actorBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder getActorBuilder() {
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return internalGetActorFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder getActorOrBuilder() {
+        if (actorBuilder_ != null) {
+          return actorBuilder_.getMessageOrBuilder();
+        } else {
+          return actor_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.getDefaultInstance() : actor_;
+        }
+      }
+      /**
+       * <pre>
+       * actor-route-fence; /commands/18/body/1
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRouteFence actor = 2;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.ActorRouteFence, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder> 
+          internalGetActorFieldBuilder() {
+        if (actorBuilder_ == null) {
+          actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.ActorRouteFence, zlink.experiment.service.v1.ServiceCommands.ActorRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRouteFenceOrBuilder>(
+                  getActor(),
+                  getParentForChildren(),
+                  isClean());
+          actor_ = null;
+        }
+        return actorBuilder_;
+      }
+
+      private boolean entry_ ;
+      /**
+       * <pre>
+       * bool8; /commands/18/body/2
+       * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+       * </pre>
+       *
+       * <code>optional bool entry = 3;</code>
+       * @return Whether the entry field is set.
+       */
+      @java.lang.Override
+      public boolean hasEntry() {
+        return ((bitField0_ & 0x00000004) != 0);
+      }
+      /**
+       * <pre>
+       * bool8; /commands/18/body/2
+       * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+       * </pre>
+       *
+       * <code>optional bool entry = 3;</code>
+       * @return The entry.
+       */
+      @java.lang.Override
+      public boolean getEntry() {
+        return entry_;
+      }
+      /**
+       * <pre>
+       * bool8; /commands/18/body/2
+       * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+       * </pre>
+       *
+       * <code>optional bool entry = 3;</code>
+       * @param value The entry to set.
+       * @return This builder for chaining.
+       */
+      public Builder setEntry(boolean value) {
+
+        entry_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * bool8; /commands/18/body/2
+       * optional distinguishes absent from valid empty/zero; /commands/18/body/2
+       * </pre>
+       *
+       * <code>optional bool entry = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearEntry() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        entry_ = false;
+        onChanged();
+        return this;
+      }
+
+      private zlink.experiment.service.v1.ServiceCommands.SpotRouteFence targetSpot_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.SpotRouteFence, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder> targetSpotBuilder_;
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       * @return Whether the targetSpot field is set.
+       */
+      public boolean hasTargetSpot() {
+        return ((bitField0_ & 0x00000008) != 0);
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       * @return The targetSpot.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence getTargetSpot() {
+        if (targetSpotBuilder_ == null) {
+          return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance() : targetSpot_;
+        } else {
+          return targetSpotBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public Builder setTargetSpot(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence value) {
+        if (targetSpotBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          targetSpot_ = value;
+        } else {
+          targetSpotBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public Builder setTargetSpot(
+          zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder builderForValue) {
+        if (targetSpotBuilder_ == null) {
+          targetSpot_ = builderForValue.build();
+        } else {
+          targetSpotBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public Builder mergeTargetSpot(zlink.experiment.service.v1.ServiceCommands.SpotRouteFence value) {
+        if (targetSpotBuilder_ == null) {
+          if (((bitField0_ & 0x00000008) != 0) &&
+            targetSpot_ != null &&
+            targetSpot_ != zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance()) {
+            getTargetSpotBuilder().mergeFrom(value);
+          } else {
+            targetSpot_ = value;
+          }
+        } else {
+          targetSpotBuilder_.mergeFrom(value);
+        }
+        if (targetSpot_ != null) {
+          bitField0_ |= 0x00000008;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public Builder clearTargetSpot() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        targetSpot_ = null;
+        if (targetSpotBuilder_ != null) {
+          targetSpotBuilder_.dispose();
+          targetSpotBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder getTargetSpotBuilder() {
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return internalGetTargetSpotFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder getTargetSpotOrBuilder() {
+        if (targetSpotBuilder_ != null) {
+          return targetSpotBuilder_.getMessageOrBuilder();
+        } else {
+          return targetSpot_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.getDefaultInstance() : targetSpot_;
+        }
+      }
+      /**
+       * <pre>
+       * spot-route-fence; /commands/18/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRouteFence target_spot = 4;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.SpotRouteFence, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder> 
+          internalGetTargetSpotFieldBuilder() {
+        if (targetSpotBuilder_ == null) {
+          targetSpotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.SpotRouteFence, zlink.experiment.service.v1.ServiceCommands.SpotRouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRouteFenceOrBuilder>(
+                  getTargetSpot(),
+                  getParentForChildren(),
+                  isClean());
+          targetSpot_ = null;
+        }
+        return targetSpotBuilder_;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.ActorJoin)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorJoin)
+    private static final zlink.experiment.service.v1.ServiceCommands.ActorJoin DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.ActorJoin();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<ActorJoin>
+        PARSER = new com.google.protobuf.AbstractParser<ActorJoin>() {
+      @java.lang.Override
+      public ActorJoin parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<ActorJoin> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<ActorJoin> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface RelocationIdOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationId)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 high = 1;</code>
+     * @return Whether the high field is set.
+     */
+    boolean hasHigh();
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 high = 1;</code>
+     * @return The high.
+     */
+    long getHigh();
+
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 low = 2;</code>
+     * @return Whether the low field is set.
+     */
+    boolean hasLow();
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 low = 2;</code>
+     * @return The low.
+     */
+    long getLow();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.RelocationId}
+   */
+  public static final class RelocationId extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationId)
+      RelocationIdOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationId.class.getName());
+    }
+    // Use RelocationId.newBuilder() to construct.
+    private RelocationId(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private RelocationId() {
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.RelocationId.class, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int HIGH_FIELD_NUMBER = 1;
+    private long high_ = 0L;
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 high = 1;</code>
+     * @return Whether the high field is set.
+     */
+    @java.lang.Override
+    public boolean hasHigh() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 high = 1;</code>
+     * @return The high.
+     */
+    @java.lang.Override
+    public long getHigh() {
+      return high_;
+    }
+
+    public static final int LOW_FIELD_NUMBER = 2;
+    private long low_ = 0L;
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 low = 2;</code>
+     * @return Whether the low field is set.
+     */
+    @java.lang.Override
+    public boolean hasLow() {
+      return ((bitField0_ & 0x00000002) != 0);
+    }
+    /**
+     * <pre>
+     * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+     * </pre>
+     *
+     * <code>optional fixed64 low = 2;</code>
+     * @return The low.
+     */
+    @java.lang.Override
+    public long getLow() {
+      return low_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeFixed64(1, high_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        output.writeFixed64(2, low_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(1, high_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(2, low_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationId)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.RelocationId other = (zlink.experiment.service.v1.ServiceCommands.RelocationId) obj;
+
+      if (hasHigh() != other.hasHigh()) return false;
+      if (hasHigh()) {
+        if (getHigh()
+            != other.getHigh()) return false;
+      }
+      if (hasLow() != other.hasLow()) return false;
+      if (hasLow()) {
+        if (getLow()
+            != other.getLow()) return false;
+      }
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      if (hasHigh()) {
+        hash = (37 * hash) + HIGH_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getHigh());
+      }
+      if (hasLow()) {
+        hash = (37 * hash) + LOW_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getLow());
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationId prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationId}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationId)
+        zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationId.class, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationId.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        high_ = 0L;
+        low_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationId build() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationId result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationId buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationId result = new zlink.experiment.service.v1.ServiceCommands.RelocationId(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationId result) {
+        int from_bitField0_ = bitField0_;
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.high_ = high_;
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.low_ = low_;
+          to_bitField0_ |= 0x00000002;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationId) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationId)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationId other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance()) return this;
+        if (other.hasHigh()) {
+          setHigh(other.getHigh());
+        }
+        if (other.hasLow()) {
+          setLow(other.getLow());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 9: {
+                high_ = input.readFixed64();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 9
+              case 17: {
+                low_ = input.readFixed64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 17
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private long high_ ;
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 high = 1;</code>
+       * @return Whether the high field is set.
+       */
+      @java.lang.Override
+      public boolean hasHigh() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 high = 1;</code>
+       * @return The high.
+       */
+      @java.lang.Override
+      public long getHigh() {
+        return high_;
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 high = 1;</code>
+       * @param value The high to set.
+       * @return This builder for chaining.
+       */
+      public Builder setHigh(long value) {
+
+        high_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 high = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearHigh() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        high_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long low_ ;
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 low = 2;</code>
+       * @return Whether the low field is set.
+       */
+      @java.lang.Override
+      public boolean hasLow() {
+        return ((bitField0_ & 0x00000002) != 0);
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 low = 2;</code>
+       * @return The low.
+       */
+      @java.lang.Override
+      public long getLow() {
+        return low_;
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 low = 2;</code>
+       * @param value The low to set.
+       * @return This builder for chaining.
+       */
+      public Builder setLow(long value) {
+
+        low_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random identity — framework/languages/cpp/framework/src/runtime/utils/uuid.cpp:12
+       * </pre>
+       *
+       * <code>optional fixed64 low = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearLow() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        low_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationId)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationId)
+    private static final zlink.experiment.service.v1.ServiceCommands.RelocationId DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationId();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<RelocationId>
+        PARSER = new com.google.protobuf.AbstractParser<RelocationId>() {
+      @java.lang.Override
+      public RelocationId parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<RelocationId> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<RelocationId> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface RelocationCoordinatorFenceOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationCoordinatorFence)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * text8; /types/108/fields/0
+     * </pre>
+     *
+     * <code>string coordinator_owner_id = 1;</code>
+     * @return The coordinatorOwnerId.
+     */
+    java.lang.String getCoordinatorOwnerId();
+    /**
+     * <pre>
+     * text8; /types/108/fields/0
+     * </pre>
+     *
+     * <code>string coordinator_owner_id = 1;</code>
+     * @return The bytes for coordinatorOwnerId.
+     */
+    com.google.protobuf.ByteString
+        getCoordinatorOwnerIdBytes();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 coordinator_lease_generation = 2;</code>
+     * @return The coordinatorLeaseGeneration.
+     */
+    long getCoordinatorLeaseGeneration();
+
+    /**
+     * <pre>
+     * rid; /types/108/fields/2
+     * </pre>
+     *
+     * <code>bytes coordinator_node_rid = 3;</code>
+     * @return The coordinatorNodeRid.
+     */
+    com.google.protobuf.ByteString getCoordinatorNodeRid();
+
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 coordinator_node_generation = 4;</code>
+     * @return The coordinatorNodeGeneration.
+     */
+    long getCoordinatorNodeGeneration();
+
+    /**
+     * <pre>
+     * authority-store-version; /types/108/fields/4
+     * </pre>
+     *
+     * <code>string expected_authority_store_version = 5;</code>
+     * @return The expectedAuthorityStoreVersion.
+     */
+    java.lang.String getExpectedAuthorityStoreVersion();
+    /**
+     * <pre>
+     * authority-store-version; /types/108/fields/4
+     * </pre>
+     *
+     * <code>string expected_authority_store_version = 5;</code>
+     * @return The bytes for expectedAuthorityStoreVersion.
+     */
+    com.google.protobuf.ByteString
+        getExpectedAuthorityStoreVersionBytes();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.RelocationCoordinatorFence}
+   */
+  public static final class RelocationCoordinatorFence extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationCoordinatorFence)
+      RelocationCoordinatorFenceOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationCoordinatorFence.class.getName());
+    }
+    // Use RelocationCoordinatorFence.newBuilder() to construct.
+    private RelocationCoordinatorFence(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private RelocationCoordinatorFence() {
+      coordinatorOwnerId_ = "";
+      coordinatorNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      expectedAuthorityStoreVersion_ = "";
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.class, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder.class);
+    }
+
+    public static final int COORDINATOR_OWNER_ID_FIELD_NUMBER = 1;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object coordinatorOwnerId_ = "";
+    /**
+     * <pre>
+     * text8; /types/108/fields/0
+     * </pre>
+     *
+     * <code>string coordinator_owner_id = 1;</code>
+     * @return The coordinatorOwnerId.
+     */
+    @java.lang.Override
+    public java.lang.String getCoordinatorOwnerId() {
+      java.lang.Object ref = coordinatorOwnerId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        coordinatorOwnerId_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * text8; /types/108/fields/0
+     * </pre>
+     *
+     * <code>string coordinator_owner_id = 1;</code>
+     * @return The bytes for coordinatorOwnerId.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getCoordinatorOwnerIdBytes() {
+      java.lang.Object ref = coordinatorOwnerId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        coordinatorOwnerId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int COORDINATOR_LEASE_GENERATION_FIELD_NUMBER = 2;
+    private long coordinatorLeaseGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 coordinator_lease_generation = 2;</code>
+     * @return The coordinatorLeaseGeneration.
+     */
+    @java.lang.Override
+    public long getCoordinatorLeaseGeneration() {
+      return coordinatorLeaseGeneration_;
+    }
+
+    public static final int COORDINATOR_NODE_RID_FIELD_NUMBER = 3;
+    private com.google.protobuf.ByteString coordinatorNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    /**
+     * <pre>
+     * rid; /types/108/fields/2
+     * </pre>
+     *
+     * <code>bytes coordinator_node_rid = 3;</code>
+     * @return The coordinatorNodeRid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString getCoordinatorNodeRid() {
+      return coordinatorNodeRid_;
+    }
+
+    public static final int COORDINATOR_NODE_GENERATION_FIELD_NUMBER = 4;
+    private long coordinatorNodeGeneration_ = 0L;
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 coordinator_node_generation = 4;</code>
+     * @return The coordinatorNodeGeneration.
+     */
+    @java.lang.Override
+    public long getCoordinatorNodeGeneration() {
+      return coordinatorNodeGeneration_;
+    }
+
+    public static final int EXPECTED_AUTHORITY_STORE_VERSION_FIELD_NUMBER = 5;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object expectedAuthorityStoreVersion_ = "";
+    /**
+     * <pre>
+     * authority-store-version; /types/108/fields/4
+     * </pre>
+     *
+     * <code>string expected_authority_store_version = 5;</code>
+     * @return The expectedAuthorityStoreVersion.
+     */
+    @java.lang.Override
+    public java.lang.String getExpectedAuthorityStoreVersion() {
+      java.lang.Object ref = expectedAuthorityStoreVersion_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        expectedAuthorityStoreVersion_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * authority-store-version; /types/108/fields/4
+     * </pre>
+     *
+     * <code>string expected_authority_store_version = 5;</code>
+     * @return The bytes for expectedAuthorityStoreVersion.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getExpectedAuthorityStoreVersionBytes() {
+      java.lang.Object ref = expectedAuthorityStoreVersion_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        expectedAuthorityStoreVersion_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(coordinatorOwnerId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 1, coordinatorOwnerId_);
+      }
+      if (coordinatorLeaseGeneration_ != 0L) {
+        output.writeUInt64(2, coordinatorLeaseGeneration_);
+      }
+      if (!coordinatorNodeRid_.isEmpty()) {
+        output.writeBytes(3, coordinatorNodeRid_);
+      }
+      if (coordinatorNodeGeneration_ != 0L) {
+        output.writeFixed64(4, coordinatorNodeGeneration_);
+      }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(expectedAuthorityStoreVersion_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 5, expectedAuthorityStoreVersion_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(coordinatorOwnerId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(1, coordinatorOwnerId_);
+      }
+      if (coordinatorLeaseGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(2, coordinatorLeaseGeneration_);
+      }
+      if (!coordinatorNodeRid_.isEmpty()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBytesSize(3, coordinatorNodeRid_);
+      }
+      if (coordinatorNodeGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(4, coordinatorNodeGeneration_);
+      }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(expectedAuthorityStoreVersion_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(5, expectedAuthorityStoreVersion_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence other = (zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence) obj;
+
+      if (!getCoordinatorOwnerId()
+          .equals(other.getCoordinatorOwnerId())) return false;
+      if (getCoordinatorLeaseGeneration()
+          != other.getCoordinatorLeaseGeneration()) return false;
+      if (!getCoordinatorNodeRid()
+          .equals(other.getCoordinatorNodeRid())) return false;
+      if (getCoordinatorNodeGeneration()
+          != other.getCoordinatorNodeGeneration()) return false;
+      if (!getExpectedAuthorityStoreVersion()
+          .equals(other.getExpectedAuthorityStoreVersion())) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + COORDINATOR_OWNER_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getCoordinatorOwnerId().hashCode();
+      hash = (37 * hash) + COORDINATOR_LEASE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getCoordinatorLeaseGeneration());
+      hash = (37 * hash) + COORDINATOR_NODE_RID_FIELD_NUMBER;
+      hash = (53 * hash) + getCoordinatorNodeRid().hashCode();
+      hash = (37 * hash) + COORDINATOR_NODE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getCoordinatorNodeGeneration());
+      hash = (37 * hash) + EXPECTED_AUTHORITY_STORE_VERSION_FIELD_NUMBER;
+      hash = (53 * hash) + getExpectedAuthorityStoreVersion().hashCode();
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationCoordinatorFence}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationCoordinatorFence)
+        zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.class, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        coordinatorOwnerId_ = "";
+        coordinatorLeaseGeneration_ = 0L;
+        coordinatorNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+        coordinatorNodeGeneration_ = 0L;
+        expectedAuthorityStoreVersion_ = "";
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence build() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence result = new zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.coordinatorOwnerId_ = coordinatorOwnerId_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.coordinatorLeaseGeneration_ = coordinatorLeaseGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.coordinatorNodeRid_ = coordinatorNodeRid_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.coordinatorNodeGeneration_ = coordinatorNodeGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.expectedAuthorityStoreVersion_ = expectedAuthorityStoreVersion_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance()) return this;
+        if (!other.getCoordinatorOwnerId().isEmpty()) {
+          coordinatorOwnerId_ = other.coordinatorOwnerId_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getCoordinatorLeaseGeneration() != 0L) {
+          setCoordinatorLeaseGeneration(other.getCoordinatorLeaseGeneration());
+        }
+        if (!other.getCoordinatorNodeRid().isEmpty()) {
+          setCoordinatorNodeRid(other.getCoordinatorNodeRid());
+        }
+        if (other.getCoordinatorNodeGeneration() != 0L) {
+          setCoordinatorNodeGeneration(other.getCoordinatorNodeGeneration());
+        }
+        if (!other.getExpectedAuthorityStoreVersion().isEmpty()) {
+          expectedAuthorityStoreVersion_ = other.expectedAuthorityStoreVersion_;
+          bitField0_ |= 0x00000010;
+          onChanged();
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                coordinatorOwnerId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 16: {
+                coordinatorLeaseGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              case 26: {
+                coordinatorNodeRid_ = input.readBytes();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 33: {
+                coordinatorNodeGeneration_ = input.readFixed64();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 33
+              case 42: {
+                expectedAuthorityStoreVersion_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 42
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private java.lang.Object coordinatorOwnerId_ = "";
+      /**
+       * <pre>
+       * text8; /types/108/fields/0
+       * </pre>
+       *
+       * <code>string coordinator_owner_id = 1;</code>
+       * @return The coordinatorOwnerId.
+       */
+      public java.lang.String getCoordinatorOwnerId() {
+        java.lang.Object ref = coordinatorOwnerId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          coordinatorOwnerId_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/108/fields/0
+       * </pre>
+       *
+       * <code>string coordinator_owner_id = 1;</code>
+       * @return The bytes for coordinatorOwnerId.
+       */
+      public com.google.protobuf.ByteString
+          getCoordinatorOwnerIdBytes() {
+        java.lang.Object ref = coordinatorOwnerId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          coordinatorOwnerId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/108/fields/0
+       * </pre>
+       *
+       * <code>string coordinator_owner_id = 1;</code>
+       * @param value The coordinatorOwnerId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCoordinatorOwnerId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        coordinatorOwnerId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/108/fields/0
+       * </pre>
+       *
+       * <code>string coordinator_owner_id = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearCoordinatorOwnerId() {
+        coordinatorOwnerId_ = getDefaultInstance().getCoordinatorOwnerId();
+        bitField0_ = (bitField0_ & ~0x00000001);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/108/fields/0
+       * </pre>
+       *
+       * <code>string coordinator_owner_id = 1;</code>
+       * @param value The bytes for coordinatorOwnerId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCoordinatorOwnerIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        coordinatorOwnerId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+
+      private long coordinatorLeaseGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 coordinator_lease_generation = 2;</code>
+       * @return The coordinatorLeaseGeneration.
+       */
+      @java.lang.Override
+      public long getCoordinatorLeaseGeneration() {
+        return coordinatorLeaseGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 coordinator_lease_generation = 2;</code>
+       * @param value The coordinatorLeaseGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCoordinatorLeaseGeneration(long value) {
+
+        coordinatorLeaseGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 coordinator_lease_generation = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearCoordinatorLeaseGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        coordinatorLeaseGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private com.google.protobuf.ByteString coordinatorNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      /**
+       * <pre>
+       * rid; /types/108/fields/2
+       * </pre>
+       *
+       * <code>bytes coordinator_node_rid = 3;</code>
+       * @return The coordinatorNodeRid.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString getCoordinatorNodeRid() {
+        return coordinatorNodeRid_;
+      }
+      /**
+       * <pre>
+       * rid; /types/108/fields/2
+       * </pre>
+       *
+       * <code>bytes coordinator_node_rid = 3;</code>
+       * @param value The coordinatorNodeRid to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCoordinatorNodeRid(com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        coordinatorNodeRid_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * rid; /types/108/fields/2
+       * </pre>
+       *
+       * <code>bytes coordinator_node_rid = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearCoordinatorNodeRid() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        coordinatorNodeRid_ = getDefaultInstance().getCoordinatorNodeRid();
+        onChanged();
+        return this;
+      }
+
+      private long coordinatorNodeGeneration_ ;
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 coordinator_node_generation = 4;</code>
+       * @return The coordinatorNodeGeneration.
+       */
+      @java.lang.Override
+      public long getCoordinatorNodeGeneration() {
+        return coordinatorNodeGeneration_;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 coordinator_node_generation = 4;</code>
+       * @param value The coordinatorNodeGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setCoordinatorNodeGeneration(long value) {
+
+        coordinatorNodeGeneration_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 coordinator_node_generation = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearCoordinatorNodeGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        coordinatorNodeGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object expectedAuthorityStoreVersion_ = "";
+      /**
+       * <pre>
+       * authority-store-version; /types/108/fields/4
+       * </pre>
+       *
+       * <code>string expected_authority_store_version = 5;</code>
+       * @return The expectedAuthorityStoreVersion.
+       */
+      public java.lang.String getExpectedAuthorityStoreVersion() {
+        java.lang.Object ref = expectedAuthorityStoreVersion_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          expectedAuthorityStoreVersion_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * authority-store-version; /types/108/fields/4
+       * </pre>
+       *
+       * <code>string expected_authority_store_version = 5;</code>
+       * @return The bytes for expectedAuthorityStoreVersion.
+       */
+      public com.google.protobuf.ByteString
+          getExpectedAuthorityStoreVersionBytes() {
+        java.lang.Object ref = expectedAuthorityStoreVersion_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          expectedAuthorityStoreVersion_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * authority-store-version; /types/108/fields/4
+       * </pre>
+       *
+       * <code>string expected_authority_store_version = 5;</code>
+       * @param value The expectedAuthorityStoreVersion to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedAuthorityStoreVersion(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        expectedAuthorityStoreVersion_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * authority-store-version; /types/108/fields/4
+       * </pre>
+       *
+       * <code>string expected_authority_store_version = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearExpectedAuthorityStoreVersion() {
+        expectedAuthorityStoreVersion_ = getDefaultInstance().getExpectedAuthorityStoreVersion();
+        bitField0_ = (bitField0_ & ~0x00000010);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * authority-store-version; /types/108/fields/4
+       * </pre>
+       *
+       * <code>string expected_authority_store_version = 5;</code>
+       * @param value The bytes for expectedAuthorityStoreVersion to set.
+       * @return This builder for chaining.
+       */
+      public Builder setExpectedAuthorityStoreVersionBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        expectedAuthorityStoreVersion_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationCoordinatorFence)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationCoordinatorFence)
+    private static final zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<RelocationCoordinatorFence>
+        PARSER = new com.google.protobuf.AbstractParser<RelocationCoordinatorFence>() {
+      @java.lang.Override
+      public RelocationCoordinatorFence parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<RelocationCoordinatorFence> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<RelocationCoordinatorFence> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface RelocationTargetFenceOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationTargetFence)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * rid; /types/109/fields/0
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 1;</code>
+     * @return The targetNodeRid.
+     */
+    com.google.protobuf.ByteString getTargetNodeRid();
+
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 2;</code>
+     * @return The targetNodeGeneration.
+     */
+    long getTargetNodeGeneration();
+
+    /**
+     * <pre>
+     * text8; /types/109/fields/2
+     * </pre>
+     *
+     * <code>string target_owner_id = 3;</code>
+     * @return The targetOwnerId.
+     */
+    java.lang.String getTargetOwnerId();
+    /**
+     * <pre>
+     * text8; /types/109/fields/2
+     * </pre>
+     *
+     * <code>string target_owner_id = 3;</code>
+     * @return The bytes for targetOwnerId.
+     */
+    com.google.protobuf.ByteString
+        getTargetOwnerIdBytes();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 target_owner_lease_generation = 4;</code>
+     * @return The targetOwnerLeaseGeneration.
+     */
+    long getTargetOwnerLeaseGeneration();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.RelocationTargetFence}
+   */
+  public static final class RelocationTargetFence extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationTargetFence)
+      RelocationTargetFenceOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationTargetFence.class.getName());
+    }
+    // Use RelocationTargetFence.newBuilder() to construct.
+    private RelocationTargetFence(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private RelocationTargetFence() {
+      targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      targetOwnerId_ = "";
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationTargetFence_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.class, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder.class);
+    }
+
+    public static final int TARGET_NODE_RID_FIELD_NUMBER = 1;
+    private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    /**
+     * <pre>
+     * rid; /types/109/fields/0
+     * </pre>
+     *
+     * <code>bytes target_node_rid = 1;</code>
+     * @return The targetNodeRid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString getTargetNodeRid() {
+      return targetNodeRid_;
+    }
+
+    public static final int TARGET_NODE_GENERATION_FIELD_NUMBER = 2;
+    private long targetNodeGeneration_ = 0L;
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 target_node_generation = 2;</code>
+     * @return The targetNodeGeneration.
+     */
+    @java.lang.Override
+    public long getTargetNodeGeneration() {
+      return targetNodeGeneration_;
+    }
+
+    public static final int TARGET_OWNER_ID_FIELD_NUMBER = 3;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object targetOwnerId_ = "";
+    /**
+     * <pre>
+     * text8; /types/109/fields/2
+     * </pre>
+     *
+     * <code>string target_owner_id = 3;</code>
+     * @return The targetOwnerId.
+     */
+    @java.lang.Override
+    public java.lang.String getTargetOwnerId() {
+      java.lang.Object ref = targetOwnerId_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        targetOwnerId_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * text8; /types/109/fields/2
+     * </pre>
+     *
+     * <code>string target_owner_id = 3;</code>
+     * @return The bytes for targetOwnerId.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getTargetOwnerIdBytes() {
+      java.lang.Object ref = targetOwnerId_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        targetOwnerId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int TARGET_OWNER_LEASE_GENERATION_FIELD_NUMBER = 4;
+    private long targetOwnerLeaseGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+     * </pre>
+     *
+     * <code>uint64 target_owner_lease_generation = 4;</code>
+     * @return The targetOwnerLeaseGeneration.
+     */
+    @java.lang.Override
+    public long getTargetOwnerLeaseGeneration() {
+      return targetOwnerLeaseGeneration_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (!targetNodeRid_.isEmpty()) {
+        output.writeBytes(1, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        output.writeFixed64(2, targetNodeGeneration_);
+      }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(targetOwnerId_)) {
+        com.google.protobuf.GeneratedMessage.writeString(output, 3, targetOwnerId_);
+      }
+      if (targetOwnerLeaseGeneration_ != 0L) {
+        output.writeUInt64(4, targetOwnerLeaseGeneration_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (!targetNodeRid_.isEmpty()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBytesSize(1, targetNodeRid_);
+      }
+      if (targetNodeGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(2, targetNodeGeneration_);
+      }
+      if (!com.google.protobuf.GeneratedMessage.isStringEmpty(targetOwnerId_)) {
+        size += com.google.protobuf.GeneratedMessage.computeStringSize(3, targetOwnerId_);
+      }
+      if (targetOwnerLeaseGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(4, targetOwnerLeaseGeneration_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence other = (zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence) obj;
+
+      if (!getTargetNodeRid()
+          .equals(other.getTargetNodeRid())) return false;
+      if (getTargetNodeGeneration()
+          != other.getTargetNodeGeneration()) return false;
+      if (!getTargetOwnerId()
+          .equals(other.getTargetOwnerId())) return false;
+      if (getTargetOwnerLeaseGeneration()
+          != other.getTargetOwnerLeaseGeneration()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + TARGET_NODE_RID_FIELD_NUMBER;
+      hash = (53 * hash) + getTargetNodeRid().hashCode();
+      hash = (37 * hash) + TARGET_NODE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getTargetNodeGeneration());
+      hash = (37 * hash) + TARGET_OWNER_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getTargetOwnerId().hashCode();
+      hash = (37 * hash) + TARGET_OWNER_LEASE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getTargetOwnerLeaseGeneration());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationTargetFence}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationTargetFence)
+        zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationTargetFence_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.class, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+        targetNodeGeneration_ = 0L;
+        targetOwnerId_ = "";
+        targetOwnerLeaseGeneration_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence build() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence result = new zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.targetNodeRid_ = targetNodeRid_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.targetNodeGeneration_ = targetNodeGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.targetOwnerId_ = targetOwnerId_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.targetOwnerLeaseGeneration_ = targetOwnerLeaseGeneration_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance()) return this;
+        if (!other.getTargetNodeRid().isEmpty()) {
+          setTargetNodeRid(other.getTargetNodeRid());
+        }
+        if (other.getTargetNodeGeneration() != 0L) {
+          setTargetNodeGeneration(other.getTargetNodeGeneration());
+        }
+        if (!other.getTargetOwnerId().isEmpty()) {
+          targetOwnerId_ = other.targetOwnerId_;
+          bitField0_ |= 0x00000004;
+          onChanged();
+        }
+        if (other.getTargetOwnerLeaseGeneration() != 0L) {
+          setTargetOwnerLeaseGeneration(other.getTargetOwnerLeaseGeneration());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                targetNodeRid_ = input.readBytes();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 17: {
+                targetNodeGeneration_ = input.readFixed64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 17
+              case 26: {
+                targetOwnerId_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 32: {
+                targetOwnerLeaseGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private com.google.protobuf.ByteString targetNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      /**
+       * <pre>
+       * rid; /types/109/fields/0
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 1;</code>
+       * @return The targetNodeRid.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString getTargetNodeRid() {
+        return targetNodeRid_;
+      }
+      /**
+       * <pre>
+       * rid; /types/109/fields/0
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 1;</code>
+       * @param value The targetNodeRid to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeRid(com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        targetNodeRid_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * rid; /types/109/fields/0
+       * </pre>
+       *
+       * <code>bytes target_node_rid = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeRid() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        targetNodeRid_ = getDefaultInstance().getTargetNodeRid();
+        onChanged();
+        return this;
+      }
+
+      private long targetNodeGeneration_ ;
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 2;</code>
+       * @return The targetNodeGeneration.
+       */
+      @java.lang.Override
+      public long getTargetNodeGeneration() {
+        return targetNodeGeneration_;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 2;</code>
+       * @param value The targetNodeGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetNodeGeneration(long value) {
+
+        targetNodeGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 target_node_generation = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetNodeGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        targetNodeGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object targetOwnerId_ = "";
+      /**
+       * <pre>
+       * text8; /types/109/fields/2
+       * </pre>
+       *
+       * <code>string target_owner_id = 3;</code>
+       * @return The targetOwnerId.
+       */
+      public java.lang.String getTargetOwnerId() {
+        java.lang.Object ref = targetOwnerId_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          targetOwnerId_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/109/fields/2
+       * </pre>
+       *
+       * <code>string target_owner_id = 3;</code>
+       * @return The bytes for targetOwnerId.
+       */
+      public com.google.protobuf.ByteString
+          getTargetOwnerIdBytes() {
+        java.lang.Object ref = targetOwnerId_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          targetOwnerId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/109/fields/2
+       * </pre>
+       *
+       * <code>string target_owner_id = 3;</code>
+       * @param value The targetOwnerId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetOwnerId(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        targetOwnerId_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/109/fields/2
+       * </pre>
+       *
+       * <code>string target_owner_id = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetOwnerId() {
+        targetOwnerId_ = getDefaultInstance().getTargetOwnerId();
+        bitField0_ = (bitField0_ & ~0x00000004);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * text8; /types/109/fields/2
+       * </pre>
+       *
+       * <code>string target_owner_id = 3;</code>
+       * @param value The bytes for targetOwnerId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetOwnerIdBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        targetOwnerId_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+
+      private long targetOwnerLeaseGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 target_owner_lease_generation = 4;</code>
+       * @return The targetOwnerLeaseGeneration.
+       */
+      @java.lang.Override
+      public long getTargetOwnerLeaseGeneration() {
+        return targetOwnerLeaseGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 target_owner_lease_generation = 4;</code>
+       * @param value The targetOwnerLeaseGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetOwnerLeaseGeneration(long value) {
+
+        targetOwnerLeaseGeneration_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:396
+       * </pre>
+       *
+       * <code>uint64 target_owner_lease_generation = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetOwnerLeaseGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        targetOwnerLeaseGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationTargetFence)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationTargetFence)
+    private static final zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<RelocationTargetFence>
+        PARSER = new com.google.protobuf.AbstractParser<RelocationTargetFence>() {
+      @java.lang.Override
+      public RelocationTargetFence parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<RelocationTargetFence> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<RelocationTargetFence> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface RelocationObjectIdentityOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationObjectIdentity)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     * @return Whether the case1 field is set.
+     */
+    boolean hasCase1();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     * @return The case1.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getCase1();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder getCase1OrBuilder();
+
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     * @return Whether the case2 field is set.
+     */
+    boolean hasCase2();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     * @return The case2.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getCase2();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder getCase2OrBuilder();
+
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     * @return Whether the case3 field is set.
+     */
+    boolean hasCase3();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     * @return The case3.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getCase3();
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder getCase3OrBuilder();
+
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.SelectedCaseCase getSelectedCaseCase();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity}
+   */
+  public static final class RelocationObjectIdentity extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationObjectIdentity)
+      RelocationObjectIdentityOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationObjectIdentity.class.getName());
+    }
+    // Use RelocationObjectIdentity.newBuilder() to construct.
+    private RelocationObjectIdentity(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private RelocationObjectIdentity() {
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder.class);
+    }
+
+    public interface Case1OrBuilder extends
+        // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+        com.google.protobuf.MessageOrBuilder {
+
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return Whether the actor field is set.
+       */
+      boolean hasActor();
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return The actor.
+       */
+      zlink.experiment.service.v1.ServiceCommands.ActorRef getActor();
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder();
+
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 2;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      long getExpectedAuthorityOwnerGeneration();
+    }
+    /**
+     * <pre>
+     * Case 1 when {"objectKind":"actor"}; source condition maps to this oneof case; /types/97/cases/0
+     * </pre>
+     *
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case1}
+     */
+    public static final class Case1 extends
+        com.google.protobuf.GeneratedMessage implements
+        // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+        Case1OrBuilder {
+    private static final long serialVersionUID = 0L;
+      static {
+        com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+          com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+          /* major= */ 4,
+          /* minor= */ 30,
+          /* patch= */ 2,
+          /* suffix= */ "",
+          Case1.class.getName());
+      }
+      // Use Case1.newBuilder() to construct.
+      private Case1(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+        super(builder);
+      }
+      private Case1() {
+      }
+
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder.class);
+      }
+
+      private int bitField0_;
+      public static final int ACTOR_FIELD_NUMBER = 1;
+      private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return Whether the actor field is set.
+       */
+      @java.lang.Override
+      public boolean hasActor() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       * @return The actor.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
+        return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+      }
+      /**
+       * <pre>
+       * actor-ref; /types/97/cases/0/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
+        return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+      }
+
+      public static final int EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER = 2;
+      private long expectedAuthorityOwnerGeneration_ = 0L;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 2;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedAuthorityOwnerGeneration() {
+        return expectedAuthorityOwnerGeneration_;
+      }
+
+      private byte memoizedIsInitialized = -1;
+      @java.lang.Override
+      public final boolean isInitialized() {
+        byte isInitialized = memoizedIsInitialized;
+        if (isInitialized == 1) return true;
+        if (isInitialized == 0) return false;
+
+        memoizedIsInitialized = 1;
+        return true;
+      }
+
+      @java.lang.Override
+      public void writeTo(com.google.protobuf.CodedOutputStream output)
+                          throws java.io.IOException {
+        if (((bitField0_ & 0x00000001) != 0)) {
+          output.writeMessage(1, getActor());
+        }
+        if (expectedAuthorityOwnerGeneration_ != 0L) {
+          output.writeUInt64(2, expectedAuthorityOwnerGeneration_);
+        }
+        getUnknownFields().writeTo(output);
+      }
+
+      @java.lang.Override
+      public int getSerializedSize() {
+        int size = memoizedSize;
+        if (size != -1) return size;
+
+        size = 0;
+        if (((bitField0_ & 0x00000001) != 0)) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeMessageSize(1, getActor());
+        }
+        if (expectedAuthorityOwnerGeneration_ != 0L) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeUInt64Size(2, expectedAuthorityOwnerGeneration_);
+        }
+        size += getUnknownFields().getSerializedSize();
+        memoizedSize = size;
+        return size;
+      }
+
+      @java.lang.Override
+      public boolean equals(final java.lang.Object obj) {
+        if (obj == this) {
+         return true;
+        }
+        if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1)) {
+          return super.equals(obj);
+        }
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 other = (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) obj;
+
+        if (hasActor() != other.hasActor()) return false;
+        if (hasActor()) {
+          if (!getActor()
+              .equals(other.getActor())) return false;
+        }
+        if (getExpectedAuthorityOwnerGeneration()
+            != other.getExpectedAuthorityOwnerGeneration()) return false;
+        if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+        return true;
+      }
+
+      @java.lang.Override
+      public int hashCode() {
+        if (memoizedHashCode != 0) {
+          return memoizedHashCode;
+        }
+        int hash = 41;
+        hash = (19 * hash) + getDescriptor().hashCode();
+        if (hasActor()) {
+          hash = (37 * hash) + ACTOR_FIELD_NUMBER;
+          hash = (53 * hash) + getActor().hashCode();
+        }
+        hash = (37 * hash) + EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getExpectedAuthorityOwnerGeneration());
+        hash = (29 * hash) + getUnknownFields().hashCode();
+        memoizedHashCode = hash;
+        return hash;
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          java.nio.ByteBuffer data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          java.nio.ByteBuffer data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          com.google.protobuf.ByteString data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          com.google.protobuf.ByteString data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(byte[] data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          byte[] data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseDelimitedFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseDelimitedFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          com.google.protobuf.CodedInputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 parseFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      @java.lang.Override
+      public Builder newBuilderForType() { return newBuilder(); }
+      public static Builder newBuilder() {
+        return DEFAULT_INSTANCE.toBuilder();
+      }
+      public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 prototype) {
+        return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+      }
+      @java.lang.Override
+      public Builder toBuilder() {
+        return this == DEFAULT_INSTANCE
+            ? new Builder() : new Builder().mergeFrom(this);
+      }
+
+      @java.lang.Override
+      protected Builder newBuilderForType(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        Builder builder = new Builder(parent);
+        return builder;
+      }
+      /**
+       * <pre>
+       * Case 1 when {"objectKind":"actor"}; source condition maps to this oneof case; /types/97/cases/0
+       * </pre>
+       *
+       * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case1}
+       */
+      public static final class Builder extends
+          com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+          // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder {
+        public static final com.google.protobuf.Descriptors.Descriptor
+            getDescriptor() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor;
+        }
+
+        @java.lang.Override
+        protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+            internalGetFieldAccessorTable() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable
+              .ensureFieldAccessorsInitialized(
+                  zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder.class);
+        }
+
+        // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.newBuilder()
+        private Builder() {
+          maybeForceBuilderInitialization();
+        }
+
+        private Builder(
+            com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+          super(parent);
+          maybeForceBuilderInitialization();
+        }
+        private void maybeForceBuilderInitialization() {
+          if (com.google.protobuf.GeneratedMessage
+                  .alwaysUseFieldBuilders) {
+            internalGetActorFieldBuilder();
+          }
+        }
+        @java.lang.Override
+        public Builder clear() {
+          super.clear();
+          bitField0_ = 0;
+          actor_ = null;
+          if (actorBuilder_ != null) {
+            actorBuilder_.dispose();
+            actorBuilder_ = null;
+          }
+          expectedAuthorityOwnerGeneration_ = 0L;
+          return this;
+        }
+
+        @java.lang.Override
+        public com.google.protobuf.Descriptors.Descriptor
+            getDescriptorForType() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getDefaultInstanceForType() {
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 build() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 result = buildPartial();
+          if (!result.isInitialized()) {
+            throw newUninitializedMessageException(result);
+          }
+          return result;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 buildPartial() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 result = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1(this);
+          if (bitField0_ != 0) { buildPartial0(result); }
+          onBuilt();
+          return result;
+        }
+
+        private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 result) {
+          int from_bitField0_ = bitField0_;
+          int to_bitField0_ = 0;
+          if (((from_bitField0_ & 0x00000001) != 0)) {
+            result.actor_ = actorBuilder_ == null
+                ? actor_
+                : actorBuilder_.build();
+            to_bitField0_ |= 0x00000001;
+          }
+          if (((from_bitField0_ & 0x00000002) != 0)) {
+            result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+          }
+          result.bitField0_ |= to_bitField0_;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(com.google.protobuf.Message other) {
+          if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) {
+            return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1)other);
+          } else {
+            super.mergeFrom(other);
+            return this;
+          }
+        }
+
+        public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 other) {
+          if (other == zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance()) return this;
+          if (other.hasActor()) {
+            mergeActor(other.getActor());
+          }
+          if (other.getExpectedAuthorityOwnerGeneration() != 0L) {
+            setExpectedAuthorityOwnerGeneration(other.getExpectedAuthorityOwnerGeneration());
+          }
+          this.mergeUnknownFields(other.getUnknownFields());
+          onChanged();
+          return this;
+        }
+
+        @java.lang.Override
+        public final boolean isInitialized() {
+          return true;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws java.io.IOException {
+          if (extensionRegistry == null) {
+            throw new java.lang.NullPointerException();
+          }
+          try {
+            boolean done = false;
+            while (!done) {
+              int tag = input.readTag();
+              switch (tag) {
+                case 0:
+                  done = true;
+                  break;
+                case 10: {
+                  input.readMessage(
+                      internalGetActorFieldBuilder().getBuilder(),
+                      extensionRegistry);
+                  bitField0_ |= 0x00000001;
+                  break;
+                } // case 10
+                case 16: {
+                  expectedAuthorityOwnerGeneration_ = input.readUInt64();
+                  bitField0_ |= 0x00000002;
+                  break;
+                } // case 16
+                default: {
+                  if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                    done = true; // was an endgroup tag
+                  }
+                  break;
+                } // default:
+              } // switch (tag)
+            } // while (!done)
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.unwrapIOException();
+          } finally {
+            onChanged();
+          } // finally
+          return this;
+        }
+        private int bitField0_;
+
+        private zlink.experiment.service.v1.ServiceCommands.ActorRef actor_;
+        private com.google.protobuf.SingleFieldBuilder<
+            zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> actorBuilder_;
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * @return Whether the actor field is set.
+         */
+        public boolean hasActor() {
+          return ((bitField0_ & 0x00000001) != 0);
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         * @return The actor.
+         */
+        public zlink.experiment.service.v1.ServiceCommands.ActorRef getActor() {
+          if (actorBuilder_ == null) {
+            return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+          } else {
+            return actorBuilder_.getMessage();
+          }
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public Builder setActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
+          if (actorBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            actor_ = value;
+          } else {
+            actorBuilder_.setMessage(value);
+          }
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public Builder setActor(
+            zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder builderForValue) {
+          if (actorBuilder_ == null) {
+            actor_ = builderForValue.build();
+          } else {
+            actorBuilder_.setMessage(builderForValue.build());
+          }
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.ActorRef value) {
+          if (actorBuilder_ == null) {
+            if (((bitField0_ & 0x00000001) != 0) &&
+              actor_ != null &&
+              actor_ != zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance()) {
+              getActorBuilder().mergeFrom(value);
+            } else {
+              actor_ = value;
+            }
+          } else {
+            actorBuilder_.mergeFrom(value);
+          }
+          if (actor_ != null) {
+            bitField0_ |= 0x00000001;
+            onChanged();
+          }
+          return this;
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public Builder clearActor() {
+          bitField0_ = (bitField0_ & ~0x00000001);
+          actor_ = null;
+          if (actorBuilder_ != null) {
+            actorBuilder_.dispose();
+            actorBuilder_ = null;
+          }
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder getActorBuilder() {
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return internalGetActorFieldBuilder().getBuilder();
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        public zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder getActorOrBuilder() {
+          if (actorBuilder_ != null) {
+            return actorBuilder_.getMessageOrBuilder();
+          } else {
+            return actor_ == null ?
+                zlink.experiment.service.v1.ServiceCommands.ActorRef.getDefaultInstance() : actor_;
+          }
+        }
+        /**
+         * <pre>
+         * actor-ref; /types/97/cases/0/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.ActorRef actor = 1;</code>
+         */
+        private com.google.protobuf.SingleFieldBuilder<
+            zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder> 
+            internalGetActorFieldBuilder() {
+          if (actorBuilder_ == null) {
+            actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+                zlink.experiment.service.v1.ServiceCommands.ActorRef, zlink.experiment.service.v1.ServiceCommands.ActorRef.Builder, zlink.experiment.service.v1.ServiceCommands.ActorRefOrBuilder>(
+                    getActor(),
+                    getParentForChildren(),
+                    isClean());
+            actor_ = null;
+          }
+          return actorBuilder_;
+        }
+
+        private long expectedAuthorityOwnerGeneration_ ;
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @return The expectedAuthorityOwnerGeneration.
+         */
+        @java.lang.Override
+        public long getExpectedAuthorityOwnerGeneration() {
+          return expectedAuthorityOwnerGeneration_;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @param value The expectedAuthorityOwnerGeneration to set.
+         * @return This builder for chaining.
+         */
+        public Builder setExpectedAuthorityOwnerGeneration(long value) {
+
+          expectedAuthorityOwnerGeneration_ = value;
+          bitField0_ |= 0x00000002;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearExpectedAuthorityOwnerGeneration() {
+          bitField0_ = (bitField0_ & ~0x00000002);
+          expectedAuthorityOwnerGeneration_ = 0L;
+          onChanged();
+          return this;
+        }
+
+        // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+      }
+
+      // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case1)
+      private static final zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 DEFAULT_INSTANCE;
+      static {
+        DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1();
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getDefaultInstance() {
+        return DEFAULT_INSTANCE;
+      }
+
+      private static final com.google.protobuf.Parser<Case1>
+          PARSER = new com.google.protobuf.AbstractParser<Case1>() {
+        @java.lang.Override
+        public Case1 parsePartialFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws com.google.protobuf.InvalidProtocolBufferException {
+          Builder builder = newBuilder();
+          try {
+            builder.mergeFrom(input, extensionRegistry);
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.setUnfinishedMessage(builder.buildPartial());
+          } catch (com.google.protobuf.UninitializedMessageException e) {
+            throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+          } catch (java.io.IOException e) {
+            throw new com.google.protobuf.InvalidProtocolBufferException(e)
+                .setUnfinishedMessage(builder.buildPartial());
+          }
+          return builder.buildPartial();
+        }
+      };
+
+      public static com.google.protobuf.Parser<Case1> parser() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Parser<Case1> getParserForType() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getDefaultInstanceForType() {
+        return DEFAULT_INSTANCE;
+      }
+
+    }
+
+    public interface Case2OrBuilder extends
+        // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+        com.google.protobuf.MessageOrBuilder {
+
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return Whether the spot field is set.
+       */
+      boolean hasSpot();
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return The spot.
+       */
+      zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot();
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder();
+
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 2;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      long getExpectedAuthorityOwnerGeneration();
+    }
+    /**
+     * <pre>
+     * Case 2 when {"objectKind":"userSpot"}; source condition maps to this oneof case; /types/97/cases/1
+     * </pre>
+     *
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case2}
+     */
+    public static final class Case2 extends
+        com.google.protobuf.GeneratedMessage implements
+        // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+        Case2OrBuilder {
+    private static final long serialVersionUID = 0L;
+      static {
+        com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+          com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+          /* major= */ 4,
+          /* minor= */ 30,
+          /* patch= */ 2,
+          /* suffix= */ "",
+          Case2.class.getName());
+      }
+      // Use Case2.newBuilder() to construct.
+      private Case2(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+        super(builder);
+      }
+      private Case2() {
+      }
+
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder.class);
+      }
+
+      private int bitField0_;
+      public static final int SPOT_FIELD_NUMBER = 1;
+      private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return Whether the spot field is set.
+       */
+      @java.lang.Override
+      public boolean hasSpot() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       * @return The spot.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
+        return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+      }
+      /**
+       * <pre>
+       * spot-ref; /types/97/cases/1/fields/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
+        return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+      }
+
+      public static final int EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER = 2;
+      private long expectedAuthorityOwnerGeneration_ = 0L;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+       * </pre>
+       *
+       * <code>uint64 expected_authority_owner_generation = 2;</code>
+       * @return The expectedAuthorityOwnerGeneration.
+       */
+      @java.lang.Override
+      public long getExpectedAuthorityOwnerGeneration() {
+        return expectedAuthorityOwnerGeneration_;
+      }
+
+      private byte memoizedIsInitialized = -1;
+      @java.lang.Override
+      public final boolean isInitialized() {
+        byte isInitialized = memoizedIsInitialized;
+        if (isInitialized == 1) return true;
+        if (isInitialized == 0) return false;
+
+        memoizedIsInitialized = 1;
+        return true;
+      }
+
+      @java.lang.Override
+      public void writeTo(com.google.protobuf.CodedOutputStream output)
+                          throws java.io.IOException {
+        if (((bitField0_ & 0x00000001) != 0)) {
+          output.writeMessage(1, getSpot());
+        }
+        if (expectedAuthorityOwnerGeneration_ != 0L) {
+          output.writeUInt64(2, expectedAuthorityOwnerGeneration_);
+        }
+        getUnknownFields().writeTo(output);
+      }
+
+      @java.lang.Override
+      public int getSerializedSize() {
+        int size = memoizedSize;
+        if (size != -1) return size;
+
+        size = 0;
+        if (((bitField0_ & 0x00000001) != 0)) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeMessageSize(1, getSpot());
+        }
+        if (expectedAuthorityOwnerGeneration_ != 0L) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeUInt64Size(2, expectedAuthorityOwnerGeneration_);
+        }
+        size += getUnknownFields().getSerializedSize();
+        memoizedSize = size;
+        return size;
+      }
+
+      @java.lang.Override
+      public boolean equals(final java.lang.Object obj) {
+        if (obj == this) {
+         return true;
+        }
+        if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2)) {
+          return super.equals(obj);
+        }
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 other = (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) obj;
+
+        if (hasSpot() != other.hasSpot()) return false;
+        if (hasSpot()) {
+          if (!getSpot()
+              .equals(other.getSpot())) return false;
+        }
+        if (getExpectedAuthorityOwnerGeneration()
+            != other.getExpectedAuthorityOwnerGeneration()) return false;
+        if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+        return true;
+      }
+
+      @java.lang.Override
+      public int hashCode() {
+        if (memoizedHashCode != 0) {
+          return memoizedHashCode;
+        }
+        int hash = 41;
+        hash = (19 * hash) + getDescriptor().hashCode();
+        if (hasSpot()) {
+          hash = (37 * hash) + SPOT_FIELD_NUMBER;
+          hash = (53 * hash) + getSpot().hashCode();
+        }
+        hash = (37 * hash) + EXPECTED_AUTHORITY_OWNER_GENERATION_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getExpectedAuthorityOwnerGeneration());
+        hash = (29 * hash) + getUnknownFields().hashCode();
+        memoizedHashCode = hash;
+        return hash;
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          java.nio.ByteBuffer data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          java.nio.ByteBuffer data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          com.google.protobuf.ByteString data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          com.google.protobuf.ByteString data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(byte[] data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          byte[] data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseDelimitedFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseDelimitedFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          com.google.protobuf.CodedInputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 parseFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      @java.lang.Override
+      public Builder newBuilderForType() { return newBuilder(); }
+      public static Builder newBuilder() {
+        return DEFAULT_INSTANCE.toBuilder();
+      }
+      public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 prototype) {
+        return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+      }
+      @java.lang.Override
+      public Builder toBuilder() {
+        return this == DEFAULT_INSTANCE
+            ? new Builder() : new Builder().mergeFrom(this);
+      }
+
+      @java.lang.Override
+      protected Builder newBuilderForType(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        Builder builder = new Builder(parent);
+        return builder;
+      }
+      /**
+       * <pre>
+       * Case 2 when {"objectKind":"userSpot"}; source condition maps to this oneof case; /types/97/cases/1
+       * </pre>
+       *
+       * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case2}
+       */
+      public static final class Builder extends
+          com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+          // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder {
+        public static final com.google.protobuf.Descriptors.Descriptor
+            getDescriptor() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor;
+        }
+
+        @java.lang.Override
+        protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+            internalGetFieldAccessorTable() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable
+              .ensureFieldAccessorsInitialized(
+                  zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder.class);
+        }
+
+        // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.newBuilder()
+        private Builder() {
+          maybeForceBuilderInitialization();
+        }
+
+        private Builder(
+            com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+          super(parent);
+          maybeForceBuilderInitialization();
+        }
+        private void maybeForceBuilderInitialization() {
+          if (com.google.protobuf.GeneratedMessage
+                  .alwaysUseFieldBuilders) {
+            internalGetSpotFieldBuilder();
+          }
+        }
+        @java.lang.Override
+        public Builder clear() {
+          super.clear();
+          bitField0_ = 0;
+          spot_ = null;
+          if (spotBuilder_ != null) {
+            spotBuilder_.dispose();
+            spotBuilder_ = null;
+          }
+          expectedAuthorityOwnerGeneration_ = 0L;
+          return this;
+        }
+
+        @java.lang.Override
+        public com.google.protobuf.Descriptors.Descriptor
+            getDescriptorForType() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getDefaultInstanceForType() {
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 build() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 result = buildPartial();
+          if (!result.isInitialized()) {
+            throw newUninitializedMessageException(result);
+          }
+          return result;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 buildPartial() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 result = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2(this);
+          if (bitField0_ != 0) { buildPartial0(result); }
+          onBuilt();
+          return result;
+        }
+
+        private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 result) {
+          int from_bitField0_ = bitField0_;
+          int to_bitField0_ = 0;
+          if (((from_bitField0_ & 0x00000001) != 0)) {
+            result.spot_ = spotBuilder_ == null
+                ? spot_
+                : spotBuilder_.build();
+            to_bitField0_ |= 0x00000001;
+          }
+          if (((from_bitField0_ & 0x00000002) != 0)) {
+            result.expectedAuthorityOwnerGeneration_ = expectedAuthorityOwnerGeneration_;
+          }
+          result.bitField0_ |= to_bitField0_;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(com.google.protobuf.Message other) {
+          if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) {
+            return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2)other);
+          } else {
+            super.mergeFrom(other);
+            return this;
+          }
+        }
+
+        public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 other) {
+          if (other == zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance()) return this;
+          if (other.hasSpot()) {
+            mergeSpot(other.getSpot());
+          }
+          if (other.getExpectedAuthorityOwnerGeneration() != 0L) {
+            setExpectedAuthorityOwnerGeneration(other.getExpectedAuthorityOwnerGeneration());
+          }
+          this.mergeUnknownFields(other.getUnknownFields());
+          onChanged();
+          return this;
+        }
+
+        @java.lang.Override
+        public final boolean isInitialized() {
+          return true;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws java.io.IOException {
+          if (extensionRegistry == null) {
+            throw new java.lang.NullPointerException();
+          }
+          try {
+            boolean done = false;
+            while (!done) {
+              int tag = input.readTag();
+              switch (tag) {
+                case 0:
+                  done = true;
+                  break;
+                case 10: {
+                  input.readMessage(
+                      internalGetSpotFieldBuilder().getBuilder(),
+                      extensionRegistry);
+                  bitField0_ |= 0x00000001;
+                  break;
+                } // case 10
+                case 16: {
+                  expectedAuthorityOwnerGeneration_ = input.readUInt64();
+                  bitField0_ |= 0x00000002;
+                  break;
+                } // case 16
+                default: {
+                  if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                    done = true; // was an endgroup tag
+                  }
+                  break;
+                } // default:
+              } // switch (tag)
+            } // while (!done)
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.unwrapIOException();
+          } finally {
+            onChanged();
+          } // finally
+          return this;
+        }
+        private int bitField0_;
+
+        private zlink.experiment.service.v1.ServiceCommands.SpotRef spot_;
+        private com.google.protobuf.SingleFieldBuilder<
+            zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> spotBuilder_;
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         * @return Whether the spot field is set.
+         */
+        public boolean hasSpot() {
+          return ((bitField0_ & 0x00000001) != 0);
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         * @return The spot.
+         */
+        public zlink.experiment.service.v1.ServiceCommands.SpotRef getSpot() {
+          if (spotBuilder_ == null) {
+            return spot_ == null ? zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+          } else {
+            return spotBuilder_.getMessage();
+          }
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public Builder setSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
+          if (spotBuilder_ == null) {
+            if (value == null) {
+              throw new NullPointerException();
+            }
+            spot_ = value;
+          } else {
+            spotBuilder_.setMessage(value);
+          }
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public Builder setSpot(
+            zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder builderForValue) {
+          if (spotBuilder_ == null) {
+            spot_ = builderForValue.build();
+          } else {
+            spotBuilder_.setMessage(builderForValue.build());
+          }
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public Builder mergeSpot(zlink.experiment.service.v1.ServiceCommands.SpotRef value) {
+          if (spotBuilder_ == null) {
+            if (((bitField0_ & 0x00000001) != 0) &&
+              spot_ != null &&
+              spot_ != zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance()) {
+              getSpotBuilder().mergeFrom(value);
+            } else {
+              spot_ = value;
+            }
+          } else {
+            spotBuilder_.mergeFrom(value);
+          }
+          if (spot_ != null) {
+            bitField0_ |= 0x00000001;
+            onChanged();
+          }
+          return this;
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public Builder clearSpot() {
+          bitField0_ = (bitField0_ & ~0x00000001);
+          spot_ = null;
+          if (spotBuilder_ != null) {
+            spotBuilder_.dispose();
+            spotBuilder_ = null;
+          }
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder getSpotBuilder() {
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return internalGetSpotFieldBuilder().getBuilder();
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        public zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder getSpotOrBuilder() {
+          if (spotBuilder_ != null) {
+            return spotBuilder_.getMessageOrBuilder();
+          } else {
+            return spot_ == null ?
+                zlink.experiment.service.v1.ServiceCommands.SpotRef.getDefaultInstance() : spot_;
+          }
+        }
+        /**
+         * <pre>
+         * spot-ref; /types/97/cases/1/fields/0
+         * </pre>
+         *
+         * <code>.zlink.experiment.service.v1.SpotRef spot = 1;</code>
+         */
+        private com.google.protobuf.SingleFieldBuilder<
+            zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder> 
+            internalGetSpotFieldBuilder() {
+          if (spotBuilder_ == null) {
+            spotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+                zlink.experiment.service.v1.ServiceCommands.SpotRef, zlink.experiment.service.v1.ServiceCommands.SpotRef.Builder, zlink.experiment.service.v1.ServiceCommands.SpotRefOrBuilder>(
+                    getSpot(),
+                    getParentForChildren(),
+                    isClean());
+            spot_ = null;
+          }
+          return spotBuilder_;
+        }
+
+        private long expectedAuthorityOwnerGeneration_ ;
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @return The expectedAuthorityOwnerGeneration.
+         */
+        @java.lang.Override
+        public long getExpectedAuthorityOwnerGeneration() {
+          return expectedAuthorityOwnerGeneration_;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @param value The expectedAuthorityOwnerGeneration to set.
+         * @return This builder for chaining.
+         */
+        public Builder setExpectedAuthorityOwnerGeneration(long value) {
+
+          expectedAuthorityOwnerGeneration_ = value;
+          bitField0_ |= 0x00000002;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:1228
+         * </pre>
+         *
+         * <code>uint64 expected_authority_owner_generation = 2;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearExpectedAuthorityOwnerGeneration() {
+          bitField0_ = (bitField0_ & ~0x00000002);
+          expectedAuthorityOwnerGeneration_ = 0L;
+          onChanged();
+          return this;
+        }
+
+        // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+      }
+
+      // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case2)
+      private static final zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 DEFAULT_INSTANCE;
+      static {
+        DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2();
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getDefaultInstance() {
+        return DEFAULT_INSTANCE;
+      }
+
+      private static final com.google.protobuf.Parser<Case2>
+          PARSER = new com.google.protobuf.AbstractParser<Case2>() {
+        @java.lang.Override
+        public Case2 parsePartialFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws com.google.protobuf.InvalidProtocolBufferException {
+          Builder builder = newBuilder();
+          try {
+            builder.mergeFrom(input, extensionRegistry);
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.setUnfinishedMessage(builder.buildPartial());
+          } catch (com.google.protobuf.UninitializedMessageException e) {
+            throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+          } catch (java.io.IOException e) {
+            throw new com.google.protobuf.InvalidProtocolBufferException(e)
+                .setUnfinishedMessage(builder.buildPartial());
+          }
+          return builder.buildPartial();
+        }
+      };
+
+      public static com.google.protobuf.Parser<Case2> parser() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Parser<Case2> getParserForType() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getDefaultInstanceForType() {
+        return DEFAULT_INSTANCE;
+      }
+
+    }
+
+    public interface Case3OrBuilder extends
+        // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+        com.google.protobuf.MessageOrBuilder {
+
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/0
+       * </pre>
+       *
+       * <code>string instance_type = 1;</code>
+       * @return The instanceType.
+       */
+      java.lang.String getInstanceType();
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/0
+       * </pre>
+       *
+       * <code>string instance_type = 1;</code>
+       * @return The bytes for instanceType.
+       */
+      com.google.protobuf.ByteString
+          getInstanceTypeBytes();
+
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/1
+       * </pre>
+       *
+       * <code>string spot_id = 2;</code>
+       * @return The spotId.
+       */
+      java.lang.String getSpotId();
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/1
+       * </pre>
+       *
+       * <code>string spot_id = 2;</code>
+       * @return The bytes for spotId.
+       */
+      com.google.protobuf.ByteString
+          getSpotIdBytes();
+
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 3;</code>
+       * @return The objectGeneration.
+       */
+      long getObjectGeneration();
+    }
+    /**
+     * <pre>
+     * Case 3 when {"objectKind":"instanceSpot"}; source condition maps to this oneof case; /types/97/cases/2
+     * </pre>
+     *
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case3}
+     */
+    public static final class Case3 extends
+        com.google.protobuf.GeneratedMessage implements
+        // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+        Case3OrBuilder {
+    private static final long serialVersionUID = 0L;
+      static {
+        com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+          com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+          /* major= */ 4,
+          /* minor= */ 30,
+          /* patch= */ 2,
+          /* suffix= */ "",
+          Case3.class.getName());
+      }
+      // Use Case3.newBuilder() to construct.
+      private Case3(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+        super(builder);
+      }
+      private Case3() {
+        instanceType_ = "";
+        spotId_ = "";
+      }
+
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder.class);
+      }
+
+      public static final int INSTANCE_TYPE_FIELD_NUMBER = 1;
+      @SuppressWarnings("serial")
+      private volatile java.lang.Object instanceType_ = "";
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/0
+       * </pre>
+       *
+       * <code>string instance_type = 1;</code>
+       * @return The instanceType.
+       */
+      @java.lang.Override
+      public java.lang.String getInstanceType() {
+        java.lang.Object ref = instanceType_;
+        if (ref instanceof java.lang.String) {
+          return (java.lang.String) ref;
+        } else {
+          com.google.protobuf.ByteString bs = 
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          instanceType_ = s;
+          return s;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/0
+       * </pre>
+       *
+       * <code>string instance_type = 1;</code>
+       * @return The bytes for instanceType.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString
+          getInstanceTypeBytes() {
+        java.lang.Object ref = instanceType_;
+        if (ref instanceof java.lang.String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          instanceType_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+
+      public static final int SPOT_ID_FIELD_NUMBER = 2;
+      @SuppressWarnings("serial")
+      private volatile java.lang.Object spotId_ = "";
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/1
+       * </pre>
+       *
+       * <code>string spot_id = 2;</code>
+       * @return The spotId.
+       */
+      @java.lang.Override
+      public java.lang.String getSpotId() {
+        java.lang.Object ref = spotId_;
+        if (ref instanceof java.lang.String) {
+          return (java.lang.String) ref;
+        } else {
+          com.google.protobuf.ByteString bs = 
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          spotId_ = s;
+          return s;
+        }
+      }
+      /**
+       * <pre>
+       * text8; /types/97/cases/2/fields/1
+       * </pre>
+       *
+       * <code>string spot_id = 2;</code>
+       * @return The bytes for spotId.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString
+          getSpotIdBytes() {
+        java.lang.Object ref = spotId_;
+        if (ref instanceof java.lang.String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          spotId_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+
+      public static final int OBJECT_GENERATION_FIELD_NUMBER = 3;
+      private long objectGeneration_ = 0L;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+       * </pre>
+       *
+       * <code>uint64 object_generation = 3;</code>
+       * @return The objectGeneration.
+       */
+      @java.lang.Override
+      public long getObjectGeneration() {
+        return objectGeneration_;
+      }
+
+      private byte memoizedIsInitialized = -1;
+      @java.lang.Override
+      public final boolean isInitialized() {
+        byte isInitialized = memoizedIsInitialized;
+        if (isInitialized == 1) return true;
+        if (isInitialized == 0) return false;
+
+        memoizedIsInitialized = 1;
+        return true;
+      }
+
+      @java.lang.Override
+      public void writeTo(com.google.protobuf.CodedOutputStream output)
+                          throws java.io.IOException {
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(instanceType_)) {
+          com.google.protobuf.GeneratedMessage.writeString(output, 1, instanceType_);
+        }
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+          com.google.protobuf.GeneratedMessage.writeString(output, 2, spotId_);
+        }
+        if (objectGeneration_ != 0L) {
+          output.writeUInt64(3, objectGeneration_);
+        }
+        getUnknownFields().writeTo(output);
+      }
+
+      @java.lang.Override
+      public int getSerializedSize() {
+        int size = memoizedSize;
+        if (size != -1) return size;
+
+        size = 0;
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(instanceType_)) {
+          size += com.google.protobuf.GeneratedMessage.computeStringSize(1, instanceType_);
+        }
+        if (!com.google.protobuf.GeneratedMessage.isStringEmpty(spotId_)) {
+          size += com.google.protobuf.GeneratedMessage.computeStringSize(2, spotId_);
+        }
+        if (objectGeneration_ != 0L) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeUInt64Size(3, objectGeneration_);
+        }
+        size += getUnknownFields().getSerializedSize();
+        memoizedSize = size;
+        return size;
+      }
+
+      @java.lang.Override
+      public boolean equals(final java.lang.Object obj) {
+        if (obj == this) {
+         return true;
+        }
+        if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3)) {
+          return super.equals(obj);
+        }
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 other = (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) obj;
+
+        if (!getInstanceType()
+            .equals(other.getInstanceType())) return false;
+        if (!getSpotId()
+            .equals(other.getSpotId())) return false;
+        if (getObjectGeneration()
+            != other.getObjectGeneration()) return false;
+        if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+        return true;
+      }
+
+      @java.lang.Override
+      public int hashCode() {
+        if (memoizedHashCode != 0) {
+          return memoizedHashCode;
+        }
+        int hash = 41;
+        hash = (19 * hash) + getDescriptor().hashCode();
+        hash = (37 * hash) + INSTANCE_TYPE_FIELD_NUMBER;
+        hash = (53 * hash) + getInstanceType().hashCode();
+        hash = (37 * hash) + SPOT_ID_FIELD_NUMBER;
+        hash = (53 * hash) + getSpotId().hashCode();
+        hash = (37 * hash) + OBJECT_GENERATION_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getObjectGeneration());
+        hash = (29 * hash) + getUnknownFields().hashCode();
+        memoizedHashCode = hash;
+        return hash;
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          java.nio.ByteBuffer data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          java.nio.ByteBuffer data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          com.google.protobuf.ByteString data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          com.google.protobuf.ByteString data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(byte[] data)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          byte[] data,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        return PARSER.parseFrom(data, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseDelimitedFrom(java.io.InputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input);
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseDelimitedFrom(
+          java.io.InputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          com.google.protobuf.CodedInputStream input)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input);
+      }
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 parseFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        return com.google.protobuf.GeneratedMessage
+            .parseWithIOException(PARSER, input, extensionRegistry);
+      }
+
+      @java.lang.Override
+      public Builder newBuilderForType() { return newBuilder(); }
+      public static Builder newBuilder() {
+        return DEFAULT_INSTANCE.toBuilder();
+      }
+      public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 prototype) {
+        return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+      }
+      @java.lang.Override
+      public Builder toBuilder() {
+        return this == DEFAULT_INSTANCE
+            ? new Builder() : new Builder().mergeFrom(this);
+      }
+
+      @java.lang.Override
+      protected Builder newBuilderForType(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        Builder builder = new Builder(parent);
+        return builder;
+      }
+      /**
+       * <pre>
+       * Case 3 when {"objectKind":"instanceSpot"}; source condition maps to this oneof case; /types/97/cases/2
+       * </pre>
+       *
+       * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity.Case3}
+       */
+      public static final class Builder extends
+          com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+          // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder {
+        public static final com.google.protobuf.Descriptors.Descriptor
+            getDescriptor() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor;
+        }
+
+        @java.lang.Override
+        protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+            internalGetFieldAccessorTable() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_fieldAccessorTable
+              .ensureFieldAccessorsInitialized(
+                  zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder.class);
+        }
+
+        // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.newBuilder()
+        private Builder() {
+
+        }
+
+        private Builder(
+            com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+          super(parent);
+
+        }
+        @java.lang.Override
+        public Builder clear() {
+          super.clear();
+          bitField0_ = 0;
+          instanceType_ = "";
+          spotId_ = "";
+          objectGeneration_ = 0L;
+          return this;
+        }
+
+        @java.lang.Override
+        public com.google.protobuf.Descriptors.Descriptor
+            getDescriptorForType() {
+          return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getDefaultInstanceForType() {
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 build() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 result = buildPartial();
+          if (!result.isInitialized()) {
+            throw newUninitializedMessageException(result);
+          }
+          return result;
+        }
+
+        @java.lang.Override
+        public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 buildPartial() {
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 result = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3(this);
+          if (bitField0_ != 0) { buildPartial0(result); }
+          onBuilt();
+          return result;
+        }
+
+        private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 result) {
+          int from_bitField0_ = bitField0_;
+          if (((from_bitField0_ & 0x00000001) != 0)) {
+            result.instanceType_ = instanceType_;
+          }
+          if (((from_bitField0_ & 0x00000002) != 0)) {
+            result.spotId_ = spotId_;
+          }
+          if (((from_bitField0_ & 0x00000004) != 0)) {
+            result.objectGeneration_ = objectGeneration_;
+          }
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(com.google.protobuf.Message other) {
+          if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) {
+            return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3)other);
+          } else {
+            super.mergeFrom(other);
+            return this;
+          }
+        }
+
+        public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 other) {
+          if (other == zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance()) return this;
+          if (!other.getInstanceType().isEmpty()) {
+            instanceType_ = other.instanceType_;
+            bitField0_ |= 0x00000001;
+            onChanged();
+          }
+          if (!other.getSpotId().isEmpty()) {
+            spotId_ = other.spotId_;
+            bitField0_ |= 0x00000002;
+            onChanged();
+          }
+          if (other.getObjectGeneration() != 0L) {
+            setObjectGeneration(other.getObjectGeneration());
+          }
+          this.mergeUnknownFields(other.getUnknownFields());
+          onChanged();
+          return this;
+        }
+
+        @java.lang.Override
+        public final boolean isInitialized() {
+          return true;
+        }
+
+        @java.lang.Override
+        public Builder mergeFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws java.io.IOException {
+          if (extensionRegistry == null) {
+            throw new java.lang.NullPointerException();
+          }
+          try {
+            boolean done = false;
+            while (!done) {
+              int tag = input.readTag();
+              switch (tag) {
+                case 0:
+                  done = true;
+                  break;
+                case 10: {
+                  instanceType_ = input.readStringRequireUtf8();
+                  bitField0_ |= 0x00000001;
+                  break;
+                } // case 10
+                case 18: {
+                  spotId_ = input.readStringRequireUtf8();
+                  bitField0_ |= 0x00000002;
+                  break;
+                } // case 18
+                case 24: {
+                  objectGeneration_ = input.readUInt64();
+                  bitField0_ |= 0x00000004;
+                  break;
+                } // case 24
+                default: {
+                  if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                    done = true; // was an endgroup tag
+                  }
+                  break;
+                } // default:
+              } // switch (tag)
+            } // while (!done)
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.unwrapIOException();
+          } finally {
+            onChanged();
+          } // finally
+          return this;
+        }
+        private int bitField0_;
+
+        private java.lang.Object instanceType_ = "";
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/0
+         * </pre>
+         *
+         * <code>string instance_type = 1;</code>
+         * @return The instanceType.
+         */
+        public java.lang.String getInstanceType() {
+          java.lang.Object ref = instanceType_;
+          if (!(ref instanceof java.lang.String)) {
+            com.google.protobuf.ByteString bs =
+                (com.google.protobuf.ByteString) ref;
+            java.lang.String s = bs.toStringUtf8();
+            instanceType_ = s;
+            return s;
+          } else {
+            return (java.lang.String) ref;
+          }
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/0
+         * </pre>
+         *
+         * <code>string instance_type = 1;</code>
+         * @return The bytes for instanceType.
+         */
+        public com.google.protobuf.ByteString
+            getInstanceTypeBytes() {
+          java.lang.Object ref = instanceType_;
+          if (ref instanceof String) {
+            com.google.protobuf.ByteString b = 
+                com.google.protobuf.ByteString.copyFromUtf8(
+                    (java.lang.String) ref);
+            instanceType_ = b;
+            return b;
+          } else {
+            return (com.google.protobuf.ByteString) ref;
+          }
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/0
+         * </pre>
+         *
+         * <code>string instance_type = 1;</code>
+         * @param value The instanceType to set.
+         * @return This builder for chaining.
+         */
+        public Builder setInstanceType(
+            java.lang.String value) {
+          if (value == null) { throw new NullPointerException(); }
+          instanceType_ = value;
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/0
+         * </pre>
+         *
+         * <code>string instance_type = 1;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearInstanceType() {
+          instanceType_ = getDefaultInstance().getInstanceType();
+          bitField0_ = (bitField0_ & ~0x00000001);
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/0
+         * </pre>
+         *
+         * <code>string instance_type = 1;</code>
+         * @param value The bytes for instanceType to set.
+         * @return This builder for chaining.
+         */
+        public Builder setInstanceTypeBytes(
+            com.google.protobuf.ByteString value) {
+          if (value == null) { throw new NullPointerException(); }
+          checkByteStringIsUtf8(value);
+          instanceType_ = value;
+          bitField0_ |= 0x00000001;
+          onChanged();
+          return this;
+        }
+
+        private java.lang.Object spotId_ = "";
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/1
+         * </pre>
+         *
+         * <code>string spot_id = 2;</code>
+         * @return The spotId.
+         */
+        public java.lang.String getSpotId() {
+          java.lang.Object ref = spotId_;
+          if (!(ref instanceof java.lang.String)) {
+            com.google.protobuf.ByteString bs =
+                (com.google.protobuf.ByteString) ref;
+            java.lang.String s = bs.toStringUtf8();
+            spotId_ = s;
+            return s;
+          } else {
+            return (java.lang.String) ref;
+          }
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/1
+         * </pre>
+         *
+         * <code>string spot_id = 2;</code>
+         * @return The bytes for spotId.
+         */
+        public com.google.protobuf.ByteString
+            getSpotIdBytes() {
+          java.lang.Object ref = spotId_;
+          if (ref instanceof String) {
+            com.google.protobuf.ByteString b = 
+                com.google.protobuf.ByteString.copyFromUtf8(
+                    (java.lang.String) ref);
+            spotId_ = b;
+            return b;
+          } else {
+            return (com.google.protobuf.ByteString) ref;
+          }
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/1
+         * </pre>
+         *
+         * <code>string spot_id = 2;</code>
+         * @param value The spotId to set.
+         * @return This builder for chaining.
+         */
+        public Builder setSpotId(
+            java.lang.String value) {
+          if (value == null) { throw new NullPointerException(); }
+          spotId_ = value;
+          bitField0_ |= 0x00000002;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/1
+         * </pre>
+         *
+         * <code>string spot_id = 2;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearSpotId() {
+          spotId_ = getDefaultInstance().getSpotId();
+          bitField0_ = (bitField0_ & ~0x00000002);
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * text8; /types/97/cases/2/fields/1
+         * </pre>
+         *
+         * <code>string spot_id = 2;</code>
+         * @param value The bytes for spotId to set.
+         * @return This builder for chaining.
+         */
+        public Builder setSpotIdBytes(
+            com.google.protobuf.ByteString value) {
+          if (value == null) { throw new NullPointerException(); }
+          checkByteStringIsUtf8(value);
+          spotId_ = value;
+          bitField0_ |= 0x00000002;
+          onChanged();
+          return this;
+        }
+
+        private long objectGeneration_ ;
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+         * </pre>
+         *
+         * <code>uint64 object_generation = 3;</code>
+         * @return The objectGeneration.
+         */
+        @java.lang.Override
+        public long getObjectGeneration() {
+          return objectGeneration_;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+         * </pre>
+         *
+         * <code>uint64 object_generation = 3;</code>
+         * @param value The objectGeneration to set.
+         * @return This builder for chaining.
+         */
+        public Builder setObjectGeneration(long value) {
+
+          objectGeneration_ = value;
+          bitField0_ |= 0x00000004;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * counter — framework/languages/cpp/framework/src/runtime/locations/in_memory_location_store.cpp:656
+         * </pre>
+         *
+         * <code>uint64 object_generation = 3;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearObjectGeneration() {
+          bitField0_ = (bitField0_ & ~0x00000004);
+          objectGeneration_ = 0L;
+          onChanged();
+          return this;
+        }
+
+        // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+      }
+
+      // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity.Case3)
+      private static final zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 DEFAULT_INSTANCE;
+      static {
+        DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3();
+      }
+
+      public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getDefaultInstance() {
+        return DEFAULT_INSTANCE;
+      }
+
+      private static final com.google.protobuf.Parser<Case3>
+          PARSER = new com.google.protobuf.AbstractParser<Case3>() {
+        @java.lang.Override
+        public Case3 parsePartialFrom(
+            com.google.protobuf.CodedInputStream input,
+            com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+            throws com.google.protobuf.InvalidProtocolBufferException {
+          Builder builder = newBuilder();
+          try {
+            builder.mergeFrom(input, extensionRegistry);
+          } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+            throw e.setUnfinishedMessage(builder.buildPartial());
+          } catch (com.google.protobuf.UninitializedMessageException e) {
+            throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+          } catch (java.io.IOException e) {
+            throw new com.google.protobuf.InvalidProtocolBufferException(e)
+                .setUnfinishedMessage(builder.buildPartial());
+          }
+          return builder.buildPartial();
+        }
+      };
+
+      public static com.google.protobuf.Parser<Case3> parser() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Parser<Case3> getParserForType() {
+        return PARSER;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getDefaultInstanceForType() {
+        return DEFAULT_INSTANCE;
+      }
+
+    }
+
+    private int selectedCaseCase_ = 0;
+    @SuppressWarnings("serial")
+    private java.lang.Object selectedCase_;
+    public enum SelectedCaseCase
+        implements com.google.protobuf.Internal.EnumLite,
+            com.google.protobuf.AbstractMessage.InternalOneOfEnum {
+      CASE_1(1),
+      CASE_2(2),
+      CASE_3(3),
+      SELECTEDCASE_NOT_SET(0);
+      private final int value;
+      private SelectedCaseCase(int value) {
+        this.value = value;
+      }
+      /**
+       * @param value The number of the enum to look for.
+       * @return The enum associated with the given number.
+       * @deprecated Use {@link #forNumber(int)} instead.
+       */
+      @java.lang.Deprecated
+      public static SelectedCaseCase valueOf(int value) {
+        return forNumber(value);
+      }
+
+      public static SelectedCaseCase forNumber(int value) {
+        switch (value) {
+          case 1: return CASE_1;
+          case 2: return CASE_2;
+          case 3: return CASE_3;
+          case 0: return SELECTEDCASE_NOT_SET;
+          default: return null;
+        }
+      }
+      public int getNumber() {
+        return this.value;
+      }
+    };
+
+    public SelectedCaseCase
+    getSelectedCaseCase() {
+      return SelectedCaseCase.forNumber(
+          selectedCaseCase_);
+    }
+
+    public static final int CASE_1_FIELD_NUMBER = 1;
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     * @return Whether the case1 field is set.
+     */
+    @java.lang.Override
+    public boolean hasCase1() {
+      return selectedCaseCase_ == 1;
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     * @return The case1.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getCase1() {
+      if (selectedCaseCase_ == 1) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder getCase1OrBuilder() {
+      if (selectedCaseCase_ == 1) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+    }
+
+    public static final int CASE_2_FIELD_NUMBER = 2;
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     * @return Whether the case2 field is set.
+     */
+    @java.lang.Override
+    public boolean hasCase2() {
+      return selectedCaseCase_ == 2;
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     * @return The case2.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getCase2() {
+      if (selectedCaseCase_ == 2) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder getCase2OrBuilder() {
+      if (selectedCaseCase_ == 2) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+    }
+
+    public static final int CASE_3_FIELD_NUMBER = 3;
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     * @return Whether the case3 field is set.
+     */
+    @java.lang.Override
+    public boolean hasCase3() {
+      return selectedCaseCase_ == 3;
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     * @return The case3.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getCase3() {
+      if (selectedCaseCase_ == 3) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+    }
+    /**
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder getCase3OrBuilder() {
+      if (selectedCaseCase_ == 3) {
+         return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_;
+      }
+      return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (selectedCaseCase_ == 1) {
+        output.writeMessage(1, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_);
+      }
+      if (selectedCaseCase_ == 2) {
+        output.writeMessage(2, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_);
+      }
+      if (selectedCaseCase_ == 3) {
+        output.writeMessage(3, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (selectedCaseCase_ == 1) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(1, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_);
+      }
+      if (selectedCaseCase_ == 2) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(2, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_);
+      }
+      if (selectedCaseCase_ == 3) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(3, (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity other = (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity) obj;
+
+      if (!getSelectedCaseCase().equals(other.getSelectedCaseCase())) return false;
+      switch (selectedCaseCase_) {
+        case 1:
+          if (!getCase1()
+              .equals(other.getCase1())) return false;
+          break;
+        case 2:
+          if (!getCase2()
+              .equals(other.getCase2())) return false;
+          break;
+        case 3:
+          if (!getCase3()
+              .equals(other.getCase3())) return false;
+          break;
+        case 0:
+        default:
+      }
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      switch (selectedCaseCase_) {
+        case 1:
+          hash = (37 * hash) + CASE_1_FIELD_NUMBER;
+          hash = (53 * hash) + getCase1().hashCode();
+          break;
+        case 2:
+          hash = (37 * hash) + CASE_2_FIELD_NUMBER;
+          hash = (53 * hash) + getCase2().hashCode();
+          break;
+        case 3:
+          hash = (37 * hash) + CASE_3_FIELD_NUMBER;
+          hash = (53 * hash) + getCase3().hashCode();
+          break;
+        case 0:
+        default:
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationObjectIdentity}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationObjectIdentity)
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.class, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        if (case1Builder_ != null) {
+          case1Builder_.clear();
+        }
+        if (case2Builder_ != null) {
+          case2Builder_.clear();
+        }
+        if (case3Builder_ != null) {
+          case3Builder_.clear();
+        }
+        selectedCaseCase_ = 0;
+        selectedCase_ = null;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity build() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity result = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        buildPartialOneofs(result);
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity result) {
+        int from_bitField0_ = bitField0_;
+      }
+
+      private void buildPartialOneofs(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity result) {
+        result.selectedCaseCase_ = selectedCaseCase_;
+        result.selectedCase_ = this.selectedCase_;
+        if (selectedCaseCase_ == 1 &&
+            case1Builder_ != null) {
+          result.selectedCase_ = case1Builder_.build();
+        }
+        if (selectedCaseCase_ == 2 &&
+            case2Builder_ != null) {
+          result.selectedCase_ = case2Builder_.build();
+        }
+        if (selectedCaseCase_ == 3 &&
+            case3Builder_ != null) {
+          result.selectedCase_ = case3Builder_.build();
+        }
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance()) return this;
+        switch (other.getSelectedCaseCase()) {
+          case CASE_1: {
+            mergeCase1(other.getCase1());
+            break;
+          }
+          case CASE_2: {
+            mergeCase2(other.getCase2());
+            break;
+          }
+          case CASE_3: {
+            mergeCase3(other.getCase3());
+            break;
+          }
+          case SELECTEDCASE_NOT_SET: {
+            break;
+          }
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                input.readMessage(
+                    internalGetCase1FieldBuilder().getBuilder(),
+                    extensionRegistry);
+                selectedCaseCase_ = 1;
+                break;
+              } // case 10
+              case 18: {
+                input.readMessage(
+                    internalGetCase2FieldBuilder().getBuilder(),
+                    extensionRegistry);
+                selectedCaseCase_ = 2;
+                break;
+              } // case 18
+              case 26: {
+                input.readMessage(
+                    internalGetCase3FieldBuilder().getBuilder(),
+                    extensionRegistry);
+                selectedCaseCase_ = 3;
+                break;
+              } // case 26
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int selectedCaseCase_ = 0;
+      private java.lang.Object selectedCase_;
+      public SelectedCaseCase
+          getSelectedCaseCase() {
+        return SelectedCaseCase.forNumber(
+            selectedCaseCase_);
+      }
+
+      public Builder clearSelectedCase() {
+        selectedCaseCase_ = 0;
+        selectedCase_ = null;
+        onChanged();
+        return this;
+      }
+
+      private int bitField0_;
+
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder> case1Builder_;
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       * @return Whether the case1 field is set.
+       */
+      @java.lang.Override
+      public boolean hasCase1() {
+        return selectedCaseCase_ == 1;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       * @return The case1.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 getCase1() {
+        if (case1Builder_ == null) {
+          if (selectedCaseCase_ == 1) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+        } else {
+          if (selectedCaseCase_ == 1) {
+            return case1Builder_.getMessage();
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      public Builder setCase1(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 value) {
+        if (case1Builder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          selectedCase_ = value;
+          onChanged();
+        } else {
+          case1Builder_.setMessage(value);
+        }
+        selectedCaseCase_ = 1;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      public Builder setCase1(
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder builderForValue) {
+        if (case1Builder_ == null) {
+          selectedCase_ = builderForValue.build();
+          onChanged();
+        } else {
+          case1Builder_.setMessage(builderForValue.build());
+        }
+        selectedCaseCase_ = 1;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      public Builder mergeCase1(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1 value) {
+        if (case1Builder_ == null) {
+          if (selectedCaseCase_ == 1 &&
+              selectedCase_ != zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance()) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.newBuilder((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_)
+                .mergeFrom(value).buildPartial();
+          } else {
+            selectedCase_ = value;
+          }
+          onChanged();
+        } else {
+          if (selectedCaseCase_ == 1) {
+            case1Builder_.mergeFrom(value);
+          } else {
+            case1Builder_.setMessage(value);
+          }
+        }
+        selectedCaseCase_ = 1;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      public Builder clearCase1() {
+        if (case1Builder_ == null) {
+          if (selectedCaseCase_ == 1) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+            onChanged();
+          }
+        } else {
+          if (selectedCaseCase_ == 1) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+          }
+          case1Builder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder getCase1Builder() {
+        return internalGetCase1FieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder getCase1OrBuilder() {
+        if ((selectedCaseCase_ == 1) && (case1Builder_ != null)) {
+          return case1Builder_.getMessageOrBuilder();
+        } else {
+          if (selectedCaseCase_ == 1) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case1 case_1 = 1;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder> 
+          internalGetCase1FieldBuilder() {
+        if (case1Builder_ == null) {
+          if (!(selectedCaseCase_ == 1)) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.getDefaultInstance();
+          }
+          case1Builder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1OrBuilder>(
+                  (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case1) selectedCase_,
+                  getParentForChildren(),
+                  isClean());
+          selectedCase_ = null;
+        }
+        selectedCaseCase_ = 1;
+        onChanged();
+        return case1Builder_;
+      }
+
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder> case2Builder_;
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       * @return Whether the case2 field is set.
+       */
+      @java.lang.Override
+      public boolean hasCase2() {
+        return selectedCaseCase_ == 2;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       * @return The case2.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 getCase2() {
+        if (case2Builder_ == null) {
+          if (selectedCaseCase_ == 2) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+        } else {
+          if (selectedCaseCase_ == 2) {
+            return case2Builder_.getMessage();
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      public Builder setCase2(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 value) {
+        if (case2Builder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          selectedCase_ = value;
+          onChanged();
+        } else {
+          case2Builder_.setMessage(value);
+        }
+        selectedCaseCase_ = 2;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      public Builder setCase2(
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder builderForValue) {
+        if (case2Builder_ == null) {
+          selectedCase_ = builderForValue.build();
+          onChanged();
+        } else {
+          case2Builder_.setMessage(builderForValue.build());
+        }
+        selectedCaseCase_ = 2;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      public Builder mergeCase2(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2 value) {
+        if (case2Builder_ == null) {
+          if (selectedCaseCase_ == 2 &&
+              selectedCase_ != zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance()) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.newBuilder((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_)
+                .mergeFrom(value).buildPartial();
+          } else {
+            selectedCase_ = value;
+          }
+          onChanged();
+        } else {
+          if (selectedCaseCase_ == 2) {
+            case2Builder_.mergeFrom(value);
+          } else {
+            case2Builder_.setMessage(value);
+          }
+        }
+        selectedCaseCase_ = 2;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      public Builder clearCase2() {
+        if (case2Builder_ == null) {
+          if (selectedCaseCase_ == 2) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+            onChanged();
+          }
+        } else {
+          if (selectedCaseCase_ == 2) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+          }
+          case2Builder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder getCase2Builder() {
+        return internalGetCase2FieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder getCase2OrBuilder() {
+        if ((selectedCaseCase_ == 2) && (case2Builder_ != null)) {
+          return case2Builder_.getMessageOrBuilder();
+        } else {
+          if (selectedCaseCase_ == 2) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case2 case_2 = 2;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder> 
+          internalGetCase2FieldBuilder() {
+        if (case2Builder_ == null) {
+          if (!(selectedCaseCase_ == 2)) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.getDefaultInstance();
+          }
+          case2Builder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2OrBuilder>(
+                  (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case2) selectedCase_,
+                  getParentForChildren(),
+                  isClean());
+          selectedCase_ = null;
+        }
+        selectedCaseCase_ = 2;
+        onChanged();
+        return case2Builder_;
+      }
+
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder> case3Builder_;
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       * @return Whether the case3 field is set.
+       */
+      @java.lang.Override
+      public boolean hasCase3() {
+        return selectedCaseCase_ == 3;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       * @return The case3.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 getCase3() {
+        if (case3Builder_ == null) {
+          if (selectedCaseCase_ == 3) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+        } else {
+          if (selectedCaseCase_ == 3) {
+            return case3Builder_.getMessage();
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      public Builder setCase3(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 value) {
+        if (case3Builder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          selectedCase_ = value;
+          onChanged();
+        } else {
+          case3Builder_.setMessage(value);
+        }
+        selectedCaseCase_ = 3;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      public Builder setCase3(
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder builderForValue) {
+        if (case3Builder_ == null) {
+          selectedCase_ = builderForValue.build();
+          onChanged();
+        } else {
+          case3Builder_.setMessage(builderForValue.build());
+        }
+        selectedCaseCase_ = 3;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      public Builder mergeCase3(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3 value) {
+        if (case3Builder_ == null) {
+          if (selectedCaseCase_ == 3 &&
+              selectedCase_ != zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance()) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.newBuilder((zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_)
+                .mergeFrom(value).buildPartial();
+          } else {
+            selectedCase_ = value;
+          }
+          onChanged();
+        } else {
+          if (selectedCaseCase_ == 3) {
+            case3Builder_.mergeFrom(value);
+          } else {
+            case3Builder_.setMessage(value);
+          }
+        }
+        selectedCaseCase_ = 3;
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      public Builder clearCase3() {
+        if (case3Builder_ == null) {
+          if (selectedCaseCase_ == 3) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+            onChanged();
+          }
+        } else {
+          if (selectedCaseCase_ == 3) {
+            selectedCaseCase_ = 0;
+            selectedCase_ = null;
+          }
+          case3Builder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder getCase3Builder() {
+        return internalGetCase3FieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder getCase3OrBuilder() {
+        if ((selectedCaseCase_ == 3) && (case3Builder_ != null)) {
+          return case3Builder_.getMessageOrBuilder();
+        } else {
+          if (selectedCaseCase_ == 3) {
+            return (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_;
+          }
+          return zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+        }
+      }
+      /**
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity.Case3 case_3 = 3;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder> 
+          internalGetCase3FieldBuilder() {
+        if (case3Builder_ == null) {
+          if (!(selectedCaseCase_ == 3)) {
+            selectedCase_ = zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.getDefaultInstance();
+          }
+          case3Builder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3OrBuilder>(
+                  (zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Case3) selectedCase_,
+                  getParentForChildren(),
+                  isClean());
+          selectedCase_ = null;
+        }
+        selectedCaseCase_ = 3;
+        onChanged();
+        return case3Builder_;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationObjectIdentity)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationObjectIdentity)
+    private static final zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<RelocationObjectIdentity>
+        PARSER = new com.google.protobuf.AbstractParser<RelocationObjectIdentity>() {
+      @java.lang.Override
+      public RelocationObjectIdentity parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<RelocationObjectIdentity> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<RelocationObjectIdentity> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface RelocationPrepareOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationPrepare)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     * @return Whether the relocation field is set.
+     */
+    boolean hasRelocation();
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     * @return The relocation.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation();
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder();
+
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+     * </pre>
+     *
+     * <code>uint64 target_attempt_generation = 2;</code>
+     * @return The targetAttemptGeneration.
+     */
+    long getTargetAttemptGeneration();
+
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     * @return Whether the coordinator field is set.
+     */
+    boolean hasCoordinator();
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     * @return The coordinator.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getCoordinator();
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder getCoordinatorOrBuilder();
+
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     * @return Whether the target field is set.
+     */
+    boolean hasTarget();
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     * @return The target.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getTarget();
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder getTargetOrBuilder();
+
+    /**
+     * <pre>
+     * relocation-role; /commands/28/body/4
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+     * @return The enum numeric value on the wire for initiatorRole.
+     */
+    int getInitiatorRoleValue();
+    /**
+     * <pre>
+     * relocation-role; /commands/28/body/4
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+     * @return The initiatorRole.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationRole getInitiatorRole();
+
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     * @return Whether the object field is set.
+     */
+    boolean hasObject();
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     * @return The object.
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getObject();
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     */
+    zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder getObjectOrBuilder();
+
+    /**
+     * <pre>
+     * rid; /commands/28/body/6
+     * </pre>
+     *
+     * <code>bytes source_node_rid = 7;</code>
+     * @return The sourceNodeRid.
+     */
+    com.google.protobuf.ByteString getSourceNodeRid();
+
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 source_node_generation = 8;</code>
+     * @return The sourceNodeGeneration.
+     */
+    long getSourceNodeGeneration();
+
+    /**
+     * <pre>
+     * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+     * </pre>
+     *
+     * <code>optional uint64 payload_total_length = 9;</code>
+     * @return Whether the payloadTotalLength field is set.
+     */
+    boolean hasPayloadTotalLength();
+    /**
+     * <pre>
+     * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+     * </pre>
+     *
+     * <code>optional uint64 payload_total_length = 9;</code>
+     * @return The payloadTotalLength.
+     */
+    long getPayloadTotalLength();
+
+    /**
+     * <pre>
+     * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+     * </pre>
+     *
+     * <code>optional uint32 payload_chunk_count = 10;</code>
+     * @return Whether the payloadChunkCount field is set.
+     */
+    boolean hasPayloadChunkCount();
+    /**
+     * <pre>
+     * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+     * </pre>
+     *
+     * <code>optional uint32 payload_chunk_count = 10;</code>
+     * @return The payloadChunkCount.
+     */
+    int getPayloadChunkCount();
+
+    /**
+     * <pre>
+     * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+     * </pre>
+     *
+     * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+     * @return Whether the payloadChecksumCrc32c field is set.
+     */
+    boolean hasPayloadChecksumCrc32C();
+    /**
+     * <pre>
+     * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+     * </pre>
+     *
+     * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+     * @return The payloadChecksumCrc32c.
+     */
+    int getPayloadChecksumCrc32C();
+
+    /**
+     * <pre>
+     * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+     * </pre>
+     *
+     * <code>optional sint64 application_version = 12;</code>
+     * @return Whether the applicationVersion field is set.
+     */
+    boolean hasApplicationVersion();
+    /**
+     * <pre>
+     * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+     * </pre>
+     *
+     * <code>optional sint64 application_version = 12;</code>
+     * @return The applicationVersion.
+     */
+    long getApplicationVersion();
+
+    /**
+     * <pre>
+     * timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+     * </pre>
+     *
+     * <code>uint64 deadline_unix_ms = 13;</code>
+     * @return The deadlineUnixMs.
+     */
+    long getDeadlineUnixMs();
+  }
+  /**
+   * Protobuf type {@code zlink.experiment.service.v1.RelocationPrepare}
+   */
+  public static final class RelocationPrepare extends
+      com.google.protobuf.GeneratedMessage implements
+      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationPrepare)
+      RelocationPrepareOrBuilder {
+  private static final long serialVersionUID = 0L;
+    static {
+      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
+        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
+        /* major= */ 4,
+        /* minor= */ 30,
+        /* patch= */ 2,
+        /* suffix= */ "",
+        RelocationPrepare.class.getName());
+    }
+    // Use RelocationPrepare.newBuilder() to construct.
+    private RelocationPrepare(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+      super(builder);
+    }
+    private RelocationPrepare() {
+      initiatorRole_ = 0;
+      sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.class, zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int RELOCATION_FIELD_NUMBER = 1;
+    private zlink.experiment.service.v1.ServiceCommands.RelocationId relocation_;
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     * @return Whether the relocation field is set.
+     */
+    @java.lang.Override
+    public boolean hasRelocation() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     * @return The relocation.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation() {
+      return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
+    }
+    /**
+     * <pre>
+     * relocation-id; /commands/28/body/0
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder() {
+      return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
+    }
+
+    public static final int TARGET_ATTEMPT_GENERATION_FIELD_NUMBER = 2;
+    private long targetAttemptGeneration_ = 0L;
+    /**
+     * <pre>
+     * counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+     * </pre>
+     *
+     * <code>uint64 target_attempt_generation = 2;</code>
+     * @return The targetAttemptGeneration.
+     */
+    @java.lang.Override
+    public long getTargetAttemptGeneration() {
+      return targetAttemptGeneration_;
+    }
+
+    public static final int COORDINATOR_FIELD_NUMBER = 3;
+    private zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence coordinator_;
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     * @return Whether the coordinator field is set.
+     */
+    @java.lang.Override
+    public boolean hasCoordinator() {
+      return ((bitField0_ & 0x00000002) != 0);
+    }
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     * @return The coordinator.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getCoordinator() {
+      return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance() : coordinator_;
+    }
+    /**
+     * <pre>
+     * relocation-coordinator-fence; /commands/28/body/2
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder getCoordinatorOrBuilder() {
+      return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance() : coordinator_;
+    }
+
+    public static final int TARGET_FIELD_NUMBER = 4;
+    private zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence target_;
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     * @return Whether the target field is set.
+     */
+    @java.lang.Override
+    public boolean hasTarget() {
+      return ((bitField0_ & 0x00000004) != 0);
+    }
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     * @return The target.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getTarget() {
+      return target_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance() : target_;
+    }
+    /**
+     * <pre>
+     * relocation-target-fence; /commands/28/body/3
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder getTargetOrBuilder() {
+      return target_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance() : target_;
+    }
+
+    public static final int INITIATOR_ROLE_FIELD_NUMBER = 5;
+    private int initiatorRole_ = 0;
+    /**
+     * <pre>
+     * relocation-role; /commands/28/body/4
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+     * @return The enum numeric value on the wire for initiatorRole.
+     */
+    @java.lang.Override public int getInitiatorRoleValue() {
+      return initiatorRole_;
+    }
+    /**
+     * <pre>
+     * relocation-role; /commands/28/body/4
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+     * @return The initiatorRole.
+     */
+    @java.lang.Override public zlink.experiment.service.v1.ServiceCommands.RelocationRole getInitiatorRole() {
+      zlink.experiment.service.v1.ServiceCommands.RelocationRole result = zlink.experiment.service.v1.ServiceCommands.RelocationRole.forNumber(initiatorRole_);
+      return result == null ? zlink.experiment.service.v1.ServiceCommands.RelocationRole.UNRECOGNIZED : result;
+    }
+
+    public static final int OBJECT_FIELD_NUMBER = 6;
+    private zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity object_;
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     * @return Whether the object field is set.
+     */
+    @java.lang.Override
+    public boolean hasObject() {
+      return ((bitField0_ & 0x00000008) != 0);
+    }
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     * @return The object.
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getObject() {
+      return object_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance() : object_;
+    }
+    /**
+     * <pre>
+     * relocation-object-identity; /commands/28/body/5
+     * </pre>
+     *
+     * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+     */
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder getObjectOrBuilder() {
+      return object_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance() : object_;
+    }
+
+    public static final int SOURCE_NODE_RID_FIELD_NUMBER = 7;
+    private com.google.protobuf.ByteString sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+    /**
+     * <pre>
+     * rid; /commands/28/body/6
+     * </pre>
+     *
+     * <code>bytes source_node_rid = 7;</code>
+     * @return The sourceNodeRid.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString getSourceNodeRid() {
+      return sourceNodeRid_;
+    }
+
+    public static final int SOURCE_NODE_GENERATION_FIELD_NUMBER = 8;
+    private long sourceNodeGeneration_ = 0L;
+    /**
+     * <pre>
+     * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+     * </pre>
+     *
+     * <code>fixed64 source_node_generation = 8;</code>
+     * @return The sourceNodeGeneration.
+     */
+    @java.lang.Override
+    public long getSourceNodeGeneration() {
+      return sourceNodeGeneration_;
+    }
+
+    public static final int PAYLOAD_TOTAL_LENGTH_FIELD_NUMBER = 9;
+    private long payloadTotalLength_ = 0L;
+    /**
+     * <pre>
+     * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+     * </pre>
+     *
+     * <code>optional uint64 payload_total_length = 9;</code>
+     * @return Whether the payloadTotalLength field is set.
+     */
+    @java.lang.Override
+    public boolean hasPayloadTotalLength() {
+      return ((bitField0_ & 0x00000010) != 0);
+    }
+    /**
+     * <pre>
+     * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+     * </pre>
+     *
+     * <code>optional uint64 payload_total_length = 9;</code>
+     * @return The payloadTotalLength.
+     */
+    @java.lang.Override
+    public long getPayloadTotalLength() {
+      return payloadTotalLength_;
+    }
+
+    public static final int PAYLOAD_CHUNK_COUNT_FIELD_NUMBER = 10;
+    private int payloadChunkCount_ = 0;
+    /**
+     * <pre>
+     * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+     * </pre>
+     *
+     * <code>optional uint32 payload_chunk_count = 10;</code>
+     * @return Whether the payloadChunkCount field is set.
+     */
+    @java.lang.Override
+    public boolean hasPayloadChunkCount() {
+      return ((bitField0_ & 0x00000020) != 0);
+    }
+    /**
+     * <pre>
+     * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+     * </pre>
+     *
+     * <code>optional uint32 payload_chunk_count = 10;</code>
+     * @return The payloadChunkCount.
+     */
+    @java.lang.Override
+    public int getPayloadChunkCount() {
+      return payloadChunkCount_;
+    }
+
+    public static final int PAYLOAD_CHECKSUM_CRC32C_FIELD_NUMBER = 11;
+    private int payloadChecksumCrc32C_ = 0;
+    /**
+     * <pre>
+     * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+     * </pre>
+     *
+     * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+     * @return Whether the payloadChecksumCrc32c field is set.
+     */
+    @java.lang.Override
+    public boolean hasPayloadChecksumCrc32C() {
+      return ((bitField0_ & 0x00000040) != 0);
+    }
+    /**
+     * <pre>
+     * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+     * </pre>
+     *
+     * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+     * @return The payloadChecksumCrc32c.
+     */
+    @java.lang.Override
+    public int getPayloadChecksumCrc32C() {
+      return payloadChecksumCrc32C_;
+    }
+
+    public static final int APPLICATION_VERSION_FIELD_NUMBER = 12;
+    private long applicationVersion_ = 0L;
+    /**
+     * <pre>
+     * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+     * </pre>
+     *
+     * <code>optional sint64 application_version = 12;</code>
+     * @return Whether the applicationVersion field is set.
+     */
+    @java.lang.Override
+    public boolean hasApplicationVersion() {
+      return ((bitField0_ & 0x00000080) != 0);
+    }
+    /**
+     * <pre>
+     * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+     * </pre>
+     *
+     * <code>optional sint64 application_version = 12;</code>
+     * @return The applicationVersion.
+     */
+    @java.lang.Override
+    public long getApplicationVersion() {
+      return applicationVersion_;
+    }
+
+    public static final int DEADLINE_UNIX_MS_FIELD_NUMBER = 13;
+    private long deadlineUnixMs_ = 0L;
+    /**
+     * <pre>
+     * timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+     * </pre>
+     *
+     * <code>uint64 deadline_unix_ms = 13;</code>
+     * @return The deadlineUnixMs.
+     */
+    @java.lang.Override
+    public long getDeadlineUnixMs() {
+      return deadlineUnixMs_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(1, getRelocation());
+      }
+      if (targetAttemptGeneration_ != 0L) {
+        output.writeUInt64(2, targetAttemptGeneration_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        output.writeMessage(3, getCoordinator());
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        output.writeMessage(4, getTarget());
+      }
+      if (initiatorRole_ != zlink.experiment.service.v1.ServiceCommands.RelocationRole.RELOCATION_ROLE_UNSPECIFIED.getNumber()) {
+        output.writeEnum(5, initiatorRole_);
+      }
+      if (((bitField0_ & 0x00000008) != 0)) {
+        output.writeMessage(6, getObject());
+      }
+      if (!sourceNodeRid_.isEmpty()) {
+        output.writeBytes(7, sourceNodeRid_);
+      }
+      if (sourceNodeGeneration_ != 0L) {
+        output.writeFixed64(8, sourceNodeGeneration_);
+      }
+      if (((bitField0_ & 0x00000010) != 0)) {
+        output.writeUInt64(9, payloadTotalLength_);
+      }
+      if (((bitField0_ & 0x00000020) != 0)) {
+        output.writeUInt32(10, payloadChunkCount_);
+      }
+      if (((bitField0_ & 0x00000040) != 0)) {
+        output.writeFixed32(11, payloadChecksumCrc32C_);
+      }
+      if (((bitField0_ & 0x00000080) != 0)) {
+        output.writeSInt64(12, applicationVersion_);
+      }
+      if (deadlineUnixMs_ != 0L) {
+        output.writeUInt64(13, deadlineUnixMs_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(1, getRelocation());
+      }
+      if (targetAttemptGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(2, targetAttemptGeneration_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(3, getCoordinator());
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(4, getTarget());
+      }
+      if (initiatorRole_ != zlink.experiment.service.v1.ServiceCommands.RelocationRole.RELOCATION_ROLE_UNSPECIFIED.getNumber()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeEnumSize(5, initiatorRole_);
+      }
+      if (((bitField0_ & 0x00000008) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(6, getObject());
+      }
+      if (!sourceNodeRid_.isEmpty()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBytesSize(7, sourceNodeRid_);
+      }
+      if (sourceNodeGeneration_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed64Size(8, sourceNodeGeneration_);
+      }
+      if (((bitField0_ & 0x00000010) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(9, payloadTotalLength_);
+      }
+      if (((bitField0_ & 0x00000020) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt32Size(10, payloadChunkCount_);
+      }
+      if (((bitField0_ & 0x00000040) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeFixed32Size(11, payloadChecksumCrc32C_);
+      }
+      if (((bitField0_ & 0x00000080) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeSInt64Size(12, applicationVersion_);
+      }
+      if (deadlineUnixMs_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeUInt64Size(13, deadlineUnixMs_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationPrepare)) {
+        return super.equals(obj);
+      }
+      zlink.experiment.service.v1.ServiceCommands.RelocationPrepare other = (zlink.experiment.service.v1.ServiceCommands.RelocationPrepare) obj;
+
+      if (hasRelocation() != other.hasRelocation()) return false;
+      if (hasRelocation()) {
+        if (!getRelocation()
+            .equals(other.getRelocation())) return false;
+      }
+      if (getTargetAttemptGeneration()
+          != other.getTargetAttemptGeneration()) return false;
+      if (hasCoordinator() != other.hasCoordinator()) return false;
+      if (hasCoordinator()) {
+        if (!getCoordinator()
+            .equals(other.getCoordinator())) return false;
+      }
+      if (hasTarget() != other.hasTarget()) return false;
+      if (hasTarget()) {
+        if (!getTarget()
+            .equals(other.getTarget())) return false;
+      }
+      if (initiatorRole_ != other.initiatorRole_) return false;
+      if (hasObject() != other.hasObject()) return false;
+      if (hasObject()) {
+        if (!getObject()
+            .equals(other.getObject())) return false;
+      }
+      if (!getSourceNodeRid()
+          .equals(other.getSourceNodeRid())) return false;
+      if (getSourceNodeGeneration()
+          != other.getSourceNodeGeneration()) return false;
+      if (hasPayloadTotalLength() != other.hasPayloadTotalLength()) return false;
+      if (hasPayloadTotalLength()) {
+        if (getPayloadTotalLength()
+            != other.getPayloadTotalLength()) return false;
+      }
+      if (hasPayloadChunkCount() != other.hasPayloadChunkCount()) return false;
+      if (hasPayloadChunkCount()) {
+        if (getPayloadChunkCount()
+            != other.getPayloadChunkCount()) return false;
+      }
+      if (hasPayloadChecksumCrc32C() != other.hasPayloadChecksumCrc32C()) return false;
+      if (hasPayloadChecksumCrc32C()) {
+        if (getPayloadChecksumCrc32C()
+            != other.getPayloadChecksumCrc32C()) return false;
+      }
+      if (hasApplicationVersion() != other.hasApplicationVersion()) return false;
+      if (hasApplicationVersion()) {
+        if (getApplicationVersion()
+            != other.getApplicationVersion()) return false;
+      }
+      if (getDeadlineUnixMs()
+          != other.getDeadlineUnixMs()) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      if (hasRelocation()) {
+        hash = (37 * hash) + RELOCATION_FIELD_NUMBER;
+        hash = (53 * hash) + getRelocation().hashCode();
+      }
+      hash = (37 * hash) + TARGET_ATTEMPT_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getTargetAttemptGeneration());
+      if (hasCoordinator()) {
+        hash = (37 * hash) + COORDINATOR_FIELD_NUMBER;
+        hash = (53 * hash) + getCoordinator().hashCode();
+      }
+      if (hasTarget()) {
+        hash = (37 * hash) + TARGET_FIELD_NUMBER;
+        hash = (53 * hash) + getTarget().hashCode();
+      }
+      hash = (37 * hash) + INITIATOR_ROLE_FIELD_NUMBER;
+      hash = (53 * hash) + initiatorRole_;
+      if (hasObject()) {
+        hash = (37 * hash) + OBJECT_FIELD_NUMBER;
+        hash = (53 * hash) + getObject().hashCode();
+      }
+      hash = (37 * hash) + SOURCE_NODE_RID_FIELD_NUMBER;
+      hash = (53 * hash) + getSourceNodeRid().hashCode();
+      hash = (37 * hash) + SOURCE_NODE_GENERATION_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getSourceNodeGeneration());
+      if (hasPayloadTotalLength()) {
+        hash = (37 * hash) + PAYLOAD_TOTAL_LENGTH_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getPayloadTotalLength());
+      }
+      if (hasPayloadChunkCount()) {
+        hash = (37 * hash) + PAYLOAD_CHUNK_COUNT_FIELD_NUMBER;
+        hash = (53 * hash) + getPayloadChunkCount();
+      }
+      if (hasPayloadChecksumCrc32C()) {
+        hash = (37 * hash) + PAYLOAD_CHECKSUM_CRC32C_FIELD_NUMBER;
+        hash = (53 * hash) + getPayloadChecksumCrc32C();
+      }
+      if (hasApplicationVersion()) {
+        hash = (37 * hash) + APPLICATION_VERSION_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getApplicationVersion());
+      }
+      hash = (37 * hash) + DEADLINE_UNIX_MS_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getDeadlineUnixMs());
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input);
+    }
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessage
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code zlink.experiment.service.v1.RelocationPrepare}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationPrepare)
+        zlink.experiment.service.v1.ServiceCommands.RelocationPrepareOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.class, zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.Builder.class);
+      }
+
+      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.newBuilder()
+      private Builder() {
+        maybeForceBuilderInitialization();
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
+        super(parent);
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessage
+                .alwaysUseFieldBuilders) {
+          internalGetRelocationFieldBuilder();
+          internalGetCoordinatorFieldBuilder();
+          internalGetTargetFieldBuilder();
+          internalGetObjectFieldBuilder();
+        }
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        relocation_ = null;
+        if (relocationBuilder_ != null) {
+          relocationBuilder_.dispose();
+          relocationBuilder_ = null;
+        }
+        targetAttemptGeneration_ = 0L;
+        coordinator_ = null;
+        if (coordinatorBuilder_ != null) {
+          coordinatorBuilder_.dispose();
+          coordinatorBuilder_ = null;
+        }
+        target_ = null;
+        if (targetBuilder_ != null) {
+          targetBuilder_.dispose();
+          targetBuilder_ = null;
+        }
+        initiatorRole_ = 0;
+        object_ = null;
+        if (objectBuilder_ != null) {
+          objectBuilder_.dispose();
+          objectBuilder_ = null;
+        }
+        sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+        sourceNodeGeneration_ = 0L;
+        payloadTotalLength_ = 0L;
+        payloadChunkCount_ = 0;
+        payloadChecksumCrc32C_ = 0;
+        applicationVersion_ = 0L;
+        deadlineUnixMs_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstanceForType() {
+        return zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare build() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare buildPartial() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result = new zlink.experiment.service.v1.ServiceCommands.RelocationPrepare(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result) {
+        int from_bitField0_ = bitField0_;
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.relocation_ = relocationBuilder_ == null
+              ? relocation_
+              : relocationBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.targetAttemptGeneration_ = targetAttemptGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.coordinator_ = coordinatorBuilder_ == null
+              ? coordinator_
+              : coordinatorBuilder_.build();
+          to_bitField0_ |= 0x00000002;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.target_ = targetBuilder_ == null
+              ? target_
+              : targetBuilder_.build();
+          to_bitField0_ |= 0x00000004;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.initiatorRole_ = initiatorRole_;
+        }
+        if (((from_bitField0_ & 0x00000020) != 0)) {
+          result.object_ = objectBuilder_ == null
+              ? object_
+              : objectBuilder_.build();
+          to_bitField0_ |= 0x00000008;
+        }
+        if (((from_bitField0_ & 0x00000040) != 0)) {
+          result.sourceNodeRid_ = sourceNodeRid_;
+        }
+        if (((from_bitField0_ & 0x00000080) != 0)) {
+          result.sourceNodeGeneration_ = sourceNodeGeneration_;
+        }
+        if (((from_bitField0_ & 0x00000100) != 0)) {
+          result.payloadTotalLength_ = payloadTotalLength_;
+          to_bitField0_ |= 0x00000010;
+        }
+        if (((from_bitField0_ & 0x00000200) != 0)) {
+          result.payloadChunkCount_ = payloadChunkCount_;
+          to_bitField0_ |= 0x00000020;
+        }
+        if (((from_bitField0_ & 0x00000400) != 0)) {
+          result.payloadChecksumCrc32C_ = payloadChecksumCrc32C_;
+          to_bitField0_ |= 0x00000040;
+        }
+        if (((from_bitField0_ & 0x00000800) != 0)) {
+          result.applicationVersion_ = applicationVersion_;
+          to_bitField0_ |= 0x00000080;
+        }
+        if (((from_bitField0_ & 0x00001000) != 0)) {
+          result.deadlineUnixMs_ = deadlineUnixMs_;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationPrepare) {
+          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationPrepare)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare other) {
+        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.getDefaultInstance()) return this;
+        if (other.hasRelocation()) {
+          mergeRelocation(other.getRelocation());
+        }
+        if (other.getTargetAttemptGeneration() != 0L) {
+          setTargetAttemptGeneration(other.getTargetAttemptGeneration());
+        }
+        if (other.hasCoordinator()) {
+          mergeCoordinator(other.getCoordinator());
+        }
+        if (other.hasTarget()) {
+          mergeTarget(other.getTarget());
+        }
+        if (other.initiatorRole_ != 0) {
+          setInitiatorRoleValue(other.getInitiatorRoleValue());
+        }
+        if (other.hasObject()) {
+          mergeObject(other.getObject());
+        }
+        if (!other.getSourceNodeRid().isEmpty()) {
+          setSourceNodeRid(other.getSourceNodeRid());
+        }
+        if (other.getSourceNodeGeneration() != 0L) {
+          setSourceNodeGeneration(other.getSourceNodeGeneration());
+        }
+        if (other.hasPayloadTotalLength()) {
+          setPayloadTotalLength(other.getPayloadTotalLength());
+        }
+        if (other.hasPayloadChunkCount()) {
+          setPayloadChunkCount(other.getPayloadChunkCount());
+        }
+        if (other.hasPayloadChecksumCrc32C()) {
+          setPayloadChecksumCrc32C(other.getPayloadChecksumCrc32C());
+        }
+        if (other.hasApplicationVersion()) {
+          setApplicationVersion(other.getApplicationVersion());
+        }
+        if (other.getDeadlineUnixMs() != 0L) {
+          setDeadlineUnixMs(other.getDeadlineUnixMs());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                input.readMessage(
+                    internalGetRelocationFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 16: {
+                targetAttemptGeneration_ = input.readUInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              case 26: {
+                input.readMessage(
+                    internalGetCoordinatorFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 34: {
+                input.readMessage(
+                    internalGetTargetFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 34
+              case 40: {
+                initiatorRole_ = input.readEnum();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 40
+              case 50: {
+                input.readMessage(
+                    internalGetObjectFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000020;
+                break;
+              } // case 50
+              case 58: {
+                sourceNodeRid_ = input.readBytes();
+                bitField0_ |= 0x00000040;
+                break;
+              } // case 58
+              case 65: {
+                sourceNodeGeneration_ = input.readFixed64();
+                bitField0_ |= 0x00000080;
+                break;
+              } // case 65
+              case 72: {
+                payloadTotalLength_ = input.readUInt64();
+                bitField0_ |= 0x00000100;
+                break;
+              } // case 72
+              case 80: {
+                payloadChunkCount_ = input.readUInt32();
+                bitField0_ |= 0x00000200;
+                break;
+              } // case 80
+              case 93: {
+                payloadChecksumCrc32C_ = input.readFixed32();
+                bitField0_ |= 0x00000400;
+                break;
+              } // case 93
+              case 96: {
+                applicationVersion_ = input.readSInt64();
+                bitField0_ |= 0x00000800;
+                break;
+              } // case 96
+              case 104: {
+                deadlineUnixMs_ = input.readUInt64();
+                bitField0_ |= 0x00001000;
+                break;
+              } // case 104
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private zlink.experiment.service.v1.ServiceCommands.RelocationId relocation_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder> relocationBuilder_;
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       * @return Whether the relocation field is set.
+       */
+      public boolean hasRelocation() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       * @return The relocation.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation() {
+        if (relocationBuilder_ == null) {
+          return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
+        } else {
+          return relocationBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public Builder setRelocation(zlink.experiment.service.v1.ServiceCommands.RelocationId value) {
+        if (relocationBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          relocation_ = value;
+        } else {
+          relocationBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public Builder setRelocation(
+          zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder builderForValue) {
+        if (relocationBuilder_ == null) {
+          relocation_ = builderForValue.build();
+        } else {
+          relocationBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public Builder mergeRelocation(zlink.experiment.service.v1.ServiceCommands.RelocationId value) {
+        if (relocationBuilder_ == null) {
+          if (((bitField0_ & 0x00000001) != 0) &&
+            relocation_ != null &&
+            relocation_ != zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance()) {
+            getRelocationBuilder().mergeFrom(value);
+          } else {
+            relocation_ = value;
+          }
+        } else {
+          relocationBuilder_.mergeFrom(value);
+        }
+        if (relocation_ != null) {
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public Builder clearRelocation() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        relocation_ = null;
+        if (relocationBuilder_ != null) {
+          relocationBuilder_.dispose();
+          relocationBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder getRelocationBuilder() {
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return internalGetRelocationFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder() {
+        if (relocationBuilder_ != null) {
+          return relocationBuilder_.getMessageOrBuilder();
+        } else {
+          return relocation_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
+        }
+      }
+      /**
+       * <pre>
+       * relocation-id; /commands/28/body/0
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder> 
+          internalGetRelocationFieldBuilder() {
+        if (relocationBuilder_ == null) {
+          relocationBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder>(
+                  getRelocation(),
+                  getParentForChildren(),
+                  isClean());
+          relocation_ = null;
+        }
+        return relocationBuilder_;
+      }
+
+      private long targetAttemptGeneration_ ;
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+       * </pre>
+       *
+       * <code>uint64 target_attempt_generation = 2;</code>
+       * @return The targetAttemptGeneration.
+       */
+      @java.lang.Override
+      public long getTargetAttemptGeneration() {
+        return targetAttemptGeneration_;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+       * </pre>
+       *
+       * <code>uint64 target_attempt_generation = 2;</code>
+       * @param value The targetAttemptGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetAttemptGeneration(long value) {
+
+        targetAttemptGeneration_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * counter — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_relocation.cpp:300
+       * </pre>
+       *
+       * <code>uint64 target_attempt_generation = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetAttemptGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        targetAttemptGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence coordinator_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder> coordinatorBuilder_;
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       * @return Whether the coordinator field is set.
+       */
+      public boolean hasCoordinator() {
+        return ((bitField0_ & 0x00000004) != 0);
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       * @return The coordinator.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence getCoordinator() {
+        if (coordinatorBuilder_ == null) {
+          return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance() : coordinator_;
+        } else {
+          return coordinatorBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public Builder setCoordinator(zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence value) {
+        if (coordinatorBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          coordinator_ = value;
+        } else {
+          coordinatorBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public Builder setCoordinator(
+          zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder builderForValue) {
+        if (coordinatorBuilder_ == null) {
+          coordinator_ = builderForValue.build();
+        } else {
+          coordinatorBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public Builder mergeCoordinator(zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence value) {
+        if (coordinatorBuilder_ == null) {
+          if (((bitField0_ & 0x00000004) != 0) &&
+            coordinator_ != null &&
+            coordinator_ != zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance()) {
+            getCoordinatorBuilder().mergeFrom(value);
+          } else {
+            coordinator_ = value;
+          }
+        } else {
+          coordinatorBuilder_.mergeFrom(value);
+        }
+        if (coordinator_ != null) {
+          bitField0_ |= 0x00000004;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public Builder clearCoordinator() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        coordinator_ = null;
+        if (coordinatorBuilder_ != null) {
+          coordinatorBuilder_.dispose();
+          coordinatorBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder getCoordinatorBuilder() {
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return internalGetCoordinatorFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder getCoordinatorOrBuilder() {
+        if (coordinatorBuilder_ != null) {
+          return coordinatorBuilder_.getMessageOrBuilder();
+        } else {
+          return coordinator_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.getDefaultInstance() : coordinator_;
+        }
+      }
+      /**
+       * <pre>
+       * relocation-coordinator-fence; /commands/28/body/2
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationCoordinatorFence coordinator = 3;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder> 
+          internalGetCoordinatorFieldBuilder() {
+        if (coordinatorBuilder_ == null) {
+          coordinatorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationCoordinatorFenceOrBuilder>(
+                  getCoordinator(),
+                  getParentForChildren(),
+                  isClean());
+          coordinator_ = null;
+        }
+        return coordinatorBuilder_;
+      }
+
+      private zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence target_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder> targetBuilder_;
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       * @return Whether the target field is set.
+       */
+      public boolean hasTarget() {
+        return ((bitField0_ & 0x00000008) != 0);
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       * @return The target.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence getTarget() {
+        if (targetBuilder_ == null) {
+          return target_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance() : target_;
+        } else {
+          return targetBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public Builder setTarget(zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence value) {
+        if (targetBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          target_ = value;
+        } else {
+          targetBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public Builder setTarget(
+          zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder builderForValue) {
+        if (targetBuilder_ == null) {
+          target_ = builderForValue.build();
+        } else {
+          targetBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public Builder mergeTarget(zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence value) {
+        if (targetBuilder_ == null) {
+          if (((bitField0_ & 0x00000008) != 0) &&
+            target_ != null &&
+            target_ != zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance()) {
+            getTargetBuilder().mergeFrom(value);
+          } else {
+            target_ = value;
+          }
+        } else {
+          targetBuilder_.mergeFrom(value);
+        }
+        if (target_ != null) {
+          bitField0_ |= 0x00000008;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public Builder clearTarget() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        target_ = null;
+        if (targetBuilder_ != null) {
+          targetBuilder_.dispose();
+          targetBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder getTargetBuilder() {
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return internalGetTargetFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder getTargetOrBuilder() {
+        if (targetBuilder_ != null) {
+          return targetBuilder_.getMessageOrBuilder();
+        } else {
+          return target_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.getDefaultInstance() : target_;
+        }
+      }
+      /**
+       * <pre>
+       * relocation-target-fence; /commands/28/body/3
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationTargetFence target = 4;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder> 
+          internalGetTargetFieldBuilder() {
+        if (targetBuilder_ == null) {
+          targetBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationTargetFenceOrBuilder>(
+                  getTarget(),
+                  getParentForChildren(),
+                  isClean());
+          target_ = null;
+        }
+        return targetBuilder_;
+      }
+
+      private int initiatorRole_ = 0;
+      /**
+       * <pre>
+       * relocation-role; /commands/28/body/4
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+       * @return The enum numeric value on the wire for initiatorRole.
+       */
+      @java.lang.Override public int getInitiatorRoleValue() {
+        return initiatorRole_;
+      }
+      /**
+       * <pre>
+       * relocation-role; /commands/28/body/4
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+       * @param value The enum numeric value on the wire for initiatorRole to set.
+       * @return This builder for chaining.
+       */
+      public Builder setInitiatorRoleValue(int value) {
+        initiatorRole_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-role; /commands/28/body/4
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+       * @return The initiatorRole.
+       */
+      @java.lang.Override
+      public zlink.experiment.service.v1.ServiceCommands.RelocationRole getInitiatorRole() {
+        zlink.experiment.service.v1.ServiceCommands.RelocationRole result = zlink.experiment.service.v1.ServiceCommands.RelocationRole.forNumber(initiatorRole_);
+        return result == null ? zlink.experiment.service.v1.ServiceCommands.RelocationRole.UNRECOGNIZED : result;
+      }
+      /**
+       * <pre>
+       * relocation-role; /commands/28/body/4
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+       * @param value The initiatorRole to set.
+       * @return This builder for chaining.
+       */
+      public Builder setInitiatorRole(zlink.experiment.service.v1.ServiceCommands.RelocationRole value) {
+        if (value == null) {
+          throw new NullPointerException();
+        }
+        bitField0_ |= 0x00000010;
+        initiatorRole_ = value.getNumber();
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-role; /commands/28/body/4
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationRole initiator_role = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearInitiatorRole() {
+        bitField0_ = (bitField0_ & ~0x00000010);
+        initiatorRole_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity object_;
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder> objectBuilder_;
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       * @return Whether the object field is set.
+       */
+      public boolean hasObject() {
+        return ((bitField0_ & 0x00000020) != 0);
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       * @return The object.
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity getObject() {
+        if (objectBuilder_ == null) {
+          return object_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance() : object_;
+        } else {
+          return objectBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public Builder setObject(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity value) {
+        if (objectBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          object_ = value;
+        } else {
+          objectBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public Builder setObject(
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder builderForValue) {
+        if (objectBuilder_ == null) {
+          object_ = builderForValue.build();
+        } else {
+          objectBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public Builder mergeObject(zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity value) {
+        if (objectBuilder_ == null) {
+          if (((bitField0_ & 0x00000020) != 0) &&
+            object_ != null &&
+            object_ != zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance()) {
+            getObjectBuilder().mergeFrom(value);
+          } else {
+            object_ = value;
+          }
+        } else {
+          objectBuilder_.mergeFrom(value);
+        }
+        if (object_ != null) {
+          bitField0_ |= 0x00000020;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public Builder clearObject() {
+        bitField0_ = (bitField0_ & ~0x00000020);
+        object_ = null;
+        if (objectBuilder_ != null) {
+          objectBuilder_.dispose();
+          objectBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder getObjectBuilder() {
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return internalGetObjectFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      public zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder getObjectOrBuilder() {
+        if (objectBuilder_ != null) {
+          return objectBuilder_.getMessageOrBuilder();
+        } else {
+          return object_ == null ?
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.getDefaultInstance() : object_;
+        }
+      }
+      /**
+       * <pre>
+       * relocation-object-identity; /commands/28/body/5
+       * </pre>
+       *
+       * <code>.zlink.experiment.service.v1.RelocationObjectIdentity object = 6;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilder<
+          zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder> 
+          internalGetObjectFieldBuilder() {
+        if (objectBuilder_ == null) {
+          objectBuilder_ = new com.google.protobuf.SingleFieldBuilder<
+              zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationObjectIdentityOrBuilder>(
+                  getObject(),
+                  getParentForChildren(),
+                  isClean());
+          object_ = null;
+        }
+        return objectBuilder_;
+      }
+
+      private com.google.protobuf.ByteString sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
+      /**
+       * <pre>
+       * rid; /commands/28/body/6
+       * </pre>
+       *
+       * <code>bytes source_node_rid = 7;</code>
+       * @return The sourceNodeRid.
+       */
+      @java.lang.Override
+      public com.google.protobuf.ByteString getSourceNodeRid() {
+        return sourceNodeRid_;
+      }
+      /**
+       * <pre>
+       * rid; /commands/28/body/6
+       * </pre>
+       *
+       * <code>bytes source_node_rid = 7;</code>
+       * @param value The sourceNodeRid to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSourceNodeRid(com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        sourceNodeRid_ = value;
+        bitField0_ |= 0x00000040;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * rid; /commands/28/body/6
+       * </pre>
+       *
+       * <code>bytes source_node_rid = 7;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSourceNodeRid() {
+        bitField0_ = (bitField0_ & ~0x00000040);
+        sourceNodeRid_ = getDefaultInstance().getSourceNodeRid();
+        onChanged();
+        return this;
+      }
+
+      private long sourceNodeGeneration_ ;
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 source_node_generation = 8;</code>
+       * @return The sourceNodeGeneration.
+       */
+      @java.lang.Override
+      public long getSourceNodeGeneration() {
+        return sourceNodeGeneration_;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 source_node_generation = 8;</code>
+       * @param value The sourceNodeGeneration to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSourceNodeGeneration(long value) {
+
+        sourceNodeGeneration_ = value;
+        bitField0_ |= 0x00000080;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * random token — framework/languages/cpp/framework/src/runtime/mesh/mesh_node_runtime_start.cpp:23
+       * </pre>
+       *
+       * <code>fixed64 source_node_generation = 8;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSourceNodeGeneration() {
+        bitField0_ = (bitField0_ & ~0x00000080);
+        sourceNodeGeneration_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long payloadTotalLength_ ;
+      /**
+       * <pre>
+       * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+       * </pre>
+       *
+       * <code>optional uint64 payload_total_length = 9;</code>
+       * @return Whether the payloadTotalLength field is set.
+       */
+      @java.lang.Override
+      public boolean hasPayloadTotalLength() {
+        return ((bitField0_ & 0x00000100) != 0);
+      }
+      /**
+       * <pre>
+       * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+       * </pre>
+       *
+       * <code>optional uint64 payload_total_length = 9;</code>
+       * @return The payloadTotalLength.
+       */
+      @java.lang.Override
+      public long getPayloadTotalLength() {
+        return payloadTotalLength_;
+      }
+      /**
+       * <pre>
+       * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+       * </pre>
+       *
+       * <code>optional uint64 payload_total_length = 9;</code>
+       * @param value The payloadTotalLength to set.
+       * @return This builder for chaining.
+       */
+      public Builder setPayloadTotalLength(long value) {
+
+        payloadTotalLength_ = value;
+        bitField0_ |= 0x00000100;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * length — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:86
+       * </pre>
+       *
+       * <code>optional uint64 payload_total_length = 9;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearPayloadTotalLength() {
+        bitField0_ = (bitField0_ & ~0x00000100);
+        payloadTotalLength_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private int payloadChunkCount_ ;
+      /**
+       * <pre>
+       * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+       * </pre>
+       *
+       * <code>optional uint32 payload_chunk_count = 10;</code>
+       * @return Whether the payloadChunkCount field is set.
+       */
+      @java.lang.Override
+      public boolean hasPayloadChunkCount() {
+        return ((bitField0_ & 0x00000200) != 0);
+      }
+      /**
+       * <pre>
+       * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+       * </pre>
+       *
+       * <code>optional uint32 payload_chunk_count = 10;</code>
+       * @return The payloadChunkCount.
+       */
+      @java.lang.Override
+      public int getPayloadChunkCount() {
+        return payloadChunkCount_;
+      }
+      /**
+       * <pre>
+       * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+       * </pre>
+       *
+       * <code>optional uint32 payload_chunk_count = 10;</code>
+       * @param value The payloadChunkCount to set.
+       * @return This builder for chaining.
+       */
+      public Builder setPayloadChunkCount(int value) {
+
+        payloadChunkCount_ = value;
+        bitField0_ |= 0x00000200;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * count — framework/languages/cpp/framework/src/runtime/stateful/relocation_transfer.hpp:87
+       * </pre>
+       *
+       * <code>optional uint32 payload_chunk_count = 10;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearPayloadChunkCount() {
+        bitField0_ = (bitField0_ & ~0x00000200);
+        payloadChunkCount_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private int payloadChecksumCrc32C_ ;
+      /**
+       * <pre>
+       * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+       * </pre>
+       *
+       * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+       * @return Whether the payloadChecksumCrc32c field is set.
+       */
+      @java.lang.Override
+      public boolean hasPayloadChecksumCrc32C() {
+        return ((bitField0_ & 0x00000400) != 0);
+      }
+      /**
+       * <pre>
+       * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+       * </pre>
+       *
+       * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+       * @return The payloadChecksumCrc32c.
+       */
+      @java.lang.Override
+      public int getPayloadChecksumCrc32C() {
+        return payloadChecksumCrc32C_;
+      }
+      /**
+       * <pre>
+       * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+       * </pre>
+       *
+       * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+       * @param value The payloadChecksumCrc32c to set.
+       * @return This builder for chaining.
+       */
+      public Builder setPayloadChecksumCrc32C(int value) {
+
+        payloadChecksumCrc32C_ = value;
+        bitField0_ |= 0x00000400;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * hash — framework/languages/cpp/framework/src/runtime/protocol/service_wire_codec.cpp:1905
+       * </pre>
+       *
+       * <code>optional fixed32 payload_checksum_crc32c = 11;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearPayloadChecksumCrc32C() {
+        bitField0_ = (bitField0_ & ~0x00000400);
+        payloadChecksumCrc32C_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private long applicationVersion_ ;
+      /**
+       * <pre>
+       * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+       * </pre>
+       *
+       * <code>optional sint64 application_version = 12;</code>
+       * @return Whether the applicationVersion field is set.
+       */
+      @java.lang.Override
+      public boolean hasApplicationVersion() {
+        return ((bitField0_ & 0x00000800) != 0);
+      }
+      /**
+       * <pre>
+       * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+       * </pre>
+       *
+       * <code>optional sint64 application_version = 12;</code>
+       * @return The applicationVersion.
+       */
+      @java.lang.Override
+      public long getApplicationVersion() {
+        return applicationVersion_;
+      }
+      /**
+       * <pre>
+       * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+       * </pre>
+       *
+       * <code>optional sint64 application_version = 12;</code>
+       * @param value The applicationVersion to set.
+       * @return This builder for chaining.
+       */
+      public Builder setApplicationVersion(long value) {
+
+        applicationVersion_ = value;
+        bitField0_ |= 0x00000800;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * signed value — framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp:130
+       * </pre>
+       *
+       * <code>optional sint64 application_version = 12;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearApplicationVersion() {
+        bitField0_ = (bitField0_ & ~0x00000800);
+        applicationVersion_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long deadlineUnixMs_ ;
+      /**
+       * <pre>
+       * timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+       * </pre>
+       *
+       * <code>uint64 deadline_unix_ms = 13;</code>
+       * @return The deadlineUnixMs.
+       */
+      @java.lang.Override
+      public long getDeadlineUnixMs() {
+        return deadlineUnixMs_;
+      }
+      /**
+       * <pre>
+       * timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+       * </pre>
+       *
+       * <code>uint64 deadline_unix_ms = 13;</code>
+       * @param value The deadlineUnixMs to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeadlineUnixMs(long value) {
+
+        deadlineUnixMs_ = value;
+        bitField0_ |= 0x00001000;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * timestamp — framework/languages/cpp/framework/src/runtime/host/app_instance_spot.cpp:395
+       * </pre>
+       *
+       * <code>uint64 deadline_unix_ms = 13;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDeadlineUnixMs() {
+        bitField0_ = (bitField0_ & ~0x00001000);
+        deadlineUnixMs_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationPrepare)
+    }
+
+    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationPrepare)
+    private static final zlink.experiment.service.v1.ServiceCommands.RelocationPrepare DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationPrepare();
+    }
+
+    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<RelocationPrepare>
+        PARSER = new com.google.protobuf.AbstractParser<RelocationPrepare>() {
+      @java.lang.Override
+      public RelocationPrepare parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<RelocationPrepare> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<RelocationPrepare> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
   public interface HelloOrBuilder extends
       // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.Hello)
       com.google.protobuf.MessageOrBuilder {
@@ -86,12 +12975,6 @@ public final class ServiceCommands {
     zlink.experiment.service.v1.ServiceCommands.Hello.AdmissionCase getAdmissionCase();
   }
   /**
-   * <pre>
-   * Field numbers follow schema order within each message or union. All fit in
-   * one-byte tags. oneof tags replace closed-union discriminators and lengths.
-   * The harness retains the common five-byte command header for both codecs.
-   * </pre>
-   *
    * Protobuf type {@code zlink.experiment.service.v1.Hello}
    */
   public static final class Hello extends
@@ -442,12 +13325,6 @@ public final class ServiceCommands {
       return builder;
     }
     /**
-     * <pre>
-     * Field numbers follow schema order within each message or union. All fit in
-     * one-byte tags. oneof tags replace closed-union discriminators and lengths.
-     * The harness retains the common five-byte command header for both codecs.
-     * </pre>
-     *
      * Protobuf type {@code zlink.experiment.service.v1.Hello}
      */
     public static final class Builder extends
@@ -13404,1890 +26281,6 @@ public final class ServiceCommands {
 
   }
 
-  public interface ActorJoinOrBuilder extends
-      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.ActorJoin)
-      com.google.protobuf.MessageOrBuilder {
-
-    /**
-     * <pre>
-     * 1 is the first field and retains the fixed-width correlation ID.
-     * </pre>
-     *
-     * <code>fixed64 correlation = 1;</code>
-     * @return The correlation.
-     */
-    long getCorrelation();
-
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     * @return Whether the actor field is set.
-     */
-    boolean hasActor();
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     * @return The actor.
-     */
-    zlink.experiment.service.v1.ServiceCommands.RouteFence getActor();
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getActorOrBuilder();
-
-    /**
-     * <pre>
-     * 3 keeps the entry bit as a protobuf boolean.
-     * </pre>
-     *
-     * <code>bool entry = 3;</code>
-     * @return The entry.
-     */
-    boolean getEntry();
-
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     * @return Whether the targetSpot field is set.
-     */
-    boolean hasTargetSpot();
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     * @return The targetSpot.
-     */
-    zlink.experiment.service.v1.ServiceCommands.RouteFence getTargetSpot();
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getTargetSpotOrBuilder();
-
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     * @return Whether the payload field is set.
-     */
-    boolean hasPayload();
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     * @return The payload.
-     */
-    zlink.experiment.service.v1.ServiceCommands.ApplicationPayload getPayload();
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder getPayloadOrBuilder();
-  }
-  /**
-   * Protobuf type {@code zlink.experiment.service.v1.ActorJoin}
-   */
-  public static final class ActorJoin extends
-      com.google.protobuf.GeneratedMessage implements
-      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.ActorJoin)
-      ActorJoinOrBuilder {
-  private static final long serialVersionUID = 0L;
-    static {
-      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
-        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
-        /* major= */ 4,
-        /* minor= */ 30,
-        /* patch= */ 2,
-        /* suffix= */ "",
-        ActorJoin.class.getName());
-    }
-    // Use ActorJoin.newBuilder() to construct.
-    private ActorJoin(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
-      super(builder);
-    }
-    private ActorJoin() {
-    }
-
-    public static final com.google.protobuf.Descriptors.Descriptor
-        getDescriptor() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
-    }
-
-    @java.lang.Override
-    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-        internalGetFieldAccessorTable() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable
-          .ensureFieldAccessorsInitialized(
-              zlink.experiment.service.v1.ServiceCommands.ActorJoin.class, zlink.experiment.service.v1.ServiceCommands.ActorJoin.Builder.class);
-    }
-
-    private int bitField0_;
-    public static final int CORRELATION_FIELD_NUMBER = 1;
-    private long correlation_ = 0L;
-    /**
-     * <pre>
-     * 1 is the first field and retains the fixed-width correlation ID.
-     * </pre>
-     *
-     * <code>fixed64 correlation = 1;</code>
-     * @return The correlation.
-     */
-    @java.lang.Override
-    public long getCorrelation() {
-      return correlation_;
-    }
-
-    public static final int ACTOR_FIELD_NUMBER = 2;
-    private zlink.experiment.service.v1.ServiceCommands.RouteFence actor_;
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     * @return Whether the actor field is set.
-     */
-    @java.lang.Override
-    public boolean hasActor() {
-      return ((bitField0_ & 0x00000001) != 0);
-    }
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     * @return The actor.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RouteFence getActor() {
-      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : actor_;
-    }
-    /**
-     * <pre>
-     * 2 keeps the actor fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getActorOrBuilder() {
-      return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : actor_;
-    }
-
-    public static final int ENTRY_FIELD_NUMBER = 3;
-    private boolean entry_ = false;
-    /**
-     * <pre>
-     * 3 keeps the entry bit as a protobuf boolean.
-     * </pre>
-     *
-     * <code>bool entry = 3;</code>
-     * @return The entry.
-     */
-    @java.lang.Override
-    public boolean getEntry() {
-      return entry_;
-    }
-
-    public static final int TARGET_SPOT_FIELD_NUMBER = 4;
-    private zlink.experiment.service.v1.ServiceCommands.RouteFence targetSpot_;
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     * @return Whether the targetSpot field is set.
-     */
-    @java.lang.Override
-    public boolean hasTargetSpot() {
-      return ((bitField0_ & 0x00000002) != 0);
-    }
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     * @return The targetSpot.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RouteFence getTargetSpot() {
-      return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : targetSpot_;
-    }
-    /**
-     * <pre>
-     * 4 keeps the spot fence as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getTargetSpotOrBuilder() {
-      return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : targetSpot_;
-    }
-
-    public static final int PAYLOAD_FIELD_NUMBER = 5;
-    private zlink.experiment.service.v1.ServiceCommands.ApplicationPayload payload_;
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     * @return Whether the payload field is set.
-     */
-    @java.lang.Override
-    public boolean hasPayload() {
-      return ((bitField0_ & 0x00000004) != 0);
-    }
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     * @return The payload.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ApplicationPayload getPayload() {
-      return payload_ == null ? zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.getDefaultInstance() : payload_;
-    }
-    /**
-     * <pre>
-     * 5 follows the header fields and preserves optional payload presence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder getPayloadOrBuilder() {
-      return payload_ == null ? zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.getDefaultInstance() : payload_;
-    }
-
-    private byte memoizedIsInitialized = -1;
-    @java.lang.Override
-    public final boolean isInitialized() {
-      byte isInitialized = memoizedIsInitialized;
-      if (isInitialized == 1) return true;
-      if (isInitialized == 0) return false;
-
-      memoizedIsInitialized = 1;
-      return true;
-    }
-
-    @java.lang.Override
-    public void writeTo(com.google.protobuf.CodedOutputStream output)
-                        throws java.io.IOException {
-      if (correlation_ != 0L) {
-        output.writeFixed64(1, correlation_);
-      }
-      if (((bitField0_ & 0x00000001) != 0)) {
-        output.writeMessage(2, getActor());
-      }
-      if (entry_ != false) {
-        output.writeBool(3, entry_);
-      }
-      if (((bitField0_ & 0x00000002) != 0)) {
-        output.writeMessage(4, getTargetSpot());
-      }
-      if (((bitField0_ & 0x00000004) != 0)) {
-        output.writeMessage(5, getPayload());
-      }
-      getUnknownFields().writeTo(output);
-    }
-
-    @java.lang.Override
-    public int getSerializedSize() {
-      int size = memoizedSize;
-      if (size != -1) return size;
-
-      size = 0;
-      if (correlation_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(1, correlation_);
-      }
-      if (((bitField0_ & 0x00000001) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(2, getActor());
-      }
-      if (entry_ != false) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeBoolSize(3, entry_);
-      }
-      if (((bitField0_ & 0x00000002) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(4, getTargetSpot());
-      }
-      if (((bitField0_ & 0x00000004) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(5, getPayload());
-      }
-      size += getUnknownFields().getSerializedSize();
-      memoizedSize = size;
-      return size;
-    }
-
-    @java.lang.Override
-    public boolean equals(final java.lang.Object obj) {
-      if (obj == this) {
-       return true;
-      }
-      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.ActorJoin)) {
-        return super.equals(obj);
-      }
-      zlink.experiment.service.v1.ServiceCommands.ActorJoin other = (zlink.experiment.service.v1.ServiceCommands.ActorJoin) obj;
-
-      if (getCorrelation()
-          != other.getCorrelation()) return false;
-      if (hasActor() != other.hasActor()) return false;
-      if (hasActor()) {
-        if (!getActor()
-            .equals(other.getActor())) return false;
-      }
-      if (getEntry()
-          != other.getEntry()) return false;
-      if (hasTargetSpot() != other.hasTargetSpot()) return false;
-      if (hasTargetSpot()) {
-        if (!getTargetSpot()
-            .equals(other.getTargetSpot())) return false;
-      }
-      if (hasPayload() != other.hasPayload()) return false;
-      if (hasPayload()) {
-        if (!getPayload()
-            .equals(other.getPayload())) return false;
-      }
-      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
-      return true;
-    }
-
-    @java.lang.Override
-    public int hashCode() {
-      if (memoizedHashCode != 0) {
-        return memoizedHashCode;
-      }
-      int hash = 41;
-      hash = (19 * hash) + getDescriptor().hashCode();
-      hash = (37 * hash) + CORRELATION_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getCorrelation());
-      if (hasActor()) {
-        hash = (37 * hash) + ACTOR_FIELD_NUMBER;
-        hash = (53 * hash) + getActor().hashCode();
-      }
-      hash = (37 * hash) + ENTRY_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
-          getEntry());
-      if (hasTargetSpot()) {
-        hash = (37 * hash) + TARGET_SPOT_FIELD_NUMBER;
-        hash = (53 * hash) + getTargetSpot().hashCode();
-      }
-      if (hasPayload()) {
-        hash = (37 * hash) + PAYLOAD_FIELD_NUMBER;
-        hash = (53 * hash) + getPayload().hashCode();
-      }
-      hash = (29 * hash) + getUnknownFields().hashCode();
-      memoizedHashCode = hash;
-      return hash;
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        java.nio.ByteBuffer data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        java.nio.ByteBuffer data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        com.google.protobuf.ByteString data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        com.google.protobuf.ByteString data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(byte[] data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        byte[] data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseDelimitedFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseDelimitedFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        com.google.protobuf.CodedInputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin parseFrom(
-        com.google.protobuf.CodedInputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    @java.lang.Override
-    public Builder newBuilderForType() { return newBuilder(); }
-    public static Builder newBuilder() {
-      return DEFAULT_INSTANCE.toBuilder();
-    }
-    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.ActorJoin prototype) {
-      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
-    }
-    @java.lang.Override
-    public Builder toBuilder() {
-      return this == DEFAULT_INSTANCE
-          ? new Builder() : new Builder().mergeFrom(this);
-    }
-
-    @java.lang.Override
-    protected Builder newBuilderForType(
-        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-      Builder builder = new Builder(parent);
-      return builder;
-    }
-    /**
-     * Protobuf type {@code zlink.experiment.service.v1.ActorJoin}
-     */
-    public static final class Builder extends
-        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.ActorJoin)
-        zlink.experiment.service.v1.ServiceCommands.ActorJoinOrBuilder {
-      public static final com.google.protobuf.Descriptors.Descriptor
-          getDescriptor() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
-      }
-
-      @java.lang.Override
-      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-          internalGetFieldAccessorTable() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable
-            .ensureFieldAccessorsInitialized(
-                zlink.experiment.service.v1.ServiceCommands.ActorJoin.class, zlink.experiment.service.v1.ServiceCommands.ActorJoin.Builder.class);
-      }
-
-      // Construct using zlink.experiment.service.v1.ServiceCommands.ActorJoin.newBuilder()
-      private Builder() {
-        maybeForceBuilderInitialization();
-      }
-
-      private Builder(
-          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-        super(parent);
-        maybeForceBuilderInitialization();
-      }
-      private void maybeForceBuilderInitialization() {
-        if (com.google.protobuf.GeneratedMessage
-                .alwaysUseFieldBuilders) {
-          internalGetActorFieldBuilder();
-          internalGetTargetSpotFieldBuilder();
-          internalGetPayloadFieldBuilder();
-        }
-      }
-      @java.lang.Override
-      public Builder clear() {
-        super.clear();
-        bitField0_ = 0;
-        correlation_ = 0L;
-        actor_ = null;
-        if (actorBuilder_ != null) {
-          actorBuilder_.dispose();
-          actorBuilder_ = null;
-        }
-        entry_ = false;
-        targetSpot_ = null;
-        if (targetSpotBuilder_ != null) {
-          targetSpotBuilder_.dispose();
-          targetSpotBuilder_ = null;
-        }
-        payload_ = null;
-        if (payloadBuilder_ != null) {
-          payloadBuilder_.dispose();
-          payloadBuilder_ = null;
-        }
-        return this;
-      }
-
-      @java.lang.Override
-      public com.google.protobuf.Descriptors.Descriptor
-          getDescriptorForType() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstanceForType() {
-        return zlink.experiment.service.v1.ServiceCommands.ActorJoin.getDefaultInstance();
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.ActorJoin build() {
-        zlink.experiment.service.v1.ServiceCommands.ActorJoin result = buildPartial();
-        if (!result.isInitialized()) {
-          throw newUninitializedMessageException(result);
-        }
-        return result;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.ActorJoin buildPartial() {
-        zlink.experiment.service.v1.ServiceCommands.ActorJoin result = new zlink.experiment.service.v1.ServiceCommands.ActorJoin(this);
-        if (bitField0_ != 0) { buildPartial0(result); }
-        onBuilt();
-        return result;
-      }
-
-      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.ActorJoin result) {
-        int from_bitField0_ = bitField0_;
-        if (((from_bitField0_ & 0x00000001) != 0)) {
-          result.correlation_ = correlation_;
-        }
-        int to_bitField0_ = 0;
-        if (((from_bitField0_ & 0x00000002) != 0)) {
-          result.actor_ = actorBuilder_ == null
-              ? actor_
-              : actorBuilder_.build();
-          to_bitField0_ |= 0x00000001;
-        }
-        if (((from_bitField0_ & 0x00000004) != 0)) {
-          result.entry_ = entry_;
-        }
-        if (((from_bitField0_ & 0x00000008) != 0)) {
-          result.targetSpot_ = targetSpotBuilder_ == null
-              ? targetSpot_
-              : targetSpotBuilder_.build();
-          to_bitField0_ |= 0x00000002;
-        }
-        if (((from_bitField0_ & 0x00000010) != 0)) {
-          result.payload_ = payloadBuilder_ == null
-              ? payload_
-              : payloadBuilder_.build();
-          to_bitField0_ |= 0x00000004;
-        }
-        result.bitField0_ |= to_bitField0_;
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(com.google.protobuf.Message other) {
-        if (other instanceof zlink.experiment.service.v1.ServiceCommands.ActorJoin) {
-          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.ActorJoin)other);
-        } else {
-          super.mergeFrom(other);
-          return this;
-        }
-      }
-
-      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.ActorJoin other) {
-        if (other == zlink.experiment.service.v1.ServiceCommands.ActorJoin.getDefaultInstance()) return this;
-        if (other.getCorrelation() != 0L) {
-          setCorrelation(other.getCorrelation());
-        }
-        if (other.hasActor()) {
-          mergeActor(other.getActor());
-        }
-        if (other.getEntry() != false) {
-          setEntry(other.getEntry());
-        }
-        if (other.hasTargetSpot()) {
-          mergeTargetSpot(other.getTargetSpot());
-        }
-        if (other.hasPayload()) {
-          mergePayload(other.getPayload());
-        }
-        this.mergeUnknownFields(other.getUnknownFields());
-        onChanged();
-        return this;
-      }
-
-      @java.lang.Override
-      public final boolean isInitialized() {
-        return true;
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws java.io.IOException {
-        if (extensionRegistry == null) {
-          throw new java.lang.NullPointerException();
-        }
-        try {
-          boolean done = false;
-          while (!done) {
-            int tag = input.readTag();
-            switch (tag) {
-              case 0:
-                done = true;
-                break;
-              case 9: {
-                correlation_ = input.readFixed64();
-                bitField0_ |= 0x00000001;
-                break;
-              } // case 9
-              case 18: {
-                input.readMessage(
-                    internalGetActorFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000002;
-                break;
-              } // case 18
-              case 24: {
-                entry_ = input.readBool();
-                bitField0_ |= 0x00000004;
-                break;
-              } // case 24
-              case 34: {
-                input.readMessage(
-                    internalGetTargetSpotFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000008;
-                break;
-              } // case 34
-              case 42: {
-                input.readMessage(
-                    internalGetPayloadFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000010;
-                break;
-              } // case 42
-              default: {
-                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
-                  done = true; // was an endgroup tag
-                }
-                break;
-              } // default:
-            } // switch (tag)
-          } // while (!done)
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.unwrapIOException();
-        } finally {
-          onChanged();
-        } // finally
-        return this;
-      }
-      private int bitField0_;
-
-      private long correlation_ ;
-      /**
-       * <pre>
-       * 1 is the first field and retains the fixed-width correlation ID.
-       * </pre>
-       *
-       * <code>fixed64 correlation = 1;</code>
-       * @return The correlation.
-       */
-      @java.lang.Override
-      public long getCorrelation() {
-        return correlation_;
-      }
-      /**
-       * <pre>
-       * 1 is the first field and retains the fixed-width correlation ID.
-       * </pre>
-       *
-       * <code>fixed64 correlation = 1;</code>
-       * @param value The correlation to set.
-       * @return This builder for chaining.
-       */
-      public Builder setCorrelation(long value) {
-
-        correlation_ = value;
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 is the first field and retains the fixed-width correlation ID.
-       * </pre>
-       *
-       * <code>fixed64 correlation = 1;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearCorrelation() {
-        bitField0_ = (bitField0_ & ~0x00000001);
-        correlation_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.RouteFence actor_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder> actorBuilder_;
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       * @return Whether the actor field is set.
-       */
-      public boolean hasActor() {
-        return ((bitField0_ & 0x00000002) != 0);
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       * @return The actor.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFence getActor() {
-        if (actorBuilder_ == null) {
-          return actor_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : actor_;
-        } else {
-          return actorBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public Builder setActor(zlink.experiment.service.v1.ServiceCommands.RouteFence value) {
-        if (actorBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          actor_ = value;
-        } else {
-          actorBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000002;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public Builder setActor(
-          zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder builderForValue) {
-        if (actorBuilder_ == null) {
-          actor_ = builderForValue.build();
-        } else {
-          actorBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000002;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public Builder mergeActor(zlink.experiment.service.v1.ServiceCommands.RouteFence value) {
-        if (actorBuilder_ == null) {
-          if (((bitField0_ & 0x00000002) != 0) &&
-            actor_ != null &&
-            actor_ != zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance()) {
-            getActorBuilder().mergeFrom(value);
-          } else {
-            actor_ = value;
-          }
-        } else {
-          actorBuilder_.mergeFrom(value);
-        }
-        if (actor_ != null) {
-          bitField0_ |= 0x00000002;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public Builder clearActor() {
-        bitField0_ = (bitField0_ & ~0x00000002);
-        actor_ = null;
-        if (actorBuilder_ != null) {
-          actorBuilder_.dispose();
-          actorBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder getActorBuilder() {
-        bitField0_ |= 0x00000002;
-        onChanged();
-        return internalGetActorFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getActorOrBuilder() {
-        if (actorBuilder_ != null) {
-          return actorBuilder_.getMessageOrBuilder();
-        } else {
-          return actor_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : actor_;
-        }
-      }
-      /**
-       * <pre>
-       * 2 keeps the actor fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence actor = 2;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder> 
-          internalGetActorFieldBuilder() {
-        if (actorBuilder_ == null) {
-          actorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder>(
-                  getActor(),
-                  getParentForChildren(),
-                  isClean());
-          actor_ = null;
-        }
-        return actorBuilder_;
-      }
-
-      private boolean entry_ ;
-      /**
-       * <pre>
-       * 3 keeps the entry bit as a protobuf boolean.
-       * </pre>
-       *
-       * <code>bool entry = 3;</code>
-       * @return The entry.
-       */
-      @java.lang.Override
-      public boolean getEntry() {
-        return entry_;
-      }
-      /**
-       * <pre>
-       * 3 keeps the entry bit as a protobuf boolean.
-       * </pre>
-       *
-       * <code>bool entry = 3;</code>
-       * @param value The entry to set.
-       * @return This builder for chaining.
-       */
-      public Builder setEntry(boolean value) {
-
-        entry_ = value;
-        bitField0_ |= 0x00000004;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 3 keeps the entry bit as a protobuf boolean.
-       * </pre>
-       *
-       * <code>bool entry = 3;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearEntry() {
-        bitField0_ = (bitField0_ & ~0x00000004);
-        entry_ = false;
-        onChanged();
-        return this;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.RouteFence targetSpot_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder> targetSpotBuilder_;
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       * @return Whether the targetSpot field is set.
-       */
-      public boolean hasTargetSpot() {
-        return ((bitField0_ & 0x00000008) != 0);
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       * @return The targetSpot.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFence getTargetSpot() {
-        if (targetSpotBuilder_ == null) {
-          return targetSpot_ == null ? zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : targetSpot_;
-        } else {
-          return targetSpotBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public Builder setTargetSpot(zlink.experiment.service.v1.ServiceCommands.RouteFence value) {
-        if (targetSpotBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          targetSpot_ = value;
-        } else {
-          targetSpotBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public Builder setTargetSpot(
-          zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder builderForValue) {
-        if (targetSpotBuilder_ == null) {
-          targetSpot_ = builderForValue.build();
-        } else {
-          targetSpotBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public Builder mergeTargetSpot(zlink.experiment.service.v1.ServiceCommands.RouteFence value) {
-        if (targetSpotBuilder_ == null) {
-          if (((bitField0_ & 0x00000008) != 0) &&
-            targetSpot_ != null &&
-            targetSpot_ != zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance()) {
-            getTargetSpotBuilder().mergeFrom(value);
-          } else {
-            targetSpot_ = value;
-          }
-        } else {
-          targetSpotBuilder_.mergeFrom(value);
-        }
-        if (targetSpot_ != null) {
-          bitField0_ |= 0x00000008;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public Builder clearTargetSpot() {
-        bitField0_ = (bitField0_ & ~0x00000008);
-        targetSpot_ = null;
-        if (targetSpotBuilder_ != null) {
-          targetSpotBuilder_.dispose();
-          targetSpotBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder getTargetSpotBuilder() {
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return internalGetTargetSpotFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder getTargetSpotOrBuilder() {
-        if (targetSpotBuilder_ != null) {
-          return targetSpotBuilder_.getMessageOrBuilder();
-        } else {
-          return targetSpot_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.RouteFence.getDefaultInstance() : targetSpot_;
-        }
-      }
-      /**
-       * <pre>
-       * 4 keeps the spot fence as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RouteFence target_spot = 4;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder> 
-          internalGetTargetSpotFieldBuilder() {
-        if (targetSpotBuilder_ == null) {
-          targetSpotBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.RouteFence, zlink.experiment.service.v1.ServiceCommands.RouteFence.Builder, zlink.experiment.service.v1.ServiceCommands.RouteFenceOrBuilder>(
-                  getTargetSpot(),
-                  getParentForChildren(),
-                  isClean());
-          targetSpot_ = null;
-        }
-        return targetSpotBuilder_;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.ApplicationPayload payload_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ApplicationPayload, zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.Builder, zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder> payloadBuilder_;
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       * @return Whether the payload field is set.
-       */
-      public boolean hasPayload() {
-        return ((bitField0_ & 0x00000010) != 0);
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       * @return The payload.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ApplicationPayload getPayload() {
-        if (payloadBuilder_ == null) {
-          return payload_ == null ? zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.getDefaultInstance() : payload_;
-        } else {
-          return payloadBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public Builder setPayload(zlink.experiment.service.v1.ServiceCommands.ApplicationPayload value) {
-        if (payloadBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          payload_ = value;
-        } else {
-          payloadBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000010;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public Builder setPayload(
-          zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.Builder builderForValue) {
-        if (payloadBuilder_ == null) {
-          payload_ = builderForValue.build();
-        } else {
-          payloadBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000010;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public Builder mergePayload(zlink.experiment.service.v1.ServiceCommands.ApplicationPayload value) {
-        if (payloadBuilder_ == null) {
-          if (((bitField0_ & 0x00000010) != 0) &&
-            payload_ != null &&
-            payload_ != zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.getDefaultInstance()) {
-            getPayloadBuilder().mergeFrom(value);
-          } else {
-            payload_ = value;
-          }
-        } else {
-          payloadBuilder_.mergeFrom(value);
-        }
-        if (payload_ != null) {
-          bitField0_ |= 0x00000010;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public Builder clearPayload() {
-        bitField0_ = (bitField0_ & ~0x00000010);
-        payload_ = null;
-        if (payloadBuilder_ != null) {
-          payloadBuilder_.dispose();
-          payloadBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.Builder getPayloadBuilder() {
-        bitField0_ |= 0x00000010;
-        onChanged();
-        return internalGetPayloadFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder getPayloadOrBuilder() {
-        if (payloadBuilder_ != null) {
-          return payloadBuilder_.getMessageOrBuilder();
-        } else {
-          return payload_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.getDefaultInstance() : payload_;
-        }
-      }
-      /**
-       * <pre>
-       * 5 follows the header fields and preserves optional payload presence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ApplicationPayload payload = 5;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ApplicationPayload, zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.Builder, zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder> 
-          internalGetPayloadFieldBuilder() {
-        if (payloadBuilder_ == null) {
-          payloadBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.ApplicationPayload, zlink.experiment.service.v1.ServiceCommands.ApplicationPayload.Builder, zlink.experiment.service.v1.ServiceCommands.ApplicationPayloadOrBuilder>(
-                  getPayload(),
-                  getParentForChildren(),
-                  isClean());
-          payload_ = null;
-        }
-        return payloadBuilder_;
-      }
-
-      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.ActorJoin)
-    }
-
-    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.ActorJoin)
-    private static final zlink.experiment.service.v1.ServiceCommands.ActorJoin DEFAULT_INSTANCE;
-    static {
-      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.ActorJoin();
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstance() {
-      return DEFAULT_INSTANCE;
-    }
-
-    private static final com.google.protobuf.Parser<ActorJoin>
-        PARSER = new com.google.protobuf.AbstractParser<ActorJoin>() {
-      @java.lang.Override
-      public ActorJoin parsePartialFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws com.google.protobuf.InvalidProtocolBufferException {
-        Builder builder = newBuilder();
-        try {
-          builder.mergeFrom(input, extensionRegistry);
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.setUnfinishedMessage(builder.buildPartial());
-        } catch (com.google.protobuf.UninitializedMessageException e) {
-          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
-        } catch (java.io.IOException e) {
-          throw new com.google.protobuf.InvalidProtocolBufferException(e)
-              .setUnfinishedMessage(builder.buildPartial());
-        }
-        return builder.buildPartial();
-      }
-    };
-
-    public static com.google.protobuf.Parser<ActorJoin> parser() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public com.google.protobuf.Parser<ActorJoin> getParserForType() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ActorJoin getDefaultInstanceForType() {
-      return DEFAULT_INSTANCE;
-    }
-
-  }
-
-  public interface RelocationIdOrBuilder extends
-      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationId)
-      com.google.protobuf.MessageOrBuilder {
-
-    /**
-     * <pre>
-     * 1 retains the high 64-bit word of the opaque identifier.
-     * </pre>
-     *
-     * <code>fixed64 high = 1;</code>
-     * @return The high.
-     */
-    long getHigh();
-
-    /**
-     * <pre>
-     * 2 retains the low 64-bit word of the opaque identifier.
-     * </pre>
-     *
-     * <code>fixed64 low = 2;</code>
-     * @return The low.
-     */
-    long getLow();
-  }
-  /**
-   * Protobuf type {@code zlink.experiment.service.v1.RelocationId}
-   */
-  public static final class RelocationId extends
-      com.google.protobuf.GeneratedMessage implements
-      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationId)
-      RelocationIdOrBuilder {
-  private static final long serialVersionUID = 0L;
-    static {
-      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
-        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
-        /* major= */ 4,
-        /* minor= */ 30,
-        /* patch= */ 2,
-        /* suffix= */ "",
-        RelocationId.class.getName());
-    }
-    // Use RelocationId.newBuilder() to construct.
-    private RelocationId(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
-      super(builder);
-    }
-    private RelocationId() {
-    }
-
-    public static final com.google.protobuf.Descriptors.Descriptor
-        getDescriptor() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
-    }
-
-    @java.lang.Override
-    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-        internalGetFieldAccessorTable() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable
-          .ensureFieldAccessorsInitialized(
-              zlink.experiment.service.v1.ServiceCommands.RelocationId.class, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder.class);
-    }
-
-    public static final int HIGH_FIELD_NUMBER = 1;
-    private long high_ = 0L;
-    /**
-     * <pre>
-     * 1 retains the high 64-bit word of the opaque identifier.
-     * </pre>
-     *
-     * <code>fixed64 high = 1;</code>
-     * @return The high.
-     */
-    @java.lang.Override
-    public long getHigh() {
-      return high_;
-    }
-
-    public static final int LOW_FIELD_NUMBER = 2;
-    private long low_ = 0L;
-    /**
-     * <pre>
-     * 2 retains the low 64-bit word of the opaque identifier.
-     * </pre>
-     *
-     * <code>fixed64 low = 2;</code>
-     * @return The low.
-     */
-    @java.lang.Override
-    public long getLow() {
-      return low_;
-    }
-
-    private byte memoizedIsInitialized = -1;
-    @java.lang.Override
-    public final boolean isInitialized() {
-      byte isInitialized = memoizedIsInitialized;
-      if (isInitialized == 1) return true;
-      if (isInitialized == 0) return false;
-
-      memoizedIsInitialized = 1;
-      return true;
-    }
-
-    @java.lang.Override
-    public void writeTo(com.google.protobuf.CodedOutputStream output)
-                        throws java.io.IOException {
-      if (high_ != 0L) {
-        output.writeFixed64(1, high_);
-      }
-      if (low_ != 0L) {
-        output.writeFixed64(2, low_);
-      }
-      getUnknownFields().writeTo(output);
-    }
-
-    @java.lang.Override
-    public int getSerializedSize() {
-      int size = memoizedSize;
-      if (size != -1) return size;
-
-      size = 0;
-      if (high_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(1, high_);
-      }
-      if (low_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(2, low_);
-      }
-      size += getUnknownFields().getSerializedSize();
-      memoizedSize = size;
-      return size;
-    }
-
-    @java.lang.Override
-    public boolean equals(final java.lang.Object obj) {
-      if (obj == this) {
-       return true;
-      }
-      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationId)) {
-        return super.equals(obj);
-      }
-      zlink.experiment.service.v1.ServiceCommands.RelocationId other = (zlink.experiment.service.v1.ServiceCommands.RelocationId) obj;
-
-      if (getHigh()
-          != other.getHigh()) return false;
-      if (getLow()
-          != other.getLow()) return false;
-      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
-      return true;
-    }
-
-    @java.lang.Override
-    public int hashCode() {
-      if (memoizedHashCode != 0) {
-        return memoizedHashCode;
-      }
-      int hash = 41;
-      hash = (19 * hash) + getDescriptor().hashCode();
-      hash = (37 * hash) + HIGH_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getHigh());
-      hash = (37 * hash) + LOW_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getLow());
-      hash = (29 * hash) + getUnknownFields().hashCode();
-      memoizedHashCode = hash;
-      return hash;
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        java.nio.ByteBuffer data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        java.nio.ByteBuffer data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        com.google.protobuf.ByteString data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        com.google.protobuf.ByteString data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(byte[] data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        byte[] data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseDelimitedFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseDelimitedFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        com.google.protobuf.CodedInputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId parseFrom(
-        com.google.protobuf.CodedInputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    @java.lang.Override
-    public Builder newBuilderForType() { return newBuilder(); }
-    public static Builder newBuilder() {
-      return DEFAULT_INSTANCE.toBuilder();
-    }
-    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationId prototype) {
-      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
-    }
-    @java.lang.Override
-    public Builder toBuilder() {
-      return this == DEFAULT_INSTANCE
-          ? new Builder() : new Builder().mergeFrom(this);
-    }
-
-    @java.lang.Override
-    protected Builder newBuilderForType(
-        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-      Builder builder = new Builder(parent);
-      return builder;
-    }
-    /**
-     * Protobuf type {@code zlink.experiment.service.v1.RelocationId}
-     */
-    public static final class Builder extends
-        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationId)
-        zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder {
-      public static final com.google.protobuf.Descriptors.Descriptor
-          getDescriptor() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
-      }
-
-      @java.lang.Override
-      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-          internalGetFieldAccessorTable() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable
-            .ensureFieldAccessorsInitialized(
-                zlink.experiment.service.v1.ServiceCommands.RelocationId.class, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder.class);
-      }
-
-      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationId.newBuilder()
-      private Builder() {
-
-      }
-
-      private Builder(
-          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-        super(parent);
-
-      }
-      @java.lang.Override
-      public Builder clear() {
-        super.clear();
-        bitField0_ = 0;
-        high_ = 0L;
-        low_ = 0L;
-        return this;
-      }
-
-      @java.lang.Override
-      public com.google.protobuf.Descriptors.Descriptor
-          getDescriptorForType() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstanceForType() {
-        return zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance();
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationId build() {
-        zlink.experiment.service.v1.ServiceCommands.RelocationId result = buildPartial();
-        if (!result.isInitialized()) {
-          throw newUninitializedMessageException(result);
-        }
-        return result;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationId buildPartial() {
-        zlink.experiment.service.v1.ServiceCommands.RelocationId result = new zlink.experiment.service.v1.ServiceCommands.RelocationId(this);
-        if (bitField0_ != 0) { buildPartial0(result); }
-        onBuilt();
-        return result;
-      }
-
-      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationId result) {
-        int from_bitField0_ = bitField0_;
-        if (((from_bitField0_ & 0x00000001) != 0)) {
-          result.high_ = high_;
-        }
-        if (((from_bitField0_ & 0x00000002) != 0)) {
-          result.low_ = low_;
-        }
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(com.google.protobuf.Message other) {
-        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationId) {
-          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationId)other);
-        } else {
-          super.mergeFrom(other);
-          return this;
-        }
-      }
-
-      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationId other) {
-        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance()) return this;
-        if (other.getHigh() != 0L) {
-          setHigh(other.getHigh());
-        }
-        if (other.getLow() != 0L) {
-          setLow(other.getLow());
-        }
-        this.mergeUnknownFields(other.getUnknownFields());
-        onChanged();
-        return this;
-      }
-
-      @java.lang.Override
-      public final boolean isInitialized() {
-        return true;
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws java.io.IOException {
-        if (extensionRegistry == null) {
-          throw new java.lang.NullPointerException();
-        }
-        try {
-          boolean done = false;
-          while (!done) {
-            int tag = input.readTag();
-            switch (tag) {
-              case 0:
-                done = true;
-                break;
-              case 9: {
-                high_ = input.readFixed64();
-                bitField0_ |= 0x00000001;
-                break;
-              } // case 9
-              case 17: {
-                low_ = input.readFixed64();
-                bitField0_ |= 0x00000002;
-                break;
-              } // case 17
-              default: {
-                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
-                  done = true; // was an endgroup tag
-                }
-                break;
-              } // default:
-            } // switch (tag)
-          } // while (!done)
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.unwrapIOException();
-        } finally {
-          onChanged();
-        } // finally
-        return this;
-      }
-      private int bitField0_;
-
-      private long high_ ;
-      /**
-       * <pre>
-       * 1 retains the high 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 high = 1;</code>
-       * @return The high.
-       */
-      @java.lang.Override
-      public long getHigh() {
-        return high_;
-      }
-      /**
-       * <pre>
-       * 1 retains the high 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 high = 1;</code>
-       * @param value The high to set.
-       * @return This builder for chaining.
-       */
-      public Builder setHigh(long value) {
-
-        high_ = value;
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 retains the high 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 high = 1;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearHigh() {
-        bitField0_ = (bitField0_ & ~0x00000001);
-        high_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private long low_ ;
-      /**
-       * <pre>
-       * 2 retains the low 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 low = 2;</code>
-       * @return The low.
-       */
-      @java.lang.Override
-      public long getLow() {
-        return low_;
-      }
-      /**
-       * <pre>
-       * 2 retains the low 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 low = 2;</code>
-       * @param value The low to set.
-       * @return This builder for chaining.
-       */
-      public Builder setLow(long value) {
-
-        low_ = value;
-        bitField0_ |= 0x00000002;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 retains the low 64-bit word of the opaque identifier.
-       * </pre>
-       *
-       * <code>fixed64 low = 2;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearLow() {
-        bitField0_ = (bitField0_ & ~0x00000002);
-        low_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationId)
-    }
-
-    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationId)
-    private static final zlink.experiment.service.v1.ServiceCommands.RelocationId DEFAULT_INSTANCE;
-    static {
-      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationId();
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstance() {
-      return DEFAULT_INSTANCE;
-    }
-
-    private static final com.google.protobuf.Parser<RelocationId>
-        PARSER = new com.google.protobuf.AbstractParser<RelocationId>() {
-      @java.lang.Override
-      public RelocationId parsePartialFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws com.google.protobuf.InvalidProtocolBufferException {
-        Builder builder = newBuilder();
-        try {
-          builder.mergeFrom(input, extensionRegistry);
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.setUnfinishedMessage(builder.buildPartial());
-        } catch (com.google.protobuf.UninitializedMessageException e) {
-          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
-        } catch (java.io.IOException e) {
-          throw new com.google.protobuf.InvalidProtocolBufferException(e)
-              .setUnfinishedMessage(builder.buildPartial());
-        }
-        return builder.buildPartial();
-      }
-    };
-
-    public static com.google.protobuf.Parser<RelocationId> parser() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public com.google.protobuf.Parser<RelocationId> getParserForType() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RelocationId getDefaultInstanceForType() {
-      return DEFAULT_INSTANCE;
-    }
-
-  }
-
   public interface CoordinatorFenceOrBuilder extends
       // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.CoordinatorFence)
       com.google.protobuf.MessageOrBuilder {
@@ -19965,2250 +30958,71 @@ public final class ServiceCommands {
 
   }
 
-  public interface RelocationPrepareOrBuilder extends
-      // @@protoc_insertion_point(interface_extends:zlink.experiment.service.v1.RelocationPrepare)
-      com.google.protobuf.MessageOrBuilder {
-
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     * @return Whether the relocation field is set.
-     */
-    boolean hasRelocation();
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     * @return The relocation.
-     */
-    zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation();
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder();
-
-    /**
-     * <pre>
-     * 2 keeps the attempt generation's fixed 64-bit width.
-     * </pre>
-     *
-     * <code>fixed64 target_attempt_generation = 2;</code>
-     * @return The targetAttemptGeneration.
-     */
-    long getTargetAttemptGeneration();
-
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     * @return Whether the coordinator field is set.
-     */
-    boolean hasCoordinator();
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     * @return The coordinator.
-     */
-    zlink.experiment.service.v1.ServiceCommands.CoordinatorFence getCoordinator();
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder getCoordinatorOrBuilder();
-
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     * @return Whether the target field is set.
-     */
-    boolean hasTarget();
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     * @return The target.
-     */
-    zlink.experiment.service.v1.ServiceCommands.TargetFence getTarget();
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder getTargetOrBuilder();
-
-    /**
-     * <pre>
-     * 5 preserves the small numeric role enum; prepare requires source.
-     * </pre>
-     *
-     * <code>uint32 initiator_role = 5;</code>
-     * @return The initiatorRole.
-     */
-    int getInitiatorRole();
-
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     * @return Whether the object field is set.
-     */
-    boolean hasObject();
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     * @return The object.
-     */
-    zlink.experiment.service.v1.ServiceCommands.ObjectIdentity getObject();
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     */
-    zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder getObjectOrBuilder();
-
-    /**
-     * <pre>
-     * 7 follows object identity; routing IDs are opaque bytes.
-     * </pre>
-     *
-     * <code>bytes source_node_rid = 7;</code>
-     * @return The sourceNodeRid.
-     */
-    com.google.protobuf.ByteString getSourceNodeRid();
-
-    /**
-     * <pre>
-     * 8 keeps the source generation's fixed 64-bit width.
-     * </pre>
-     *
-     * <code>fixed64 source_node_generation = 8;</code>
-     * @return The sourceNodeGeneration.
-     */
-    long getSourceNodeGeneration();
-
-    /**
-     * <pre>
-     * 9 retains the fixed 64-bit length used by the legacy layout.
-     * </pre>
-     *
-     * <code>fixed64 payload_total_length = 9;</code>
-     * @return The payloadTotalLength.
-     */
-    long getPayloadTotalLength();
-
-    /**
-     * <pre>
-     * 10 preserves the unsigned count; varint favors small counts.
-     * </pre>
-     *
-     * <code>uint32 payload_chunk_count = 10;</code>
-     * @return The payloadChunkCount.
-     */
-    int getPayloadChunkCount();
-
-    /**
-     * <pre>
-     * 11 keeps the CRC's fixed 32 random-looking bits.
-     * </pre>
-     *
-     * <code>fixed32 payload_checksum_crc32c = 11;</code>
-     * @return The payloadChecksumCrc32c.
-     */
-    int getPayloadChecksumCrc32C();
-
-    /**
-     * <pre>
-     * 12 uses varint for often-small nonnegative i64 versions.
-     * </pre>
-     *
-     * <code>uint64 application_version = 12;</code>
-     * @return The applicationVersion.
-     */
-    long getApplicationVersion();
-
-    /**
-     * <pre>
-     * 13 retains the fixed 64-bit deadline used by the legacy layout.
-     * </pre>
-     *
-     * <code>fixed64 deadline_unix_ms = 13;</code>
-     * @return The deadlineUnixMs.
-     */
-    long getDeadlineUnixMs();
-  }
-  /**
-   * Protobuf type {@code zlink.experiment.service.v1.RelocationPrepare}
-   */
-  public static final class RelocationPrepare extends
-      com.google.protobuf.GeneratedMessage implements
-      // @@protoc_insertion_point(message_implements:zlink.experiment.service.v1.RelocationPrepare)
-      RelocationPrepareOrBuilder {
-  private static final long serialVersionUID = 0L;
-    static {
-      com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
-        com.google.protobuf.RuntimeVersion.RuntimeDomain.PUBLIC,
-        /* major= */ 4,
-        /* minor= */ 30,
-        /* patch= */ 2,
-        /* suffix= */ "",
-        RelocationPrepare.class.getName());
-    }
-    // Use RelocationPrepare.newBuilder() to construct.
-    private RelocationPrepare(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
-      super(builder);
-    }
-    private RelocationPrepare() {
-      sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
-    }
-
-    public static final com.google.protobuf.Descriptors.Descriptor
-        getDescriptor() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
-    }
-
-    @java.lang.Override
-    protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-        internalGetFieldAccessorTable() {
-      return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable
-          .ensureFieldAccessorsInitialized(
-              zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.class, zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.Builder.class);
-    }
-
-    private int bitField0_;
-    public static final int RELOCATION_FIELD_NUMBER = 1;
-    private zlink.experiment.service.v1.ServiceCommands.RelocationId relocation_;
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     * @return Whether the relocation field is set.
-     */
-    @java.lang.Override
-    public boolean hasRelocation() {
-      return ((bitField0_ & 0x00000001) != 0);
-    }
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     * @return The relocation.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation() {
-      return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
-    }
-    /**
-     * <pre>
-     * 1 carries the two-word ID as a nested record.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder() {
-      return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
-    }
-
-    public static final int TARGET_ATTEMPT_GENERATION_FIELD_NUMBER = 2;
-    private long targetAttemptGeneration_ = 0L;
-    /**
-     * <pre>
-     * 2 keeps the attempt generation's fixed 64-bit width.
-     * </pre>
-     *
-     * <code>fixed64 target_attempt_generation = 2;</code>
-     * @return The targetAttemptGeneration.
-     */
-    @java.lang.Override
-    public long getTargetAttemptGeneration() {
-      return targetAttemptGeneration_;
-    }
-
-    public static final int COORDINATOR_FIELD_NUMBER = 3;
-    private zlink.experiment.service.v1.ServiceCommands.CoordinatorFence coordinator_;
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     * @return Whether the coordinator field is set.
-     */
-    @java.lang.Override
-    public boolean hasCoordinator() {
-      return ((bitField0_ & 0x00000002) != 0);
-    }
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     * @return The coordinator.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.CoordinatorFence getCoordinator() {
-      return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.getDefaultInstance() : coordinator_;
-    }
-    /**
-     * <pre>
-     * 3 groups the coordinator fence.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder getCoordinatorOrBuilder() {
-      return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.getDefaultInstance() : coordinator_;
-    }
-
-    public static final int TARGET_FIELD_NUMBER = 4;
-    private zlink.experiment.service.v1.ServiceCommands.TargetFence target_;
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     * @return Whether the target field is set.
-     */
-    @java.lang.Override
-    public boolean hasTarget() {
-      return ((bitField0_ & 0x00000004) != 0);
-    }
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     * @return The target.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.TargetFence getTarget() {
-      return target_ == null ? zlink.experiment.service.v1.ServiceCommands.TargetFence.getDefaultInstance() : target_;
-    }
-    /**
-     * <pre>
-     * 4 groups the target fence after the coordinator.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder getTargetOrBuilder() {
-      return target_ == null ? zlink.experiment.service.v1.ServiceCommands.TargetFence.getDefaultInstance() : target_;
-    }
-
-    public static final int INITIATOR_ROLE_FIELD_NUMBER = 5;
-    private int initiatorRole_ = 0;
-    /**
-     * <pre>
-     * 5 preserves the small numeric role enum; prepare requires source.
-     * </pre>
-     *
-     * <code>uint32 initiator_role = 5;</code>
-     * @return The initiatorRole.
-     */
-    @java.lang.Override
-    public int getInitiatorRole() {
-      return initiatorRole_;
-    }
-
-    public static final int OBJECT_FIELD_NUMBER = 6;
-    private zlink.experiment.service.v1.ServiceCommands.ObjectIdentity object_;
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     * @return Whether the object field is set.
-     */
-    @java.lang.Override
-    public boolean hasObject() {
-      return ((bitField0_ & 0x00000008) != 0);
-    }
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     * @return The object.
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ObjectIdentity getObject() {
-      return object_ == null ? zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.getDefaultInstance() : object_;
-    }
-    /**
-     * <pre>
-     * 6 holds the nested object identity union.
-     * </pre>
-     *
-     * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-     */
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder getObjectOrBuilder() {
-      return object_ == null ? zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.getDefaultInstance() : object_;
-    }
-
-    public static final int SOURCE_NODE_RID_FIELD_NUMBER = 7;
-    private com.google.protobuf.ByteString sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
-    /**
-     * <pre>
-     * 7 follows object identity; routing IDs are opaque bytes.
-     * </pre>
-     *
-     * <code>bytes source_node_rid = 7;</code>
-     * @return The sourceNodeRid.
-     */
-    @java.lang.Override
-    public com.google.protobuf.ByteString getSourceNodeRid() {
-      return sourceNodeRid_;
-    }
-
-    public static final int SOURCE_NODE_GENERATION_FIELD_NUMBER = 8;
-    private long sourceNodeGeneration_ = 0L;
-    /**
-     * <pre>
-     * 8 keeps the source generation's fixed 64-bit width.
-     * </pre>
-     *
-     * <code>fixed64 source_node_generation = 8;</code>
-     * @return The sourceNodeGeneration.
-     */
-    @java.lang.Override
-    public long getSourceNodeGeneration() {
-      return sourceNodeGeneration_;
-    }
-
-    public static final int PAYLOAD_TOTAL_LENGTH_FIELD_NUMBER = 9;
-    private long payloadTotalLength_ = 0L;
-    /**
-     * <pre>
-     * 9 retains the fixed 64-bit length used by the legacy layout.
-     * </pre>
-     *
-     * <code>fixed64 payload_total_length = 9;</code>
-     * @return The payloadTotalLength.
-     */
-    @java.lang.Override
-    public long getPayloadTotalLength() {
-      return payloadTotalLength_;
-    }
-
-    public static final int PAYLOAD_CHUNK_COUNT_FIELD_NUMBER = 10;
-    private int payloadChunkCount_ = 0;
-    /**
-     * <pre>
-     * 10 preserves the unsigned count; varint favors small counts.
-     * </pre>
-     *
-     * <code>uint32 payload_chunk_count = 10;</code>
-     * @return The payloadChunkCount.
-     */
-    @java.lang.Override
-    public int getPayloadChunkCount() {
-      return payloadChunkCount_;
-    }
-
-    public static final int PAYLOAD_CHECKSUM_CRC32C_FIELD_NUMBER = 11;
-    private int payloadChecksumCrc32C_ = 0;
-    /**
-     * <pre>
-     * 11 keeps the CRC's fixed 32 random-looking bits.
-     * </pre>
-     *
-     * <code>fixed32 payload_checksum_crc32c = 11;</code>
-     * @return The payloadChecksumCrc32c.
-     */
-    @java.lang.Override
-    public int getPayloadChecksumCrc32C() {
-      return payloadChecksumCrc32C_;
-    }
-
-    public static final int APPLICATION_VERSION_FIELD_NUMBER = 12;
-    private long applicationVersion_ = 0L;
-    /**
-     * <pre>
-     * 12 uses varint for often-small nonnegative i64 versions.
-     * </pre>
-     *
-     * <code>uint64 application_version = 12;</code>
-     * @return The applicationVersion.
-     */
-    @java.lang.Override
-    public long getApplicationVersion() {
-      return applicationVersion_;
-    }
-
-    public static final int DEADLINE_UNIX_MS_FIELD_NUMBER = 13;
-    private long deadlineUnixMs_ = 0L;
-    /**
-     * <pre>
-     * 13 retains the fixed 64-bit deadline used by the legacy layout.
-     * </pre>
-     *
-     * <code>fixed64 deadline_unix_ms = 13;</code>
-     * @return The deadlineUnixMs.
-     */
-    @java.lang.Override
-    public long getDeadlineUnixMs() {
-      return deadlineUnixMs_;
-    }
-
-    private byte memoizedIsInitialized = -1;
-    @java.lang.Override
-    public final boolean isInitialized() {
-      byte isInitialized = memoizedIsInitialized;
-      if (isInitialized == 1) return true;
-      if (isInitialized == 0) return false;
-
-      memoizedIsInitialized = 1;
-      return true;
-    }
-
-    @java.lang.Override
-    public void writeTo(com.google.protobuf.CodedOutputStream output)
-                        throws java.io.IOException {
-      if (((bitField0_ & 0x00000001) != 0)) {
-        output.writeMessage(1, getRelocation());
-      }
-      if (targetAttemptGeneration_ != 0L) {
-        output.writeFixed64(2, targetAttemptGeneration_);
-      }
-      if (((bitField0_ & 0x00000002) != 0)) {
-        output.writeMessage(3, getCoordinator());
-      }
-      if (((bitField0_ & 0x00000004) != 0)) {
-        output.writeMessage(4, getTarget());
-      }
-      if (initiatorRole_ != 0) {
-        output.writeUInt32(5, initiatorRole_);
-      }
-      if (((bitField0_ & 0x00000008) != 0)) {
-        output.writeMessage(6, getObject());
-      }
-      if (!sourceNodeRid_.isEmpty()) {
-        output.writeBytes(7, sourceNodeRid_);
-      }
-      if (sourceNodeGeneration_ != 0L) {
-        output.writeFixed64(8, sourceNodeGeneration_);
-      }
-      if (payloadTotalLength_ != 0L) {
-        output.writeFixed64(9, payloadTotalLength_);
-      }
-      if (payloadChunkCount_ != 0) {
-        output.writeUInt32(10, payloadChunkCount_);
-      }
-      if (payloadChecksumCrc32C_ != 0) {
-        output.writeFixed32(11, payloadChecksumCrc32C_);
-      }
-      if (applicationVersion_ != 0L) {
-        output.writeUInt64(12, applicationVersion_);
-      }
-      if (deadlineUnixMs_ != 0L) {
-        output.writeFixed64(13, deadlineUnixMs_);
-      }
-      getUnknownFields().writeTo(output);
-    }
-
-    @java.lang.Override
-    public int getSerializedSize() {
-      int size = memoizedSize;
-      if (size != -1) return size;
-
-      size = 0;
-      if (((bitField0_ & 0x00000001) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(1, getRelocation());
-      }
-      if (targetAttemptGeneration_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(2, targetAttemptGeneration_);
-      }
-      if (((bitField0_ & 0x00000002) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(3, getCoordinator());
-      }
-      if (((bitField0_ & 0x00000004) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(4, getTarget());
-      }
-      if (initiatorRole_ != 0) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeUInt32Size(5, initiatorRole_);
-      }
-      if (((bitField0_ & 0x00000008) != 0)) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeMessageSize(6, getObject());
-      }
-      if (!sourceNodeRid_.isEmpty()) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeBytesSize(7, sourceNodeRid_);
-      }
-      if (sourceNodeGeneration_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(8, sourceNodeGeneration_);
-      }
-      if (payloadTotalLength_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(9, payloadTotalLength_);
-      }
-      if (payloadChunkCount_ != 0) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeUInt32Size(10, payloadChunkCount_);
-      }
-      if (payloadChecksumCrc32C_ != 0) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed32Size(11, payloadChecksumCrc32C_);
-      }
-      if (applicationVersion_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeUInt64Size(12, applicationVersion_);
-      }
-      if (deadlineUnixMs_ != 0L) {
-        size += com.google.protobuf.CodedOutputStream
-          .computeFixed64Size(13, deadlineUnixMs_);
-      }
-      size += getUnknownFields().getSerializedSize();
-      memoizedSize = size;
-      return size;
-    }
-
-    @java.lang.Override
-    public boolean equals(final java.lang.Object obj) {
-      if (obj == this) {
-       return true;
-      }
-      if (!(obj instanceof zlink.experiment.service.v1.ServiceCommands.RelocationPrepare)) {
-        return super.equals(obj);
-      }
-      zlink.experiment.service.v1.ServiceCommands.RelocationPrepare other = (zlink.experiment.service.v1.ServiceCommands.RelocationPrepare) obj;
-
-      if (hasRelocation() != other.hasRelocation()) return false;
-      if (hasRelocation()) {
-        if (!getRelocation()
-            .equals(other.getRelocation())) return false;
-      }
-      if (getTargetAttemptGeneration()
-          != other.getTargetAttemptGeneration()) return false;
-      if (hasCoordinator() != other.hasCoordinator()) return false;
-      if (hasCoordinator()) {
-        if (!getCoordinator()
-            .equals(other.getCoordinator())) return false;
-      }
-      if (hasTarget() != other.hasTarget()) return false;
-      if (hasTarget()) {
-        if (!getTarget()
-            .equals(other.getTarget())) return false;
-      }
-      if (getInitiatorRole()
-          != other.getInitiatorRole()) return false;
-      if (hasObject() != other.hasObject()) return false;
-      if (hasObject()) {
-        if (!getObject()
-            .equals(other.getObject())) return false;
-      }
-      if (!getSourceNodeRid()
-          .equals(other.getSourceNodeRid())) return false;
-      if (getSourceNodeGeneration()
-          != other.getSourceNodeGeneration()) return false;
-      if (getPayloadTotalLength()
-          != other.getPayloadTotalLength()) return false;
-      if (getPayloadChunkCount()
-          != other.getPayloadChunkCount()) return false;
-      if (getPayloadChecksumCrc32C()
-          != other.getPayloadChecksumCrc32C()) return false;
-      if (getApplicationVersion()
-          != other.getApplicationVersion()) return false;
-      if (getDeadlineUnixMs()
-          != other.getDeadlineUnixMs()) return false;
-      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
-      return true;
-    }
-
-    @java.lang.Override
-    public int hashCode() {
-      if (memoizedHashCode != 0) {
-        return memoizedHashCode;
-      }
-      int hash = 41;
-      hash = (19 * hash) + getDescriptor().hashCode();
-      if (hasRelocation()) {
-        hash = (37 * hash) + RELOCATION_FIELD_NUMBER;
-        hash = (53 * hash) + getRelocation().hashCode();
-      }
-      hash = (37 * hash) + TARGET_ATTEMPT_GENERATION_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getTargetAttemptGeneration());
-      if (hasCoordinator()) {
-        hash = (37 * hash) + COORDINATOR_FIELD_NUMBER;
-        hash = (53 * hash) + getCoordinator().hashCode();
-      }
-      if (hasTarget()) {
-        hash = (37 * hash) + TARGET_FIELD_NUMBER;
-        hash = (53 * hash) + getTarget().hashCode();
-      }
-      hash = (37 * hash) + INITIATOR_ROLE_FIELD_NUMBER;
-      hash = (53 * hash) + getInitiatorRole();
-      if (hasObject()) {
-        hash = (37 * hash) + OBJECT_FIELD_NUMBER;
-        hash = (53 * hash) + getObject().hashCode();
-      }
-      hash = (37 * hash) + SOURCE_NODE_RID_FIELD_NUMBER;
-      hash = (53 * hash) + getSourceNodeRid().hashCode();
-      hash = (37 * hash) + SOURCE_NODE_GENERATION_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getSourceNodeGeneration());
-      hash = (37 * hash) + PAYLOAD_TOTAL_LENGTH_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getPayloadTotalLength());
-      hash = (37 * hash) + PAYLOAD_CHUNK_COUNT_FIELD_NUMBER;
-      hash = (53 * hash) + getPayloadChunkCount();
-      hash = (37 * hash) + PAYLOAD_CHECKSUM_CRC32C_FIELD_NUMBER;
-      hash = (53 * hash) + getPayloadChecksumCrc32C();
-      hash = (37 * hash) + APPLICATION_VERSION_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getApplicationVersion());
-      hash = (37 * hash) + DEADLINE_UNIX_MS_FIELD_NUMBER;
-      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
-          getDeadlineUnixMs());
-      hash = (29 * hash) + getUnknownFields().hashCode();
-      memoizedHashCode = hash;
-      return hash;
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        java.nio.ByteBuffer data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        java.nio.ByteBuffer data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        com.google.protobuf.ByteString data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        com.google.protobuf.ByteString data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(byte[] data)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        byte[] data,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws com.google.protobuf.InvalidProtocolBufferException {
-      return PARSER.parseFrom(data, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseDelimitedFrom(java.io.InputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input);
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseDelimitedFrom(
-        java.io.InputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        com.google.protobuf.CodedInputStream input)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input);
-    }
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare parseFrom(
-        com.google.protobuf.CodedInputStream input,
-        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-        throws java.io.IOException {
-      return com.google.protobuf.GeneratedMessage
-          .parseWithIOException(PARSER, input, extensionRegistry);
-    }
-
-    @java.lang.Override
-    public Builder newBuilderForType() { return newBuilder(); }
-    public static Builder newBuilder() {
-      return DEFAULT_INSTANCE.toBuilder();
-    }
-    public static Builder newBuilder(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare prototype) {
-      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
-    }
-    @java.lang.Override
-    public Builder toBuilder() {
-      return this == DEFAULT_INSTANCE
-          ? new Builder() : new Builder().mergeFrom(this);
-    }
-
-    @java.lang.Override
-    protected Builder newBuilderForType(
-        com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-      Builder builder = new Builder(parent);
-      return builder;
-    }
-    /**
-     * Protobuf type {@code zlink.experiment.service.v1.RelocationPrepare}
-     */
-    public static final class Builder extends
-        com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-        // @@protoc_insertion_point(builder_implements:zlink.experiment.service.v1.RelocationPrepare)
-        zlink.experiment.service.v1.ServiceCommands.RelocationPrepareOrBuilder {
-      public static final com.google.protobuf.Descriptors.Descriptor
-          getDescriptor() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
-      }
-
-      @java.lang.Override
-      protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
-          internalGetFieldAccessorTable() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable
-            .ensureFieldAccessorsInitialized(
-                zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.class, zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.Builder.class);
-      }
-
-      // Construct using zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.newBuilder()
-      private Builder() {
-        maybeForceBuilderInitialization();
-      }
-
-      private Builder(
-          com.google.protobuf.GeneratedMessage.BuilderParent parent) {
-        super(parent);
-        maybeForceBuilderInitialization();
-      }
-      private void maybeForceBuilderInitialization() {
-        if (com.google.protobuf.GeneratedMessage
-                .alwaysUseFieldBuilders) {
-          internalGetRelocationFieldBuilder();
-          internalGetCoordinatorFieldBuilder();
-          internalGetTargetFieldBuilder();
-          internalGetObjectFieldBuilder();
-        }
-      }
-      @java.lang.Override
-      public Builder clear() {
-        super.clear();
-        bitField0_ = 0;
-        relocation_ = null;
-        if (relocationBuilder_ != null) {
-          relocationBuilder_.dispose();
-          relocationBuilder_ = null;
-        }
-        targetAttemptGeneration_ = 0L;
-        coordinator_ = null;
-        if (coordinatorBuilder_ != null) {
-          coordinatorBuilder_.dispose();
-          coordinatorBuilder_ = null;
-        }
-        target_ = null;
-        if (targetBuilder_ != null) {
-          targetBuilder_.dispose();
-          targetBuilder_ = null;
-        }
-        initiatorRole_ = 0;
-        object_ = null;
-        if (objectBuilder_ != null) {
-          objectBuilder_.dispose();
-          objectBuilder_ = null;
-        }
-        sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
-        sourceNodeGeneration_ = 0L;
-        payloadTotalLength_ = 0L;
-        payloadChunkCount_ = 0;
-        payloadChecksumCrc32C_ = 0;
-        applicationVersion_ = 0L;
-        deadlineUnixMs_ = 0L;
-        return this;
-      }
-
-      @java.lang.Override
-      public com.google.protobuf.Descriptors.Descriptor
-          getDescriptorForType() {
-        return zlink.experiment.service.v1.ServiceCommands.internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstanceForType() {
-        return zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.getDefaultInstance();
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare build() {
-        zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result = buildPartial();
-        if (!result.isInitialized()) {
-          throw newUninitializedMessageException(result);
-        }
-        return result;
-      }
-
-      @java.lang.Override
-      public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare buildPartial() {
-        zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result = new zlink.experiment.service.v1.ServiceCommands.RelocationPrepare(this);
-        if (bitField0_ != 0) { buildPartial0(result); }
-        onBuilt();
-        return result;
-      }
-
-      private void buildPartial0(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare result) {
-        int from_bitField0_ = bitField0_;
-        int to_bitField0_ = 0;
-        if (((from_bitField0_ & 0x00000001) != 0)) {
-          result.relocation_ = relocationBuilder_ == null
-              ? relocation_
-              : relocationBuilder_.build();
-          to_bitField0_ |= 0x00000001;
-        }
-        if (((from_bitField0_ & 0x00000002) != 0)) {
-          result.targetAttemptGeneration_ = targetAttemptGeneration_;
-        }
-        if (((from_bitField0_ & 0x00000004) != 0)) {
-          result.coordinator_ = coordinatorBuilder_ == null
-              ? coordinator_
-              : coordinatorBuilder_.build();
-          to_bitField0_ |= 0x00000002;
-        }
-        if (((from_bitField0_ & 0x00000008) != 0)) {
-          result.target_ = targetBuilder_ == null
-              ? target_
-              : targetBuilder_.build();
-          to_bitField0_ |= 0x00000004;
-        }
-        if (((from_bitField0_ & 0x00000010) != 0)) {
-          result.initiatorRole_ = initiatorRole_;
-        }
-        if (((from_bitField0_ & 0x00000020) != 0)) {
-          result.object_ = objectBuilder_ == null
-              ? object_
-              : objectBuilder_.build();
-          to_bitField0_ |= 0x00000008;
-        }
-        if (((from_bitField0_ & 0x00000040) != 0)) {
-          result.sourceNodeRid_ = sourceNodeRid_;
-        }
-        if (((from_bitField0_ & 0x00000080) != 0)) {
-          result.sourceNodeGeneration_ = sourceNodeGeneration_;
-        }
-        if (((from_bitField0_ & 0x00000100) != 0)) {
-          result.payloadTotalLength_ = payloadTotalLength_;
-        }
-        if (((from_bitField0_ & 0x00000200) != 0)) {
-          result.payloadChunkCount_ = payloadChunkCount_;
-        }
-        if (((from_bitField0_ & 0x00000400) != 0)) {
-          result.payloadChecksumCrc32C_ = payloadChecksumCrc32C_;
-        }
-        if (((from_bitField0_ & 0x00000800) != 0)) {
-          result.applicationVersion_ = applicationVersion_;
-        }
-        if (((from_bitField0_ & 0x00001000) != 0)) {
-          result.deadlineUnixMs_ = deadlineUnixMs_;
-        }
-        result.bitField0_ |= to_bitField0_;
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(com.google.protobuf.Message other) {
-        if (other instanceof zlink.experiment.service.v1.ServiceCommands.RelocationPrepare) {
-          return mergeFrom((zlink.experiment.service.v1.ServiceCommands.RelocationPrepare)other);
-        } else {
-          super.mergeFrom(other);
-          return this;
-        }
-      }
-
-      public Builder mergeFrom(zlink.experiment.service.v1.ServiceCommands.RelocationPrepare other) {
-        if (other == zlink.experiment.service.v1.ServiceCommands.RelocationPrepare.getDefaultInstance()) return this;
-        if (other.hasRelocation()) {
-          mergeRelocation(other.getRelocation());
-        }
-        if (other.getTargetAttemptGeneration() != 0L) {
-          setTargetAttemptGeneration(other.getTargetAttemptGeneration());
-        }
-        if (other.hasCoordinator()) {
-          mergeCoordinator(other.getCoordinator());
-        }
-        if (other.hasTarget()) {
-          mergeTarget(other.getTarget());
-        }
-        if (other.getInitiatorRole() != 0) {
-          setInitiatorRole(other.getInitiatorRole());
-        }
-        if (other.hasObject()) {
-          mergeObject(other.getObject());
-        }
-        if (!other.getSourceNodeRid().isEmpty()) {
-          setSourceNodeRid(other.getSourceNodeRid());
-        }
-        if (other.getSourceNodeGeneration() != 0L) {
-          setSourceNodeGeneration(other.getSourceNodeGeneration());
-        }
-        if (other.getPayloadTotalLength() != 0L) {
-          setPayloadTotalLength(other.getPayloadTotalLength());
-        }
-        if (other.getPayloadChunkCount() != 0) {
-          setPayloadChunkCount(other.getPayloadChunkCount());
-        }
-        if (other.getPayloadChecksumCrc32C() != 0) {
-          setPayloadChecksumCrc32C(other.getPayloadChecksumCrc32C());
-        }
-        if (other.getApplicationVersion() != 0L) {
-          setApplicationVersion(other.getApplicationVersion());
-        }
-        if (other.getDeadlineUnixMs() != 0L) {
-          setDeadlineUnixMs(other.getDeadlineUnixMs());
-        }
-        this.mergeUnknownFields(other.getUnknownFields());
-        onChanged();
-        return this;
-      }
-
-      @java.lang.Override
-      public final boolean isInitialized() {
-        return true;
-      }
-
-      @java.lang.Override
-      public Builder mergeFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws java.io.IOException {
-        if (extensionRegistry == null) {
-          throw new java.lang.NullPointerException();
-        }
-        try {
-          boolean done = false;
-          while (!done) {
-            int tag = input.readTag();
-            switch (tag) {
-              case 0:
-                done = true;
-                break;
-              case 10: {
-                input.readMessage(
-                    internalGetRelocationFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000001;
-                break;
-              } // case 10
-              case 17: {
-                targetAttemptGeneration_ = input.readFixed64();
-                bitField0_ |= 0x00000002;
-                break;
-              } // case 17
-              case 26: {
-                input.readMessage(
-                    internalGetCoordinatorFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000004;
-                break;
-              } // case 26
-              case 34: {
-                input.readMessage(
-                    internalGetTargetFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000008;
-                break;
-              } // case 34
-              case 40: {
-                initiatorRole_ = input.readUInt32();
-                bitField0_ |= 0x00000010;
-                break;
-              } // case 40
-              case 50: {
-                input.readMessage(
-                    internalGetObjectFieldBuilder().getBuilder(),
-                    extensionRegistry);
-                bitField0_ |= 0x00000020;
-                break;
-              } // case 50
-              case 58: {
-                sourceNodeRid_ = input.readBytes();
-                bitField0_ |= 0x00000040;
-                break;
-              } // case 58
-              case 65: {
-                sourceNodeGeneration_ = input.readFixed64();
-                bitField0_ |= 0x00000080;
-                break;
-              } // case 65
-              case 73: {
-                payloadTotalLength_ = input.readFixed64();
-                bitField0_ |= 0x00000100;
-                break;
-              } // case 73
-              case 80: {
-                payloadChunkCount_ = input.readUInt32();
-                bitField0_ |= 0x00000200;
-                break;
-              } // case 80
-              case 93: {
-                payloadChecksumCrc32C_ = input.readFixed32();
-                bitField0_ |= 0x00000400;
-                break;
-              } // case 93
-              case 96: {
-                applicationVersion_ = input.readUInt64();
-                bitField0_ |= 0x00000800;
-                break;
-              } // case 96
-              case 105: {
-                deadlineUnixMs_ = input.readFixed64();
-                bitField0_ |= 0x00001000;
-                break;
-              } // case 105
-              default: {
-                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
-                  done = true; // was an endgroup tag
-                }
-                break;
-              } // default:
-            } // switch (tag)
-          } // while (!done)
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.unwrapIOException();
-        } finally {
-          onChanged();
-        } // finally
-        return this;
-      }
-      private int bitField0_;
-
-      private zlink.experiment.service.v1.ServiceCommands.RelocationId relocation_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder> relocationBuilder_;
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       * @return Whether the relocation field is set.
-       */
-      public boolean hasRelocation() {
-        return ((bitField0_ & 0x00000001) != 0);
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       * @return The relocation.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RelocationId getRelocation() {
-        if (relocationBuilder_ == null) {
-          return relocation_ == null ? zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
-        } else {
-          return relocationBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public Builder setRelocation(zlink.experiment.service.v1.ServiceCommands.RelocationId value) {
-        if (relocationBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          relocation_ = value;
-        } else {
-          relocationBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public Builder setRelocation(
-          zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder builderForValue) {
-        if (relocationBuilder_ == null) {
-          relocation_ = builderForValue.build();
-        } else {
-          relocationBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public Builder mergeRelocation(zlink.experiment.service.v1.ServiceCommands.RelocationId value) {
-        if (relocationBuilder_ == null) {
-          if (((bitField0_ & 0x00000001) != 0) &&
-            relocation_ != null &&
-            relocation_ != zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance()) {
-            getRelocationBuilder().mergeFrom(value);
-          } else {
-            relocation_ = value;
-          }
-        } else {
-          relocationBuilder_.mergeFrom(value);
-        }
-        if (relocation_ != null) {
-          bitField0_ |= 0x00000001;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public Builder clearRelocation() {
-        bitField0_ = (bitField0_ & ~0x00000001);
-        relocation_ = null;
-        if (relocationBuilder_ != null) {
-          relocationBuilder_.dispose();
-          relocationBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder getRelocationBuilder() {
-        bitField0_ |= 0x00000001;
-        onChanged();
-        return internalGetRelocationFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder getRelocationOrBuilder() {
-        if (relocationBuilder_ != null) {
-          return relocationBuilder_.getMessageOrBuilder();
-        } else {
-          return relocation_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.RelocationId.getDefaultInstance() : relocation_;
-        }
-      }
-      /**
-       * <pre>
-       * 1 carries the two-word ID as a nested record.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.RelocationId relocation = 1;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder> 
-          internalGetRelocationFieldBuilder() {
-        if (relocationBuilder_ == null) {
-          relocationBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.RelocationId, zlink.experiment.service.v1.ServiceCommands.RelocationId.Builder, zlink.experiment.service.v1.ServiceCommands.RelocationIdOrBuilder>(
-                  getRelocation(),
-                  getParentForChildren(),
-                  isClean());
-          relocation_ = null;
-        }
-        return relocationBuilder_;
-      }
-
-      private long targetAttemptGeneration_ ;
-      /**
-       * <pre>
-       * 2 keeps the attempt generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 target_attempt_generation = 2;</code>
-       * @return The targetAttemptGeneration.
-       */
-      @java.lang.Override
-      public long getTargetAttemptGeneration() {
-        return targetAttemptGeneration_;
-      }
-      /**
-       * <pre>
-       * 2 keeps the attempt generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 target_attempt_generation = 2;</code>
-       * @param value The targetAttemptGeneration to set.
-       * @return This builder for chaining.
-       */
-      public Builder setTargetAttemptGeneration(long value) {
-
-        targetAttemptGeneration_ = value;
-        bitField0_ |= 0x00000002;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 2 keeps the attempt generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 target_attempt_generation = 2;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearTargetAttemptGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000002);
-        targetAttemptGeneration_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.CoordinatorFence coordinator_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.CoordinatorFence, zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder> coordinatorBuilder_;
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       * @return Whether the coordinator field is set.
-       */
-      public boolean hasCoordinator() {
-        return ((bitField0_ & 0x00000004) != 0);
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       * @return The coordinator.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.CoordinatorFence getCoordinator() {
-        if (coordinatorBuilder_ == null) {
-          return coordinator_ == null ? zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.getDefaultInstance() : coordinator_;
-        } else {
-          return coordinatorBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public Builder setCoordinator(zlink.experiment.service.v1.ServiceCommands.CoordinatorFence value) {
-        if (coordinatorBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          coordinator_ = value;
-        } else {
-          coordinatorBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000004;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public Builder setCoordinator(
-          zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.Builder builderForValue) {
-        if (coordinatorBuilder_ == null) {
-          coordinator_ = builderForValue.build();
-        } else {
-          coordinatorBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000004;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public Builder mergeCoordinator(zlink.experiment.service.v1.ServiceCommands.CoordinatorFence value) {
-        if (coordinatorBuilder_ == null) {
-          if (((bitField0_ & 0x00000004) != 0) &&
-            coordinator_ != null &&
-            coordinator_ != zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.getDefaultInstance()) {
-            getCoordinatorBuilder().mergeFrom(value);
-          } else {
-            coordinator_ = value;
-          }
-        } else {
-          coordinatorBuilder_.mergeFrom(value);
-        }
-        if (coordinator_ != null) {
-          bitField0_ |= 0x00000004;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public Builder clearCoordinator() {
-        bitField0_ = (bitField0_ & ~0x00000004);
-        coordinator_ = null;
-        if (coordinatorBuilder_ != null) {
-          coordinatorBuilder_.dispose();
-          coordinatorBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.Builder getCoordinatorBuilder() {
-        bitField0_ |= 0x00000004;
-        onChanged();
-        return internalGetCoordinatorFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder getCoordinatorOrBuilder() {
-        if (coordinatorBuilder_ != null) {
-          return coordinatorBuilder_.getMessageOrBuilder();
-        } else {
-          return coordinator_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.getDefaultInstance() : coordinator_;
-        }
-      }
-      /**
-       * <pre>
-       * 3 groups the coordinator fence.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.CoordinatorFence coordinator = 3;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.CoordinatorFence, zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder> 
-          internalGetCoordinatorFieldBuilder() {
-        if (coordinatorBuilder_ == null) {
-          coordinatorBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.CoordinatorFence, zlink.experiment.service.v1.ServiceCommands.CoordinatorFence.Builder, zlink.experiment.service.v1.ServiceCommands.CoordinatorFenceOrBuilder>(
-                  getCoordinator(),
-                  getParentForChildren(),
-                  isClean());
-          coordinator_ = null;
-        }
-        return coordinatorBuilder_;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.TargetFence target_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.TargetFence, zlink.experiment.service.v1.ServiceCommands.TargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder> targetBuilder_;
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       * @return Whether the target field is set.
-       */
-      public boolean hasTarget() {
-        return ((bitField0_ & 0x00000008) != 0);
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       * @return The target.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.TargetFence getTarget() {
-        if (targetBuilder_ == null) {
-          return target_ == null ? zlink.experiment.service.v1.ServiceCommands.TargetFence.getDefaultInstance() : target_;
-        } else {
-          return targetBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public Builder setTarget(zlink.experiment.service.v1.ServiceCommands.TargetFence value) {
-        if (targetBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          target_ = value;
-        } else {
-          targetBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public Builder setTarget(
-          zlink.experiment.service.v1.ServiceCommands.TargetFence.Builder builderForValue) {
-        if (targetBuilder_ == null) {
-          target_ = builderForValue.build();
-        } else {
-          targetBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public Builder mergeTarget(zlink.experiment.service.v1.ServiceCommands.TargetFence value) {
-        if (targetBuilder_ == null) {
-          if (((bitField0_ & 0x00000008) != 0) &&
-            target_ != null &&
-            target_ != zlink.experiment.service.v1.ServiceCommands.TargetFence.getDefaultInstance()) {
-            getTargetBuilder().mergeFrom(value);
-          } else {
-            target_ = value;
-          }
-        } else {
-          targetBuilder_.mergeFrom(value);
-        }
-        if (target_ != null) {
-          bitField0_ |= 0x00000008;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public Builder clearTarget() {
-        bitField0_ = (bitField0_ & ~0x00000008);
-        target_ = null;
-        if (targetBuilder_ != null) {
-          targetBuilder_.dispose();
-          targetBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.TargetFence.Builder getTargetBuilder() {
-        bitField0_ |= 0x00000008;
-        onChanged();
-        return internalGetTargetFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder getTargetOrBuilder() {
-        if (targetBuilder_ != null) {
-          return targetBuilder_.getMessageOrBuilder();
-        } else {
-          return target_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.TargetFence.getDefaultInstance() : target_;
-        }
-      }
-      /**
-       * <pre>
-       * 4 groups the target fence after the coordinator.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.TargetFence target = 4;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.TargetFence, zlink.experiment.service.v1.ServiceCommands.TargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder> 
-          internalGetTargetFieldBuilder() {
-        if (targetBuilder_ == null) {
-          targetBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.TargetFence, zlink.experiment.service.v1.ServiceCommands.TargetFence.Builder, zlink.experiment.service.v1.ServiceCommands.TargetFenceOrBuilder>(
-                  getTarget(),
-                  getParentForChildren(),
-                  isClean());
-          target_ = null;
-        }
-        return targetBuilder_;
-      }
-
-      private int initiatorRole_ ;
-      /**
-       * <pre>
-       * 5 preserves the small numeric role enum; prepare requires source.
-       * </pre>
-       *
-       * <code>uint32 initiator_role = 5;</code>
-       * @return The initiatorRole.
-       */
-      @java.lang.Override
-      public int getInitiatorRole() {
-        return initiatorRole_;
-      }
-      /**
-       * <pre>
-       * 5 preserves the small numeric role enum; prepare requires source.
-       * </pre>
-       *
-       * <code>uint32 initiator_role = 5;</code>
-       * @param value The initiatorRole to set.
-       * @return This builder for chaining.
-       */
-      public Builder setInitiatorRole(int value) {
-
-        initiatorRole_ = value;
-        bitField0_ |= 0x00000010;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 5 preserves the small numeric role enum; prepare requires source.
-       * </pre>
-       *
-       * <code>uint32 initiator_role = 5;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearInitiatorRole() {
-        bitField0_ = (bitField0_ & ~0x00000010);
-        initiatorRole_ = 0;
-        onChanged();
-        return this;
-      }
-
-      private zlink.experiment.service.v1.ServiceCommands.ObjectIdentity object_;
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ObjectIdentity, zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder> objectBuilder_;
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       * @return Whether the object field is set.
-       */
-      public boolean hasObject() {
-        return ((bitField0_ & 0x00000020) != 0);
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       * @return The object.
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ObjectIdentity getObject() {
-        if (objectBuilder_ == null) {
-          return object_ == null ? zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.getDefaultInstance() : object_;
-        } else {
-          return objectBuilder_.getMessage();
-        }
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public Builder setObject(zlink.experiment.service.v1.ServiceCommands.ObjectIdentity value) {
-        if (objectBuilder_ == null) {
-          if (value == null) {
-            throw new NullPointerException();
-          }
-          object_ = value;
-        } else {
-          objectBuilder_.setMessage(value);
-        }
-        bitField0_ |= 0x00000020;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public Builder setObject(
-          zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.Builder builderForValue) {
-        if (objectBuilder_ == null) {
-          object_ = builderForValue.build();
-        } else {
-          objectBuilder_.setMessage(builderForValue.build());
-        }
-        bitField0_ |= 0x00000020;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public Builder mergeObject(zlink.experiment.service.v1.ServiceCommands.ObjectIdentity value) {
-        if (objectBuilder_ == null) {
-          if (((bitField0_ & 0x00000020) != 0) &&
-            object_ != null &&
-            object_ != zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.getDefaultInstance()) {
-            getObjectBuilder().mergeFrom(value);
-          } else {
-            object_ = value;
-          }
-        } else {
-          objectBuilder_.mergeFrom(value);
-        }
-        if (object_ != null) {
-          bitField0_ |= 0x00000020;
-          onChanged();
-        }
-        return this;
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public Builder clearObject() {
-        bitField0_ = (bitField0_ & ~0x00000020);
-        object_ = null;
-        if (objectBuilder_ != null) {
-          objectBuilder_.dispose();
-          objectBuilder_ = null;
-        }
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.Builder getObjectBuilder() {
-        bitField0_ |= 0x00000020;
-        onChanged();
-        return internalGetObjectFieldBuilder().getBuilder();
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      public zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder getObjectOrBuilder() {
-        if (objectBuilder_ != null) {
-          return objectBuilder_.getMessageOrBuilder();
-        } else {
-          return object_ == null ?
-              zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.getDefaultInstance() : object_;
-        }
-      }
-      /**
-       * <pre>
-       * 6 holds the nested object identity union.
-       * </pre>
-       *
-       * <code>.zlink.experiment.service.v1.ObjectIdentity object = 6;</code>
-       */
-      private com.google.protobuf.SingleFieldBuilder<
-          zlink.experiment.service.v1.ServiceCommands.ObjectIdentity, zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder> 
-          internalGetObjectFieldBuilder() {
-        if (objectBuilder_ == null) {
-          objectBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-              zlink.experiment.service.v1.ServiceCommands.ObjectIdentity, zlink.experiment.service.v1.ServiceCommands.ObjectIdentity.Builder, zlink.experiment.service.v1.ServiceCommands.ObjectIdentityOrBuilder>(
-                  getObject(),
-                  getParentForChildren(),
-                  isClean());
-          object_ = null;
-        }
-        return objectBuilder_;
-      }
-
-      private com.google.protobuf.ByteString sourceNodeRid_ = com.google.protobuf.ByteString.EMPTY;
-      /**
-       * <pre>
-       * 7 follows object identity; routing IDs are opaque bytes.
-       * </pre>
-       *
-       * <code>bytes source_node_rid = 7;</code>
-       * @return The sourceNodeRid.
-       */
-      @java.lang.Override
-      public com.google.protobuf.ByteString getSourceNodeRid() {
-        return sourceNodeRid_;
-      }
-      /**
-       * <pre>
-       * 7 follows object identity; routing IDs are opaque bytes.
-       * </pre>
-       *
-       * <code>bytes source_node_rid = 7;</code>
-       * @param value The sourceNodeRid to set.
-       * @return This builder for chaining.
-       */
-      public Builder setSourceNodeRid(com.google.protobuf.ByteString value) {
-        if (value == null) { throw new NullPointerException(); }
-        sourceNodeRid_ = value;
-        bitField0_ |= 0x00000040;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 7 follows object identity; routing IDs are opaque bytes.
-       * </pre>
-       *
-       * <code>bytes source_node_rid = 7;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearSourceNodeRid() {
-        bitField0_ = (bitField0_ & ~0x00000040);
-        sourceNodeRid_ = getDefaultInstance().getSourceNodeRid();
-        onChanged();
-        return this;
-      }
-
-      private long sourceNodeGeneration_ ;
-      /**
-       * <pre>
-       * 8 keeps the source generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 source_node_generation = 8;</code>
-       * @return The sourceNodeGeneration.
-       */
-      @java.lang.Override
-      public long getSourceNodeGeneration() {
-        return sourceNodeGeneration_;
-      }
-      /**
-       * <pre>
-       * 8 keeps the source generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 source_node_generation = 8;</code>
-       * @param value The sourceNodeGeneration to set.
-       * @return This builder for chaining.
-       */
-      public Builder setSourceNodeGeneration(long value) {
-
-        sourceNodeGeneration_ = value;
-        bitField0_ |= 0x00000080;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 8 keeps the source generation's fixed 64-bit width.
-       * </pre>
-       *
-       * <code>fixed64 source_node_generation = 8;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearSourceNodeGeneration() {
-        bitField0_ = (bitField0_ & ~0x00000080);
-        sourceNodeGeneration_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private long payloadTotalLength_ ;
-      /**
-       * <pre>
-       * 9 retains the fixed 64-bit length used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 payload_total_length = 9;</code>
-       * @return The payloadTotalLength.
-       */
-      @java.lang.Override
-      public long getPayloadTotalLength() {
-        return payloadTotalLength_;
-      }
-      /**
-       * <pre>
-       * 9 retains the fixed 64-bit length used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 payload_total_length = 9;</code>
-       * @param value The payloadTotalLength to set.
-       * @return This builder for chaining.
-       */
-      public Builder setPayloadTotalLength(long value) {
-
-        payloadTotalLength_ = value;
-        bitField0_ |= 0x00000100;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 9 retains the fixed 64-bit length used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 payload_total_length = 9;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearPayloadTotalLength() {
-        bitField0_ = (bitField0_ & ~0x00000100);
-        payloadTotalLength_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private int payloadChunkCount_ ;
-      /**
-       * <pre>
-       * 10 preserves the unsigned count; varint favors small counts.
-       * </pre>
-       *
-       * <code>uint32 payload_chunk_count = 10;</code>
-       * @return The payloadChunkCount.
-       */
-      @java.lang.Override
-      public int getPayloadChunkCount() {
-        return payloadChunkCount_;
-      }
-      /**
-       * <pre>
-       * 10 preserves the unsigned count; varint favors small counts.
-       * </pre>
-       *
-       * <code>uint32 payload_chunk_count = 10;</code>
-       * @param value The payloadChunkCount to set.
-       * @return This builder for chaining.
-       */
-      public Builder setPayloadChunkCount(int value) {
-
-        payloadChunkCount_ = value;
-        bitField0_ |= 0x00000200;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 10 preserves the unsigned count; varint favors small counts.
-       * </pre>
-       *
-       * <code>uint32 payload_chunk_count = 10;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearPayloadChunkCount() {
-        bitField0_ = (bitField0_ & ~0x00000200);
-        payloadChunkCount_ = 0;
-        onChanged();
-        return this;
-      }
-
-      private int payloadChecksumCrc32C_ ;
-      /**
-       * <pre>
-       * 11 keeps the CRC's fixed 32 random-looking bits.
-       * </pre>
-       *
-       * <code>fixed32 payload_checksum_crc32c = 11;</code>
-       * @return The payloadChecksumCrc32c.
-       */
-      @java.lang.Override
-      public int getPayloadChecksumCrc32C() {
-        return payloadChecksumCrc32C_;
-      }
-      /**
-       * <pre>
-       * 11 keeps the CRC's fixed 32 random-looking bits.
-       * </pre>
-       *
-       * <code>fixed32 payload_checksum_crc32c = 11;</code>
-       * @param value The payloadChecksumCrc32c to set.
-       * @return This builder for chaining.
-       */
-      public Builder setPayloadChecksumCrc32C(int value) {
-
-        payloadChecksumCrc32C_ = value;
-        bitField0_ |= 0x00000400;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 11 keeps the CRC's fixed 32 random-looking bits.
-       * </pre>
-       *
-       * <code>fixed32 payload_checksum_crc32c = 11;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearPayloadChecksumCrc32C() {
-        bitField0_ = (bitField0_ & ~0x00000400);
-        payloadChecksumCrc32C_ = 0;
-        onChanged();
-        return this;
-      }
-
-      private long applicationVersion_ ;
-      /**
-       * <pre>
-       * 12 uses varint for often-small nonnegative i64 versions.
-       * </pre>
-       *
-       * <code>uint64 application_version = 12;</code>
-       * @return The applicationVersion.
-       */
-      @java.lang.Override
-      public long getApplicationVersion() {
-        return applicationVersion_;
-      }
-      /**
-       * <pre>
-       * 12 uses varint for often-small nonnegative i64 versions.
-       * </pre>
-       *
-       * <code>uint64 application_version = 12;</code>
-       * @param value The applicationVersion to set.
-       * @return This builder for chaining.
-       */
-      public Builder setApplicationVersion(long value) {
-
-        applicationVersion_ = value;
-        bitField0_ |= 0x00000800;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 12 uses varint for often-small nonnegative i64 versions.
-       * </pre>
-       *
-       * <code>uint64 application_version = 12;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearApplicationVersion() {
-        bitField0_ = (bitField0_ & ~0x00000800);
-        applicationVersion_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      private long deadlineUnixMs_ ;
-      /**
-       * <pre>
-       * 13 retains the fixed 64-bit deadline used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 deadline_unix_ms = 13;</code>
-       * @return The deadlineUnixMs.
-       */
-      @java.lang.Override
-      public long getDeadlineUnixMs() {
-        return deadlineUnixMs_;
-      }
-      /**
-       * <pre>
-       * 13 retains the fixed 64-bit deadline used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 deadline_unix_ms = 13;</code>
-       * @param value The deadlineUnixMs to set.
-       * @return This builder for chaining.
-       */
-      public Builder setDeadlineUnixMs(long value) {
-
-        deadlineUnixMs_ = value;
-        bitField0_ |= 0x00001000;
-        onChanged();
-        return this;
-      }
-      /**
-       * <pre>
-       * 13 retains the fixed 64-bit deadline used by the legacy layout.
-       * </pre>
-       *
-       * <code>fixed64 deadline_unix_ms = 13;</code>
-       * @return This builder for chaining.
-       */
-      public Builder clearDeadlineUnixMs() {
-        bitField0_ = (bitField0_ & ~0x00001000);
-        deadlineUnixMs_ = 0L;
-        onChanged();
-        return this;
-      }
-
-      // @@protoc_insertion_point(builder_scope:zlink.experiment.service.v1.RelocationPrepare)
-    }
-
-    // @@protoc_insertion_point(class_scope:zlink.experiment.service.v1.RelocationPrepare)
-    private static final zlink.experiment.service.v1.ServiceCommands.RelocationPrepare DEFAULT_INSTANCE;
-    static {
-      DEFAULT_INSTANCE = new zlink.experiment.service.v1.ServiceCommands.RelocationPrepare();
-    }
-
-    public static zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstance() {
-      return DEFAULT_INSTANCE;
-    }
-
-    private static final com.google.protobuf.Parser<RelocationPrepare>
-        PARSER = new com.google.protobuf.AbstractParser<RelocationPrepare>() {
-      @java.lang.Override
-      public RelocationPrepare parsePartialFrom(
-          com.google.protobuf.CodedInputStream input,
-          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
-          throws com.google.protobuf.InvalidProtocolBufferException {
-        Builder builder = newBuilder();
-        try {
-          builder.mergeFrom(input, extensionRegistry);
-        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
-          throw e.setUnfinishedMessage(builder.buildPartial());
-        } catch (com.google.protobuf.UninitializedMessageException e) {
-          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
-        } catch (java.io.IOException e) {
-          throw new com.google.protobuf.InvalidProtocolBufferException(e)
-              .setUnfinishedMessage(builder.buildPartial());
-        }
-        return builder.buildPartial();
-      }
-    };
-
-    public static com.google.protobuf.Parser<RelocationPrepare> parser() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public com.google.protobuf.Parser<RelocationPrepare> getParserForType() {
-      return PARSER;
-    }
-
-    @java.lang.Override
-    public zlink.experiment.service.v1.ServiceCommands.RelocationPrepare getDefaultInstanceForType() {
-      return DEFAULT_INSTANCE;
-    }
-
-  }
-
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_ActorRef_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_ActorRef_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_SpotRef_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_SpotRef_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationTargetFence_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_Hello_descriptor;
   private static final 
@@ -22270,16 +31084,6 @@ public final class ServiceCommands {
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ApplicationPayload_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
-    internal_static_zlink_experiment_service_v1_ActorJoin_descriptor;
-  private static final 
-    com.google.protobuf.GeneratedMessage.FieldAccessorTable
-      internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable;
-  private static final com.google.protobuf.Descriptors.Descriptor
-    internal_static_zlink_experiment_service_v1_RelocationId_descriptor;
-  private static final 
-    com.google.protobuf.GeneratedMessage.FieldAccessorTable
-      internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable;
-  private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_zlink_experiment_service_v1_CoordinatorFence_descriptor;
   private static final 
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
@@ -22304,11 +31108,6 @@ public final class ServiceCommands {
   private static final 
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_zlink_experiment_service_v1_ObjectIdentity_fieldAccessorTable;
-  private static final com.google.protobuf.Descriptors.Descriptor
-    internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor;
-  private static final 
-    com.google.protobuf.GeneratedMessage.FieldAccessorTable
-      internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable;
 
   public static com.google.protobuf.Descriptors.FileDescriptor
       getDescriptor() {
@@ -22319,222 +31118,327 @@ public final class ServiceCommands {
   static {
     java.lang.String[] descriptorData = {
       "\n\026service_commands.proto\022\033zlink.experime" +
-      "nt.service.v1\"\250\001\n\005Hello\022E\n\nroute_mesh\030\001 " +
-      "\001(\0132/.zlink.experiment.service.v1.RouteM" +
-      "eshAdmissionH\000\022K\n\rclient_server\030\002 \001(\01322." +
-      "zlink.experiment.service.v1.ClientServer" +
-      "AdmissionH\000B\013\n\tadmission\"\234\002\n\022RouteMeshAd" +
-      "mission\022\021\n\tmesh_name\030\001 \001(\t\022\031\n\021security_i" +
-      "dentity\030\002 \001(\t\022\034\n\024lifecycle_generation\030\003 " +
-      "\001(\006\022\033\n\023descriptor_revision\030\004 \001(\006\022\033\n\023adve" +
-      "rtised_endpoint\030\005 \001(\t\022;\n\010channels\030\006 \003(\0132" +
-      ").zlink.experiment.service.v1.ChannelEnt" +
-      "ry\022C\n\textension\030\007 \001(\01320.zlink.experiment" +
-      ".service.v1.DescriptorExtension\"\237\001\n\025Clie" +
-      "ntServerAdmission\022>\n\006client\030\001 \001(\0132,.zlin" +
-      "k.experiment.service.v1.ClientAdmissionH" +
-      "\000\022>\n\006server\030\002 \001(\0132,.zlink.experiment.ser" +
-      "vice.v1.ServerAdmissionH\000B\006\n\004role\"r\n\017Cli" +
-      "entAdmission\022\024\n\014channel_name\030\001 \001(\t\022\031\n\021se" +
-      "curity_identity\030\002 \001(\t\022.\n&normalized_effe" +
-      "ctive_max_message_bytes\030\003 \001(\r\"\205\002\n\017Server" +
-      "Admission\022\024\n\014channel_name\030\001 \001(\t\022\022\n\nserve" +
-      "r_rid\030\002 \001(\014\022\034\n\024lifecycle_generation\030\003 \001(" +
-      "\006\022\033\n\023descriptor_revision\030\004 \001(\006\022\016\n\006weight" +
-      "\030\005 \001(\r\022\025\n\rruntime_state\030\006 \001(\r\022\031\n\021securit" +
-      "y_identity\030\007 \001(\t\022.\n&normalized_effective" +
-      "_max_message_bytes\030\010 \001(\r\022\033\n\023advertised_e" +
-      "ndpoint\030\t \001(\t\"4\n\014ChannelEntry\022\024\n\014channel" +
-      "_name\030\001 \001(\t\022\016\n\006weight\030\002 \001(\r\"\032\n\010TextList\022" +
-      "\016\n\006values\030\001 \003(\t\"Y\n\026StatefulCapabilityLis" +
-      "t\022?\n\006values\030\001 \003(\0132/.zlink.experiment.ser" +
-      "vice.v1.StatefulCapability\"\302\001\n\022StatefulC" +
-      "apability\022\023\n\013object_kind\030\001 \001(\r\022\014\n\004type\030\002" +
-      " \001(\t\022\031\n\021relocation_policy\030\003 \001(\r\022\035\n\025activ" +
-      "e_capacity_limit\030\004 \001(\r\022\036\n\026pending_capaci" +
-      "ty_limit\030\005 \001(\r\022\034\n\024has_snapshot_adapter\030\006" +
-      " \001(\010\022\021\n\tavailable\030\007 \001(\006\"\326\003\n\023DescriptorEx" +
-      "tension\022\025\n\rruntime_state\030\001 \001(\r\022\033\n\023applic" +
-      "ation_version\030\002 \001(\004\0229\n\nspot_types\030\003 \001(\0132" +
-      "%.zlink.experiment.service.v1.TextList\022R" +
-      "\n\025stateful_capabilities\030\004 \001(\01323.zlink.ex" +
-      "periment.service.v1.StatefulCapabilityLi" +
-      "st\022\035\n\020maintenance_wave\030\005 \001(\tH\000\210\001\001\022\035\n\025pro" +
-      "tocol_capabilities\030\006 \003(\t\022\023\n\013object_role\030" +
-      "\007 \001(\r\022\030\n\020placement_weight\030\010 \001(\r\022\035\n\025activ" +
-      "e_capacity_limit\030\t \001(\r\022\036\n\026pending_capaci" +
-      "ty_limit\030\n \001(\r\022\034\n\024active_capacity_used\030\013" +
-      " \001(\r\022\035\n\025pending_capacity_used\030\014 \001(\rB\023\n\021_" +
-      "maintenance_wave\"\273\001\n\nRouteFence\022\n\n\002id\030\001 " +
-      "\001(\t\022\022\n\ngeneration\030\002 \001(\006\022\027\n\017target_node_r" +
-      "id\030\003 \001(\014\022\036\n\026target_node_generation\030\004 \001(\006" +
-      "\022+\n#expected_authority_owner_generation\030" +
-      "\005 \001(\006\022\'\n\037expected_owner_lease_generation" +
-      "\030\006 \001(\006\"P\n\022ApplicationPayload\022\023\n\013packet_n" +
-      "ame\030\001 \001(\t\022\024\n\014content_type\030\002 \001(\t\022\017\n\007paylo" +
-      "ad\030\003 \001(\014\"\347\001\n\tActorJoin\022\023\n\013correlation\030\001 " +
-      "\001(\006\0226\n\005actor\030\002 \001(\0132\'.zlink.experiment.se" +
-      "rvice.v1.RouteFence\022\r\n\005entry\030\003 \001(\010\022<\n\013ta" +
-      "rget_spot\030\004 \001(\0132\'.zlink.experiment.servi" +
-      "ce.v1.RouteFence\022@\n\007payload\030\005 \001(\0132/.zlin" +
-      "k.experiment.service.v1.ApplicationPaylo" +
-      "ad\")\n\014RelocationId\022\014\n\004high\030\001 \001(\006\022\013\n\003low\030" +
-      "\002 \001(\006\"\211\001\n\020CoordinatorFence\022\020\n\010owner_id\030\001" +
-      " \001(\t\022\030\n\020lease_generation\030\002 \001(\006\022\020\n\010node_r" +
-      "id\030\003 \001(\014\022\027\n\017node_generation\030\004 \001(\006\022\036\n\026exp" +
-      "ected_store_version\030\005 \001(\t\"j\n\013TargetFence" +
-      "\022\020\n\010node_rid\030\001 \001(\014\022\027\n\017node_generation\030\002 " +
-      "\001(\006\022\020\n\010owner_id\030\003 \001(\t\022\036\n\026owner_lease_gen" +
-      "eration\030\004 \001(\006\"a\n\013OwnedObject\022\n\n\002id\030\001 \001(\t" +
-      "\022\031\n\021object_generation\030\002 \001(\006\022+\n#expected_" +
-      "authority_owner_generation\030\003 \001(\006\"Q\n\014Inst" +
-      "anceSpot\022\025\n\rinstance_type\030\001 \001(\t\022\017\n\007spot_" +
-      "id\030\002 \001(\t\022\031\n\021object_generation\030\003 \001(\006\"\326\001\n\016" +
-      "ObjectIdentity\0229\n\005actor\030\001 \001(\0132(.zlink.ex" +
-      "periment.service.v1.OwnedObjectH\000\022=\n\tuse" +
-      "r_spot\030\002 \001(\0132(.zlink.experiment.service." +
-      "v1.OwnedObjectH\000\022B\n\rinstance_spot\030\003 \001(\0132" +
-      ").zlink.experiment.service.v1.InstanceSp" +
-      "otH\000B\006\n\004kind\"\224\004\n\021RelocationPrepare\022=\n\nre" +
-      "location\030\001 \001(\0132).zlink.experiment.servic" +
-      "e.v1.RelocationId\022!\n\031target_attempt_gene" +
-      "ration\030\002 \001(\006\022B\n\013coordinator\030\003 \001(\0132-.zlin" +
-      "k.experiment.service.v1.CoordinatorFence" +
-      "\0228\n\006target\030\004 \001(\0132(.zlink.experiment.serv" +
-      "ice.v1.TargetFence\022\026\n\016initiator_role\030\005 \001" +
-      "(\r\022;\n\006object\030\006 \001(\0132+.zlink.experiment.se" +
-      "rvice.v1.ObjectIdentity\022\027\n\017source_node_r" +
-      "id\030\007 \001(\014\022\036\n\026source_node_generation\030\010 \001(\006" +
-      "\022\034\n\024payload_total_length\030\t \001(\006\022\033\n\023payloa" +
-      "d_chunk_count\030\n \001(\r\022\037\n\027payload_checksum_" +
-      "crc32c\030\013 \001(\007\022\033\n\023application_version\030\014 \001(" +
-      "\004\022\030\n\020deadline_unix_ms\030\r \001(\006B#\252\002 Zlink.Ex" +
-      "periments.ServiceWire.V1b\006proto3"
+      "nt.service.v1\"7\n\010ActorRef\022\020\n\010actor_id\030\001 " +
+      "\001(\t\022\031\n\021object_generation\030\002 \001(\004\"5\n\007SpotRe" +
+      "f\022\017\n\007spot_id\030\001 \001(\t\022\031\n\021object_generation\030" +
+      "\002 \001(\004\"\326\001\n\017ActorRouteFence\0224\n\005actor\030\001 \001(\013" +
+      "2%.zlink.experiment.service.v1.ActorRef\022" +
+      "\027\n\017target_node_rid\030\002 \001(\014\022\036\n\026target_node_" +
+      "generation\030\003 \001(\006\022+\n#expected_authority_o" +
+      "wner_generation\030\004 \001(\004\022\'\n\037expected_owner_" +
+      "lease_generation\030\005 \001(\004\"\323\001\n\016SpotRouteFenc" +
+      "e\0222\n\004spot\030\001 \001(\0132$.zlink.experiment.servi" +
+      "ce.v1.SpotRef\022\027\n\017target_node_rid\030\002 \001(\014\022\036" +
+      "\n\026target_node_generation\030\003 \001(\006\022+\n#expect" +
+      "ed_authority_owner_generation\030\004 \001(\004\022\'\n\037e" +
+      "xpected_owner_lease_generation\030\005 \001(\004\"\275\001\n" +
+      "\tActorJoin\022\023\n\013correlation\030\001 \001(\004\022;\n\005actor" +
+      "\030\002 \001(\0132,.zlink.experiment.service.v1.Act" +
+      "orRouteFence\022\022\n\005entry\030\003 \001(\010H\000\210\001\001\022@\n\013targ" +
+      "et_spot\030\004 \001(\0132+.zlink.experiment.service" +
+      ".v1.SpotRouteFenceB\010\n\006_entry\"D\n\014Relocati" +
+      "onId\022\021\n\004high\030\001 \001(\006H\000\210\001\001\022\020\n\003low\030\002 \001(\006H\001\210\001" +
+      "\001B\007\n\005_highB\006\n\004_low\"\315\001\n\032RelocationCoordin" +
+      "atorFence\022\034\n\024coordinator_owner_id\030\001 \001(\t\022" +
+      "$\n\034coordinator_lease_generation\030\002 \001(\004\022\034\n" +
+      "\024coordinator_node_rid\030\003 \001(\014\022#\n\033coordinat" +
+      "or_node_generation\030\004 \001(\006\022(\n expected_aut" +
+      "hority_store_version\030\005 \001(\t\"\220\001\n\025Relocatio" +
+      "nTargetFence\022\027\n\017target_node_rid\030\001 \001(\014\022\036\n" +
+      "\026target_node_generation\030\002 \001(\006\022\027\n\017target_" +
+      "owner_id\030\003 \001(\t\022%\n\035target_owner_lease_gen" +
+      "eration\030\004 \001(\004\"\272\004\n\030RelocationObjectIdenti" +
+      "ty\022M\n\006case_1\030\001 \001(\0132;.zlink.experiment.se" +
+      "rvice.v1.RelocationObjectIdentity.Case1H" +
+      "\000\022M\n\006case_2\030\002 \001(\0132;.zlink.experiment.ser" +
+      "vice.v1.RelocationObjectIdentity.Case2H\000" +
+      "\022M\n\006case_3\030\003 \001(\0132;.zlink.experiment.serv" +
+      "ice.v1.RelocationObjectIdentity.Case3H\000\032" +
+      "j\n\005Case1\0224\n\005actor\030\001 \001(\0132%.zlink.experime" +
+      "nt.service.v1.ActorRef\022+\n#expected_autho" +
+      "rity_owner_generation\030\002 \001(\004\032h\n\005Case2\0222\n\004" +
+      "spot\030\001 \001(\0132$.zlink.experiment.service.v1" +
+      ".SpotRef\022+\n#expected_authority_owner_gen" +
+      "eration\030\002 \001(\004\032J\n\005Case3\022\025\n\rinstance_type\030" +
+      "\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021object_generat" +
+      "ion\030\003 \001(\004B\017\n\rselected_case\"\330\005\n\021Relocatio" +
+      "nPrepare\022=\n\nrelocation\030\001 \001(\0132).zlink.exp" +
+      "eriment.service.v1.RelocationId\022!\n\031targe" +
+      "t_attempt_generation\030\002 \001(\004\022L\n\013coordinato" +
+      "r\030\003 \001(\01327.zlink.experiment.service.v1.Re" +
+      "locationCoordinatorFence\022B\n\006target\030\004 \001(\013" +
+      "22.zlink.experiment.service.v1.Relocatio" +
+      "nTargetFence\022C\n\016initiator_role\030\005 \001(\0162+.z" +
+      "link.experiment.service.v1.RelocationRol" +
+      "e\022E\n\006object\030\006 \001(\01325.zlink.experiment.ser" +
+      "vice.v1.RelocationObjectIdentity\022\027\n\017sour" +
+      "ce_node_rid\030\007 \001(\014\022\036\n\026source_node_generat" +
+      "ion\030\010 \001(\006\022!\n\024payload_total_length\030\t \001(\004H" +
+      "\000\210\001\001\022 \n\023payload_chunk_count\030\n \001(\rH\001\210\001\001\022$" +
+      "\n\027payload_checksum_crc32c\030\013 \001(\007H\002\210\001\001\022 \n\023" +
+      "application_version\030\014 \001(\022H\003\210\001\001\022\030\n\020deadli" +
+      "ne_unix_ms\030\r \001(\004B\027\n\025_payload_total_lengt" +
+      "hB\026\n\024_payload_chunk_countB\032\n\030_payload_ch" +
+      "ecksum_crc32cB\026\n\024_application_version\"\250\001" +
+      "\n\005Hello\022E\n\nroute_mesh\030\001 \001(\0132/.zlink.expe" +
+      "riment.service.v1.RouteMeshAdmissionH\000\022K" +
+      "\n\rclient_server\030\002 \001(\01322.zlink.experiment" +
+      ".service.v1.ClientServerAdmissionH\000B\013\n\ta" +
+      "dmission\"\234\002\n\022RouteMeshAdmission\022\021\n\tmesh_" +
+      "name\030\001 \001(\t\022\031\n\021security_identity\030\002 \001(\t\022\034\n" +
+      "\024lifecycle_generation\030\003 \001(\006\022\033\n\023descripto" +
+      "r_revision\030\004 \001(\006\022\033\n\023advertised_endpoint\030" +
+      "\005 \001(\t\022;\n\010channels\030\006 \003(\0132).zlink.experime" +
+      "nt.service.v1.ChannelEntry\022C\n\textension\030" +
+      "\007 \001(\01320.zlink.experiment.service.v1.Desc" +
+      "riptorExtension\"\237\001\n\025ClientServerAdmissio" +
+      "n\022>\n\006client\030\001 \001(\0132,.zlink.experiment.ser" +
+      "vice.v1.ClientAdmissionH\000\022>\n\006server\030\002 \001(" +
+      "\0132,.zlink.experiment.service.v1.ServerAd" +
+      "missionH\000B\006\n\004role\"r\n\017ClientAdmission\022\024\n\014" +
+      "channel_name\030\001 \001(\t\022\031\n\021security_identity\030" +
+      "\002 \001(\t\022.\n&normalized_effective_max_messag" +
+      "e_bytes\030\003 \001(\r\"\205\002\n\017ServerAdmission\022\024\n\014cha" +
+      "nnel_name\030\001 \001(\t\022\022\n\nserver_rid\030\002 \001(\014\022\034\n\024l" +
+      "ifecycle_generation\030\003 \001(\006\022\033\n\023descriptor_" +
+      "revision\030\004 \001(\006\022\016\n\006weight\030\005 \001(\r\022\025\n\rruntim" +
+      "e_state\030\006 \001(\r\022\031\n\021security_identity\030\007 \001(\t" +
+      "\022.\n&normalized_effective_max_message_byt" +
+      "es\030\010 \001(\r\022\033\n\023advertised_endpoint\030\t \001(\t\"4\n" +
+      "\014ChannelEntry\022\024\n\014channel_name\030\001 \001(\t\022\016\n\006w" +
+      "eight\030\002 \001(\r\"\032\n\010TextList\022\016\n\006values\030\001 \003(\t\"" +
+      "Y\n\026StatefulCapabilityList\022?\n\006values\030\001 \003(" +
+      "\0132/.zlink.experiment.service.v1.Stateful" +
+      "Capability\"\302\001\n\022StatefulCapability\022\023\n\013obj" +
+      "ect_kind\030\001 \001(\r\022\014\n\004type\030\002 \001(\t\022\031\n\021relocati" +
+      "on_policy\030\003 \001(\r\022\035\n\025active_capacity_limit" +
+      "\030\004 \001(\r\022\036\n\026pending_capacity_limit\030\005 \001(\r\022\034" +
+      "\n\024has_snapshot_adapter\030\006 \001(\010\022\021\n\tavailabl" +
+      "e\030\007 \001(\006\"\326\003\n\023DescriptorExtension\022\025\n\rrunti" +
+      "me_state\030\001 \001(\r\022\033\n\023application_version\030\002 " +
+      "\001(\004\0229\n\nspot_types\030\003 \001(\0132%.zlink.experime" +
+      "nt.service.v1.TextList\022R\n\025stateful_capab" +
+      "ilities\030\004 \001(\01323.zlink.experiment.service" +
+      ".v1.StatefulCapabilityList\022\035\n\020maintenanc" +
+      "e_wave\030\005 \001(\tH\000\210\001\001\022\035\n\025protocol_capabiliti" +
+      "es\030\006 \003(\t\022\023\n\013object_role\030\007 \001(\r\022\030\n\020placeme" +
+      "nt_weight\030\010 \001(\r\022\035\n\025active_capacity_limit" +
+      "\030\t \001(\r\022\036\n\026pending_capacity_limit\030\n \001(\r\022\034" +
+      "\n\024active_capacity_used\030\013 \001(\r\022\035\n\025pending_" +
+      "capacity_used\030\014 \001(\rB\023\n\021_maintenance_wave" +
+      "\"\273\001\n\nRouteFence\022\n\n\002id\030\001 \001(\t\022\022\n\ngeneratio" +
+      "n\030\002 \001(\006\022\027\n\017target_node_rid\030\003 \001(\014\022\036\n\026targ" +
+      "et_node_generation\030\004 \001(\006\022+\n#expected_aut" +
+      "hority_owner_generation\030\005 \001(\006\022\'\n\037expecte" +
+      "d_owner_lease_generation\030\006 \001(\006\"P\n\022Applic" +
+      "ationPayload\022\023\n\013packet_name\030\001 \001(\t\022\024\n\014con" +
+      "tent_type\030\002 \001(\t\022\017\n\007payload\030\003 \001(\014\"\211\001\n\020Coo" +
+      "rdinatorFence\022\020\n\010owner_id\030\001 \001(\t\022\030\n\020lease" +
+      "_generation\030\002 \001(\006\022\020\n\010node_rid\030\003 \001(\014\022\027\n\017n" +
+      "ode_generation\030\004 \001(\006\022\036\n\026expected_store_v" +
+      "ersion\030\005 \001(\t\"j\n\013TargetFence\022\020\n\010node_rid\030" +
+      "\001 \001(\014\022\027\n\017node_generation\030\002 \001(\006\022\020\n\010owner_" +
+      "id\030\003 \001(\t\022\036\n\026owner_lease_generation\030\004 \001(\006" +
+      "\"a\n\013OwnedObject\022\n\n\002id\030\001 \001(\t\022\031\n\021object_ge" +
+      "neration\030\002 \001(\006\022+\n#expected_authority_own" +
+      "er_generation\030\003 \001(\006\"Q\n\014InstanceSpot\022\025\n\ri" +
+      "nstance_type\030\001 \001(\t\022\017\n\007spot_id\030\002 \001(\t\022\031\n\021o" +
+      "bject_generation\030\003 \001(\006\"\326\001\n\016ObjectIdentit" +
+      "y\0229\n\005actor\030\001 \001(\0132(.zlink.experiment.serv" +
+      "ice.v1.OwnedObjectH\000\022=\n\tuser_spot\030\002 \001(\0132" +
+      "(.zlink.experiment.service.v1.OwnedObjec" +
+      "tH\000\022B\n\rinstance_spot\030\003 \001(\0132).zlink.exper" +
+      "iment.service.v1.InstanceSpotH\000B\006\n\004kind*" +
+      "\212\001\n\016RelocationRole\022\037\n\033RELOCATION_ROLE_UN" +
+      "SPECIFIED\020\000\022\032\n\026RELOCATION_ROLE_SOURCE\020\002\022" +
+      "\032\n\026RELOCATION_ROLE_TARGET\020\003\022\037\n\033RELOCATIO" +
+      "N_ROLE_COORDINATOR\020\004B#\252\002 Zlink.Experimen" +
+      "ts.ServiceWire.V1b\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
         new com.google.protobuf.Descriptors.FileDescriptor[] {
         });
-    internal_static_zlink_experiment_service_v1_Hello_descriptor =
+    internal_static_zlink_experiment_service_v1_ActorRef_descriptor =
       getDescriptor().getMessageTypes().get(0);
+    internal_static_zlink_experiment_service_v1_ActorRef_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_ActorRef_descriptor,
+        new java.lang.String[] { "ActorId", "ObjectGeneration", });
+    internal_static_zlink_experiment_service_v1_SpotRef_descriptor =
+      getDescriptor().getMessageTypes().get(1);
+    internal_static_zlink_experiment_service_v1_SpotRef_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_SpotRef_descriptor,
+        new java.lang.String[] { "SpotId", "ObjectGeneration", });
+    internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor =
+      getDescriptor().getMessageTypes().get(2);
+    internal_static_zlink_experiment_service_v1_ActorRouteFence_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_ActorRouteFence_descriptor,
+        new java.lang.String[] { "Actor", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
+    internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor =
+      getDescriptor().getMessageTypes().get(3);
+    internal_static_zlink_experiment_service_v1_SpotRouteFence_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_SpotRouteFence_descriptor,
+        new java.lang.String[] { "Spot", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
+    internal_static_zlink_experiment_service_v1_ActorJoin_descriptor =
+      getDescriptor().getMessageTypes().get(4);
+    internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_ActorJoin_descriptor,
+        new java.lang.String[] { "Correlation", "Actor", "Entry", "TargetSpot", });
+    internal_static_zlink_experiment_service_v1_RelocationId_descriptor =
+      getDescriptor().getMessageTypes().get(5);
+    internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationId_descriptor,
+        new java.lang.String[] { "High", "Low", });
+    internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor =
+      getDescriptor().getMessageTypes().get(6);
+    internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationCoordinatorFence_descriptor,
+        new java.lang.String[] { "CoordinatorOwnerId", "CoordinatorLeaseGeneration", "CoordinatorNodeRid", "CoordinatorNodeGeneration", "ExpectedAuthorityStoreVersion", });
+    internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor =
+      getDescriptor().getMessageTypes().get(7);
+    internal_static_zlink_experiment_service_v1_RelocationTargetFence_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationTargetFence_descriptor,
+        new java.lang.String[] { "TargetNodeRid", "TargetNodeGeneration", "TargetOwnerId", "TargetOwnerLeaseGeneration", });
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor =
+      getDescriptor().getMessageTypes().get(8);
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor,
+        new java.lang.String[] { "Case1", "Case2", "Case3", "SelectedCase", });
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor =
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor.getNestedTypes().get(0);
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case1_descriptor,
+        new java.lang.String[] { "Actor", "ExpectedAuthorityOwnerGeneration", });
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor =
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor.getNestedTypes().get(1);
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case2_descriptor,
+        new java.lang.String[] { "Spot", "ExpectedAuthorityOwnerGeneration", });
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor =
+      internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_descriptor.getNestedTypes().get(2);
+    internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationObjectIdentity_Case3_descriptor,
+        new java.lang.String[] { "InstanceType", "SpotId", "ObjectGeneration", });
+    internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor =
+      getDescriptor().getMessageTypes().get(9);
+    internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor,
+        new java.lang.String[] { "Relocation", "TargetAttemptGeneration", "Coordinator", "Target", "InitiatorRole", "Object", "SourceNodeRid", "SourceNodeGeneration", "PayloadTotalLength", "PayloadChunkCount", "PayloadChecksumCrc32C", "ApplicationVersion", "DeadlineUnixMs", });
+    internal_static_zlink_experiment_service_v1_Hello_descriptor =
+      getDescriptor().getMessageTypes().get(10);
     internal_static_zlink_experiment_service_v1_Hello_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_Hello_descriptor,
         new java.lang.String[] { "RouteMesh", "ClientServer", "Admission", });
     internal_static_zlink_experiment_service_v1_RouteMeshAdmission_descriptor =
-      getDescriptor().getMessageTypes().get(1);
+      getDescriptor().getMessageTypes().get(11);
     internal_static_zlink_experiment_service_v1_RouteMeshAdmission_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_RouteMeshAdmission_descriptor,
         new java.lang.String[] { "MeshName", "SecurityIdentity", "LifecycleGeneration", "DescriptorRevision", "AdvertisedEndpoint", "Channels", "Extension", });
     internal_static_zlink_experiment_service_v1_ClientServerAdmission_descriptor =
-      getDescriptor().getMessageTypes().get(2);
+      getDescriptor().getMessageTypes().get(12);
     internal_static_zlink_experiment_service_v1_ClientServerAdmission_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ClientServerAdmission_descriptor,
         new java.lang.String[] { "Client", "Server", "Role", });
     internal_static_zlink_experiment_service_v1_ClientAdmission_descriptor =
-      getDescriptor().getMessageTypes().get(3);
+      getDescriptor().getMessageTypes().get(13);
     internal_static_zlink_experiment_service_v1_ClientAdmission_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ClientAdmission_descriptor,
         new java.lang.String[] { "ChannelName", "SecurityIdentity", "NormalizedEffectiveMaxMessageBytes", });
     internal_static_zlink_experiment_service_v1_ServerAdmission_descriptor =
-      getDescriptor().getMessageTypes().get(4);
+      getDescriptor().getMessageTypes().get(14);
     internal_static_zlink_experiment_service_v1_ServerAdmission_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ServerAdmission_descriptor,
         new java.lang.String[] { "ChannelName", "ServerRid", "LifecycleGeneration", "DescriptorRevision", "Weight", "RuntimeState", "SecurityIdentity", "NormalizedEffectiveMaxMessageBytes", "AdvertisedEndpoint", });
     internal_static_zlink_experiment_service_v1_ChannelEntry_descriptor =
-      getDescriptor().getMessageTypes().get(5);
+      getDescriptor().getMessageTypes().get(15);
     internal_static_zlink_experiment_service_v1_ChannelEntry_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ChannelEntry_descriptor,
         new java.lang.String[] { "ChannelName", "Weight", });
     internal_static_zlink_experiment_service_v1_TextList_descriptor =
-      getDescriptor().getMessageTypes().get(6);
+      getDescriptor().getMessageTypes().get(16);
     internal_static_zlink_experiment_service_v1_TextList_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_TextList_descriptor,
         new java.lang.String[] { "Values", });
     internal_static_zlink_experiment_service_v1_StatefulCapabilityList_descriptor =
-      getDescriptor().getMessageTypes().get(7);
+      getDescriptor().getMessageTypes().get(17);
     internal_static_zlink_experiment_service_v1_StatefulCapabilityList_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_StatefulCapabilityList_descriptor,
         new java.lang.String[] { "Values", });
     internal_static_zlink_experiment_service_v1_StatefulCapability_descriptor =
-      getDescriptor().getMessageTypes().get(8);
+      getDescriptor().getMessageTypes().get(18);
     internal_static_zlink_experiment_service_v1_StatefulCapability_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_StatefulCapability_descriptor,
         new java.lang.String[] { "ObjectKind", "Type", "RelocationPolicy", "ActiveCapacityLimit", "PendingCapacityLimit", "HasSnapshotAdapter", "Available", });
     internal_static_zlink_experiment_service_v1_DescriptorExtension_descriptor =
-      getDescriptor().getMessageTypes().get(9);
+      getDescriptor().getMessageTypes().get(19);
     internal_static_zlink_experiment_service_v1_DescriptorExtension_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_DescriptorExtension_descriptor,
         new java.lang.String[] { "RuntimeState", "ApplicationVersion", "SpotTypes", "StatefulCapabilities", "MaintenanceWave", "ProtocolCapabilities", "ObjectRole", "PlacementWeight", "ActiveCapacityLimit", "PendingCapacityLimit", "ActiveCapacityUsed", "PendingCapacityUsed", });
     internal_static_zlink_experiment_service_v1_RouteFence_descriptor =
-      getDescriptor().getMessageTypes().get(10);
+      getDescriptor().getMessageTypes().get(20);
     internal_static_zlink_experiment_service_v1_RouteFence_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_RouteFence_descriptor,
         new java.lang.String[] { "Id", "Generation", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration", });
     internal_static_zlink_experiment_service_v1_ApplicationPayload_descriptor =
-      getDescriptor().getMessageTypes().get(11);
+      getDescriptor().getMessageTypes().get(21);
     internal_static_zlink_experiment_service_v1_ApplicationPayload_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ApplicationPayload_descriptor,
         new java.lang.String[] { "PacketName", "ContentType", "Payload", });
-    internal_static_zlink_experiment_service_v1_ActorJoin_descriptor =
-      getDescriptor().getMessageTypes().get(12);
-    internal_static_zlink_experiment_service_v1_ActorJoin_fieldAccessorTable = new
-      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
-        internal_static_zlink_experiment_service_v1_ActorJoin_descriptor,
-        new java.lang.String[] { "Correlation", "Actor", "Entry", "TargetSpot", "Payload", });
-    internal_static_zlink_experiment_service_v1_RelocationId_descriptor =
-      getDescriptor().getMessageTypes().get(13);
-    internal_static_zlink_experiment_service_v1_RelocationId_fieldAccessorTable = new
-      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
-        internal_static_zlink_experiment_service_v1_RelocationId_descriptor,
-        new java.lang.String[] { "High", "Low", });
     internal_static_zlink_experiment_service_v1_CoordinatorFence_descriptor =
-      getDescriptor().getMessageTypes().get(14);
+      getDescriptor().getMessageTypes().get(22);
     internal_static_zlink_experiment_service_v1_CoordinatorFence_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_CoordinatorFence_descriptor,
         new java.lang.String[] { "OwnerId", "LeaseGeneration", "NodeRid", "NodeGeneration", "ExpectedStoreVersion", });
     internal_static_zlink_experiment_service_v1_TargetFence_descriptor =
-      getDescriptor().getMessageTypes().get(15);
+      getDescriptor().getMessageTypes().get(23);
     internal_static_zlink_experiment_service_v1_TargetFence_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_TargetFence_descriptor,
         new java.lang.String[] { "NodeRid", "NodeGeneration", "OwnerId", "OwnerLeaseGeneration", });
     internal_static_zlink_experiment_service_v1_OwnedObject_descriptor =
-      getDescriptor().getMessageTypes().get(16);
+      getDescriptor().getMessageTypes().get(24);
     internal_static_zlink_experiment_service_v1_OwnedObject_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_OwnedObject_descriptor,
         new java.lang.String[] { "Id", "ObjectGeneration", "ExpectedAuthorityOwnerGeneration", });
     internal_static_zlink_experiment_service_v1_InstanceSpot_descriptor =
-      getDescriptor().getMessageTypes().get(17);
+      getDescriptor().getMessageTypes().get(25);
     internal_static_zlink_experiment_service_v1_InstanceSpot_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_InstanceSpot_descriptor,
         new java.lang.String[] { "InstanceType", "SpotId", "ObjectGeneration", });
     internal_static_zlink_experiment_service_v1_ObjectIdentity_descriptor =
-      getDescriptor().getMessageTypes().get(18);
+      getDescriptor().getMessageTypes().get(26);
     internal_static_zlink_experiment_service_v1_ObjectIdentity_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_zlink_experiment_service_v1_ObjectIdentity_descriptor,
         new java.lang.String[] { "Actor", "UserSpot", "InstanceSpot", "Kind", });
-    internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor =
-      getDescriptor().getMessageTypes().get(19);
-    internal_static_zlink_experiment_service_v1_RelocationPrepare_fieldAccessorTable = new
-      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
-        internal_static_zlink_experiment_service_v1_RelocationPrepare_descriptor,
-        new java.lang.String[] { "Relocation", "TargetAttemptGeneration", "Coordinator", "Target", "InitiatorRole", "Object", "SourceNodeRid", "SourceNodeGeneration", "PayloadTotalLength", "PayloadChunkCount", "PayloadChecksumCrc32C", "ApplicationVersion", "DeadlineUnixMs", });
     descriptor.resolveAllFeaturesImmutable();
   }
 

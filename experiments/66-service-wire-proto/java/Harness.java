@@ -40,16 +40,16 @@ public final class Harness {
             String[] fields = row.split("\t");
             String label = fields[0] + " " + fields[1];
             List<byte[]> legacy = Arrays.stream(fields[2].split(",")).map(hex::parseHex).toList();
-            byte[] protobuf = hex.parseHex(fields[3]);
+            List<byte[]> protobufFrames = Arrays.stream(fields[3].split(",")).map(hex::parseHex).toList();
             var context = new ServiceWireCodec.DecoderContext(null, null, null, 65536L, 65536L - Long.parseLong(fields[4]));
             switch (fields[0]) {
-                case "hello" -> check(label, 1, legacy, protobuf, ServiceCommands.Hello.parser(), context, measure, iterations, protobufFirst);
-                case "actorJoin" -> check(label, 28, legacy, protobuf, ServiceCommands.ActorJoin.parser(), context, measure, iterations, protobufFirst);
+                case "hello" -> check(label, 1, legacy, protobufFrames, ServiceCommands.Hello.parser(), context, measure, iterations, protobufFirst);
+                case "actorJoin" -> check(label, 28, legacy, protobufFrames, ServiceCommands.ActorJoin.parser(), context, measure, iterations, protobufFirst);
                 case "relocationPrepare" ->
-                    check(label, 40, legacy, protobuf, ServiceCommands.RelocationPrepare.parser(), context, measure, iterations, protobufFirst);
+                    check(label, 40, legacy, protobufFrames, ServiceCommands.RelocationPrepare.parser(), context, measure, iterations, protobufFirst);
                 default -> throw new IOException("Unknown command " + fields[0]);
             }
-            System.out.printf("%s %d %d%n", label, legacy.stream().mapToInt(frame -> frame.length).sum(), protobuf.length);
+            System.out.printf("%s %d %d%n", label, legacy.stream().mapToInt(frame -> frame.length).sum(), protobufFrames.stream().mapToInt(frame -> frame.length).sum());
             count++;
         }
         if (count != 9) {
@@ -58,7 +58,7 @@ public final class Harness {
         System.out.printf("Java OK (%d cases, %d iterations per operation)%n", count, iterations);
     }
 
-    private static <T extends MessageLite> void check(String label, int id, List<byte[]> legacy, byte[] protobuf,
+    private static <T extends MessageLite> void check(String label, int id, List<byte[]> legacy, List<byte[]> protobufFrames,
                                                       Parser<T> parser, ServiceWireCodec.DecoderContext context,
                                                       boolean measure, int iterations, boolean protobufFirst) throws IOException {
         byte[] header = {0x5a, 0x4d, 1, (byte) id, 0};
@@ -67,9 +67,17 @@ public final class Harness {
         if (!Arrays.deepEquals(legacy.toArray(), legacyEncoded.toArray())) {
             throw new IOException(label + " legacy round trip");
         }
-        T protobufValue = decodeProto(parser, header, protobuf);
+        if (protobufFrames.size() != legacy.size()) {
+            throw new IOException(label + " opaque payload frames");
+        }
+        for (int i = 1; i < legacy.size(); i++) {
+            if (!Arrays.equals(legacy.get(i), protobufFrames.get(i))) {
+                throw new IOException(label + " opaque payload frames");
+            }
+        }
+        T protobufValue = decodeProto(parser, header, protobufFrames.get(0));
         byte[] protobufEncoded = encodeProto(header, protobufValue);
-        if (!Arrays.equals(protobuf, protobufEncoded) || !protobufValue.equals(decodeProto(parser, header, protobufEncoded))) {
+        if (!Arrays.equals(protobufFrames.get(0), protobufEncoded) || !protobufValue.equals(decodeProto(parser, header, protobufEncoded))) {
             throw new IOException(label + " protobuf round trip");
         }
         Runnable legacyOperations = () -> {
@@ -81,7 +89,7 @@ public final class Harness {
         Runnable protobufOperations = () -> {
             try {
                 loop(label + " protobuf encode", measure, iterations, () -> encodeProto(header, protobufValue));
-                loop(label + " protobuf decode", measure, iterations, () -> decodeProto(parser, header, protobufEncoded));
+                loop(label + " protobuf decode", measure, iterations, () -> decodeProto(parser, header, protobufFrames.get(0)));
             } catch (IOException error) { throw new RuntimeException(error); }
         };
         if (protobufFirst) { protobufOperations.run(); legacyOperations.run(); }
