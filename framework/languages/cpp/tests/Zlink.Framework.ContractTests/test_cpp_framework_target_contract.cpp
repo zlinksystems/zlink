@@ -91,9 +91,6 @@ int main ()
       read_text_file (root / "framework/src/runtime/streams/stream_host_core.cpp");
     const auto stream_host_session =
       read_text_file (root / "framework/src/runtime/streams/stream_host_session.cpp");
-    const auto stream_host_transport =
-      read_text_file (root / "framework/src/runtime/streams/stream_host_transport.cpp");
-    const auto stream_host_transports = stream_host_core + stream_host_transport;
     const auto call_hpp =
       read_text_file (include_root / "zlink/framework/contracts/channels/call.hpp");
     const auto mesh_node_hpp =
@@ -331,11 +328,11 @@ int main ()
                   "dispatch options still expose the no-op unhandled policy");
 
     /* IMP-CP-08 — session-owned transport failures reach the session callback. */
-    gate.require (stream_host_transports.find ("stream_session_error_t::transport_error")
+    gate.require (stream_host_core.find ("stream_session_error_t::transport_error")
                     != std::string::npos,
                   "IMP-CP-08", "STREAM host does not classify a session transport failure");
     gate.require (
-      stream_host_transports.find ("_runtime.dispatch_error_async (") != std::string::npos,
+      stream_host_core.find ("_runtime.dispatch_error_async (") != std::string::npos,
       "IMP-CP-08", "STREAM host does not dispatch a session transport failure callback");
 
     /* IMP-CP-05 — automatic RouteMesh discovery uses MeshNode descriptors. */

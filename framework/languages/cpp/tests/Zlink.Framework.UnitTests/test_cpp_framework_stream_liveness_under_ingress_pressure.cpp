@@ -68,7 +68,9 @@ void check_liveness (std::string_view transport,
     std::cout << "BEGIN " << transport << ' ' << scenario << std::endl;
 
     const bool saturate = scenario != "unsaturated";
-    const bool silent_after_release = scenario == "silent_after_release";
+    const bool partial_ping = transport == "websocket" && scenario == "silent_after_release";
+    const bool silent_after_release =
+      scenario == "silent_after_release" || scenario == "silent_after_release_complete";
     const auto timeout_after_release = silent_after_release ? receive_timeout : idle_timeout;
     const auto expected_reason = idle_timeout > 0ms ? fw::stream_close_reason_t::idle_timeout
                                                     : fw::stream_close_reason_t::heartbeat_timeout;
@@ -77,9 +79,6 @@ void check_liveness (std::string_view transport,
                           : scenario == "at_timeout"  ? receive_timeout
                                                       : 1500ms;
     const bool core = transport == "core";
-    // An incomplete Asio frame starts the permit wait and leaves the inbound
-    // clock dependent on the permit release, without a decoded frame to refresh it.
-    const bool partial_ping = silent_after_release && !core;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     const auto heartbeat_timer =
       saturate && core ? std::make_shared<heartbeat_timer_observations_t> () : nullptr;
@@ -104,6 +103,12 @@ void check_liveness (std::string_view transport,
         client.advance ();
     require (peer.pongs == 1 && peer.writes == 1 && session.connections == 1,
              "Warm-up ping did not establish a responding STREAM session");
+
+    // Core exposes only complete STREAM packets. Use a second connection to
+    // contend for the listener permit while the first sends an unfinished ping.
+    std::optional<ping_only_client_t> pressure_peer;
+    if (partial_ping)
+        pressure_peer.emplace (endpoint, runtime);
 
     std::optional<rt::application_job_queue_t::permit_t> held_permit;
     if (saturate) {
@@ -136,12 +141,16 @@ void check_liveness (std::string_view transport,
         else
             client.advance ();
     };
+    if (pressure_peer)
+        pressure_peer->send_ping ();
     while (steady_clock::now () < start + duration) {
         if (saturate && !reader_waiting && jobs.snapshot ().capacity_waiters == 1) {
             reader_waiting = steady_clock::now ();
             server_pings_at_wait = peer.server_pings;
         }
         drive_client ();
+        if (pressure_peer)
+            pressure_peer->advance ();
     }
     if (saturate) {
         const auto write_deadline = steady_clock::now () + probe_period;
@@ -156,12 +165,24 @@ void check_liveness (std::string_view transport,
     const auto released = steady_clock::now ();
     held_permit.reset ();
     const auto post_release_window = timeout_after_release + observation_after_release;
+    auto next_pressure_ping = released + probe_period;
     while (!peer.closed && steady_clock::now () < released + post_release_window) {
         if (saturate)
             client.advance ();
         else
             drive_client ();
+        if (pressure_peer) {
+            if (steady_clock::now () >= next_pressure_ping) {
+                pressure_peer->send_ping ();
+                next_pressure_ping = steady_clock::now () + probe_period;
+            }
+            pressure_peer->advance ();
+        }
     }
+    if (pressure_peer)
+        require (pressure_peer->observation ().pongs > 0
+                   && !pressure_peer->observation ().closing && !pressure_peer->observation ().closed,
+                 "The connection that supplied complete packets did not remain responsive");
 
     if (peer.closed) {
         const auto cleanup_deadline = steady_clock::now () + observation_after_release;
@@ -210,7 +231,8 @@ void check_liveness (std::string_view transport,
               << " read_error=" << peer.read_error.message ()
               << " write_error=" << peer.write_error.message () << std::endl;
 
-    require (session.errors == 0 && session.packets == 0 && session.connections == 1,
+    require (session.errors == 0 && session.packets == 0
+               && session.connections == (partial_ping ? 2 : 1),
              "Unexpected session callback during the ping-only case");
     if (saturate) {
         require (reader_waiting.has_value (), "Reader did not contend for the application permit");

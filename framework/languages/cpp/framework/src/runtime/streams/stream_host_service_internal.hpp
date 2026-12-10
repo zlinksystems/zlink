@@ -15,36 +15,18 @@
 #include <zlink/Contracts/Messaging/stream_packet.hpp>
 #include <zlink/Contracts/Sockets/stream_socket.hpp>
 #include <opentelemetry/metrics/meter.h>
-#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/beast/websocket/stream_fwd.hpp>
-#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-#include <boost/asio/ssl/context.hpp>
-#endif
-
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <utility>
-#include <unordered_map>
 #include <variant>
-
-#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-namespace boost::asio::ssl
-{
-template <typename Stream> class stream;
-}
-#endif
 
 namespace zlink::framework::runtime
 {
 
 namespace asio = boost::asio;
-using tcp = asio::ip::tcp;
-using websocket_stream_t = boost::beast::websocket::stream<tcp::socket>;
-#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-namespace ssl = asio::ssl;
-#endif
 using detail::stream_header_flags_t;
 using detail::stream_header_t;
 using detail::stream_message_kind_t;
@@ -52,57 +34,10 @@ using detail::stream_message_kind_t;
 namespace stream_host_detail
 {
 
-/* One listener-wide turn scheduler owns the receive cursor for all externally
- * accepted STREAM connections. Workers release the lease before a synchronous
- * Asio read may wait for more bytes, so one partial frame cannot block another
- * connection. The read itself remains the authority for EOF and transport
- * errors; an availability-byte probe cannot represent an orderly close. */
-class stream_receive_scheduler_t final
-{
-    struct slot_t;
-
-  public:
-    class lease_t;
-
-    stream_receive_scheduler_t () = default;
-
-    ~stream_receive_scheduler_t ();
-
-    stream_receive_scheduler_t (const stream_receive_scheduler_t &) = delete;
-    stream_receive_scheduler_t &operator= (const stream_receive_scheduler_t &) = delete;
-
-    void start ();
-
-    lease_t register_connection ();
-
-    void request_stop () noexcept;
-
-    void stop () noexcept;
-
-  private:
-    bool wait_for_turn (const std::shared_ptr<slot_t> &slot,
-                        const std::function<bool ()> &stop_requested) const;
-
-    void release_turn (const std::shared_ptr<slot_t> &slot) noexcept;
-
-    void unregister_slot (const std::shared_ptr<slot_t> &slot) noexcept;
-
-    void run () noexcept;
-
-    mutable std::mutex _mutex;
-    std::vector<std::shared_ptr<slot_t>> _slots;
-    std::uint64_t _next_sequence = 1;
-    std::uint64_t _cursor_sequence = 1;
-    bool _stopped = false;
-    std::thread _thread;
-    std::condition_variable _changed;
-};
-
 bool stream_uses_udp (std::string_view endpoint);
 bool stream_uses_websocket (std::string_view endpoint);
 bool stream_uses_wss (std::string_view endpoint);
 bool stream_uses_tls (std::string_view endpoint);
-std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint);
 bool stream_trace_enabled ();
 void trace_stream_host_enabled (std::string_view stage,
                                 const stream_snapshot_t &stream,
@@ -132,7 +67,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                 std::optional<std::string> advertise_host,
                 detail::stream_session_factory_t session_factory,
                 service_provider_t &services,
-                detail::delay_owner_t *delay_owner,
                 stream_host_service_t &host,
                 std::shared_ptr<std::atomic_bool> drain_flag,
                 std::stop_token shutdown_cancellation,
@@ -189,40 +123,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
         bool exact (const runtime::protocol::bound_session_replaced_t &replacement);
     };
-
-    /* Async packet dispatch may outlive the socket reader. Keep the service
-     * scope, session object and Actor manager together until the serial
-     * dispatch queue has completed its last callback.
-     * The last reference can be released on any thread after MeshNode has
-     * stopped, so the destructor does not use the session registry. The
-     * reader closes the registry entry through retire_connection. */
-    struct stream_connection_state_t
-    {
-        stream_connection_state_t (
-          detail::service_scope_t scope,
-          packet_stream_session_t *session,
-          stream_t stream,
-          session_actor_manager_t *actors,
-          std::optional<runtime::stateful::stream_connection_t> transport_connection);
-
-        ~stream_connection_state_t ();
-
-        stream_connection_state_t (const stream_connection_state_t &) = delete;
-        stream_connection_state_t &operator= (const stream_connection_state_t &) = delete;
-
-        detail::service_scope_t scope;
-        packet_stream_session_t *session = nullptr;
-        stream_t stream;
-        session_actor_manager_t *actors = nullptr;
-        std::optional<runtime::stateful::stream_connection_t> transport_connection;
-        std::shared_ptr<replacement_session_state_t> replacement;
-    };
-    void begin_connection_retirement (const std::shared_ptr<stream_connection_state_t> &state);
-
-    void retire_connection (
-      const std::shared_ptr<stream_connection_state_t> &state,
-      std::function<void (std::function<void ()>)> dispatch_final =
-        [] (std::function<void ()> completed) { completed (); });
 
     void register_active_stream (
       const stream_t &stream,
@@ -335,8 +235,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
         });
     }
 
-    void run ();
-
     void run_guarded () noexcept;
 
     void wait_started ();
@@ -346,8 +244,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     const std::string &name () const noexcept;
 
     void request_stop () noexcept;
-
-    void stop_connections () noexcept;
 
   private:
     struct core_session_t;
@@ -486,119 +382,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                               std::optional<stream_close_reason_t> notify_reason = std::nullopt,
                               std::string_view diagnostic = {}) noexcept;
 
-    struct stream_write_operation_t;
-    struct stream_write_queue_t;
-    struct tcp_connection_t;
-    struct frame_t;
-
-    void finish_stream_write (const std::shared_ptr<tcp_connection_t> &owner,
-                              const std::shared_ptr<stream_write_operation_t> &operation,
-                              result_t<boost::system::error_code> result);
-
-    void start_next_stream_write (const std::shared_ptr<tcp_connection_t> &owner);
-
-    template <typename Start>
-    std::shared_ptr<stream_write_operation_t>
-    queue_stream_write_operation (const std::shared_ptr<tcp_connection_t> &owner, Start &&start);
-
     void mark_started ();
-
     void mark_start_failed (std::string message);
-
-    void configure_tls_context ();
-
-    template <typename T, typename Owner, typename... Args>
-    static std::shared_ptr<T> make_transport (std::shared_ptr<Owner> lifetime, Args &&...args);
-
     bool start_ingress ();
-
-    void start_boost_accept ();
-
-    void handle_boost_accept (const std::shared_ptr<tcp_connection_t> &connection,
-                              const boost::system::error_code &error);
-
-    void close_tcp_socket (tcp::socket &socket) noexcept;
-
-    void track_socket (const std::shared_ptr<tcp_connection_t> &owner);
-
-    template <typename TStream>
-    void track_stream (const std::shared_ptr<tcp_connection_t> &owner,
-                       const std::shared_ptr<TStream> &stream);
-
-    template <typename TStream>
-    task_t<void> close_transport (std::shared_ptr<tcp_connection_t> owner,
-                                  std::shared_ptr<TStream> connection);
-
-    void request_close (tcp::socket *socket) noexcept;
-
-    void request_close (tcp::socket &socket) noexcept;
-
-    template <typename TStream> void request_close (TStream &stream) noexcept;
-
-    void close_connection (tcp::socket &socket) noexcept;
-
-    template <typename TStream, typename Reserve, typename Progress>
-    std::optional<frame_t> read_frame (TStream &socket,
-                                       const Reserve &reserve,
-                                       asio::io_context &io,
-                                       const std::atomic_bool *connection_stop,
-                                       const Progress &progress);
-
-    template <typename TLayer, typename Reserve, typename Progress>
-    std::optional<frame_t> read_frame (boost::beast::websocket::stream<TLayer> &socket,
-                                       const Reserve &reserve,
-                                       asio::io_context &io,
-                                       const std::atomic_bool *connection_stop,
-                                       const Progress &progress);
-
-    std::shared_ptr<std::vector<std::uint8_t>> encode_frame_bytes (const stream_header_t &header,
-                                                                   const zlink::message_t &payload);
-
-    template <typename TStream>
-    std::shared_ptr<stream_write_operation_t>
-    queue_frame (const std::shared_ptr<tcp_connection_t> &owner,
-                 const std::shared_ptr<TStream> &connection,
-                 const stream_header_t &header,
-                 const zlink::message_t &payload);
-
-    template <typename TLayer>
-    std::shared_ptr<stream_write_operation_t>
-    queue_frame (const std::shared_ptr<tcp_connection_t> &owner,
-                 const std::shared_ptr<boost::beast::websocket::stream<TLayer>> &connection,
-                 const stream_header_t &header,
-                 const zlink::message_t &payload);
-
-    template <typename TStream>
-    task_t<void> submit_frame (std::shared_ptr<tcp_connection_t> owner,
-                               std::shared_ptr<TStream> connection,
-                               stream_header_t header,
-                               zlink::message_t payload,
-                               detail::stream_reply_submission_t *admission_reply = nullptr);
-
-    template <typename TStream>
-    void write_error_frame (const std::shared_ptr<tcp_connection_t> &owner,
-                            const std::shared_ptr<TStream> &connection,
-                            const stream_t &stream,
-                            const stream_header_t &request_header,
-                            const result_t<void> &error,
-                            detail::stream_metadata_t admission_metadata = {});
-
-    template <typename TStream>
-    void handle_stream_connection (std::shared_ptr<tcp_connection_t> owner,
-                                   std::shared_ptr<TStream> connection,
-                                   tcp::socket *tracked_socket,
-                                   asio::io_context &io);
-
-#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-    bool handshake_tls (tcp_connection_t &owner, ssl::stream<tcp::socket> &connection);
-    void handle_tls_connection (std::shared_ptr<tcp_connection_t> owner,
-                                std::shared_ptr<ssl::stream<tcp::socket>> connection);
-#endif
-
-    template <typename TLayer>
-    void handle_websocket_connection (
-      std::shared_ptr<tcp_connection_t> owner,
-      std::shared_ptr<boost::beast::websocket::stream<TLayer>> connection);
 
     detail::stream_runtime_t _runtime;
     std::shared_ptr<const stream_snapshot_t> _registration;
@@ -615,7 +401,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::optional<std::string> _advertise_host;
     detail::stream_session_factory_t _session_factory;
     service_provider_t *_services;
-    detail::delay_owner_t *_delay_owner;
     stream_host_service_t &_host;
     std::atomic_bool *_stop;
     std::shared_ptr<std::atomic_bool> _drain_flag;
@@ -631,14 +416,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     runtime::state_lane_t _active_streams_lane;
     std::vector<active_session_t> _active_streams;
     asio::io_context &_liveness_io;
-    asio::io_context _io;
-    tcp::acceptor _acceptor;
-    asio::steady_timer _accept_retry_timer;
-#ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
-    std::optional<ssl::context> _tls_context;
-#endif
-    std::mutex _sockets_mutex;
-    std::unordered_map<tcp::socket *, std::function<void ()>> _sockets;
     std::mutex _core_socket_mutex;
     std::unique_ptr<zlink::stream_socket_t> _core_socket;
     std::unique_ptr<zlink::socket_monitor_t> _core_monitor;
@@ -653,8 +430,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::mutex _core_sessions_mutex;
     std::map<std::string, core_admission_t> _core_sessions;
     std::uint64_t _core_rejection_retirement = 0;
-    /* Sessions whose retirement has not completed, Core and TLS/WebSocket
-     * alike. stop () waits until this is empty (wait_for_retiring_sessions). */
+    /* stop () waits until Session retirement and callbacks complete. */
     struct retiring_session_t
     {
         std::shared_ptr<const void> owner;
@@ -666,9 +442,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     stream_host_shutdown_test_hooks_t _shutdown_test_hooks;
 #endif
-    stream_host_detail::stream_receive_scheduler_t _receive_scheduler;
-    std::mutex _workers_mutex;
-    std::vector<std::thread> _workers;
     mutable std::mutex _ready_mutex;
     std::condition_variable _ready_cv;
     std::string _bound_endpoint;

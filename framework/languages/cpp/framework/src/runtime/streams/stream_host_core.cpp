@@ -9,6 +9,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
 #include <zlink/Contracts/Errors/errors.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 #include <array>
@@ -51,8 +52,8 @@ stream_host_core_test_faults_t &stream_host_core_test_faults () noexcept
 struct stream_host_service_t::listener_t::core_session_t
 {
     detail::service_scope_t scope;
-    packet_stream_session_t *session;
-    session_actor_manager_t *actors;
+    packet_stream_session_t *session = nullptr;
+    session_actor_manager_t *actors = nullptr;
     stream_t stream;
     std::optional<runtime::stateful::stream_connection_t> transport_connection;
     std::shared_ptr<replacement_session_state_t> replacement;
@@ -62,6 +63,11 @@ struct stream_host_service_t::listener_t::core_session_t
     bool connected = false;
     bool closing = false;
     bool finalized = false;
+
+    core_session_t (detail::service_scope_t scope_, stream_t stream_) :
+        scope (std::move (scope_)), stream (std::move (stream_))
+    {
+    }
 
     core_session_t (detail::service_scope_t scope_,
                     packet_stream_session_t &session_,
@@ -292,6 +298,13 @@ void stream_host_service_t::listener_t::run_core_stream ()
         _core_socket->options ().max_message_size (
           zlink::byte_size_t::bytes (_stream.max_message_size > 0 ? _stream.max_message_size : -1));
         _core_socket->options ().recv_mode (zlink::stream_recv_mode_t::packet);
+        if (stream_host_detail::stream_uses_tls (_endpoint)) {
+            if (_stream.tls_certificate_file.empty () || _stream.tls_private_key_file.empty ())
+                throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                             "STREAM TLS endpoint requires certificate and private key");
+            _core_socket->set_tls_server (_stream.tls_certificate_file, _stream.tls_private_key_file,
+                                          _stream.tls_require_client_certificate);
+        }
         if (stream_host_detail::stream_uses_udp (_endpoint)) {
             const auto &options = _stream.authentication.connect_token_verification;
             _core_socket->options ().udp_server_settings (
@@ -519,7 +532,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
-    auto stream = _runtime.open_session (_stream.name, {}, _connect_token_verification);
+    auto stream = _runtime.open_session (
+      _stream.name, _shutdown_cancellation, _connect_token_verification);
     if (stream_host_detail::stream_uses_udp (_endpoint)) {
         _runtime.attach_udp_transport (stream, [listener = weak_from_this ()] {
             if (const auto owner = listener.lock ())
@@ -1105,6 +1119,18 @@ void stream_host_service_test_access_t::expire_core_sessions (
         return;
     }
     throw std::logic_error ("test access could not find the Core STREAM listener");
+}
+
+std::shared_ptr<void> stream_host_service_test_access_t::retain_connection (
+  service_provider_t &services, stream_t stream, host::public_host_runtime_t &node)
+{
+    auto connection = node.sessions ().open (stream.session_id ());
+    auto state = std::make_shared<stream_host_service_t::listener_t::core_session_t> (
+      detail::service_scope_t::create (services, detail::service_scope_kind_t::stream_session),
+      std::move (stream));
+    state->transport_connection = connection;
+    (void) node.sessions ().close (connection);
+    return state;
 }
 
 } // namespace zlink::framework::runtime

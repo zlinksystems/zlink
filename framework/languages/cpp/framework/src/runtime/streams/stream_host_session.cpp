@@ -87,64 +87,6 @@ bool stream_host_service_t::listener_t::replacement_session_state_t::exact (
            && found->second.binding_generation == retired.retired_binding_generation;
 }
 
-stream_host_service_t::listener_t::stream_connection_state_t::stream_connection_state_t (
-  detail::service_scope_t scope,
-  packet_stream_session_t *session,
-  stream_t stream,
-  session_actor_manager_t *actors,
-  std::optional<runtime::stateful::stream_connection_t> transport_connection) :
-    scope (std::move (scope)),
-    session (session),
-    stream (std::move (stream)),
-    actors (actors),
-    transport_connection (std::move (transport_connection))
-{
-}
-
-stream_host_service_t::listener_t::stream_connection_state_t::~stream_connection_state_t ()
-{
-    if (replacement) {
-        replacement->deactivate ();
-    }
-    if (actors != nullptr) {
-        detail::session_actor_manager_access_t::disconnect (*actors);
-    }
-    scope.close ();
-}
-
-void stream_host_service_t::listener_t::begin_connection_retirement (
-  const std::shared_ptr<stream_connection_state_t> &state)
-{
-    if (state->replacement)
-        state->replacement->deactivate ();
-    auto &stream = state->stream;
-    _runtime.mark_disconnected (stream);
-    // Publish retirement before removing the active entry so the Host's
-    // drain observes the session until its final callback settles.
-    track_retiring_session (stream.session_id (), state, stream);
-    unregister_active_stream (stream);
-}
-
-// The connection reader owns retirement of the native registry entry.
-void stream_host_service_t::listener_t::retire_connection (
-  const std::shared_ptr<stream_connection_state_t> &state,
-  std::function<void (std::function<void ()>)> dispatch_final)
-{
-    auto completed = [self = shared_from_this (), retirement_id = state->stream.session_id (),
-                      state] { self->forget_retiring_session (retirement_id, state.get ()); };
-    if (!state->transport_connection) {
-        dispatch_final (std::move (completed));
-        return;
-    }
-    const auto session_rid = state->stream.routing_id ().value_or (
-      zlink::routing_id_t::from (state->stream.session_id ()));
-    retire_actor_session_bindings_async (
-      *state->transport_connection, session_rid, *state->actors,
-      [completed = std::move (completed), dispatch_final = std::move (dispatch_final)] () mutable {
-          dispatch_final (std::move (completed));
-      });
-}
-
 /* zlink.stream.connections.* (runtime-metrics §4.1): session accept and
  * close on the server edge; reconnect attempts belong to the connector. */
 void stream_host_service_t::listener_t::register_active_stream (
@@ -877,19 +819,6 @@ void stream_host_service_t::listener_t::wait_for_retiring_sessions () noexcept
             return _retiring_sessions.empty () || _core_sessions_revision != observed_revision;
         });
     }
-}
-
-std::shared_ptr<void> stream_host_service_test_access_t::retain_connection (
-  service_provider_t &services, stream_t stream, host::public_host_runtime_t &node)
-{
-    auto connection = node.sessions ().open (stream.session_id ());
-    auto state = std::make_shared<stream_host_service_t::listener_t::stream_connection_state_t> (
-      detail::service_scope_t::create (services, detail::service_scope_kind_t::stream_session),
-      nullptr, std::move (stream), nullptr, connection);
-    // Retirement has already closed the registry entry. A dispatch callback
-    // can still hold the state when MeshNode releases its host.
-    (void) node.sessions ().close (connection);
-    return state;
 }
 
 } // namespace zlink::framework::runtime

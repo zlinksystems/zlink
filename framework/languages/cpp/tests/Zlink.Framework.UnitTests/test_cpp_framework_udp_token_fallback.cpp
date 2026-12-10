@@ -182,7 +182,7 @@ stream_message_kind_t udp_request (zlink_udp_client &client, const stream_runtim
     const stream_header_t request (stream_message_kind_t::request, stream_codec_t::json,
                                    stream_header_flags_t::has_request_seq, seq, name);
     const auto frame = runtime.encode_frame (request, zlink::message_t::from (json)).value ();
-    require (zlink_udp_client_send (&client, 0, frame.data (), frame.size ()) == 0,
+    require (zlink_udp_client_send (&client, frame.data (), frame.size ()) == 0,
              "submit UDP request");
     stream_message_kind_t kind{};
     receive_udp (
