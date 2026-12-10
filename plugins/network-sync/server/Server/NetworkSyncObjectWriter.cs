@@ -45,8 +45,14 @@ public readonly ref struct NetworkSyncObjectView<TObject>
 {
     private readonly Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> _objects;
 
-    internal NetworkSyncObjectView(Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> objects) =>
+    private readonly NetworkSyncCellCache<TObject> _cells;
+
+    internal NetworkSyncObjectView(Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> objects,
+        NetworkSyncCellCache<TObject> cells)
+    {
         _objects = objects;
+        _cells = cells;
+    }
 
     public int Count => _objects.Count;
 
@@ -57,8 +63,9 @@ public readonly ref struct NetworkSyncObjectView<TObject>
         return found;
     }
 
+    /// <summary>Shares a grid for equal cell sizes and the same position delegate across this capture.</summary>
     public NetworkSyncCells Cells(float cellSize, Func<TObject, Vector3> position) =>
-        throw new NotSupportedException();
+        _cells.GetOrBuild(this, cellSize, position);
 
     public Enumerator GetEnumerator() => new(_objects.GetEnumerator());
 
