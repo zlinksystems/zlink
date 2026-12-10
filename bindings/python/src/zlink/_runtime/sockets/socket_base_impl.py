@@ -633,56 +633,72 @@ class StreamSocket(
         if out is None or not hasattr(out, "_begin_receive"):
             raise TypeError("out must be a StreamPacket")
         out._begin_receive()
-        claimed = True
-        source_rid = ctypes.POINTER(ZlinkRoutingId)()
-        header_native = ZlinkMsg()
-        body_native = ZlinkMsg()
-        header_valid = False
-        body_valid = False
+        fields = ()
         try:
-            rc = lib().zlink_msg_init(ctypes.byref(header_native))
-            if rc != 0:
-                _raise_result_error(RecvError, RecvResult, rc, lib().zlink_errno())
-            header_valid = True
-            rc = lib().zlink_msg_init(ctypes.byref(body_native))
-            if rc != 0:
-                _raise_result_error(RecvError, RecvResult, rc, lib().zlink_errno())
-            body_valid = True
-            rc = lib().zlink_stream_recv_packet(
-                self._handle,
-                ctypes.byref(source_rid),
-                ctypes.byref(header_native),
-                ctypes.byref(body_native),
-                int(flags),
-            )
-            if rc == int(RecvResult.NO_DATA):
+            packet = _recv_stream_packet(self._handle, int(flags))
+            if packet is None:
                 return False
-            if rc != int(RecvResult.OK):
-                _raise_result_error(RecvError, RecvResult, rc, lib().zlink_errno())
-            if not source_rid or source_rid.contents.size == 0:
-                raise RecvError(RecvResult.INTERNAL_ERROR, errno.EPROTO)
-
-            routing_id = RoutingId.from_(_routing_id_bytes(source_rid.contents))
-            header = Message.__new__(Message)
-            header._msg = header_native
-            header._valid = True
-            header._keepalive = None
-            body = Message.__new__(Message)
-            body._msg = body_native
-            body._valid = True
-            body._keepalive = None
-            header_valid = False
-            body_valid = False
-            out._finish_receive(routing_id, header, body)
-            claimed = False
+            fields = packet
             return True
         finally:
-            if header_valid:
-                lib().zlink_msg_close(ctypes.byref(header_native))
-            if body_valid:
-                lib().zlink_msg_close(ctypes.byref(body_native))
-            if claimed:
-                out._finish_receive()
+            out._finish_receive(*fields)
+
+
+def _recv_stream_packet_ctypes(handle, flags):
+    native = lib()
+    source_rid = ctypes.POINTER(ZlinkRoutingId)()
+    header_native, body_native = ZlinkMsg(), ZlinkMsg()
+    header_ref, body_ref = ctypes.byref(header_native), ctypes.byref(body_native)
+    header_valid = body_valid = False
+    try:
+        rc = native.zlink_msg_init(header_ref)
+        if rc != 0:
+            _raise_result_error(RecvError, RecvResult, rc, native.zlink_errno())
+        header_valid = True
+        rc = native.zlink_msg_init(body_ref)
+        if rc != 0:
+            _raise_result_error(RecvError, RecvResult, rc, native.zlink_errno())
+        body_valid = True
+        rc = native.zlink_stream_recv_packet(
+            handle, ctypes.byref(source_rid), header_ref, body_ref, flags
+        )
+        if rc == RecvResult.NO_DATA:
+            return None
+        if rc != RecvResult.OK:
+            _raise_result_error(RecvError, RecvResult, rc, native.zlink_errno())
+        source = source_rid.contents if source_rid else None
+        if source is None or source.size == 0:
+            raise RecvError(RecvResult.INTERNAL_ERROR, errno.EPROTO)
+        routing_id = RoutingId._from_trusted_bytes(bytes(source.data[:source.size]))
+
+        header = Message.__new__(Message)
+        header._msg = header_native
+        header._keepalive = None
+        header._valid = True
+        body = Message.__new__(Message)
+        body._msg = body_native
+        body._keepalive = None
+        body._valid = True
+        packet = routing_id, header, body
+        header_valid = body_valid = False
+        return packet
+    finally:
+        if header_valid:
+            native.zlink_msg_close(header_ref)
+        if body_valid:
+            native.zlink_msg_close(body_ref)
+
+
+_recv_stream_packet_native = getattr(_native_extension, "stream_recv_packet", None)
+if _recv_stream_packet_native is not None:
+    _stream_routing_id = RoutingId._from_trusted_bytes
+
+    def _recv_stream_packet(handle, flags):
+        return _recv_stream_packet_native(
+            handle, flags, Message, ZlinkMsg, _stream_routing_id
+        )
+else:
+    _recv_stream_packet = _recv_stream_packet_ctypes
 
 
 _PublishOperation = (

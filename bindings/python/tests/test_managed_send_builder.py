@@ -7,6 +7,7 @@ import pytest
 from test_pair_send_builder import assert_submitted
 
 import zlink
+from zlink._runtime.messaging import native_parts
 from zlink._runtime.sockets.socket_base_impl import _ManagedSendOp
 
 
@@ -72,6 +73,35 @@ def test_managed_send_async_consumes_message_on_admission(managed_link):
     asyncio.run(submit())
     assert receiver.recv_into(received)
     assert received.to_bytes_list() == [b"owned", b""]
+
+
+@pytest.mark.parametrize("managed_link", ["dealer"], indirect=True)
+def test_native_send_pins_converter_across_multipart_conversion(managed_link):
+    if native_parts._native_extension is None:
+        pytest.skip("native extension required")
+    sender, receiver, received, args = managed_link
+    convert = native_parts._as_bytes_view
+
+    def replacement(_):
+        raise AssertionError("conversion switched within a submit")
+
+    class ReentrantConverter:
+        def __call__(self, payload):
+            native_parts._as_bytes_view = replacement
+            return convert(payload)
+
+    async def submit():
+        admission = sender.send(*args).messages(memoryview(b"one"), memoryview(b"two")).submit()
+        assert admission.result is zlink.SubmitResult.OK
+        await admission.admitted
+
+    native_parts._as_bytes_view = ReentrantConverter()
+    try:
+        asyncio.run(submit())
+    finally:
+        native_parts._as_bytes_view = convert
+    assert receiver.recv_into(received)
+    assert received.to_bytes_list() == [b"one", b"two"]
 
 
 def test_managed_send_preserves_message_ownership_for_buffer_subclasses(managed_link):
