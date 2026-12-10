@@ -211,7 +211,7 @@ registration, poller notification. It is the only lock allowed on the hot path o
 to awake, when an applied command changes public readiness so a poller must be woken again, and
 when state is changed without a command and signalled explicitly. The rule is the same for each —
 **notify once at the transition that creates the reason, and do not notify a consumer that is
-already awake.** The consumer goes to sleep only after draining the mailbox, and checks the queue
+already awake.** Receive progress published without a command (a pipe that became readable, a returned reply slot, and so on) wakes the command waiters asleep on the mailbox at the one point that publishes the progress; with no waiter it passes without a lock. The publisher advances the progress epoch and then reads the waiter count, and a waiter registers and then re-reads the epoch, so one of them always sees the other's change. The consumer goes to sleep only after draining the mailbox, and checks the queue
 once more just before sleeping so that a command inserted in between is not missed. Who consumes the
 public poller's notification descriptor is owned by
 [Polling](../05-polling.en.md#3-source-types-and-readiness).
