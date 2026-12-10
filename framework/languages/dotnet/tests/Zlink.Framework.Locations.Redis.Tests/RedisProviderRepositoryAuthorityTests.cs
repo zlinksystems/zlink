@@ -108,6 +108,51 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
     }
 
+    /// <summary>#19: a creation request of exactly 1 MiB, carried as
+    /// inline-v1:{base64url} in pendingCreation.requestContentReference, must
+    /// be storable as an authority record (reserve, read, commit).</summary>
+    [SkippableFact]
+    public async Task ReserveStoresOneMiBCreationRequestInAuthorityRecord()
+    {
+        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
+        await using var store = fixture.CreateStore(out _);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var owner = await ClaimAsync(repository, "one-mib-owner");
+        var node = Descriptor("source", owner);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)
+            ).Status
+        );
+
+        var request = new byte[1024 * 1024];
+        new Random(19).NextBytes(request);
+        var actorId = $"actor:redis:{Guid.NewGuid():N}";
+        var create = Reservation(actorId, node, owner) with
+        {
+            CreationIntentReference = Zlink.Framework.Runtime.Spots.ZLinkInlineCreationIntentCodec.Encode(request),
+            CreationIntentHash = SHA256.HashData(request),
+            CreationIntentEncodedSize = request.Length,
+        };
+        Assert.Equal(1048576, create.CreationIntentEncodedSize);
+
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await repository.ReadAuthorityAsync(create.Key)
+        );
+        Assert.Equal(1048576, read.Snapshot.ReservedCreation!.RequestEncodedSize);
+        Assert.Equal(
+            create.CreationIntentReference,
+            read.Snapshot.ReservedCreation.RequestContentReference
+        );
+        Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, new byte[] { 0x41 })
+        );
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
