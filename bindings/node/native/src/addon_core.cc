@@ -836,8 +836,66 @@ bool build_msg_vector_or_single (napi_env env, napi_value value, std::vector<zli
     return true;
 }
 
-bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out,
-                       bool *contains_native_frame)
+struct send_source_frame_t
+{
+    native_message_frame_handle_t *handle;
+    napi_value snapshot;
+};
+
+// Keep the source handles found during staging alive through the submit call.
+class send_source_frames_t
+{
+  public:
+    bool add (napi_env env, const send_source_frame_t &source, size_t part_count)
+    {
+        if (count_ == k_inline_message_part_count) {
+            overflow_.reset (new (std::nothrow)
+              send_source_frame_t[part_count - k_inline_message_part_count]);
+            if (!overflow_) {
+                napi_throw_error (env, NULL, "send source frames allocation failed");
+                return false;
+            }
+        }
+        if (count_ < k_inline_message_part_count)
+            inline_[count_] = source;
+        else
+            overflow_[count_ - k_inline_message_part_count] = source;
+        ++count_;
+        return true;
+    }
+
+    void consume (napi_env env);
+
+  private:
+    send_source_frame_t inline_[k_inline_message_part_count];
+    std::unique_ptr<send_source_frame_t[]> overflow_;
+    size_t count_ = 0;
+};
+
+static bool init_msg_from_value_with_source (
+  napi_env env, napi_value value, zlink_msg_t *msg, send_source_frame_t *source);
+
+static bool stage_msg_part (napi_env env, napi_value value, zlink_msg_t *slot,
+                            bool *contains_native_frame,
+                            send_source_frames_t *send_sources, size_t part_count)
+{
+    send_source_frame_t source = {};
+    if (!init_msg_from_value_with_source (env, value, slot, &source))
+        return false;
+    if (source.handle) {
+        if (contains_native_frame)
+            *contains_native_frame = true;
+        if (send_sources && !send_sources->add (env, source, part_count)) {
+            zlink_msg_close (slot);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out,
+                              bool *contains_native_frame,
+                              send_source_frames_t *send_sources)
 {
     uint32_t len = 0;
     if (napi_get_array_length (env, arr, &len) != napi_ok) {
@@ -854,29 +912,29 @@ bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out,
             napi_throw_type_error (env, NULL, "parts element read failed");
             return false;
         }
-        bool native_frame = false;
-        if (!init_msg_from_value (env, value, &(*out)[index], &native_frame)) {
+        if (!stage_msg_part (env, value, &(*out)[index], contains_native_frame,
+                             send_sources, len)) {
             close_built_msg_storage (out, built);
             return false;
         }
-        *contains_native_frame |= native_frame;
         ++built;
     }
     return true;
 }
 
-bool build_msg_vector_or_single (
+static bool build_msg_vector_or_single (
   napi_env env, napi_value value, small_msg_storage_t *out,
-  bool *contains_native_frame)
+  bool *contains_native_frame, send_source_frames_t *send_sources = NULL)
 {
-    *contains_native_frame = false;
+    if (contains_native_frame)
+        *contains_native_frame = false;
     bool is_array = false;
     if (napi_is_array (env, value, &is_array) == napi_ok && is_array)
-        return build_msg_vector (env, value, out, contains_native_frame);
+        return build_msg_vector (env, value, out, contains_native_frame, send_sources);
 
     if (!out->prepare (env, 1))
         return false;
-    if (!init_msg_from_value (env, value, &(*out)[0], contains_native_frame)) {
+    if (!stage_msg_part (env, value, &(*out)[0], contains_native_frame, send_sources, 1)) {
         out->release ();
         return false;
     }
@@ -924,8 +982,17 @@ bool init_msg_from_value (napi_env env,
                           zlink_msg_t *msg,
                           bool *contains_native_frame)
 {
+    send_source_frame_t source = {};
+    const bool initialized =
+      init_msg_from_value_with_source (env, value, msg, &source);
     if (contains_native_frame)
-        *contains_native_frame = false;
+        *contains_native_frame = source.handle != NULL;
+    return initialized;
+}
+
+static bool init_msg_from_value_with_source (
+  napi_env env, napi_value value, zlink_msg_t *msg, send_source_frame_t *source)
+{
     bool is_buf = false;
     if (napi_is_buffer (env, value, &is_buf) == napi_ok && is_buf) {
         void *data = NULL;
@@ -942,55 +1009,44 @@ bool init_msg_from_value (napi_env env,
         return true;
     }
 
-    native_message_frame_handle_t *direct_handle = NULL;
-    if (napi_get_value_external (
-          env, value, reinterpret_cast<void **> (&direct_handle)) == napi_ok
-        && direct_handle && direct_handle->frame) {
+    native_message_frame_handle_t *handle = NULL;
+    napi_get_value_external (env, value, reinterpret_cast<void **> (&handle));
+    napi_value snapshot = NULL;
+    if (!handle || !handle->frame) {
+        handle = NULL;
+        bool has_native_message = false;
+        if (napi_has_named_property (env, value, "nativeMessage", &has_native_message) != napi_ok) {
+            napi_throw_type_error (env, NULL, "message snapshot native frame lookup failed");
+            return false;
+        }
+        if (has_native_message) {
+            napi_value native_message;
+            if (napi_get_named_property (env, value, "nativeMessage", &native_message) != napi_ok) {
+                napi_throw_type_error (env, NULL, "message snapshot native frame read failed");
+                return false;
+            }
+            if (napi_get_value_external (
+                  env, native_message, reinterpret_cast<void **> (&handle)) != napi_ok
+                || !handle || !handle->frame) {
+                napi_throw_type_error (env, NULL, "message snapshot native frame is invalid");
+                return false;
+            }
+            snapshot = value;
+        }
+    }
+    if (handle) {
         const int init_result = zlink_msg_init (msg);
         if (init_result != ZLINK_CONFIG_OK) {
             throw_result_error (env, "message initialization failed", init_result);
             return false;
         }
-        const int copy_result = zlink_msg_copy (msg, &direct_handle->frame->message);
+        const int copy_result = zlink_msg_copy (msg, &handle->frame->message);
         if (copy_result != ZLINK_CONFIG_OK) {
             throw_result_error (env, "message copy failed", copy_result);
             zlink_msg_close (msg);
             return false;
         }
-        if (contains_native_frame)
-            *contains_native_frame = true;
-        return true;
-    }
-
-    bool has_native_message = false;
-    if (napi_has_named_property (env, value, "nativeMessage", &has_native_message) != napi_ok) {
-        napi_throw_type_error (env, NULL, "message snapshot native frame lookup failed");
-        return false;
-    }
-    if (has_native_message) {
-        napi_value native_message;
-        if (napi_get_named_property (env, value, "nativeMessage", &native_message) != napi_ok) {
-            napi_throw_type_error (env, NULL, "message snapshot native frame read failed");
-            return false;
-        }
-        native_message_frame_t *frame = get_native_message_frame (
-          env, native_message, "message snapshot native frame is invalid");
-        if (!frame) {
-            return false;
-        }
-        const int init_result = zlink_msg_init (msg);
-        if (init_result != ZLINK_CONFIG_OK) {
-            throw_result_error (env, "message initialization failed", init_result);
-            return false;
-        }
-        const int copy_result = zlink_msg_copy (msg, &frame->message);
-        if (copy_result != ZLINK_CONFIG_OK) {
-            throw_result_error (env, "message copy failed", copy_result);
-            zlink_msg_close (msg);
-            return false;
-        }
-        if (contains_native_frame)
-            *contains_native_frame = true;
+        *source = {handle, snapshot};
         return true;
     }
 
@@ -1012,6 +1068,46 @@ bool init_msg_from_value (napi_env env,
     }
 
     return true;
+}
+
+static void detach_native_message_view (napi_env env, napi_value snapshot)
+{
+    napi_value data;
+    bool has_data = false;
+    if (napi_has_named_property (env, snapshot, "data", &has_data) == napi_ok && has_data
+        && napi_get_named_property (env, snapshot, "data", &data) == napi_ok) {
+        napi_value array_buffer;
+        if (napi_get_named_property (env, data, "buffer", &array_buffer) == napi_ok)
+            napi_detach_arraybuffer (env, array_buffer);
+    }
+}
+
+static void close_native_message_handle (native_message_frame_handle_t *handle)
+{
+    native_message_frame_t *frame = handle->frame;
+    handle->frame = NULL;
+    release_native_message_frame (frame);
+}
+
+void send_source_frames_t::consume (napi_env env)
+{
+    for (size_t index = 0; index < count_; ++index) {
+        const send_source_frame_t &source = index < k_inline_message_part_count
+          ? inline_[index] : overflow_[index - k_inline_message_part_count];
+        native_message_frame_handle_t *handle = source.handle;
+        native_message_frame_t *frame = handle->frame;
+        if (!frame)
+            continue; // The same Message can occur in multiple slots.
+        if (source.snapshot)
+            detach_native_message_view (env, source.snapshot);
+        // A detached external Buffer may keep the frame allocation alive
+        // until its finalizer runs. Release the Core payload now in that case.
+        if (frame->references.load (std::memory_order_relaxed) > 1) {
+            zlink_msg_close (&frame->message);
+            zlink_msg_init (&frame->message);
+        }
+        close_native_message_handle (handle);
+    }
 }
 
 void consume_native_message_value (napi_env env, napi_value value)
@@ -1055,18 +1151,7 @@ void consume_native_message_value (napi_env env, napi_value value)
              env, native_message, reinterpret_cast<void **> (&handle)) != napi_ok
         || !handle || !handle->frame)
         return;
-    napi_value data;
-    bool has_data = false;
-    if (napi_has_named_property (env, value, "data", &has_data) == napi_ok && has_data
-        && napi_get_named_property (env, value, "data", &data) == napi_ok) {
-        napi_value array_buffer;
-        if (napi_get_named_property (env, data, "buffer", &array_buffer) == napi_ok) {
-            // A successful send consumes Message ownership. Detaching the
-            // previously returned writable Buffer view enforces that boundary
-            // before the shared native payload becomes visible to Core.
-            napi_detach_arraybuffer (env, array_buffer);
-        }
-    }
+    detach_native_message_view (env, value);
     zlink_msg_close (&handle->frame->message);
     zlink_msg_init (&handle->frame->message);
 }
@@ -1304,8 +1389,7 @@ napi_value message_frame_close (napi_env env, napi_callback_info info)
         napi_throw_type_error (env, NULL, "messageFrameClose requires a native message frame");
         return NULL;
     }
-    release_native_message_frame (handle->frame);
-    handle->frame = NULL;
+    close_native_message_handle (handle);
     napi_value out;
     napi_get_undefined (env, &out);
     return out;
@@ -2045,8 +2129,8 @@ napi_value socket_submit_send (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    bool contains_native_frame;
-    if (!build_msg_vector_or_single (env, argv[1], &parts, &contains_native_frame))
+    send_source_frames_t sources;
+    if (!build_msg_vector_or_single (env, argv[1], &parts, NULL, &sources))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     void *user_context = token == 0
@@ -2057,8 +2141,7 @@ napi_value socket_submit_send (napi_env env, napi_callback_info info)
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
     if (result == ZLINK_SUBMIT_OK) {
-        if (contains_native_frame)
-            consume_native_message_value (env, argv[1]);
+        sources.consume (env);
         if (completion_id == 0) {
             napi_value success;
             napi_get_reference_value (env, static_cast<napi_ref> (success_ref), &success);

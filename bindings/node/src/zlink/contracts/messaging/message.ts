@@ -405,6 +405,12 @@ export function canShareNativeMessage(message: Message): boolean {
   return state._nativeMessage !== undefined;
 }
 
+/** @internal Return the native handle when this message can share it. */
+export function nativeMessageOf(message: Message): unknown | undefined {
+  const state = message as unknown as MutableMessageState;
+  return canShareNativeMessage(message) ? state._nativeMessage : undefined;
+}
+
 /**
  * @internal True when the caller has finished with this received part, so a
  * managed receive would avoid a later native read. Payload access through
@@ -428,6 +434,13 @@ export function consumeSubmittedMessage(message: Message): void {
   if (isMessageOpen(message)) {
     endMessageOwnership(message, 'empty');
   }
+}
+
+/** @internal The native frame was taken by submission, so do not close it. */
+export function consumeSubmittedNativeMessage(message: Message): void {
+  const state = message as unknown as MutableMessageState;
+  state._nativeMessage = undefined;
+  consumeSubmittedMessage(message);
 }
 
 export type MessageLike = Message | BufferLike;
