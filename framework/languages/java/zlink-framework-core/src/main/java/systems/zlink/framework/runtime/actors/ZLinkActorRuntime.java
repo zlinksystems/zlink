@@ -3945,35 +3945,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         } finally {
             parts.forEach(Message::close);
         }
-        try {
-            if (request) {
-                return routedTransport
-                        .requestToSpotViaRouterChannel(
-                                target.routerChannelId(),
-                                target.targetNodeRid(),
-                                target.spotId(),
-                                target.spotGeneration(),
-                                target.targetNodeGeneration(),
-                                wireParts,
-                                defaultRequestTimeout,
-                                null)
-                        .thenApply(
-                                replyParts -> {
-                                    try {
-                                        if (replyParts.isEmpty()
-                                                || ZLinkActorSpotRoutePackets
-                                                        .isHandoffDirectReplyAck(
-                                                                replyParts.getFirst())) {
-                                            return Optional.<Message>empty();
-                                        }
-                                        return Optional.of(Message.from(replyParts.getFirst()));
-                                    } finally {
-                                        replyParts.forEach(Message::close);
-                                    }
-                                });
-            }
+        if (!request) {
             return routedTransport
-                    .sendToSpotViaRouterChannel(
+                    .sendOwnedPartsToSpotViaRouterChannel(
                             target.routerChannelId(),
                             target.targetNodeRid(),
                             target.spotId(),
@@ -3981,6 +3955,31 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             target.targetNodeGeneration(),
                             wireParts)
                     .thenApply(ignored -> Optional.<Message>empty());
+        }
+        try {
+            return routedTransport
+                    .requestToSpotViaRouterChannel(
+                            target.routerChannelId(),
+                            target.targetNodeRid(),
+                            target.spotId(),
+                            target.spotGeneration(),
+                            target.targetNodeGeneration(),
+                            wireParts,
+                            defaultRequestTimeout,
+                            null)
+                    .thenApply(
+                            replyParts -> {
+                                try {
+                                    if (replyParts.isEmpty()
+                                            || ZLinkActorSpotRoutePackets.isHandoffDirectReplyAck(
+                                                    replyParts.getFirst())) {
+                                        return Optional.<Message>empty();
+                                    }
+                                    return Optional.of(Message.from(replyParts.getFirst()));
+                                } finally {
+                                    replyParts.forEach(Message::close);
+                                }
+                            });
         } finally {
             ZLinkFrameworkMultipartView.closeAll(wireParts);
         }
