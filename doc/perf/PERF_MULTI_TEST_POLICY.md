@@ -120,7 +120,11 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `POLLOUT` 또는 `POLLCOMPLETION`에서 completion queue를 비우고 해당
     `WRITABLE`을 확인한 뒤 보존한 packet을 재제출한다.
   - dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며
-    수락 전까지 packet 소유권을 보존한다. 현재 코드에서는 C++와 .NET이
+    수락 전까지 packet 소유권을 보존한다. 용량은 새 상수가 아니라 아래 raw client
+    연결별 echo 상태 표에서 나온다 — 연결마다 미완료 echo는 최대 1개다. 그래서 dispatcher FIFO의
+    용량은 그 phase의 target 연결 수이고, 가득 차면 C의 `BACKPRESSURED` 보존처럼 새 packet 수신을
+    멈췄다가 수락으로 자리가 나면 재개한다. route별 FIFO의 용량은 1이고, 이미 한 개를 가진 route에
+    두 번째 packet이 오면 client 계약 위반이므로 그 칸을 실패로 기록한다. 현재 코드에서는 C++와 .NET이
     dispatcher FIFO를, Go가 route별 queue와 송신 goroutine을 사용한다. Rust와
     Node는 public async terminal을 사용하고 Java는 `submit_sync()`로 제출한다.
     Python은 nonblocking packet 수신 후 public send 작업을 예약한다.
