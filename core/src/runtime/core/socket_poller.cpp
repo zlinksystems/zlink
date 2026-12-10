@@ -584,7 +584,9 @@ void zlink::socket_poller_t::acknowledge_primary_notifications (fd_set &inset_)
 #if defined ZLINK_POLL_BASED_ON_POLL || defined ZLINK_POLL_BASED_ON_SELECT
 {
     for (const item_t &item : _items) {
-        if (!item.primary_notification)
+        // A registration that already reported its final POLLERR is not in this
+        // wait's descriptor set, so it has no current result to acknowledge.
+        if (!item.primary_notification || !waits_on (item))
             continue;
 #if defined ZLINK_POLL_BASED_ON_POLL
         if (!(_pollfds[item.pollfd_index].revents & POLLIN))
