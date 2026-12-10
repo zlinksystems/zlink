@@ -151,10 +151,13 @@ class stream_runtime_t
     std::vector<stream_snapshot_t> snapshots () const;
     std::map<std::string, std::optional<std::string>> advertise_hosts () const;
 
-    result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header) const;
-    result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes) const;
+    result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header,
+                                                        bool byte_stream_unreliable = false) const;
+    result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes,
+                                             bool *forbidden_datagram_kind = nullptr) const;
     static result_t<stream_header_t> decode_header (std::span<const std::uint8_t> bytes,
-                                                    bool capture_flow);
+                                                    bool capture_flow,
+                                                    bool *forbidden_datagram_kind = nullptr);
     std::pair<stream_header_t, zlink::message_t>
     decode_frame (const std::vector<zlink::message_t> &parts) const;
     static std::pair<stream_header_t, zlink::message_t>
@@ -166,7 +169,8 @@ class stream_runtime_t
     static constexpr std::size_t frame_prefix_size = 6;
     static std::uint16_t frame_header_length (std::span<const std::uint8_t> frame) noexcept;
     result_t<std::vector<std::uint8_t>> encode_frame (const stream_header_t &header,
-                                                      const zlink::message_t &payload) const;
+                                                      const zlink::message_t &payload,
+                                                      bool byte_stream_unreliable = false) const;
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
     stream_submitter (std::shared_ptr<stream_state_t> state,
                       std::shared_ptr<stream_reply_submission_t> admission_reply = {},
@@ -250,7 +254,7 @@ class stream_runtime_t
                                            actor_binding_replaced_dispatch_t dispatch,
                                            async_dispatch_completion_t completion = {}) const;
     void drain_async_dispatch (stream_t &stream) const;
-    void attach_udp_transport (stream_t &stream, std::function<void ()> count_stale) const;
+    void attach_unreliable_receive (stream_t &stream, std::function<void ()> count_stale) const;
     void attach_transport_writer (
       stream_t &stream,
       std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)> writer) const;

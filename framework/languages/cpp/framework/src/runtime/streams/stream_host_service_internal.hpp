@@ -248,10 +248,29 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
   private:
     struct core_session_t;
 
+    enum class core_route_t { datagram, byte_stream };
+
+    struct core_transport_t
+    {
+        std::string_view scheme;
+        core_route_t route;
+    };
+
+    static const core_transport_t *core_transport (std::string_view endpoint) noexcept;
+
+    struct pending_core_packet_t
+    {
+        zlink::stream_packet_t packet;
+        session_liveness_t::clock_t::time_point received_at;
+    };
+
     struct core_admission_t
     {
         std::shared_ptr<core_session_t> session;
         std::optional<std::uint64_t> rejection_retirement;
+        const core_transport_t *transport = nullptr;
+        std::deque<pending_core_packet_t> awaiting_ready;
+        std::size_t awaiting_bytes = 0;
     };
 
     struct core_close_intent_t
@@ -370,6 +389,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void drain_pending_core_work () noexcept;
 
     bool dispatch_core_packet (const zlink::routing_id_t &rid,
+                               const std::shared_ptr<core_session_t> &current,
                                zlink::message_t payload,
                                stream_header_t header,
                                application_job_queue_t::permit_t application_permit,
@@ -430,6 +450,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::vector<core_work_t> _core_pending_work;
     std::mutex _core_sessions_mutex;
     std::map<std::string, core_admission_t> _core_sessions;
+    std::deque<pending_core_packet_t> _core_ready_packets;
     std::uint64_t _core_rejection_retirement = 0;
     /* stop () waits until Session retirement and callbacks complete. */
     struct retiring_session_t

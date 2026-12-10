@@ -2684,9 +2684,28 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;stream;stream-session"
     contract)
   target_link_libraries(test_cpp_framework_stream_udp PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_udp)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_unreliable_wire_contract
+    COMMAND test_cpp_framework_stream_udp unreliable-contract
+    LABELS "framework-unit;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
   target_include_directories(test_cpp_framework_stream_udp PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_unknown_route
+      COMMAND test_cpp_framework_stream_udp unknown-route
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_delayed_connection_ready
+      COMMAND test_cpp_framework_stream_udp delayed-ready
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_bound_session_core_backpressure
       COMMAND test_cpp_framework_stream_udp backpressure
@@ -2722,7 +2741,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         framework/src tests/support "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_INCLUDE_DIR}")
       target_link_libraries(test_cpp_framework_udp_token_fallback PRIVATE
         zlink::framework zlink::stream_connector zlink::udp_issuer
-        "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY}" opentelemetry-cpp::metrics OpenSSL::Crypto)
+        "${ZLINK_FRAMEWORK_CPP_UDP_CLIENT_LIBRARY}" opentelemetry-cpp::metrics OpenSSL::SSL OpenSSL::Crypto)
+      foreach(scenario IN ITEMS udp-kind6 udp-kind6-prefix udp-compress tls-contract)
+        string(REPLACE "-" "_" scenario_suffix "${scenario}")
+        zlink_framework_cpp_add_test(
+          NAME test_cpp_framework_udp_token_fallback_${scenario_suffix}
+          COMMAND test_cpp_framework_udp_token_fallback "tls://127.0.0.1:0"
+            "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}" "${scenario}"
+          LABELS "framework-integration;framework-contract;stream;stream-session"
+          TIER contract
+          TIMEOUT 30)
+      endforeach()
       foreach(transport IN ITEMS tls wss)
         foreach(scenario IN ITEMS udp-replay reliable-replay udp-after-close reliable-after-close)
           string(REPLACE "-" "_" scenario_suffix "${scenario}")

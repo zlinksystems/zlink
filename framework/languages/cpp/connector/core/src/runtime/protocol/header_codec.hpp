@@ -4,6 +4,8 @@
 #include <zlink/stream_connector/contracts/result.hpp>
 #include <zlink/stream_connector/contracts/zlink_stream_models.hpp>
 
+#include <zlink/detail/stream_unreliable_header.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -26,6 +28,7 @@ struct stream_header_t
     metadata_t metadata;
     std::string correlation_id;
     std::optional<std::uint16_t> actor_slot;
+    std::optional<zlink::detail::stream_wire::unreliable_fields_t> unreliable;
 };
 
 struct actor_bound_t
@@ -44,6 +47,9 @@ class actor_binding_control_codec_t
       sizeof (std::uint8_t) + sizeof (std::uint16_t);
     static constexpr const char *bound_name = "$zlink.actor.bound";
     static constexpr const char *unbound_name = "$zlink.actor.unbound";
+    static constexpr const char *generation_name = "$zlink.actor.generation";
+    static result_t<std::pair<std::uint16_t, std::uint16_t>>
+    decode_generation (const std::vector<std::uint8_t> &payload);
     static result_t<actor_bound_t> decode_bound (const std::vector<std::uint8_t> &payload);
     static result_t<std::uint16_t> decode_unbound (const std::vector<std::uint8_t> &payload);
 };

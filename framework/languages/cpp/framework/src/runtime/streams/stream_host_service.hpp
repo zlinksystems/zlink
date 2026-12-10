@@ -213,6 +213,7 @@ struct stream_host_shutdown_test_hooks_t
 {
     std::function<void (std::weak_ptr<void>, stream_host_test_connection_t)> registered;
     std::function<void (bool)> before_terminate;
+    std::function<bool (const zlink::monitor_event_t &)> defer_connection_ready = {};
 };
 #endif
 

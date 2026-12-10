@@ -246,9 +246,20 @@ result_t<stream_header_t> header_codec_t::decode (const std::vector<std::uint8_t
                                                    "Stream format marker is invalid.");
     }
     stream_header_t header;
-    header.kind = static_cast<message_kind_t> (bytes[offset++]);
+    namespace wire = zlink::detail::stream_wire;
+    const auto kind = bytes[offset++];
+    header.kind = kind == wire::unreliable_kind ? message_kind_t::send
+                                                : static_cast<message_kind_t> (kind);
     header.codec = static_cast<codec_t> (bytes[offset++]);
     header.flags = static_cast<header_flags_t> (bytes[offset++]);
+    if (kind == wire::unreliable_kind) {
+        header.unreliable = wire::decode_unreliable_fields (
+          std::span (bytes).subspan (offset), static_cast<std::uint8_t> (header.flags));
+        if (!header.unreliable)
+            return result_t<stream_header_t>::failure (error_code_t::frame_decode_failed,
+                                                       "Invalid unreliable STREAM header.");
+        offset += wire::unreliable_fields_size;
+    }
 
     if (has_flag (header.flags, header_flags_t::has_request_seq)) {
         if (bytes.size () - offset < 8) {
@@ -333,6 +344,22 @@ result_t<stream_header_t> header_codec_t::decode (const std::vector<std::uint8_t
                                                    validation.error ()->message);
     }
     return result_t<stream_header_t>::success (std::move (header));
+}
+
+result_t<std::pair<std::uint16_t, std::uint16_t>>
+actor_binding_control_codec_t::decode_generation (const std::vector<std::uint8_t> &payload)
+{
+    using result = result_t<std::pair<std::uint16_t, std::uint16_t>>;
+    if (payload.size () != 5 || payload.front () != version)
+        return result::failure (error_code_t::frame_decode_failed,
+                                "Invalid Actor generation control payload.");
+    std::size_t offset = 1;
+    const auto slot = read_u16 (payload, offset);
+    const auto generation = read_u16 (payload, offset);
+    if (!slot || !generation)
+        return result::failure (error_code_t::frame_decode_failed,
+                                "Invalid Actor generation control value.");
+    return result::success ({slot, generation});
 }
 
 result_t<actor_bound_t>
