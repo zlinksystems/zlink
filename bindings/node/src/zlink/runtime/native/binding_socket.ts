@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import type { allocateReceiveBuffers } from '../buffers/message_conversion';
+
 import type { StreamUnreliableInfo } from '../../contracts/messaging/stream_packet';
 import type { ConnectionAttempt } from '../../contracts/sockets/connection_attempt';
 
@@ -74,7 +76,7 @@ export interface SocketNativeBinding {
     flags: number,
     managedPartLimit: number,
     routingIdStorage: Buffer | null,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof allocateReceiveBuffers
   ) => NativeReceivedRaw | null;
   routerRoutesSnapshot: (
     socket: NativeHandle
@@ -83,7 +85,7 @@ export interface SocketNativeBinding {
     socket: NativeHandle,
     managedPartLimit: number,
     routingIdStorage: Buffer | null,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof allocateReceiveBuffers
   ) => NativeReceivedRaw | null;
   socketBind: (socket: NativeHandle, endpoint: string) => void;
   socketClose: (socket: NativeHandle) => void;
@@ -102,9 +104,9 @@ export interface SocketNativeBinding {
   socketRecvMessage: (
     socket: NativeHandle,
     flags: number,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof allocateReceiveBuffers
   ) => NativeReceivedRaw | null;
-  socketRecvMessageNoWait: (socket: NativeHandle, allocator: typeof Buffer.allocUnsafe) => NativeReceivedRaw | null;
+  socketRecvMessageNoWait: (socket: NativeHandle, allocator: typeof allocateReceiveBuffers) => NativeReceivedRaw | null;
   socketSetOpt: (socket: NativeHandle, option: number, value: Buffer) => void;
   socketSetReceiveFlowState: (socket: NativeHandle, state: number) => void;
   socketSetSubscription: (socket: NativeHandle, topic: string) => void;
@@ -123,7 +125,7 @@ export interface SocketNativeBinding {
   socketSubscribeMessage: (
     socket: NativeHandle,
     flags: number,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof allocateReceiveBuffers
   ) => NativeTopicMessageRaw | null;
   socketSubscriptionEvent: (
     socket: NativeHandle,
@@ -134,7 +136,7 @@ export interface SocketNativeBinding {
     topic: string,
     payload: unknown
   ) => number;
-  socketTrySubscribeMessage: (socket: NativeHandle, allocator: typeof Buffer.allocUnsafe) => NativeTopicMessageRaw | null;
+  socketTrySubscribeMessage: (socket: NativeHandle, allocator: typeof allocateReceiveBuffers) => NativeTopicMessageRaw | null;
   socketTrySubscriptionEvent: (
     socket: NativeHandle
   ) => { routingId?: Buffer | null; topic: string; subscribed: boolean } | null;
