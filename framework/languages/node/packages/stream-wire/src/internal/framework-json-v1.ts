@@ -53,6 +53,8 @@ function stringifyWithReplacer(
   });
 }
 
+type JsonWireSchema = Exclude<ZLinkJsonSchema, { type: 'nullable' }>;
+
 type JsonContainerSchema = Extract<ZLinkJsonSchema, { type: 'object' | 'record' | 'array' }>;
 
 interface JsonEncodeFrame {
@@ -141,7 +143,7 @@ function stringifyWithSchema(
         : jsonWireValue(projected, omitted);
       try {
         while (expected.type === 'nullable' && wireValue !== null) expected = expected.value;
-        validateFrameworkJsonV1Value(wireValue, expected, path, false);
+        if (expected.type !== 'nullable') validateJsonWireValue(wireValue, expected, path);
         if (expected.type === 'array' || expected.type === 'record' || expected.type === 'object') {
           container = expected;
         }
@@ -181,68 +183,46 @@ const isRawJson = (
   }
 ).isRawJSON;
 
+interface JsonPrimitiveBrands {
+  isNumberObject(value: object): boolean;
+  isStringObject(value: object): boolean;
+  isBooleanObject(value: object): boolean;
+}
+
+// The shared codec also runs in browser bundles, where Node builtins are absent.
+const jsonPrimitiveBrands = (
+  globalThis as {
+    process?: { getBuiltinModule?(name: 'node:util'): { types: JsonPrimitiveBrands } };
+  }
+).process?.getBuiltinModule?.('node:util').types;
+
+const isNumberObject =
+  jsonPrimitiveBrands?.isNumberObject ??
+  ((value: object) => hasPrimitiveSlot(value, Number.prototype.valueOf));
+const isStringObject =
+  jsonPrimitiveBrands?.isStringObject ??
+  ((value: object) => hasPrimitiveSlot(value, String.prototype.valueOf));
+const isBooleanObject =
+  jsonPrimitiveBrands?.isBooleanObject ??
+  ((value: object) => hasPrimitiveSlot(value, Boolean.prototype.valueOf));
+
+function hasPrimitiveSlot(value: object, valueOf: (this: object) => unknown): boolean {
+  try {
+    valueOf.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function unboxJsonPrimitive(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-  // Stringify unboxes these three types after invoking the replacer.
-  if (Symbol.toStringTag in value) {
-    // Custom tags can hide a wrapper brand. The intrinsic valueOf checks do
-    // not read the tag or invoke user coercion.
-    return unboxTaggedJsonPrimitive(value);
-  }
-  switch (Object.prototype.toString.call(value)) {
-    case '[object Number]':
-      try {
-        Number.prototype.valueOf.call(value);
-      } catch {
-        return value;
-      }
-      return +(value as unknown as number);
-    case '[object String]':
-      try {
-        String.prototype.valueOf.call(value);
-      } catch {
-        return value;
-      }
-      return String(value);
-    case '[object Boolean]':
-      try {
-        return Boolean.prototype.valueOf.call(value);
-      } catch {
-        return value;
-      }
-    default:
-      return value;
-  }
+  // Brand checks inspect internal slots. Only confirmed wrappers undergo coercion.
+  if (isNumberObject(value)) return +(value as unknown as number);
+  if (isStringObject(value)) return String(value);
+  if (isBooleanObject(value)) return Boolean.prototype.valueOf.call(value);
+  return value;
 }
-
-function unboxTaggedJsonPrimitive(value: object): unknown {
-  try {
-    Number.prototype.valueOf.call(value);
-  } catch {
-    try {
-      String.prototype.valueOf.call(value);
-    } catch {
-      try {
-        return Boolean.prototype.valueOf.call(value);
-      } catch {
-        return value;
-      }
-    }
-    return String(value);
-  }
-  return +(value as unknown as number);
-}
-
-const JSON_ESCAPE_VALUES: Readonly<Record<string, string>> = {
-  '"': '"',
-  '\\': '\\',
-  '/': '/',
-  b: '\b',
-  f: '\f',
-  n: '\n',
-  r: '\r',
-  t: '\t'
-};
 
 function jsonWireValue(value: unknown, omitted: boolean): unknown {
   return omitted || (typeof value === 'number' && !Number.isFinite(value)) ? null : value;
@@ -252,13 +232,7 @@ function readRawJsonScalar(text: string): unknown {
   // The native raw JSON constructor has already checked the scalar syntax.
   switch (text[0]) {
     case '"':
-      return text
-        .slice(1, -1)
-        .replace(
-          /\\(?:u([\da-fA-F]{4})|(["\\/bfnrt]))/gu,
-          (_escape, hex: string | undefined, simple: string) =>
-            hex === undefined ? JSON_ESCAPE_VALUES[simple]! : String.fromCharCode(parseInt(hex, 16))
-        );
+      return JSON.parse(text);
     case 'n':
       return null;
     case 't':
@@ -314,7 +288,7 @@ export function parseFrameworkJsonV1(
   const parsed = JSON.parse(text, reviver);
   return schema === undefined
     ? parsed
-    : validateFrameworkJsonV1Value(parsed, schema, '$', true, decodeBytes);
+    : decodeFrameworkJsonV1Value(parsed, schema, '$', decodeBytes);
 }
 
 //  Sticky pattern shared across scans; matching happens synchronously so the
@@ -326,13 +300,7 @@ const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 const UINT32_MAX = 4_294_967_295;
 
-function validateFrameworkJsonV1Value(
-  value: unknown,
-  schema: ZLinkJsonSchema,
-  path: string,
-  decode: boolean,
-  decodeBytes: (value: string) => Uint8Array = decodeBase64
-): unknown {
+function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: string): unknown {
   switch (schema.type) {
     case 'boolean':
       if (typeof value !== 'boolean') schemaFailure(path, 'a boolean');
@@ -359,51 +327,65 @@ function validateFrameworkJsonV1Value(
       }
       return value;
     case 'int64':
-      return validateDecimalInteger(value, path, true, decode);
+      return validateDecimalInteger(value, path, true);
     case 'uint64':
-      return validateDecimalInteger(value, path, false, decode);
+      return validateDecimalInteger(value, path, false);
     case 'bytes': {
       if (typeof value !== 'string' || !BASE64_PATTERN.test(value)) {
         schemaFailure(path, 'padded RFC 4648 base64');
       }
       if (!hasCanonicalBase64Padding(value as string))
         schemaFailure(path, 'canonical padded RFC 4648 base64');
-      // The selected decoder returns fresh storage owned by this value.
-      return decode ? decodeBytes(value as string) : value;
+      return value;
     }
     case 'enum':
       if (typeof value !== 'string' || !schema.names.includes(value)) {
         schemaFailure(path, `one of ${schema.names.join(', ')}`);
       }
       return value;
-    case 'nullable':
-      return value === null
-        ? null
-        : validateFrameworkJsonV1Value(value, schema.value, path, decode, decodeBytes);
     case 'array':
       if (!Array.isArray(value)) schemaFailure(path, 'an array');
-      if (!decode) return value;
+      return value;
+    case 'record':
+    case 'object':
+      if (!isJsonObject(value)) schemaFailure(path, 'an object');
+      return value;
+  }
+}
+
+function decodeFrameworkJsonV1Value(
+  value: unknown,
+  schema: ZLinkJsonSchema,
+  path: string,
+  decodeBytes: (value: string) => Uint8Array
+): unknown {
+  if (schema.type === 'nullable') {
+    return value === null
+      ? null
+      : decodeFrameworkJsonV1Value(value, schema.value, path, decodeBytes);
+  }
+  const validated = validateJsonWireValue(value, schema, path);
+  switch (schema.type) {
+    case 'bytes':
+      // The selected decoder returns fresh storage owned by this value.
+      return decodeBytes(validated as string);
+    case 'array':
       return (value as unknown[]).map((item, index) =>
-        validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes)
+        decodeFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decodeBytes)
       );
     case 'record': {
-      if (!isJsonObject(value)) schemaFailure(path, 'an object');
-      if (!decode) return value;
       const result: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = validateFrameworkJsonV1Value(
+        result[name] = decodeFrameworkJsonV1Value(
           item,
           schema.values,
           `${path}.${name}`,
-          decode,
           decodeBytes
         );
       }
       return result;
     }
     case 'object': {
-      if (!isJsonObject(value)) schemaFailure(path, 'an object');
-      if (!decode) return value;
       const input = value as Record<string, unknown>;
       const { properties, required } = schema;
       for (let index = 0; index < required.length; index++) {
@@ -424,16 +406,17 @@ function validateFrameworkJsonV1Value(
           }
           continue;
         }
-        result[name] = validateFrameworkJsonV1Value(
+        result[name] = decodeFrameworkJsonV1Value(
           entry[1],
           propertySchema as ZLinkJsonSchema,
           `${path}.${name}`,
-          decode,
           decodeBytes
         );
       }
       return result;
     }
+    default:
+      return validated;
   }
 }
 
@@ -445,12 +428,7 @@ function additionalPropertyError(path: string): TypeError {
   return new TypeError(`framework-json-v1 property '${path}' is not allowed.`);
 }
 
-function validateDecimalInteger(
-  value: unknown,
-  path: string,
-  signed: boolean,
-  decode: boolean
-): unknown {
+function validateDecimalInteger(value: unknown, path: string, signed: boolean): bigint {
   if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u.test(value)) {
     schemaFailure(
       path,
@@ -462,7 +440,7 @@ function validateDecimalInteger(
   const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
   if (parsed < minimum || parsed > maximum)
     schemaFailure(path, signed ? 'an int64 value' : 'a uint64 value');
-  return decode ? parsed : value;
+  return parsed;
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {

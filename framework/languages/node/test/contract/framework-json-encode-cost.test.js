@@ -41,6 +41,23 @@ const mixedProperties = {
 const mixed = { rows, padding: '' };
 mixed.padding = 'x'.repeat(65_536 - Buffer.byteLength(stringifyFrameworkJsonV1(mixed)));
 
+test('typed encode does not read Symbol.toStringTag from a Proxy DTO', () => {
+  const value = new Proxy({ n: 3 }, {
+    get(target, key, receiver) {
+      if (key === Symbol.toStringTag) throw new RangeError('tag lookup');
+      return Reflect.get(target, key, receiver);
+    }
+  });
+  const schema = {
+    type: 'object',
+    properties: { n: { type: 'int32' } },
+    required: ['n'],
+    additionalProperties: false
+  };
+
+  assert.equal(stringifyFrameworkJsonV1(value, schema), '{"n":3}');
+});
+
 for (const [label, value, properties, size] of [
   ['small DTO', small, smallProperties, 24],
   ['64 KiB mixed DTO', mixed, mixedProperties, 65_536]
