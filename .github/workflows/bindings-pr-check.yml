@@ -1,14 +1,16 @@
 name: Bindings PR Check
 
 on:
-  # Every PR gets the named checks, so they can be required.
-  # The changes job selects which checks run; the others succeed in one line.
-  # No `labeled`: a label added later must not create a skipped run of
-  # these required checks. For a trial run, add `ci-trial`, then push or reopen.
-  pull_request:
-    types: [opened, reopened, synchronize]
-  merge_group:
-    types: [checks_requested]
+# CI runs on request only (user decision 2026-12-10). Uncomment the blocks below to
+# restore the automatic triggers.
+#   # Every PR gets the named checks, so they can be required.
+#   # The changes job selects which checks run; the others succeed in one line.
+#   # No `labeled`: a label added later must not create a skipped run of
+#   # these required checks. For a trial run, add `ci-trial`, then push or reopen.
+#   pull_request:
+#     types: [opened, reopened, synchronize]
+#   merge_group:
+#     types: [checks_requested]
   # Daily main verification (Z:/tools/ci/main-verify-dispatch.sh) runs every binding check.
   workflow_dispatch:
 
