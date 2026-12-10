@@ -183,7 +183,7 @@ public sealed class LagCompensationTests
         return (match, (LagMatch)match.Spot, peer);
     }
 
-    private static async Task<NetworkSyncSnapshotV1<int>> PrimeAsync(VirtualMatch match, VirtualMatch.Peer peer)
+    private static async Task<ReceivedObjects<int>> PrimeAsync(VirtualMatch match, VirtualMatch.Peer peer)
     {
         for (ulong tick = 1; tick <= 14; tick++)
         {
@@ -194,14 +194,13 @@ public sealed class LagCompensationTests
         return peer.Snapshots[^1];
     }
 
-    private static NetworkSyncInputV1<int, int> MakePacket(NetworkSyncSnapshotV1<int> snapshot,
+    private static NetworkSyncInputV1<int, int> MakePacket(ReceivedObjects<int> snapshot,
         ulong now, ulong actionId, NetworkSyncView view, ulong? t1Us = null) => new()
         {
             MatchId = MatchSettings.MatchId,
             Epoch = snapshot.Anchor.Epoch,
             TargetTick = snapshot.Anchor.Tick + 8,
             T1Us = t1Us ?? now,
-            LastSnapshotTick = snapshot.Anchor.Tick,
             Input = 0,
             Actions = [new NetworkSyncAction<int> { ActionId = actionId, Payload = 0, View = view }],
         };
@@ -306,6 +305,6 @@ public sealed class LagCompensationTests
             }
         }
 
-        public override int Capture() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
+        public override void CaptureObjects(NetworkSyncObjectWriter<int> writer) => writer.Put(new(0), (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()]);
     }
 }

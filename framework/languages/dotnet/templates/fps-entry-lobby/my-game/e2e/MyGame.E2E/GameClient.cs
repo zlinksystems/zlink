@@ -83,6 +83,17 @@ internal sealed class GameClient(
         );
     }
 
+    public void Record<T>(string packetName, Func<ZlinkStreamEncodedPayload, T> decode)
+    {
+        var inbox = Channel.CreateUnbounded<object>();
+        inboxes.Add(typeof(T), inbox);
+        Connector.On(packetName, (message, _) =>
+        {
+            inbox.Writer.TryWrite(decode(message.Payload)!);
+            return ValueTask.CompletedTask;
+        });
+    }
+
     public async Task<T> WaitAsync<T>(Func<T, bool> predicate, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

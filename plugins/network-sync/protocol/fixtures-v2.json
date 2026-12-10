@@ -1,0 +1,78 @@
+[
+  {
+    "name": "first-fragment",
+    "fields": {
+      "match_id": "match-한",
+      "epoch": 1,
+      "tick": 514,
+      "tick_us": 33334,
+      "since_tick_us": 9,
+      "index": 0,
+      "codec": "application/json",
+      "flags": 31,
+      "snapshot_us": 50000,
+      "last_action_id": 0,
+      "last_applied_input_tick": 512,
+      "input_feedback": {
+        "target_tick": 513,
+        "t1_us": 123456,
+        "hold_us": 77,
+        "arrival_margin_us": -10,
+        "disposition": "Late"
+      },
+      "records": [
+        {
+          "id": 0,
+          "value": "37"
+        },
+        {
+          "id": 4294967295,
+          "value": "7b2278223a317d"
+        }
+      ],
+      "removed": []
+    },
+    "hex": "09006d617463682ded959c01000000000000000202000000000000368200000000000009000000000000000000001f50c300000000000000000000000000000002000000000000010200000000000040e20100000000004d00000000000000f6ffffffffffffff01020000000000010037ffffffff07007b2278223a317d0000"
+  },
+  {
+    "name": "reliable-removal",
+    "fields": {
+      "match_id": "match-한",
+      "epoch": 1,
+      "tick": 514,
+      "tick_us": 33334,
+      "since_tick_us": 9,
+      "index": 1,
+      "codec": "application/x-msgpack",
+      "flags": 1,
+      "snapshot_us": 50000,
+      "records": [],
+      "removed": [
+        4294967295,
+        258
+      ]
+    },
+    "hex": "09006d617463682ded959c01000000000000000202000000000000368200000000000009000000000000000100020150c300000000000000000200ffffffff02010000"
+  },
+  {
+    "name": "reliable-object",
+    "fields": {
+      "match_id": "match-한",
+      "epoch": 1,
+      "tick": 514,
+      "tick_us": 33334,
+      "since_tick_us": 9,
+      "index": 2,
+      "codec": "application/x-protobuf",
+      "flags": 0,
+      "records": [
+        {
+          "id": 258,
+          "value": "089601"
+        }
+      ],
+      "removed": []
+    },
+    "hex": "09006d617463682ded959c01000000000000000202000000000000368200000000000009000000000000000200010001000201000003000896010000"
+  }
+]

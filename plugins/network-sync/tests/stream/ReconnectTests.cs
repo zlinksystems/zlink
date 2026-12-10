@@ -86,7 +86,7 @@ public sealed class ReconnectTests
         await WaitForPeerAsync(sessionNode, ct);
 
         var oldConnector = CreateConnector(sessionNode);
-        var oldSnapshots = new List<NetworkSyncSnapshotV1<int>>();
+        var oldSnapshots = new List<ReceivedObjects<int>>();
         using var oldClient = NewClient(oldConnector, oldSnapshots, fixture);
         var pongSeen = false;
         using var pongHandler = oldConnector.On<NetworkSyncPongV1>(
@@ -185,7 +185,7 @@ public sealed class ReconnectTests
         // Advance while disconnected; snapshots record fallback use and the tick of the last applied input.
         settings.Clock.Set(settings.Clock.Now + 250_000);
         var newConnector = CreateConnector(sessionNode);
-        var newSnapshots = new List<NetworkSyncSnapshotV1<int>>();
+        var newSnapshots = new List<ReceivedObjects<int>>();
         using var newClient = NewClient(newConnector, newSnapshots, fixture);
         await newConnector.Connect.Async(ct);
         await PumpServerAsync(fixture, () => fixture.ConnectedSessions.Count == 2, ct);
@@ -352,18 +352,18 @@ public sealed class ReconnectTests
 
     private static NetworkSyncClient<int, int, int> NewClient(
         IZlinkStreamConnector connector,
-        List<NetworkSyncSnapshotV1<int>> snapshots,
+        List<ReceivedObjects<int>> snapshots,
         ReconnectFixture fixture
     )
     {
         var client = new NetworkSyncClient<int, int, int>(() => fixture.ClientNow);
         client.Attach(connector, MatchSettings.MatchId);
         // A separate observer captures delivered snapshots; client handlers run on the same manual dispatch.
-        connector.On<NetworkSyncSnapshotV1<int>>(
+        connector.On(
             NetworkSyncPackets.Snapshot,
             (message, _) =>
             {
-                snapshots.Add(message.Payload);
+                snapshots.Add(ReceivedObjects<int>.Decode(message.Payload));
                 return ValueTask.CompletedTask;
             }
         );
@@ -382,7 +382,7 @@ public sealed class ReconnectTests
     private static async Task AdvanceToAsync(
         IZlinkStreamConnector connector,
         ReconnectFixture fixture,
-        List<NetworkSyncSnapshotV1<int>> snapshots,
+        List<ReceivedObjects<int>> snapshots,
         TestClock clock,
         ulong target,
         CancellationToken ct
@@ -407,13 +407,19 @@ public sealed class ReconnectTests
         IZlinkStreamConnector connector,
         NetworkSyncClient<int, int, int> client,
         ReconnectFixture fixture,
-        List<NetworkSyncSnapshotV1<int>> snapshots,
+        List<ReceivedObjects<int>> snapshots,
         TestClock clock,
         Func<bool> complete,
         CancellationToken ct
     )
     {
         var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var pongSeen = false;
+        using var probe = connector.On(NetworkSyncPackets.Pong, (_, _) =>
+        {
+            pongSeen = true;
+            return ValueTask.CompletedTask;
+        });
         while (!complete())
         {
             var targetTick = clock.Now / 50_000 + 1;
@@ -425,13 +431,14 @@ public sealed class ReconnectTests
             if (fixture.Error is { } error)
                 throw new InvalidOperationException(error);
             while (
-                (snapshots.Count == 0 || snapshots[^1].Anchor.Tick < targetTick)
+                !pongSeen && (snapshots.Count == 0 || snapshots[^1].Anchor.Tick < targetTick)
                 && DateTime.UtcNow < until
             )
             {
                 await connector.Dispatch.Async(ct);
                 await Task.Delay(1, ct);
             }
+            pongSeen = false;
             if (DateTime.UtcNow >= until)
                 throw new TimeoutException(
                     $"Condition not reached; packets={string.Join(",", fixture.Packets)}, "
@@ -501,6 +508,7 @@ public sealed class ReconnectTests
         services.AddSingleton(new MatchSettings(20, fixture.Clock));
         services.AddZLinkFramework(options =>
         {
+            options.Codecs.Use(new NetworkSyncWireCodec());
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddLocationStore(
@@ -758,7 +766,7 @@ public sealed class ReconnectTests
             }
         }
 
-        public override int Capture() => _state;
+        public override void CaptureObjects(NetworkSyncObjectWriter<int> writer) => writer.Put(new(0), _state);
     }
 
     public sealed class ReconnectBarrierHandler(ReconnectFixture fixture)

@@ -14,6 +14,7 @@ public class FakeProxy : DispatchProxy
     public List<object?> Sent { get; } = [];
     public List<Type> SentTypes { get; } = [];
     public List<string> Calls { get; } = [];
+    public object? Serializer { get; private set; }
     public Dictionary<string, Type> ActorPacketHandlers { get; } = [];
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
@@ -22,6 +23,8 @@ public class FakeProxy : DispatchProxy
         Calls.Add(name);
         if (name == "AddActorPacket" && args is [string packet])
             ActorPacketHandlers.Add(packet, method.GetGenericArguments()[0]);
+        if (name == "AddSerializer" && args is [_, var serializer, _])
+            Serializer = serializer;
         if (name == "Send" && args is { Length: 1 })
         {
             Sent.Add(args[0]);

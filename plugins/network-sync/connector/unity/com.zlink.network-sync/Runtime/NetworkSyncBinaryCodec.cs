@@ -21,8 +21,10 @@ namespace Zlink.NetworkSync
 
         public byte[] Encode<T>(T value) => _codec.Encode(value).Payload.ToArray();
 
-        public T Decode<T>(JsonElement element) =>
-            _codec.Decode<T>(new ZlinkStreamEncodedPayload(_registration.Codec, ReadBytes(element)));
+        public T Decode<T>(JsonElement element) => Decode<T>(ReadBytes(element));
+
+        public T Decode<T>(ReadOnlyMemory<byte> bytes) =>
+            _codec.Decode<T>(new ZlinkStreamEncodedPayload(_registration.Codec, bytes));
 
         public void ValidateGameType(Type type, string parameterName)
         {

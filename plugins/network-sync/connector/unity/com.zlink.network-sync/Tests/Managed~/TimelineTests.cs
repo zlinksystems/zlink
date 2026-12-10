@@ -154,7 +154,7 @@ public sealed class TimelineTests : IDisposable
         Assert.True(await _client.SendInputAsync(5, new[] { 20, 21 }));
         var first = Assert.IsType<JsonObject>(DecodeLastInput());
         Assert.Equal("49", (string?)first["target_tick"]);
-        Assert.Equal("47", (string?)first["last_snapshot_tick"]);
+
         Assert.True(first["actions"]![0]!.AsObject().ContainsKey("view"));
         Assert.Null(first["actions"]![0]!["view"]);
         Assert.Equal("0", (string?)first["actions"]![0]!["action_id"]);
@@ -246,7 +246,7 @@ public sealed class TimelineTests : IDisposable
 
         _now = 59_700;
         await SnapshotAsync(48);
-        var snapshot = Fixture("snapshot");
+        var snapshot = ObjectPacketTestData.Snapshot(feedback: true);
         SetAnchor(snapshot, 1, 48, "match-1");
         var feedback = snapshot["input_feedback"]!;
         feedback["target_tick"] = "49";
@@ -254,7 +254,7 @@ public sealed class TimelineTests : IDisposable
         feedback["hold_us"] = "1";
         feedback["arrival_margin_us"] = margin.ToString();
         feedback["disposition"] = margin < 0 ? "Late" : "Accepted";
-        await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        await _transport.ReceiveObjects(snapshot.ToJsonString());
 
         _now = 66_500;
         Assert.True(await _client.SendInputAsync(6));
@@ -302,10 +302,10 @@ public sealed class TimelineTests : IDisposable
 
     private ValueTask SnapshotAsync(ulong tick, ulong epoch = 1, string match = "match-1", ulong? lastActionId = null)
     {
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, epoch, tick, match);
         snapshot["last_action_id"] = lastActionId?.ToString();
-        return _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        return _transport.ReceiveObjects(snapshot.ToJsonString());
     }
 
     private static void SetAnchor(JsonNode packet, ulong epoch, ulong tick, string match)
