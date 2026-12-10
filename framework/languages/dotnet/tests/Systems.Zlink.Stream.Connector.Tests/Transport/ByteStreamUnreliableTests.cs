@@ -103,7 +103,8 @@ public sealed partial class StreamConnectorTests
     public async Task ByteStreamUnreliableSendRejectsCompression()
     {
         var connection = new UnreliableTestConnection();
-        await using var connector = CreateUnreliableConnector(connection);
+        var compressionCodec = new RecordingCompressionCodec();
+        await using var connector = CreateUnreliableConnector(connection, compressionCodec);
         await connector.Connect.Async();
 
         var compressed = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
@@ -115,6 +116,7 @@ public sealed partial class StreamConnectorTests
                 .Async()
         );
         Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, compressed.Error.Code);
+        Assert.Equal(0, compressionCodec.CompressCalls);
         Assert.False(connection.HasWrite);
     }
 
@@ -233,7 +235,8 @@ public sealed partial class StreamConnectorTests
     }
 
     private static ZlinkStreamConnector CreateUnreliableConnector(
-        UnreliableTestConnection connection
+        UnreliableTestConnection connection,
+        IZlinkStreamCompressionCodec? compressionCodec = null
     ) =>
         new(
             new ZlinkStreamConnectorOptions
@@ -242,9 +245,23 @@ public sealed partial class StreamConnectorTests
                 DispatchMode = ZlinkStreamDispatchMode.Immediate,
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
                 Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                CompressionCodec = compressionCodec,
             },
             _ => ValueTask.FromResult<IZlinkStreamConnection>(connection)
         );
+
+    private sealed class RecordingCompressionCodec : IZlinkStreamCompressionCodec
+    {
+        public int CompressCalls { get; private set; }
+
+        public ReadOnlyMemory<byte> Compress(ReadOnlyMemory<byte> payload)
+        {
+            CompressCalls++;
+            return payload;
+        }
+
+        public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload) => payload;
+    }
 
     private static ValueTask Unreliable(ZlinkStreamConnector connector, byte channel, byte value) =>
         connector

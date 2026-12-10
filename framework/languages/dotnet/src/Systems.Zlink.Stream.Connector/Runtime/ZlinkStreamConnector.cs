@@ -371,6 +371,11 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
+        if (compress)
+            throw Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "Unreliable packet must not be compressed."
+            );
         // One connection decides the route; the frame is built once for that route.
         var connection = _oneWaySubmits.CurrentConnection();
         var actorSlot = actor?.CurrentSlot();
