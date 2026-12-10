@@ -894,9 +894,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                   host::reply_token_t reply_token;
                                   reply_token.host = reply_host;
                                   reply_token.local_reply = [&accepted] (const auto &parts) {
-                                      return accepted->native_reply
-                                             && accepted->native_reply (
-                                               protocol::application_payload_t::from_parts (parts));
+                                      return accepted->complete_native (
+                                        protocol::application_payload_t::from_parts (parts));
                                   };
                                   reject_application_request (
                                     kind, reply_token, {}, framework_error_kind_t::shutting_down,

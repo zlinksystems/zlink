@@ -250,8 +250,8 @@ struct serial_application_record_t
     void settle_native_dispatch ()
     {
         // After a transfer the receiving FIFO owns the native terminal.
-        if (transferred && native_reply)
-            (void) native_reply (std::nullopt);
+        if (transferred)
+            (void) complete_native (std::nullopt);
     }
 
     bool saved_work () const noexcept
