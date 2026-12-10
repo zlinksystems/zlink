@@ -122,14 +122,23 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         ? remoteTarget === undefined
         : actorRef?.nodeRid !== undefined && routingIdsEqual(ownerNodeRid, actorRef.nodeRid));
     const remoteSession = remoteTarget !== undefined && !sameNodeBinding;
-    if (!remoteSession && (!sameNodeBinding || this.unreliableChannel !== undefined)) {
+    let localChannel = this.unreliableChannel;
+    let nativeChannel: number | undefined;
+    if (remoteSession) {
+      nativeChannel = localChannel;
+      localChannel = undefined;
+    }
+    const shouldSubmitLocally = sameNodeBinding
+      ? localChannel !== undefined
+      : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
+    if (shouldSubmitLocally) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
         this.options.actorId,
         this.message,
         packetName,
         this.selectedMetadata,
         undefined,
-        this.unreliableChannel
+        localChannel
       );
       if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
         this.traceSubmitted(localResult, packetName);
@@ -145,7 +154,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         packetName,
         this.selectedMetadata,
         undefined,
-        remoteSession ? this.unreliableChannel : undefined
+        nativeChannel
       );
       this.traceSubmitted(result, packetName);
       return result;
