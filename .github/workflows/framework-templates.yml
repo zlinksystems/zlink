@@ -491,7 +491,7 @@ jobs:
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
-        if: ${{ failure() || (always() && github.event_name == 'schedule') }}
+        if: ${{ failure() }}
         with:
           name: template-logs-${{ matrix.lang }}-${{ matrix.template }}
           path: ${{ env.TEMPLATE_WORK }}/${{ matrix.lang }}-${{ matrix.template }}/my-game/.logs/

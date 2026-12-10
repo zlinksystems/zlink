@@ -10,8 +10,8 @@ permissions:
 
 # PR 검증은 서로·배포와 직렬화할 이유가 없다. 배포만 "pages" 그룹 하나를 쓴다.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'pages' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   build:
