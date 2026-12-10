@@ -1,15 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
-  <PropertyGroup>
-    <NetworkSyncWireSource>$(MSBuildThisFileDirectory)../../../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/ObjectWire.cs</NetworkSyncWireSource>
-    <DefineConstants Condition="Exists('$(NetworkSyncWireSource)')">$(DefineConstants);NETWORK_SYNC_WIRE_TEST</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="Exists('$(NetworkSyncWireSource)')">
-    <Compile Include="$(NetworkSyncWireSource)" Link="ObjectWire.cs" />
-  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../server/MyGame.Shared/MyGame.Shared.csproj" />
     <ProjectReference Include="../../server/MyGame.Match/MyGame.Match.csproj" />
     <PackageReference Include="Zlink.Stream.Connector" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableNetworkSync)' == 'true'">
+    <ProjectReference Include="$(NetworkSyncClientProject)" Condition="Exists('$(NetworkSyncClientProject)')" />
+    <PackageReference Include="Zlink.NetworkSync" Condition="!Exists('$(NetworkSyncClientProject)')" />
   </ItemGroup>
 </Project>

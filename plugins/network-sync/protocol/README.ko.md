@@ -14,7 +14,20 @@
 | `i64` | 양수 부호와 음수 0을 허용하지 않는 정규 10진 문자열 |
 | `string`, `bool`, `T[]` | JSON 문자열, boolean 또는 T의 배열 |
 
-`payload_codec`이 없거나 null이면 입력과 행동 값에 JSON을 쓴다. `application/x-protobuf` 또는 `application/x-msgpack`이면 해당 코덱의 바이트를 패딩을 포함한 base64로 보낸다. 한 패킷의 모든 게임 값에는 같은 코덱을 쓴다. 수신 크기 제한은 JSON 본문 전체에 적용한다. 보간 비율은 `fraction_q16`을 65,536으로 나누어 복원한다.
+`payload_codec`이 없거나 null이면 입력과 행동 값에 JSON을 쓴다. `application/x-protobuf` 또는 `application/x-msgpack`이면 해당 코덱의 바이트를 패딩을 포함한 base64로 보낸다. 한 패킷의 모든 게임 값에는 같은 코덱을 쓴다. 수신 크기 제한은 JSON 본문 전체에 적용한다.
+
+`fraction_q16`은 보기 시점의 보간 비율에 65,536을 곱한 뒤 내림한 값이다. 65,535가 넘으면 65,535를 저장한다. 부호 없는 16비트 정수로 저장한 값을 읽을 때 65,536으로 나눈다.
+
+서버는 입력 수락 결과를 다음과 같이 `InputDisposition`에 대응시킨다.
+
+| 서버 수락 결과 | Wire 값 |
+|---|---|
+| `Accepted` | `Accepted` |
+| `Late` | `Late` |
+| `DuplicateTick`, `DuplicateAction` | `Duplicate` |
+| `WrongMatch`, `WrongEpoch`, `UnknownActor`, `InvalidSize`, `RateLimited`, `InvalidTick`, `TooFarAhead` | `Rejected` |
+
+`action_id`는 같은 epoch에서 Actor마다 증가한다. 이전에 수락한 ID 이하인 행동은 `Duplicate`다. Actor가 퇴장 후 다시 가입하거나 epoch가 바뀌면 새 순서를 시작한다.
 
 `snapshot_us`는 스냅샷 기회 사이의 간격이다. 서버는 1,000,000을 초당 스냅샷 수로 나눈 값을 올림해 알린다. 필드가 없으면 client는 50,000마이크로초를 쓴다. [타임라인 앵커](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.ko.md#1-앵커)
 

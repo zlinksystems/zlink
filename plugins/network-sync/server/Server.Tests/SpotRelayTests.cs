@@ -222,26 +222,39 @@ public sealed class SpotRelayTests
         var first = await snapshots.ReadAsync(ct);
         Assert.Equal(3UL, first.Anchor.Tick);
 
-        foreach (var expectedTick in new long[] { 6, 9 })
+        await client.Send(new NetworkSyncInputV1(Match, first.Anchor.Epoch, first.Anchor.Tick + 1, 1, 0,
+            [new TestAction(0, 7, null)])).Async(ct);
+        await client.Send(new InputBarrier()).Async(ct);
+        await fixture.Barriers.Reader.ReadAsync(ct);
+
+        var tick = (long)first.Anchor.Tick;
+        for (var opportunity = 0; opportunity < 2; opportunity++)
         {
-            fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
-            long tick;
-            do
-            {
-                tick = await fixture.Steps.Reader.ReadAsync(ct);
-            } while (tick < expectedTick);
-            Assert.Equal(expectedTick, tick);
-            await client.Send(new InputBarrier()).Async(ct);
-            await fixture.Barriers.Reader.ReadAsync(ct);
-            Assert.Equal(new[] { 3UL }, fixture.Submissions.ToArray());
+            await AdvanceOpportunityAsync();
+            Assert.Equal(new[] { first.Anchor.Tick }, fixture.Submissions.ToArray());
         }
+        var skippedThrough = (ulong)tick;
 
         fixture.ReleaseAdmission.SetResult();
         await fixture.AdmissionCompleted.Task.WaitAsync(ct);
-        fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
+        while (fixture.Submissions.Count == 1)
+            await AdvanceOpportunityAsync();
         var next = await snapshots.ReadAsync(ct);
-        Assert.Equal(12UL, next.Anchor.Tick);
-        Assert.Equal(new[] { 3UL, 12UL }, fixture.Submissions.ToArray());
+        Assert.True(next.Anchor.Tick > skippedThrough);
+        Assert.Equal(7, next.State);
+        Assert.Equal(new[] { first.Anchor.Tick, next.Anchor.Tick }, fixture.Submissions.ToArray());
+
+        async Task AdvanceOpportunityAsync()
+        {
+            var target = tick + 3;
+            fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            do
+            {
+                tick = await fixture.Steps.Reader.ReadAsync(ct);
+            } while (tick < target);
+            await client.Send(new InputBarrier()).Async(ct);
+            await fixture.Barriers.Reader.ReadAsync(ct);
+        }
     }
 
     private static async Task<Node> StartAsync(

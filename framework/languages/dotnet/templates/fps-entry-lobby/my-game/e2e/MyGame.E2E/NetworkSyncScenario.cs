@@ -1,9 +1,8 @@
-#if NETWORK_SYNC_WIRE_TEST
-using System.Text.Json;
-using System.Text.Json.Serialization;
+#if NETWORK_SYNC
+using System.Diagnostics;
 using MyGame.Shared;
 using Systems.Zlink.Stream.Connector.Contracts;
-using Zlink.NetworkSync.Wire;
+using Zlink.NetworkSync;
 
 namespace MyGame.E2E;
 
@@ -12,84 +11,114 @@ internal static class NetworkSyncScenario
     public static async Task PlayAsync(string endpoint, RunOutcome outcome, CancellationToken ct)
     {
         var suffix = Guid.NewGuid().ToString("N");
-        await using var first = await GameClient.ConnectAsync(outcome, endpoint, "p1-" + suffix, ct);
-        await using var second = await GameClient.ConnectAsync(outcome, endpoint, "p2-" + suffix, ct);
-        first.Record<ReceivedSnapshot>(ObjectWire.PacketName, Decode);
-        second.Record<ReceivedSnapshot>(ObjectWire.PacketName, Decode);
-        await first.QueueAsync(ct);
-        await second.QueueAsync(ct);
-        var match = await first.WaitAsync<MatchFound>(_ => true, ct);
-        var otherMatch = await second.WaitAsync<MatchFound>(_ => true, ct);
-        Require(match.RoomId == otherMatch.RoomId, "Players joined different rooms.");
-        var baseline = await first.WaitAsync<ReceivedSnapshot>(
-            s => s.Anchor.MatchId == match.RoomId && s.State.Phase == MatchPhase.Playing, ct);
-        Require(baseline.State.Players.Length == GameNames.PlayersPerRoom
-            && baseline.State.Players.All(p => p.Hp == GameNames.InitialHp && p.LastSequence == 0),
-            "The initial full state did not contain both players at their starting state.");
+        await using var first = await GameClient.ConnectAsync(outcome, endpoint, "p1-" + suffix, ct, ZlinkStreamDispatchMode.Manual);
+        await using var second = await GameClient.ConnectAsync(outcome, endpoint, "p2-" + suffix, ct, ZlinkStreamDispatchMode.Manual);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var stop = deadline.Token;
 
-        var legacy = await first.ActionAsync(new MoveRequest(new Vec3(1, 0, 0), 1), ct);
-        Require(legacy is ActionRejected { Reason: Rejection.PacketNotAllowed },
+        var firstMatch = first.WaitAsync<MatchFound>(_ => true, stop);
+        var secondMatch = second.WaitAsync<MatchFound>(_ => true, stop);
+        await first.QueueAsync(stop);
+        await second.QueueAsync(stop);
+        var matches = Task.WhenAll(firstMatch, secondMatch);
+        await DispatchUntilAsync(matches, first, second, stop);
+        var found = await matches;
+        Require(found[0].RoomId == found[1].RoomId, "Players joined different rooms.");
+
+        var sentShot = new ShotTick();
+        using var sender = new NetworkSyncClient<Vec3, Vec3, RoomSyncObject>().WithPrediction(sentShot);
+        using var peer = new NetworkSyncClient<Vec3, Vec3, RoomSyncObject>();
+        sender.Attach(first.Connector, found[0].RoomId);
+        peer.Attach(second.Connector, found[0].RoomId);
+        var clock = Stopwatch.StartNew();
+        var previous = TimeSpan.Zero;
+
+        Dictionary<string, NetworkSyncObjectSample<RoomSyncObject>> baseline;
+        while (true)
+        {
+            var (senderFrame, peerFrame) = await FrameAsync(default);
+            baseline = Players(sender.Objects);
+            if (senderFrame.HasState && peerFrame.HasState &&
+                sender.Objects.TryGet(new NetworkSyncObjectId(0), out var room) &&
+                room.To.Room?.Phase == MatchPhase.Playing &&
+                baseline.Count == GameNames.PlayersPerRoom && Players(peer.Objects).Count == GameNames.PlayersPerRoom)
+                break;
+            await Task.Delay(5, stop);
+        }
+        Require(baseline.Values.All(sample => sample.To.Player is { Hp: GameNames.InitialHp, LastSequence: 0 }),
+            "The room did not publish both players at their starting state.");
+
+        var legacy = first.ActionAsync(new MoveRequest(new Vec3(1, 0, 0), 1), stop);
+        await DispatchUntilAsync(legacy, first, second, stop);
+        Require(await legacy is ActionRejected { Reason: Rejection.PacketNotAllowed },
             "The sync profile allowed a legacy movement event.");
 
-        var original = baseline.State.Players.Single(p => p.PlayerId == first.PlayerId);
-        var opponent = baseline.State.Players.Single(p => p.PlayerId == second.PlayerId);
-        var aim = opponent.Position - original.Position;
-        // Leave time for a feedback snapshot before the target tick on a live server.
-        var target = baseline.Anchor.Tick + 15;
-        await first.SendAsync(new NetworkSyncInputV1(
-            match.RoomId, baseline.Anchor.Epoch, target, 1,
-            new Vec3(1, 0, 0), [new Action(0, aim)]), ct);
-        var beforeTick = await first.WaitAsync<ReceivedSnapshot>(
-            s => s.InputFeedback?.TargetTick == target, ct);
-        Require(beforeTick.InputFeedback?.Disposition == InputDisposition.Accepted,
-            "Target input was not accepted.");
-        Require(beforeTick.Anchor.Epoch == baseline.Anchor.Epoch && beforeTick.Anchor.Tick < target
-            && Equal(beforeTick.State, baseline.State), "Game state changed before the target tick.");
-
-        bool IsBeforeTarget(ReceivedSnapshot snapshot) =>
-            snapshot.Anchor.Epoch == baseline.Anchor.Epoch && snapshot.Anchor.Tick < target;
-
-        void RequireUnchangedBeforeTarget(ReceivedSnapshot snapshot)
+        var original = baseline[first.PlayerId].To.Player!;
+        var opponent = baseline[second.PlayerId].To.Player!;
+        sender.Fire(opponent.Position - original.Position);
+        while (true)
         {
-            if (IsBeforeTarget(snapshot) && snapshot.State.Phase == MatchPhase.Playing)
-                Require(Equal(snapshot.State, baseline.State), "Game state changed before the target tick.");
+            await FrameAsync(sentShot.Target is null ? new Vec3(1, 0, 0) : default);
+            if (sentShot.Target is { } target)
+            {
+                var local = Players(sender.Objects);
+                var remote = Players(peer.Objects);
+                foreach (var (id, sample) in local.Concat(remote))
+                {
+                    if (sample.FromTick < target)
+                        Require(sample.From.Player == baseline[id].To.Player, "A player changed before the target tick.");
+                    if (sample.ToTick < target)
+                        Require(sample.To.Player == baseline[id].To.Player, "A player changed before the target tick.");
+                }
+
+                if (local.TryGetValue(first.PlayerId, out var moved) && moved.ToTick >= target &&
+                    moved.To.Player!.Position.X > original.Position.X &&
+                    local.TryGetValue(second.PlayerId, out var hit) && hit.ToTick >= target &&
+                    hit.To.Player!.Hp == opponent.Hp - GameNames.ShotDamage &&
+                    remote.TryGetValue(first.PlayerId, out var remoteMove) &&
+                    remote.TryGetValue(second.PlayerId, out var remoteHit) &&
+                    remoteMove.ToTick == moved.ToTick && remoteHit.ToTick == hit.ToTick)
+                {
+                    Require(moved.To.Player == remoteMove.To.Player && hit.To.Player == remoteHit.To.Player,
+                        "Clients received different player values for the same tick.");
+                    Console.WriteLine($"network-sync: movement and one shot from target tick {target}, observed by both clients");
+                    return;
+                }
+            }
+            await Task.Delay(5, stop);
         }
 
-        var applied = await first.WaitAsync<ReceivedSnapshot>(
-            s =>
-            {
-                RequireUnchangedBeforeTarget(s);
-                return s.LastAppliedInputTick == target;
-            }, ct);
-        var peer = await second.WaitAsync<ReceivedSnapshot>(
-            s =>
-            {
-                RequireUnchangedBeforeTarget(s);
-                return s.Anchor == applied.Anchor;
-            }, ct);
-        Require(applied.Anchor.Epoch == baseline.Anchor.Epoch && applied.Anchor.Tick >= target,
-            "Applied input was published before its target tick.");
-        var moved = applied.State.Players.Single(p => p.PlayerId == first.PlayerId);
-        Require(moved.Position.X > original.Position.X, "The target input did not move the player.");
-        var hit = applied.State.Players.Single(p => p.PlayerId == second.PlayerId);
-        Require(hit.Hp == opponent.Hp - GameNames.ShotDamage, "The target input did not fire one shot.");
-        Require(Equal(applied.State, peer.State), "Clients received different full states for the same tick.");
-        Console.WriteLine($"network-sync: accepted before {target}, identical full state at tick {applied.Anchor.Tick}");
+        async ValueTask<(NetworkSyncFrame Sender, NetworkSyncFrame Peer)> FrameAsync(Vec3 input)
+        {
+            await first.Connector.Dispatch.Async(stop);
+            await second.Connector.Dispatch.Async(stop);
+            var now = clock.Elapsed;
+            var elapsed = now - previous;
+            previous = now;
+            return (await sender.Advance(elapsed, input, stop), await peer.Advance(elapsed, default, stop));
+        }
     }
 
-    private static ReceivedSnapshot Decode(ZlinkStreamEncodedPayload payload)
+    private static async Task DispatchUntilAsync(Task result, GameClient first, GameClient second, CancellationToken ct)
     {
-        Require(payload.Codec == ZlinkStreamCodec.Raw, "Expected a raw object snapshot.");
-        var packet = ObjectWire.Decode(payload.Payload);
-        var value = JsonSerializer.Deserialize<RoomView>(
-            packet.Records.Single(record => record.Id == 0).Value, ZlinkStreamJsonCodec.SerializerOptions)!;
-        return new ReceivedSnapshot(new Anchor(packet.MatchId, packet.Epoch, packet.Tick), value,
-            packet.Feedback?.LastAppliedInputTick,
-            packet.Feedback?.Input is { } input ? new Feedback(input.TargetTick, (InputDisposition)input.Disposition) : null);
+        while (!result.IsCompleted)
+        {
+            await first.Connector.Dispatch.Async(ct);
+            await second.Connector.Dispatch.Async(ct);
+            if (!result.IsCompleted)
+                await Task.Delay(5, ct);
+        }
     }
 
-    private static bool Equal(RoomView a, RoomView b) =>
-        JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b);
+    private static Dictionary<string, NetworkSyncObjectSample<RoomSyncObject>> Players(NetworkSyncObjects<RoomSyncObject> objects)
+    {
+        var players = new Dictionary<string, NetworkSyncObjectSample<RoomSyncObject>>(StringComparer.Ordinal);
+        foreach (var id in objects)
+            if (objects.TryGet(id, out var sample) && sample.To.Player is { } player)
+                players.Add(player.PlayerId, sample);
+        return players;
+    }
 
     private static void Require(bool condition, string message)
     {
@@ -97,33 +126,18 @@ internal static class NetworkSyncScenario
             throw new InvalidOperationException(message);
     }
 
-    // Typed wire fixtures for selecting an exact tick and comparing server snapshots.
-    private sealed record NetworkSyncInputV1(
-        [property: JsonPropertyName("match_id")] string MatchId,
-        ulong Epoch,
-        [property: JsonPropertyName("target_tick")] ulong TargetTick,
-        [property: JsonPropertyName("t1_us")] ulong T1Us,
-        Vec3 Input,
-        Action[] Actions);
+    private sealed class ShotTick : INetworkSyncPredictor<Vec3, Vec3, RoomSyncObject>
+    {
+        public ulong? Target { get; private set; }
+        public byte[] Save() => Array.Empty<byte>();
+        public void Restore(NetworkSyncObjectId id, RoomSyncObject? server) { }
+        public bool Matches(NetworkSyncObjectId id, RoomSyncObject? server, byte[] predicted) => true;
 
-    private sealed record Action(
-        [property: JsonPropertyName("action_id")] ulong ActionId,
-        Vec3 Payload,
-        [property: JsonPropertyName("view")] object? View = null
-    );
-
-    private sealed record ReceivedSnapshot(
-        Anchor Anchor,
-        RoomView State,
-        [property: JsonPropertyName("last_applied_input_tick")] ulong? LastAppliedInputTick,
-        [property: JsonPropertyName("input_feedback")] Feedback? InputFeedback);
-
-    private sealed record Anchor(
-        [property: JsonPropertyName("match_id")] string MatchId, ulong Epoch, ulong Tick);
-
-    private sealed record Feedback(
-        [property: JsonPropertyName("target_tick")] ulong TargetTick, InputDisposition Disposition);
-
-    private enum InputDisposition { Accepted, Late, Duplicate, Rejected }
+        public void RunTick(in NetworkSyncPredictionTick<Vec3, Vec3> tick)
+        {
+            if (!tick.IsReplay && !tick.Actions.IsEmpty)
+                Target = tick.Tick;
+        }
+    }
 }
 #endif

@@ -3,6 +3,7 @@
 using System;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync
 {
@@ -47,11 +48,10 @@ namespace Zlink.NetworkSync
             return bytes;
         }
 
-        // Network Sync wire v1 assigns these content types to the two supported STREAM codec IDs.
         public static ZlinkStreamCodec? CodecForContentType(string? contentType) => contentType switch
         {
-            "application/x-protobuf" => ZlinkStreamCodec.Protobuf,
-            "application/x-msgpack" => ZlinkStreamCodec.MessagePack,
+            ObjectWire.Protobuf => ZlinkStreamCodec.Protobuf,
+            ObjectWire.MessagePack => ZlinkStreamCodec.MessagePack,
             _ => null,
         };
     }

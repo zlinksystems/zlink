@@ -508,6 +508,9 @@ public sealed class ClientApiTests : IDisposable
         });
 
         await StateSnapshotAsync(sim.Ticks[0], "{}");
+        _transport.State = ZlinkStreamConnectionState.Reconnecting;
+        await _client.Advance(TimeSpan.Zero, 0);
+        _transport.State = ZlinkStreamConnectionState.Connected;
 
         var replay = sim.TickData.Skip(live.Length).ToArray();
         Assert.Equal(4, replay.Length);

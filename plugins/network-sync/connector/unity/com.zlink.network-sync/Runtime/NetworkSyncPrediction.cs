@@ -144,10 +144,11 @@ namespace Zlink.NetworkSync
                 return PredictionReconcileResult.Reset;
             }
 
-            var matches = true;
+            List<(NetworkSyncObjectId Id, TObject? Value)>? mismatches = null;
             foreach (var (id, value) in serverObjects)
-                matches &= _predictor.Matches(id, value, record.State!);
-            if (matches)
+                if (!_predictor.Matches(id, value, record.State!))
+                    (mismatches ??= new()).Add((id, value));
+            if (mismatches is null)
                 return PredictionReconcileResult.Matched;
 
             var replayCount = _tick - snapshotTick;
@@ -163,7 +164,7 @@ namespace Zlink.NetworkSync
                     return PredictionReconcileResult.Reset;
                 }
 
-            foreach (var (id, value) in serverObjects)
+            foreach (var (id, value) in mismatches)
                 _predictor.Restore(id, value);
             for (var tick = snapshotTick + 1; tick <= _tick; tick++)
             {

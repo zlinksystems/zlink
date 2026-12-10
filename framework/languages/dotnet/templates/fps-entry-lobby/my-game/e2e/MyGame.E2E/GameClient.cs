@@ -22,7 +22,8 @@ internal sealed class GameClient(
         RunOutcome outcome,
         string endpoint,
         string playerId,
-        CancellationToken ct
+        CancellationToken ct,
+        ZlinkStreamDispatchMode dispatchMode = ZlinkStreamDispatchMode.Immediate
     )
     {
         var connector = ZlinkStreamConnectorFactory.Create(
@@ -31,7 +32,7 @@ internal sealed class GameClient(
                 Endpoint = new Uri(endpoint),
                 ConnectTimeout = ResponseTimeout,
                 RequestTimeout = ResponseTimeout,
-                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                DispatchMode = dispatchMode,
             }
         );
         var client = new GameClient(outcome, connector, playerId);
@@ -81,17 +82,6 @@ internal sealed class GameClient(
                 return ValueTask.CompletedTask;
             }
         );
-    }
-
-    public void Record<T>(string packetName, Func<ZlinkStreamEncodedPayload, T> decode)
-    {
-        var inbox = Channel.CreateUnbounded<object>();
-        inboxes.Add(typeof(T), inbox);
-        Connector.On(packetName, (message, _) =>
-        {
-            inbox.Writer.TryWrite(decode(message.Payload)!);
-            return ValueTask.CompletedTask;
-        });
     }
 
     public async Task<T> WaitAsync<T>(Func<T, bool> predicate, CancellationToken ct)

@@ -242,7 +242,8 @@ public sealed class NetworkSyncSpotTests
         Assert.Contains("payload decode failed", Assert.Single(logger.Warnings));
         run.Tick(1);
         Assert.Equal(NetworkSyncInputSource.Missing, Assert.Single(spot.Steps[^1].Players).Source);
-        Assert.IsType<NetworkSyncObjectsV2>(run.Sent("a")[^1]);
+        var snapshot = Assert.IsType<NetworkSyncObjectsV2>(run.Sent("a")[^1]);
+        Assert.Equal(binary ? "application/x-msgpack" : "application/json", snapshot.Packet.ContentType);
 
         packet["actions"] = new JsonArray();
         packet["target_tick"] = "3";
@@ -262,6 +263,27 @@ public sealed class NetworkSyncSpotTests
         var packet = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return handler.HandleAsync(spot, actor, FakeProxy.Make<IZLinkMessageContext>(),
             packet.FromJson<NetworkSyncInputV1<TInput, TAction>>(), default);
+    }
+
+    [Fact]
+    public void ObjectValueEncodingMatchesFrameworkJsonProfile()
+    {
+        var framework = (JsonSerializerOptions)typeof(IZLinkSpot).Assembly
+            .GetType("Zlink.Framework.Runtime.Messaging.ZLinkJsonSerializerOptions")!
+            .GetProperty("FrameworkPayload", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+            .GetValue(null)!;
+        var value = new
+        {
+            Anchor = new AnchorV1("m", 3, 4, 33_334, 5, 50_000UL),
+            Signed = long.MinValue,
+            Unsigned = ulong.MaxValue,
+            Optional = (ulong?)null,
+            Disposition = WireInputDisposition.Accepted,
+        };
+
+        Assert.Equal(JsonSerializer.Serialize(value, framework), JsonSerializer.Serialize(value, WireJson.Options));
+        Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(value, framework),
+            NetworkSyncPayloadCodec.Resolve("application/json").Encode(value));
     }
 
     private static string WireJsonText<T>(T packet) => JsonSerializer.Serialize(packet, WireJson.Options);

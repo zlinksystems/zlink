@@ -11,19 +11,17 @@ using Zlink.NetworkSync.Simulation;
 namespace MyGame.Match;
 
 public sealed class NetworkSyncRoom
-    : NetworkSyncSpot<NetworkSyncRoom, PlayerActor, Vec3, Vec3, RoomView>,
+    : NetworkSyncSpot<NetworkSyncRoom, PlayerActor, Vec3, Vec3, RoomSyncObject>,
         INetworkSyncRewindable<ImmutableArray<(string Id, Vec3 Position)>>
 {
     private const int TickRate = 30;
     private readonly RoomState state;
-    private readonly string nodeId;
     private long elapsedTicks;
 
     public NetworkSyncRoom(
-        IZLinkSpotContext context, NodeSettings settings, ILogger<NetworkSyncRoom> logger
+        IZLinkSpotContext context, ILogger<NetworkSyncRoom> logger
     ) : base(context, logger)
     {
-        nodeId = settings.Id;
         state = new(() => elapsedTicks * 1000.0 / TickRate);
     }
 
@@ -113,7 +111,15 @@ public sealed class NetworkSyncRoom
         return false;
     }
 
-    public override void CaptureObjects(NetworkSyncObjectWriter<RoomView> writer) =>
-        writer.Put(new(0), state.View(Context.SpotId, nodeId));
+    public override void CaptureObjects(NetworkSyncObjectWriter<RoomSyncObject> writer)
+    {
+        writer.Put(new(0), new(Room: new(state.Phase, state.Winner)));
+        // RoomState keeps admission order and never reuses an occupied slot within a match.
+        for (var slot = 0; slot < state.Players.Count; slot++)
+        {
+            var player = state.Players[slot];
+            writer.Put(new((uint)slot + 1), new(Player: new(player.PlayerId, player.Position, player.Hp, player.Sequence)));
+        }
+    }
 }
 #endif

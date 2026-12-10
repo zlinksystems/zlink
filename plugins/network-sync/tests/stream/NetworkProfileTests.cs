@@ -52,34 +52,43 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         var slow = await match.JoinAsync("slow");
         using var fastClient = Attach(fast, match);
         using var slowClient = Attach(slow, match);
-        await fastClient.Update();
-        await slowClient.Update();
+        await fastClient.Advance(TimeSpan.Zero, 0);
+        await slowClient.Advance(TimeSpan.Zero, 0);
 
         for (ulong tick = 1; tick <= 6; tick++)
             await match.TickAsync(match.TickDeadline(tick));
         await match.AdvanceAsync(325_000);
-        Assert.True(slowClient.TryGetInterpolation(out var ready) && !ready.IsHolding);
+        Assert.True(await slow.DrawAsync(slowClient) is { IsHolding: false });
 
         // The first submission stays in flight through six later ticks.
         slow.PauseUntil = 675_000;
+        fast.Send(NetworkSyncPackets.Input, new NetworkSyncInputV1<int, int>
+        {
+            MatchId = MatchSettings.MatchId, Epoch = 1, TargetTick = 10, T1Us = match.Now,
+            Actions = [new NetworkSyncAction<int> { ActionId = 0, Payload = 5 }],
+        }.ToJson());
         for (ulong tick = 7; tick <= 13; tick++)
         {
             await match.TickAsync(match.TickDeadline(tick));
             if (tick == 9)
-                Assert.True(slowClient.TryGetInterpolation(out var holding) && holding.IsHolding);
+                Assert.True(await slow.DrawAsync(slowClient) is { IsHolding: true });
         }
 
         Assert.Equal(7, slow.SnapshotsSubmitted);
         Assert.Equal(13, fast.SnapshotsSubmitted);
-        Assert.False(slowClient.TryGetInterpolation(out _));
-        Assert.True(fastClient.TryGetInterpolation(out var uninterrupted) && !uninterrupted.IsHolding);
+        Assert.Null(await slow.DrawAsync(slowClient));
+        Assert.True(await fast.DrawAsync(fastClient) is { IsHolding: false });
 
         await match.TickAsync(675_000);
         Assert.Equal(7, slow.SnapshotsSubmitted);
         await match.TickAsync(match.TickDeadline(14));
         await match.AdvanceAsync(725_000);
-        Assert.Equal(new[] { 6UL, 7UL, 14UL }, slow.Snapshots.TakeLast(3).Select(s => s.Anchor.Tick));
-        Assert.True(slowClient.TryGetInterpolation(out var recovered) && !recovered.IsHolding);
+        Assert.Equal(8, slow.SnapshotsSubmitted);
+        var recovered = slow.Snapshots[^1];
+        Assert.True(recovered.Anchor.Tick > 13);
+        Assert.Equal(5, recovered.State);
+        Assert.Equal(fast.Snapshots[^1].State, recovered.State);
+        Assert.True(await slow.DrawAsync(slowClient) is { IsHolding: false });
 
         // Repeat a future input before its deadline and verify its action changes state once.
         var input = new NetworkSyncInputV1<int, int>
@@ -88,7 +97,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
             Epoch = 1,
             TargetTick = 16,
             T1Us = match.Now,
-            Actions = [new NetworkSyncAction<int> { ActionId = 0, Payload = 7 }],
+            Actions = [new NetworkSyncAction<int> { ActionId = 1, Payload = 7 }],
         };
         fast.Send(NetworkSyncPackets.Input, input.ToJson());
         input.T1Us++;
@@ -97,16 +106,16 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
             await match.TickAsync(match.TickDeadline(tick));
         await match.AdvanceAsync(825_000);
         Assert.Equal(InputDisposition.Duplicate, fast.Feedback[input.T1Us].Disposition);
-        Assert.Equal(7, fast.Snapshots[^1].State);
+        Assert.Equal(12, fast.Snapshots[^1].State);
 
         const ulong resyncAt = 1_400_000;
         await match.TickAsync(resyncAt, resync: true);
         await match.AdvanceAsync(resyncAt + 25_000);
         var reset = fast.Snapshots[^1];
-        Assert.Equal((2UL, 0UL, 7), (reset.Anchor.Epoch, reset.Anchor.Tick, reset.State));
-        Assert.False(fastClient.TryGetInterpolation(out _));
-        Assert.False(await fastClient.SendInputAsync(0, [11]));
-        await fastClient.Update();
+        Assert.Equal((2UL, 0UL, 12), (reset.Anchor.Epoch, reset.Anchor.Tick, reset.State));
+        var lastInput = fast.LastInput;
+        Assert.False((await fastClient.Advance(TimeSpan.Zero, 0)).HasState);
+        Assert.Same(lastInput, fast.LastInput);
 
         input.T1Us = match.Now;
         input.TargetTick = 2;
@@ -114,16 +123,17 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         for (ulong tick = 1; tick <= 4; tick++)
             await match.TickAsync(match.TickDeadline(tick));
         Assert.Equal(InputDisposition.Rejected, fast.Feedback[input.T1Us].Disposition);
-        Assert.Equal(7, fast.Snapshots[^1].State);
-        Assert.True(fastClient.TryGetInterpolation(out var afterReset) && !afterReset.IsHolding);
+        Assert.Equal(12, fast.Snapshots[^1].State);
+        Assert.True(await fast.DrawAsync(fastClient) is { IsHolding: false });
 
-        Assert.True(await fastClient.SendInputAsync(0, [11]));
+        fastClient.Fire(11);
+        await fastClient.Advance(TimeSpan.Zero, 0);
         var current = fast.LastInput!;
         Assert.Equal(2UL, current.Epoch);
         Assert.Equal(0UL, current.Actions.Single().ActionId);
         for (var tick = 5UL; tick <= current.TargetTick + 1; tick++)
             await match.TickAsync(match.TickDeadline(tick));
-        Assert.Equal(18, fast.Snapshots[^1].State);
+        Assert.Equal(23, fast.Snapshots[^1].State);
     }
 
     private async Task<Measurement> MeasureAsync(int rate, NetworkProfile profile, bool fixedHalfRtt)
@@ -142,7 +152,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         var missing = 0;
         var maxErrorUs = 0m;
         var slot = 0UL;
-        await client.Update();
+        await client.Advance(TimeSpan.Zero, 0);
 
         // The tick timer, input and render schedules use absolute virtual deadlines.
         for (ulong at = RenderPeriodUs; at < DurationUs; at += RenderPeriodUs)
@@ -150,18 +160,24 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
             while (match.TickDeadline(slot + 1) <= at)
                 await match.TickAsync(match.TickDeadline(++slot));
             await match.AdvanceAsync(at);
-            await client.Update();
             if (at % InputPeriodUs == WarmupUs % InputPeriodUs)
             {
                 if (fixedHalfRtt)
                     ClientInputLead.SetValue(clock, (decimal)(profile.UpUs + profile.SpotQueueUs + profile.DownUs) / 2);
-                var submitted = at >= WarmupUs
-                    ? await client.SendInputAsync(0, [1])
-                    : await client.SendInputAsync(0);
+                if (at >= WarmupUs)
+                    client.Fire(1);
+                // Advance a single client tick at each scheduled input sample.
+                var earliest = peer.Snapshots.Count == 0 ? 0UL : peer.Snapshots[^1].Anchor.Tick + 1;
+                var target = clock.HasSample ? Math.Max(earliest, (ulong)decimal.Ceiling(
+                    clock.TickAt(at) + clock.LeadUs / clock.TickUs)) : earliest;
+                var delta = clock.HasSample ? TimeSpan.FromTicks((long)decimal.Ceiling(
+                    clock.ClientTickInterval(at, target, out _) * 10)) : TimeSpan.Zero;
+                await client.Advance(delta, 0);
                 if (at >= WarmupUs)
                 {
-                    Assert.True(submitted, $"No input at {at} µs.");
-                    sent.Add(peer.LastInput!);
+                    Assert.True(peer.LastInput?.T1Us == at, $"No input at {at} µs.");
+                    Assert.Single(peer.LastInput!.Actions);
+                    sent.Add(peer.LastInput);
                 }
             }
             if (at < WarmupUs)
@@ -171,7 +187,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
             var trueTick = (decimal)at * rate / 1_000_000;
             maxErrorUs = Math.Max(maxErrorUs, Math.Abs(clock.TickAt(at) - trueTick) * 1_000_000 / rate);
             renders++;
-            if (!client.TryGetInterpolation(out var pair) || pair.IsHolding)
+            if (await peer.DrawAsync(client) is not { IsHolding: false } pair)
                 missing++;
             else
             {

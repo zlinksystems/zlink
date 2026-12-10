@@ -32,7 +32,7 @@ public sealed class ObjectSnapshotTests
     {
         var game = await Game.Start();
         game.Invalid = invalid;
-        Assert.IsType(exception, Record.Exception(game.Tick));
+        Assert.IsType(exception, Record.Exception(() => game.Tick()));
         Assert.Contains("CloseAsync", FakeProxy.CallsOf(game.Context));
     }
 
@@ -66,6 +66,53 @@ public sealed class ObjectSnapshotTests
                 Assert.Equal(9UL, message.Packet.Feedback.Input?.T1Us);
             }
         }
+    }
+
+    [Fact]
+    public async Task SmallFinalFragmentDoesNotReplaceLargestAcceptedGrouping()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Values[1] = new string('a', 200);
+        game.Values[2] = new string('b', 200);
+        game.Tick(); // Learn a size that fits two objects.
+        game.Values[3] = new string('c', 200);
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.Equal(new[] { 2, 1 }, game.PeriodicPackets().Select(packet => packet.Records.Count));
+
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.Equal(new[] { 2, 1 }, game.PeriodicPackets().Select(packet => packet.Records.Count));
+    }
+
+    [Fact]
+    public async Task NewlyVisibleObjectKeepsPriorityAcrossSkippedOpportunity()
+    {
+        var game = await Game.Start(1);
+        game.Values[1] = new string('a', 500);
+        game.Visible[1] = 100;
+        game.Tick();
+
+        var release = new TaskCompletionSource();
+        game.Transport.HoldPeriodic = release.Task;
+        game.Tick();
+        game.Values[2] = new string('b', 500);
+        game.Visible[2] = 1;
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.Empty(game.PeriodicPackets());
+
+        game.Values[2] = new string('c', 500);
+        game.Transport.HoldPeriodic = null;
+        var pending = game.PendingSnapshot();
+        release.SetResult();
+        await pending;
+        game.Tick();
+
+        var newest = Assert.Single(Assert.Single(game.PeriodicPackets()).Records);
+        Assert.Equal(2u, newest.Id);
+        Assert.Equal(game.Values[2], System.Text.Json.JsonSerializer.Deserialize<string>(newest.Value));
     }
 
     [Fact]
@@ -121,6 +168,77 @@ public sealed class ObjectSnapshotTests
         Assert.Equal(3u, game.OnlyPeriodicId());
     }
 
+    [Theory]
+    [InlineData("leave and rejoin")]
+    [InlineData("new session")]
+    [InlineData("disconnect then ping")]
+    [InlineData("disconnect then input")]
+    [InlineData("epoch change")]
+    public async Task MembershipAndEpochChangesSendAllVisibleObjectsReliably(string transition)
+    {
+        var game = await Game.Start(1);
+        game.Values[2] = "two";
+        game.Values[3] = "hidden";
+        game.Visible[1] = 1;
+        game.Visible[2] = 1;
+        game.Tick();
+        var originalEpoch = AssertReliableFull(game.Transport);
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.NotEmpty(game.PeriodicPackets());
+        var previous = game.Transport;
+        previous.Packets.Clear();
+
+        switch (transition)
+        {
+            case "leave and rejoin":
+                await game.Leave("actor");
+                await game.Join("actor");
+                break;
+            case "new session":
+                await game.Join("actor");
+                break;
+            case "disconnect then ping":
+            case "disconnect then input":
+                await game.Disconnect();
+                game.Tick();
+                Assert.Empty(previous.Packets);
+                game.ReplaceTransport();
+                if (transition == "disconnect then ping")
+                    game.Ping();
+                else
+                    game.Input(target: 4);
+                break;
+        }
+
+        game.Values[1] = "changed";
+        game.Tick(transition == "epoch change" ? TimeSpan.FromSeconds(30) : null);
+        var epoch = AssertReliableFull(game.Transport, expectedFirst: "changed");
+        if (transition == "epoch change")
+            Assert.True(epoch > originalEpoch);
+        else
+            Assert.Equal(originalEpoch, epoch);
+        if (game.Transport != previous)
+            Assert.Empty(previous.Packets);
+
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.Equal(2, Assert.Single(game.PeriodicPackets()).Records.Count);
+    }
+
+    private static ulong AssertReliableFull(Transport transport, string expectedFirst = "one")
+    {
+        var snapshots = transport.Packets.Where(entry => entry.Message is NetworkSyncObjectsV2).ToArray();
+        Assert.NotEmpty(snapshots);
+        Assert.All(snapshots, entry => Assert.Null(entry.Channel));
+        var packets = snapshots.Select(entry => Assert.IsType<NetworkSyncObjectsV2>(entry.Message).Packet).ToArray();
+        Assert.Equal(0, packets[0].Index);
+        Assert.Equal(new (uint, string?)[] { (1u, expectedFirst), (2u, "two") }, packets.SelectMany(packet => packet.Records)
+            .OrderBy(record => record.Id)
+            .Select(record => (record.Id, System.Text.Json.JsonSerializer.Deserialize<string>(record.Value))));
+        return Assert.Single(packets.Select(packet => packet.Epoch).Distinct());
+    }
+
     [Fact]
     public async Task ReuseWaitsForAllDeletionSends()
     {
@@ -132,7 +250,7 @@ public sealed class ObjectSnapshotTests
         game.Values.Remove(1);
         game.Tick();
         game.Values[1] = "new";
-        Assert.Throws<ArgumentException>(game.Tick);
+        Assert.Throws<ArgumentException>(() => game.Tick());
         release.SetException(new Systems.Zlink.ZlinkSubmitException(
             Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected));
     }
@@ -167,7 +285,7 @@ public sealed class ObjectSnapshotTests
     {
         var game = await Game.Start();
         game.Transport.UseJsonFallback = true;
-        var error = Assert.Throws<InvalidOperationException>(game.Tick);
+        var error = Assert.Throws<InvalidOperationException>(() => game.Tick());
         Assert.Equal("NetworkSyncWireCodec is not registered", error.Message);
         Assert.Contains("CloseAsync", FakeProxy.CallsOf(game.Context));
     }
@@ -190,6 +308,7 @@ public sealed class ObjectSnapshotTests
     {
         public bool UseJsonFallback { get; set; }
         public Task? HoldDeletion { get; set; }
+        public Task? HoldPeriodic { get; set; }
         public List<(byte? Channel, object? Message)> Packets { get; } = [];
         public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message) => new Call(this, message);
         public ValueTask DisconnectAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
@@ -212,6 +331,8 @@ public sealed class ObjectSnapshotTests
                         [Systems.Zlink.ZlinkSubmitException.ErrorCode.InvalidArgument, 90], null)!);
 
                 transport.Packets.Add((_channel, message));
+                if (_channel.HasValue && transport.HoldPeriodic is { } periodic)
+                    return new ValueTask(periodic);
                 return message is NetworkSyncObjectsV2 packet && packet.Packet.Removed.Count != 0
                     && transport.HoldDeletion is { } hold ? new ValueTask(hold) : ValueTask.CompletedTask;
             }
@@ -243,13 +364,25 @@ public sealed class ObjectSnapshotTests
         internal async Task<Transport> Join(string id)
         {
             var transport = new Transport();
-            transports.Add(id, transport);
+            transports[id] = transport;
             await ((IZLinkSpotActorMembershipLifecycle<IZLinkActor>)this).OnJoinedActorAsync(Actor(id), default);
             return transport;
         }
 
         internal ValueTask Leave(string id) =>
             ((IZLinkSpotActorMembershipLifecycle<IZLinkActor>)this).OnLeaveActorAsync(Actor(id), default);
+
+        internal ValueTask Disconnect() =>
+            ((IZLinkSpotActorMembershipLifecycle<IZLinkActor>)this).OnDisconnectActorAsync(Actor("actor"), default);
+
+        internal void ReplaceTransport() => transports["actor"] = new();
+
+        internal void Ping()
+        {
+            var receive = typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
+                .GetMethod("ReceivePing", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            receive.Invoke(this, [Actor("actor"), new NetworkSyncPingV1("match", 1, 9)]);
+        }
 
         private static IZLinkActor Actor(string id) => FakeProxy.Make<IZLinkActor>(
             ("get_Context", FakeProxy.Make<IZLinkActorContext>(("get_ActorId", id))));
@@ -261,11 +394,23 @@ public sealed class ObjectSnapshotTests
             receive.Invoke(this, [Actor("actor"), new NetworkSyncInputV1<int, int>("match", 1, target, 9, 1, [])]);
         }
 
-        public void Tick()
+        public void Tick(TimeSpan? elapsed = null)
         {
-            clock.Advance(TimeSpan.FromMilliseconds(50));
+            clock.Advance(elapsed ?? TimeSpan.FromMilliseconds(50));
             OnTimer.Invoke(this, BindingFlags.DoNotWrapExceptions, null, null, null);
         }
+
+        internal Task PendingSnapshot()
+        {
+            var recipients = (Dictionary<string, SnapshotRecipient>)typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
+                .GetField("_recipients", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!;
+            return (Task)typeof(SnapshotRecipient).GetField("_tail", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(recipients["actor"])!;
+        }
+
+        internal IEnumerable<Zlink.NetworkSync.Wire.ObjectPacket> PeriodicPackets() => Transport.Packets
+            .Where(packet => packet.Channel.HasValue)
+            .Select(packet => Assert.IsType<NetworkSyncObjectsV2>(packet.Message).Packet);
 
         public uint OnlyPeriodicId() => Assert.Single(Assert.IsType<NetworkSyncObjectsV2>(
             Assert.Single(Transport.Packets.Where(packet => packet.Channel.HasValue)).Message).Packet.Records).Id;

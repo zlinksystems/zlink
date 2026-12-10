@@ -21,7 +21,7 @@ internal sealed class SnapshotFragmenter(
 
     public async Task<Result> SendPeriodicAsync(
         PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> ordered,
-        int limit, int lastAcceptedBytes, List<Candidate> submitted, CancellationToken stop)
+        int limit, int largestAcceptedBytes, List<Candidate> submitted, CancellationToken stop)
     {
         var staged = new List<Candidate>();
         var oversized = new List<SnapshotRecord>();
@@ -35,7 +35,7 @@ internal sealed class SnapshotFragmenter(
             var header = index == 0
                 ? ObjectWire.HeaderBytes(anchor.MatchId, anchor.SnapshotUs.HasValue, feedback)
                 : _headerBytes;
-            var budget = (lastAcceptedBytes > 0 ? lastAcceptedBytes : ReliableBodyTarget) - header;
+            var budget = (largestAcceptedBytes > 0 ? largestAcceptedBytes : ReliableBodyTarget) - header;
             var count = Stage(ordered, staged, offset, budget);
             var records = new SnapshotRecord[count];
             for (var i = 0; i < records.Length; i++)
@@ -54,12 +54,13 @@ internal sealed class SnapshotFragmenter(
 
                     if (index == 0)
                         firstAccepted = true;
-                    lastAcceptedBytes = header;
+                    var acceptedBytes = header;
                     for (var i = 0; i < count; i++)
                     {
-                        lastAcceptedBytes += records[i].WireBytes;
+                        acceptedBytes += records[i].WireBytes;
                         submitted.Add(staged[offset + i]);
                     }
+                    largestAcceptedBytes = Math.Max(largestAcceptedBytes, acceptedBytes);
                     index++;
                     break;
                 }
@@ -98,7 +99,7 @@ internal sealed class SnapshotFragmenter(
             firstAccepted |= index == 0 && reliable.FirstAccepted;
             index = reliable.NextIndex;
         }
-        return new(index, lastAcceptedBytes, firstAccepted);
+        return new(index, largestAcceptedBytes, firstAccepted);
     }
 
     public async Task<Result> SendReliableAsync(ushort index, SnapshotRecord[] records, CancellationToken stop)

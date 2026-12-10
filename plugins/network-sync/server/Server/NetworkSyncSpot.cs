@@ -10,6 +10,7 @@ using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Contracts.Timers;
 using Zlink.NetworkSync.Simulation;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync.Server;
 
@@ -186,7 +187,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
                 new(Context.SpotId, _clock.TimestampFrequency, _settings.TickRate, _maxInterpolationDelay),
                 _snapshotUs));
         else if (_recipients.TryGetValue(actorId, out var existing))
-            existing.Rebind(_boundSession(actor));
+            BindRecipient(actor, existing, joined: true);
 
         return OnJoinedActorAsync(actor, cancellationToken);
     }
@@ -301,8 +302,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         var arrivedAt = _clock.GetTimestamp();
         var currentEpoch = _match.LatestTick.Epoch;
         var inputEpoch = unchecked((long)message.Epoch);
-        if (recipient.NeedsBinding && recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
-            recipient.Rebind(_boundSession(actor));
+        if (recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
+            BindRecipient(actor, recipient);
         var arrivalTick = _match.LatestTick.Tick;
         var wireActions = message.Actions!;
         var convertedActions = wireActions.Length == 0
@@ -314,6 +315,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
             {
+                // 07 §3: take the RTT sample from the action's view.to_tick.
                 recipient.Rewind.Observe(currentEpoch, message.MatchId, inputEpoch,
                     unchecked((long)view.ToTick), arrivedAt);
                 var fraction = view.FractionQ16 / 65536d;
@@ -340,10 +342,15 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         if (message.MatchId == Context.SpotId
             && _recipients.TryGetValue(actor.Context.ActorId, out var recipient))
         {
-            if (recipient.NeedsBinding)
-                recipient.Rebind(_boundSession(actor));
+            BindRecipient(actor, recipient);
             recipient.ReplyToPing(message, _match.LatestTick, TickUs, receivedAt, _clock);
         }
+    }
+
+    private void BindRecipient(TActor actor, SnapshotRecipient recipient, bool joined = false)
+    {
+        if (joined || recipient.NeedsBinding)
+            recipient.Rebind(_boundSession(actor));
     }
 
     private void RunStep(TickContext tick, ReadOnlySpan<PlayerTickInput<TInput, TAction>> inputs)
@@ -417,7 +424,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         Func<NetworkSyncPayloadCodec, NetworkSyncInputV1<TWireInput, TWireAction>,
             NetworkSyncInputV1<TInput, TAction>> decode)
     {
-        if (message.PayloadCodec != (_payloadCodec is NetworkSyncPayloadCodec.Binary ? _payloadCodec.WireContentType : null))
+        if (message.PayloadCodec != ObjectWire.InputContentType(_payloadCodec.WireContentType))
             return DropInput(actor, new InvalidDataException("The input payload codec does not match the match codec."));
         if (message.Actions is null)
             return DropInput(actor, new JsonException("Input actions must be a JSON array."));

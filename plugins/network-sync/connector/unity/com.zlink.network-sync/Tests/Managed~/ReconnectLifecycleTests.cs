@@ -19,13 +19,13 @@ public sealed class ReconnectLifecycleTests
             ZlinkStreamConnectionState.Connected
         );
 
-        await client.Update();
+        await client.Advance(TimeSpan.Zero, 0);
         now = 1_000;
         await transport.Receive("NetworkSyncPongV1", Pong(5, 0, 0));
         await transport.ReceiveObjects(Snapshot(5, 2));
         await transport.ReceiveObjects(Snapshot(6, 2));
-        Assert.True(client.TryGetInterpolation(out _));
-        Assert.True(await client.SendInputAsync(1, [10]));
+        client.Fire(10);
+        Assert.True((await client.Advance(TimeSpan.Zero, 1)).HasState);
         Assert.Equal(3UL, SentActionId(transport));
 
         await transport.ChangeConnectionState(
@@ -37,17 +37,15 @@ public sealed class ReconnectLifecycleTests
             ZlinkStreamConnectionState.Connected
         );
 
-        Assert.False(await client.SendInputAsync(2, [11]));
-        Assert.False(client.TryGetInterpolation(out _));
-
         now = 2_000;
-        await client.Update();
+        Assert.False((await client.Advance(TimeSpan.Zero, 2)).HasState);
+        Assert.Single(transport.Sent, item => item.Name == NetworkSyncPackets.Input);
         now += 10;
         await transport.Receive("NetworkSyncPongV1", Pong(7, 1, 2_000));
         await transport.ReceiveObjects(Snapshot(7, 40));
         await transport.ReceiveObjects(Snapshot(8, 40));
-        Assert.True(client.TryGetInterpolation(out _));
-        Assert.True(await client.SendInputAsync(3, [12]));
+        client.Fire(12);
+        Assert.True((await client.Advance(TimeSpan.Zero, 3)).HasState);
         Assert.Equal(41UL, SentActionId(transport));
     }
 
