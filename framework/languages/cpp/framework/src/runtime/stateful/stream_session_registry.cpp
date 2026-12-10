@@ -146,8 +146,7 @@ stream_session_registry_t::open (std::string connection_id,
     }
     auto diagnostic_id = std::make_shared<const std::string> (connection_id);
     auto [connection, displaced] = _lane.run_sync (
-      [this, connection_id = std::move (connection_id),
-       diagnostic_id = std::move (diagnostic_id),
+      [this, connection_id = std::move (connection_id), diagnostic_id = std::move (diagnostic_id),
        close_connection = std::move (close_connection), physical_close = std::move (physical_close),
        owner_node_rid = std::move (owner_node_rid), owner_node_generation] () mutable {
           std::vector<stream_held_relay_t> displaced;
@@ -168,9 +167,11 @@ stream_session_registry_t::open (std::string connection_id,
                       displaced.push_back (std::move (settle));
               }
           }
-          _connections[connection.connection_id] = connection_state_t{
-            connection, {}, std::move (close_connection), std::move (physical_close),
-            std::move (diagnostic_id)};
+          _connections[connection.connection_id] = connection_state_t{connection,
+                                                                      {},
+                                                                      std::move (close_connection),
+                                                                      std::move (physical_close),
+                                                                      std::move (diagnostic_id)};
           notify_changed ();
           return std::make_pair (std::move (connection), std::move (displaced));
       });
@@ -753,9 +754,13 @@ bool stream_session_registry_t::remote_route_sealed (const std::string &actor_id
     });
 }
 
-task_t<result_t<void>> stream_session_registry_t::submit_outbound (
-  const std::string &actor_id, std::uint64_t object_generation, std::uint64_t binding_generation,
-  const dispatch_options_t &dispatch, const void *context, outbound_submit_t submit)
+task_t<result_t<void>>
+stream_session_registry_t::submit_outbound (const std::string &actor_id,
+                                            std::uint64_t object_generation,
+                                            std::uint64_t binding_generation,
+                                            const dispatch_options_t &dispatch,
+                                            const void *context,
+                                            outbound_submit_t submit)
 {
     detail::message_flow_tracer_t tracer (dispatch);
     const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
@@ -772,8 +777,8 @@ task_t<result_t<void>> stream_session_registry_t::submit_outbound (
                 || aggregate->binding.actor.object_generation != object_generation)
                 return std::nullopt;
             if (trace_drop)
-                matched_session = _connections.at (aggregate->binding.connection.connection_id)
-                                    .diagnostic_id;
+                matched_session =
+                  _connections.at (aggregate->binding.connection.connection_id).diagnostic_id;
             return submit (context, aggregate->binding, &submission_reason);
         });
         if (submitted) {
@@ -806,8 +811,7 @@ task_t<result_t<void>> stream_session_registry_t::submit_outbound (
         else if (error.code () == std::errc::message_size) {
             reason.reset ();
             error_reason = dispatch_error_reason_t::encode_error;
-        }
-        else
+        } else
             throw;
         terminal = detail::current_exception_result<void> ();
     }
@@ -815,20 +819,19 @@ task_t<result_t<void>> stream_session_registry_t::submit_outbound (
         co_return terminal;
     const flow_context_t::scope_t no_ambient_flow (std::nullopt);
     tracer.trace (message_flow_outcome_t::dropped, [&] {
-        return message_flow_event_t{.outcome = message_flow_outcome_t::dropped,
-                                    .surface = dispatch_error_surface_t::stream_session,
-                                    .message_kind = dispatch_message_kind_t::send,
-                                    .actor_id = actor_id,
-                                    .error_reason = error_reason,
-                                    .error_action = dispatch_error_action_t::drop,
-                                    .detail_stage = "session_owner_push",
-                                    .detail_result = tracer.enabled (message_flow_log_mode_t::detailed)
-                                                       && terminal.error ()
-                                      ? std::optional<std::string> (terminal.error ()->what ())
-                                      : std::nullopt,
-                                    .reason = reason,
-                                    .stream_session_id = matched_session
-                                      ? std::optional (*matched_session) : std::nullopt};
+        return message_flow_event_t{
+          .outcome = message_flow_outcome_t::dropped,
+          .surface = dispatch_error_surface_t::stream_session,
+          .message_kind = dispatch_message_kind_t::send,
+          .actor_id = actor_id,
+          .error_reason = error_reason,
+          .error_action = dispatch_error_action_t::drop,
+          .detail_stage = "session_owner_push",
+          .detail_result = tracer.enabled (message_flow_log_mode_t::detailed) && terminal.error ()
+                             ? std::optional<std::string> (terminal.error ()->what ())
+                             : std::nullopt,
+          .reason = reason,
+          .stream_session_id = matched_session ? std::optional (*matched_session) : std::nullopt};
     });
     co_return terminal;
 }

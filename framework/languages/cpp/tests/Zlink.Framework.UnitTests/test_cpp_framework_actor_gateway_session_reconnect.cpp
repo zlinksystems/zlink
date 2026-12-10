@@ -182,8 +182,9 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
                 throw framework_exception_t (framework_error_kind_t::not_configured,
                                              "current reconnect route is unavailable");
             }
-            session_owner.dispatch_bound_session_send (
-              actor, std::move (packet_name), codec, payload).value ();
+            session_owner
+              .dispatch_bound_session_send (actor, std::move (packet_name), codec, payload)
+              .value ();
             co_return;
         };
     };

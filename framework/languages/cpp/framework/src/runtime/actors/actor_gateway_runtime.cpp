@@ -377,9 +377,9 @@ void trace_detached_bound_session_send_failure (
   const std::string *session_rid_hex)
 {
     detail::message_flow_tracer_t (state->dispatch).trace (message_flow_outcome_t::dropped, [&] {
-        auto event = message_flow_event_t{
-          message_flow_outcome_t::dropped, dispatch_error_surface_t::stream_session,
-          dispatch_message_kind_t::send};
+        auto event = message_flow_event_t{message_flow_outcome_t::dropped,
+                                          dispatch_error_surface_t::stream_session,
+                                          dispatch_message_kind_t::send};
         event.actor_id = actor_id;
         event.error_action = dispatch_error_action_t::drop;
         if (session_rid)
@@ -921,7 +921,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             queue_key = bound_session_send_queue_key (actor_id, found->second);
             if (found->second.bound_session_stream_sink) {
                 stream_binding_token = found->second.binding_token;
-                udp_submission = found->second.bound_stream && found->second.bound_stream->_state->udp;
+                udp_submission =
+                  found->second.bound_stream && found->second.bound_stream->_state->udp;
                 if (found->second.bound_stream)
                     session_registry = found->second.bound_stream->_state->session_registry.lock ();
             }
@@ -940,8 +941,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     return bound_session_send_call_t (send_call_t (
       std::move (packet_name),
       [state = _state, queue_key = std::move (queue_key), actor_id = std::move (actor_id),
-       sink = std::move (sink),
-       session_registry = std::move (session_registry),
+       sink = std::move (sink), session_registry = std::move (session_registry),
        remote_sender = std::move (remote_sender), actor_ref = *_actor_ref,
        expected_binding_generation = _expected_binding_generation, header = std::move (header),
        payload, codec, stream_binding_token, local_submission, udp_submission,
@@ -959,11 +959,11 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           const detail::message_flow_tracer_t tracer (state->dispatch);
           if (native_session ? tracer.enabled (message_flow_log_mode_t::detailed)
                              : tracer.capture_enabled ()) {
-              complete = [state, actor_id, session_rid = queue_key.session_rid,
-                          native_session, after = std::move (complete)] (result_t<void> terminal) {
+              complete = [state, actor_id, session_rid = queue_key.session_rid, native_session,
+                          after = std::move (complete)] (result_t<void> terminal) {
                   if ((terminal || !native_session)
                       && detail::message_flow_tracer_t (state->dispatch)
-                        .enabled (message_flow_log_mode_t::detailed)) {
+                           .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
                         state, actor_id, "detached_delivery_complete",
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
@@ -1006,11 +1006,11 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             {[before_dispatch = std::move (before_dispatch), sink = std::move (sink),
               remote_sender = std::move (remote_sender), actor_ref = std::move (actor_ref),
               session_registry = std::move (session_registry), actor_id = std::move (actor_id),
-              binding_generation =
-                expected_binding_generation != 0 ? expected_binding_generation
-                                                 : queue_key.binding_generation,
-              expected_binding_generation, header = std::move (header), payload = std::move (payload),
-              codec, name, channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
+              binding_generation = expected_binding_generation != 0 ? expected_binding_generation
+                                                                    : queue_key.binding_generation,
+              expected_binding_generation, header = std::move (header),
+              payload = std::move (payload), codec, name,
+              channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
                      before_dispatch ();
                  try {
@@ -1040,8 +1040,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                  }
              },
              std::move (complete), !local_submission},
-            native_session ? std::nullopt : stream_binding_token,
-            legacy_sink);
+            native_session ? std::nullopt : stream_binding_token, legacy_sink);
           if (!submitted)
               return task_t<void> (submitted);
           if (detail::message_flow_tracer_t (state->dispatch)

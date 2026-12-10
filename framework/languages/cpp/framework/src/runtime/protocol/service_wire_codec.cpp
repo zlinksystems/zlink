@@ -893,7 +893,7 @@ zlink::message_t encode_bound_session_send_message (bound_session_send_t record)
         generated::detail::writer_t scratch;
         scratch.data.reserve (prefix_size + 1 + max_field + 8 + 1 + max_field + 24 + 8 + 1);
         return scratch;
-    } ();
+    }();
     encode_bound_session_send_head (writer, std::move (record));
     auto message = zlink::message_t::from (std::span<const std::uint8_t> (writer.data));
     if (!message.valid ())
@@ -911,7 +911,8 @@ bound_session_send_t decode_bound_session_send (std::span<const std::uint8_t> by
     auto &actor = send.actor;
     return {{std::move (actor.actor.actorId.value), actor.actor.objectGeneration.value,
              std::move (actor.targetNodeRid.value), actor.targetNodeGeneration.value,
-             actor.expectedAuthorityOwnerGeneration.value, actor.expectedOwnerLeaseGeneration.value},
+             actor.expectedAuthorityOwnerGeneration.value,
+             actor.expectedOwnerLeaseGeneration.value},
             send.expectedBindingGeneration.value,
             send.channel ? std::optional (static_cast<std::uint8_t> (send.channel->value))
                          : std::nullopt};

@@ -272,12 +272,12 @@ void test_application_relocation_remote_production_path (test_context_t &test,
             return framework::task_t<bind_result_t> (
               framework::result_t<bind_result_t>::success (bind_result_t{}));
         },
-      .send = [] (const protocol::bound_session_send_t &,
-                  const auto &,
-                  std::vector<zlink::message_t>, auto *) {
-          return framework::task_t<void> (framework::result_t<void>::failure (
-            framework::framework_error_kind_t::unavailable, "no STREAM writer"));
-      },
+      .send =
+        [] (const protocol::bound_session_send_t &, const auto &, std::vector<zlink::message_t>,
+            auto *) {
+            return framework::task_t<void> (framework::result_t<void>::failure (
+              framework::framework_error_kind_t::unavailable, "no STREAM writer"));
+        },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
                                      const stream_binding_t &,

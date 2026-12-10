@@ -248,7 +248,11 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
   private:
     struct core_session_t;
 
-    enum class core_route_t { datagram, byte_stream };
+    enum class core_route_t
+    {
+        datagram,
+        byte_stream
+    };
 
     struct core_transport_t
     {

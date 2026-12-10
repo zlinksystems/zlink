@@ -248,14 +248,13 @@ decode_packet (connector_state_t &state,
         }
         if (state.options.compression == compression_t::lz4 && !state.lz4_enabled) {
             return decoded_packet_t::failure (error_code_t::decompression_failed,
-                                                           "LZ4 compression is not enabled");
+                                              "LZ4 compression is not enabled");
         }
         try {
             payload = state.compression_codec->decompress (payload);
         }
         catch (const std::exception &ex) {
-            return decoded_packet_t::failure (error_code_t::decompression_failed,
-                                                           ex.what ());
+            return decoded_packet_t::failure (error_code_t::decompression_failed, ex.what ());
         }
     }
     // Only state application holds the transport lock. The codec above can
@@ -264,8 +263,8 @@ decode_packet (connector_state_t &state,
     if (observed_connection
         && (state.connection != observed_connection || state.close_requested.load ()
             || !is_transport_connected (state))) {
-        return decoded_packet_t::failure (
-          error_code_t::disconnected, "stream connection ended during payload decode");
+        return decoded_packet_t::failure (error_code_t::disconnected,
+                                          "stream connection ended during payload decode");
     }
     if (header.kind == message_kind_t::control && header.name == heartbeat_ping_name) {
         /* Server liveness ping (graceful-drain-handoff §7.2): answer with a
@@ -288,8 +287,7 @@ decode_packet (connector_state_t &state,
                && header.name == actor_binding_control_codec_t::bound_name) {
         auto bound = actor_binding_control_codec_t::decode_bound (payload);
         if (!bound)
-            return decoded_packet_t::failure (bound.error ()->code,
-                                                           bound.error ()->message);
+            return decoded_packet_t::failure (bound.error ()->code, bound.error ()->message);
         std::shared_ptr<actor_t> actor;
         std::vector<std::uint64_t> handler_ids;
         {
@@ -298,8 +296,8 @@ decode_packet (connector_state_t &state,
                   state.actors_by_slot.begin (), state.actors_by_slot.end (),
                   [&] (const auto &entry) { return entry.slot == bound.value ().actor_slot; })
                 || state.actors_by_id.contains (bound.value ().actor_id)) {
-                return decoded_packet_t::failure (
-                  error_code_t::frame_decode_failed, "Actor bound control is duplicated.");
+                return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                                  "Actor bound control is duplicated.");
             }
             actor = actor_access_t::create (state.shared_from_this (), bound.value ().actor_id,
                                             bound.value ().actor_slot);
@@ -316,8 +314,7 @@ decode_packet (connector_state_t &state,
                && header.name == actor_binding_control_codec_t::unbound_name) {
         auto slot = actor_binding_control_codec_t::decode_unbound (payload);
         if (!slot)
-            return decoded_packet_t::failure (slot.error ()->code,
-                                                           slot.error ()->message);
+            return decoded_packet_t::failure (slot.error ()->code, slot.error ()->message);
         std::shared_ptr<actor_t> actor;
         std::vector<std::uint64_t> handler_ids;
         {
@@ -326,8 +323,8 @@ decode_packet (connector_state_t &state,
               std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
                             [&] (const auto &entry) { return entry.slot == slot.value (); });
             if (found == state.actors_by_slot.end ()) {
-                return decoded_packet_t::failure (
-                  error_code_t::frame_decode_failed, "Actor unbound slot is not registered.");
+                return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                                  "Actor unbound slot is not registered.");
             }
             actor = found->actor;
             actor_access_t::close (actor);
@@ -344,23 +341,22 @@ decode_packet (connector_state_t &state,
                && header.name == actor_binding_control_codec_t::generation_name) {
         auto generation = actor_binding_control_codec_t::decode_generation (payload);
         if (!generation)
-            return decoded_packet_t::failure (
-              generation.error ()->code, generation.error ()->message);
+            return decoded_packet_t::failure (generation.error ()->code,
+                                              generation.error ()->message);
         const auto [slot, value] = generation.value ();
         std::lock_guard<std::mutex> lock (state.lifecycle_mutex);
-        const auto found = std::find_if (
-          state.actors_by_slot.begin (), state.actors_by_slot.end (),
-          [slot] (const auto &entry) { return entry.slot == slot; });
+        const auto found = std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
+                                         [slot] (const auto &entry) { return entry.slot == slot; });
         if (found == state.actors_by_slot.end ())
-            return decoded_packet_t::failure (
-              error_code_t::frame_decode_failed, "Actor generation slot is not registered.");
+            return decoded_packet_t::failure (error_code_t::frame_decode_failed,
+                                              "Actor generation slot is not registered.");
         found->generation = value;
         return decoded_packet_t::success (std::nullopt);
     } else if (header.kind == message_kind_t::control
                && !header.name.starts_with (
                  zlink::detail::stream_wire::reserved_packet_name_prefix)) {
         return decoded_packet_t::failure (error_code_t::frame_decode_failed,
-                                                       "Unknown stream control packet.");
+                                          "Unknown stream control packet.");
     }
     packet_t packet{header.name, header.metadata, header.codec, compressed, std::move (payload)};
     std::optional<std::uint16_t> actor_slot;
@@ -377,7 +373,7 @@ decode_packet (connector_state_t &state,
         }
         if (actor == state.actors_by_slot.end ()) {
             return decoded_packet_t::failure (error_code_t::frame_decode_failed,
-                                                           "Packet Actor slot is not registered.");
+                                              "Packet Actor slot is not registered.");
         }
         packet.actor_id = actor->actor->actor_id ();
         actor_slot = *header.actor_slot;
@@ -1315,7 +1311,8 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             auto packet = decode_inbound_packet (*state, header, std::move (value.payload),
                                                  observed_connection);
             std::optional<admission_update_t> admission_update;
-            if (packet && packet.value () && (push || (enqueue_reply && header.kind == message_kind_t::response))) {
+            if (packet && packet.value ()
+                && (push || (enqueue_reply && header.kind == message_kind_t::response))) {
                 admission_update = decode_admission_update (
                   packet.value ()->packet.payload, push.value_or (admission_update_kind_t::either));
             }

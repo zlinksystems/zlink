@@ -54,14 +54,16 @@ class stream_runtime_t;
 class app_state_t;
 
 void wire_bound_session_sender (
-  actor_gateway_runtime_t gateway, stream_runtime_t streams,
+  actor_gateway_runtime_t gateway,
+  stream_runtime_t streams,
   std::function<std::shared_ptr<runtime::host::public_host_runtime_t> ()> native_owner);
 
-task_t<void> submit_bound_session_frame (
-  const actor_gateway_runtime_t &gateway, const stream_runtime_t &streams,
-  const runtime::protocol::bound_session_send_t &send,
-  const runtime::stateful::stream_binding_t &binding, std::vector<zlink::message_t> parts,
-  std::optional<message_flow_reason_t> *drop_reason);
+task_t<void> submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
+                                         const stream_runtime_t &streams,
+                                         const runtime::protocol::bound_session_send_t &send,
+                                         const runtime::stateful::stream_binding_t &binding,
+                                         std::vector<zlink::message_t> parts,
+                                         std::optional<message_flow_reason_t> *drop_reason);
 
 struct app_state_access_t
 {

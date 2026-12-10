@@ -29,17 +29,16 @@ TEST (ActorHeaderAllocations, BoundSessionSendHeadAllocatesOnlyTheNativeMessage)
 {
     namespace protocol = fw::runtime::protocol;
     for (const auto channel : {std::optional<std::uint8_t>{}, std::optional<std::uint8_t>{255}}) {
-        const protocol::bound_session_send_t record{{std::string (128, 'a'), 1, {'n'}, 2, 3, 4},
-                                                    5, channel};
+        const protocol::bound_session_send_t record{
+          {std::string (128, 'a'), 1, {'n'}, 2, 3, 4}, 5, channel};
         const auto expected = protocol::encode_bound_session_send (record);
         auto input = record;
         auto warm = protocol::encode_bound_session_send_message (std::move (input));
         ASSERT_EQ (warm.to_bytes (), expected);
         input = record;
         zlink::message_t output;
-        const auto allocations = count_allocations ([&] {
-            output = protocol::encode_bound_session_send_message (std::move (input));
-        });
+        const auto allocations = count_allocations (
+          [&] { output = protocol::encode_bound_session_send_message (std::move (input)); });
         std::cout << "bound Session head allocations: " << allocations << '\n';
         EXPECT_EQ (allocations, 0u);
         EXPECT_EQ (output.to_bytes (), expected);
@@ -60,8 +59,8 @@ TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsW
     options.message_flow (fw::message_flow_log_mode_t::off);
     gateway.set_dispatch (std::move (options));
     const std::string actor_id (209, 'a');
-    const auto actor = detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("node"), "player", actor_id, 1);
+    const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
+                                                         "player", actor_id, 1);
     streams.attach_transport_writer (
       stream, [] (const detail::stream_header_t &, const zlink::message_t &) {
           return fw::task_t<void> (fw::result_t<void>::success ());
@@ -69,8 +68,8 @@ TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsW
     gateway.bind_session_stream (actor_id, stream, fw::stream_codec_t::json, stream.session_id (),
                                  1, actor, 1);
     auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
-    const auto allocations = count_allocations (
-      [&] { call.async ().result ().value (); }, actor_id.size () + 1);
+    const auto allocations =
+      count_allocations ([&] { call.async ().result ().value (); }, actor_id.size () + 1);
     std::cout << "local bound Session actor-ID-sized allocations: " << allocations << '\n';
     EXPECT_LE (allocations, 6u);
 }

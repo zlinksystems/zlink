@@ -140,8 +140,8 @@ stream_host_service_t::listener_t::core_transport (std::string_view endpoint) no
 {
     using route = core_route_t;
     static constexpr core_transport_t transports[] = {
-      {"udp", route::datagram}, {"quic", route::datagram}, {"tcp", route::byte_stream},
-      {"tls", route::byte_stream}, {"ws", route::byte_stream}, {"wss", route::byte_stream},
+      {"udp", route::datagram},    {"quic", route::datagram},     {"tcp", route::byte_stream},
+      {"tls", route::byte_stream}, {"ws", route::byte_stream},    {"wss", route::byte_stream},
       {"ipc", route::byte_stream}, {"inproc", route::byte_stream}};
     const auto separator = endpoint.find ("://");
     if (separator == std::string_view::npos)
@@ -209,10 +209,11 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
 #endif
             if (header.unreliable) {
                 using codec = detail::stream_runtime_t;
-                if (!_core_socket->send_unreliable (
-                      rid, header.unreliable->channel, header.unreliable->binding_generation,
-                      codec::frame_header_length (encoded_frame),
-                      std::span<const std::uint8_t> (encoded_frame).subspan (codec::frame_prefix_size)))
+                if (!_core_socket->send_unreliable (rid, header.unreliable->channel,
+                                                    header.unreliable->binding_generation,
+                                                    codec::frame_header_length (encoded_frame),
+                                                    std::span<const std::uint8_t> (encoded_frame)
+                                                      .subspan (codec::frame_prefix_size)))
                     throw zlink::submit_error_t (zlink::submit_result_t::not_supported, ENOTSUP);
                 co_return;
             }
@@ -438,7 +439,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
                         }
                     }
                     try {
-                        if (!queued && !_core_socket->recv_packet (packet, zlink::recv_flags_t::dontwait))
+                        if (!queued
+                            && !_core_socket->recv_packet (packet, zlink::recv_flags_t::dontwait))
                             break;
                     }
                     catch (const zlink::recv_error_t &error) {
@@ -582,9 +584,9 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
             return;
         }
         try {
-            const auto session = get_or_create_core_session (
-              rid, session_liveness_t::clock_t::now (), nullptr,
-              monitor_event.local_addr, monitor_event.remote_addr);
+            const auto session =
+              get_or_create_core_session (rid, session_liveness_t::clock_t::now (), nullptr,
+                                          monitor_event.local_addr, monitor_event.remote_addr);
             {
                 const std::lock_guard lock (_core_sessions_mutex);
                 if (const auto found = _core_sessions.find (key); found != _core_sessions.end ()) {
@@ -592,8 +594,8 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
                     if (session) {
                         auto &packets = admission.awaiting_ready;
                         _core_ready_packets.insert (_core_ready_packets.end (),
-                                                   std::make_move_iterator (packets.begin ()),
-                                                   std::make_move_iterator (packets.end ()));
+                                                    std::make_move_iterator (packets.begin ()),
+                                                    std::make_move_iterator (packets.end ()));
                     }
                     admission.awaiting_ready.clear ();
                     admission.awaiting_bytes = 0;
@@ -623,7 +625,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
     {
         const std::lock_guard lock (_core_sessions_mutex);
-        if (const auto found = _core_sessions.find (key); found != _core_sessions.end ()
+        if (const auto found = _core_sessions.find (key);
+            found != _core_sessions.end ()
             && (found->second.session || found->second.rejection_retirement))
             return found->second.session;
     }
@@ -648,8 +651,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
-    auto stream = _runtime.open_session (
-      _stream.name, _shutdown_cancellation, _connect_token_verification);
+    auto stream =
+      _runtime.open_session (_stream.name, _shutdown_cancellation, _connect_token_verification);
     _runtime.attach_unreliable_receive (stream, [listener = weak_from_this ()] {
         if (const auto owner = listener.lock ())
             owner->record_unreliable_drop ("stale_binding");
@@ -662,12 +665,11 @@ stream_host_service_t::listener_t::get_or_create_core_session (
       remote_address.empty () ? std::nullopt
                               : std::optional<std::string> (std::move (remote_address)));
     detail::session_actor_manager_access_t::attach (actors, stream);
-    _runtime.attach_transport_writer (stream, [this, rid] (const stream_header_t &header,
-                                                           const zlink::message_t &payload,
-                                                           const auto &admission_reply,
-                                                           auto *drop_reason) {
-        return send_core_frame (rid, header, payload, admission_reply, drop_reason);
-    });
+    _runtime.attach_transport_writer (
+      stream, [this, rid] (const stream_header_t &header, const zlink::message_t &payload,
+                           const auto &admission_reply, auto *drop_reason) {
+          return send_core_frame (rid, header, payload, admission_reply, drop_reason);
+      });
     auto created =
       std::make_shared<core_session_t> (std::move (scope), *session, actors, std::move (stream),
                                         established, _stream.liveness, _liveness_io);
@@ -998,8 +1000,9 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
         stream_t stream;
         _runtime.set_session_identity (stream, rid);
         _runtime.attach_transport_writer (
-          stream, [this, rid] (const stream_header_t &control, const zlink::message_t &body,
-                               const auto &, auto *) { return send_core_frame (rid, control, body); });
+          stream,
+          [this, rid] (const stream_header_t &control, const zlink::message_t &body, const auto &,
+                       auto *) { return send_core_frame (rid, control, body); });
         try {
             _runtime.dispatch_control_frame (stream, header, payload);
             return true;
@@ -1129,7 +1132,8 @@ bool stream_host_service_t::listener_t::process_core_packet (
     auto header_bytes = packet.header ().to_bytes ();
     const bool datagram = transport->route == core_route_t::datagram;
     bool forbidden_datagram_kind = false;
-    auto decoded = _runtime.decode_header (header_bytes, datagram ? &forbidden_datagram_kind : nullptr);
+    auto decoded =
+      _runtime.decode_header (header_bytes, datagram ? &forbidden_datagram_kind : nullptr);
     const auto udp = datagram ? packet.udp_message_info () : std::nullopt;
     if (!decoded) {
         if (!udp || forbidden_datagram_kind)
@@ -1144,12 +1148,12 @@ bool stream_host_service_t::listener_t::process_core_packet (
             return false;
         }
         if (udp)
-            decoded.value ().unreliable = detail::stream_unreliable_t{
-              udp->channel, udp->binding_generation};
+            decoded.value ().unreliable =
+              detail::stream_unreliable_t{udp->channel, udp->binding_generation};
     }
 
-    return dispatch_core_packet (rid, current, std::move (packet.body ()), std::move (decoded.value ()),
-                                 std::move (permit), received_at);
+    return dispatch_core_packet (rid, current, std::move (packet.body ()),
+                                 std::move (decoded.value ()), std::move (permit), received_at);
 }
 
 void stream_host_service_t::listener_t::close_core_sessions (

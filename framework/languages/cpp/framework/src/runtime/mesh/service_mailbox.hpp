@@ -88,7 +88,7 @@ class service_mailbox_application_t
     }
 
     bound_session_push_t &emplace_bound_session_push (protocol::bound_session_send_t head,
-                                                     std::vector<zlink::message_t> parts)
+                                                      std::vector<zlink::message_t> parts)
     {
         return _original.emplace<bound_session_push_t> (std::move (head), std::move (parts));
     }

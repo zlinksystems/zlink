@@ -500,8 +500,8 @@ void stream_host_service_t::listener_t::configure_disconnect (
                                                                session_binding_retirement_timeout);
           }
       },
-      std::shared_ptr<runtime::stateful::stream_session_registry_t> (
-        owner.shared_from_this (), &owner.sessions ()));
+      std::shared_ptr<runtime::stateful::stream_session_registry_t> (owner.shared_from_this (),
+                                                                     &owner.sessions ()));
 }
 
 request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (

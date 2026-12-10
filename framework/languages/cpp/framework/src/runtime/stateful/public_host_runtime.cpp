@@ -781,8 +781,8 @@ stateful::stream_session_registry_t &public_host_runtime_t::sessions () noexcept
     return _sessions;
 }
 
-task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
-  mesh::service_mailbox_record_t &mailbox_record)
+task_t<bool>
+public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record_t &mailbox_record)
 {
     handler_entry_t entry (std::exchange (mailbox_record.before_application_handler, {}),
                            mailbox_record.application_permit

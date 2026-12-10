@@ -267,11 +267,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 return reject ();
             auto owner =
               "bound-session:" + received->application.bound_session_push ()->head.actor.actor_id;
-            return enqueue_received (route_received (std::move (owner),
-                                                     service_mailbox_domain_t::application,
-                                                     std::nullopt,
-                                                     admitted->descriptor.lifecycle_generation),
-                                     raw_mesh_pump_result_t::application);
+            return enqueue_received (
+              route_received (std::move (owner), service_mailbox_domain_t::application,
+                              std::nullopt, admitted->descriptor.lifecycle_generation),
+              raw_mesh_pump_result_t::application);
         }
         if (header.kind == protocol::command::boundSessionBind) {
             if (header.flags != 0 || received->parts ().size () != 1 || !received->reply_token ()) {

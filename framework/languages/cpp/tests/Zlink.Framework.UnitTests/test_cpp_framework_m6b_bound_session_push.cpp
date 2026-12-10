@@ -38,9 +38,10 @@ namespace zlink::framework::runtime::mesh
 {
 struct raw_mesh_node_owner_test_access_t
 {
-    static task_t<zlink::submit_result_t>
-    push (raw_mesh_node_owner_t &source, const std::vector<std::uint8_t> &target,
-          zlink::message_t head, protocol::application_payload_t payload)
+    static task_t<zlink::submit_result_t> push (raw_mesh_node_owner_t &source,
+                                                const std::vector<std::uint8_t> &target,
+                                                zlink::message_t head,
+                                                protocol::application_payload_t payload)
     {
         return source.send_with_header_result (target, std::move (head), std::move (payload));
     }
@@ -53,7 +54,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
 {
     using clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
-    const auto golden = nlohmann::json::parse (std::ifstream (ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH));
+    const auto golden =
+      nlohmann::json::parse (std::ifstream (ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH));
     const auto make_host = [] (mesh::service_node_descriptor_t local) {
         return std::make_shared<host::public_host_runtime_t> (
           host::host_options_t{mesh::raw_mesh_node_options_t{
@@ -77,24 +79,25 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     session_gateway.bind_serializers (serializers);
     detail::actor_gateway_runtime_t actor_gateway;
     actor_gateway.bind_serializers (serializers);
-    const auto actor_ref = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("dst"), "player", "actor-a", 1);
+    const auto actor_ref =
+      detail::actor_ref_access_t::make (node_rid_t::from_string ("dst"), "player", "actor-a", 1);
     std::vector<detail::stream_header_t> writes;
     if (roundtrip) {
         streams.attach_unreliable_receive (stream, {});
         detail::session_actor_manager_access_t::attach (session_actors, stream);
         detail::session_actor_manager_access_t::bind_disconnect (
-          session_actors, {}, {}, std::shared_ptr<stateful::stream_session_registry_t> (
-                                   target, &target->sessions ()));
+          session_actors, {}, {},
+          std::shared_ptr<stateful::stream_session_registry_t> (target, &target->sessions ()));
         const auto gateway_state = session_gateway.weak_state ();
         streams.attach_transport_writer (
-          stream, [&, gateway_state] (const detail::stream_header_t &header, const zlink::message_t &) {
+          stream,
+          [&, gateway_state] (const detail::stream_header_t &header, const zlink::message_t &) {
               assert (!gateway_state.lock ()->lane.is_on_lane ());
               writes.push_back (header);
               return task_t<void> (result_t<void>::success ());
           });
-        session_gateway.bind_session_stream (
-          "actor-a", stream, stream_codec_t::json, stream.session_id (), 5, actor_ref, 11);
+        session_gateway.bind_session_stream ("actor-a", stream, stream_codec_t::json,
+                                             stream.session_id (), 5, actor_ref, 11);
         assert (session_gateway.record_bound_session_route (
           actor_ref, zlink::routing_id_t::from ("session-owner"),
           zlink::routing_id_t::from ("session"), 1, 3, 4, 5));
@@ -112,11 +115,11 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
       diagnostics, [observed] (const auto &event) { observed->record (event); });
     if (local_drop) {
         session_gateway.set_dispatch (diagnostics);
-        auto stale = session_gateway.actor_context (actor_ref).bound_session ().send (
-          std::string ("stale"));
+        auto stale =
+          session_gateway.actor_context (actor_ref).bound_session ().send (std::string ("stale"));
         const auto replacement = target->sessions ().open ("replacement");
-        const auto [error, updated] = target->sessions ().bind_remote (
-          replacement, actor, 2, 4, {}, 6);
+        const auto [error, updated] =
+          target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
         assert (error == stateful::stateful_error_t::none && updated.binding_generation == 6);
         assert (!stale.unreliable (255).async ().result ());
         acknowledge_delivery (clock::now () + 5s);
@@ -135,34 +138,38 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     bool reject_submission = false;
     bool submission_at_capacity = false;
     const std::byte *wire_stream_frame = nullptr;
-    target->configure_bound_session_operations ({
-      .bind = [] (const auto &, const auto &, std::uint64_t, const auto &, auto) {
-          using binding_result_t = host::bound_session_bind_operation_result_t;
-          return task_t<binding_result_t> (result_t<binding_result_t>::success (binding_result_t{}));
-      },
-      .send = [&] (const protocol::bound_session_send_t &record,
-                    const stateful::stream_binding_t &matched,
-                    std::vector<zlink::message_t> parts,
-                    std::optional<message_flow_reason_t> *drop_reason) {
-          if (roundtrip) {
-              assert (parts.size () == 1 && parts.front ().bytes ().data () == wire_stream_frame);
-              return detail::submit_bound_session_frame (
-                session_gateway, streams, record, matched, std::move (parts), drop_reason);
-          }
-          assert (parts.size () == expected_frame_count);
-          for (const auto &part : parts)
-              assert (part.to_bytes () == bytes ("{}"));
-          assert (!delivered);
-          delivered = record;
-          if (submission_at_capacity)
-              *drop_reason = message_flow_reason_t::backpressure;
-          return task_t<void> (reject_submission || submission_at_capacity
-            ? result_t<void>::failure (framework_error_kind_t::unavailable, "submission rejected")
-            : result_t<void>::success ());
-      },
-      .replaced = [] (const auto &) {},
-      .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
-      .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});
+    target->configure_bound_session_operations (
+      {.bind =
+         [] (const auto &, const auto &, std::uint64_t, const auto &, auto) {
+             using binding_result_t = host::bound_session_bind_operation_result_t;
+             return task_t<binding_result_t> (
+               result_t<binding_result_t>::success (binding_result_t{}));
+         },
+       .send =
+         [&] (const protocol::bound_session_send_t &record,
+              const stateful::stream_binding_t &matched, std::vector<zlink::message_t> parts,
+              std::optional<message_flow_reason_t> *drop_reason) {
+             if (roundtrip) {
+                 assert (parts.size () == 1
+                         && parts.front ().bytes ().data () == wire_stream_frame);
+                 return detail::submit_bound_session_frame (
+                   session_gateway, streams, record, matched, std::move (parts), drop_reason);
+             }
+             assert (parts.size () == expected_frame_count);
+             for (const auto &part : parts)
+                 assert (part.to_bytes () == bytes ("{}"));
+             assert (!delivered);
+             delivered = record;
+             if (submission_at_capacity)
+                 *drop_reason = message_flow_reason_t::backpressure;
+             return task_t<void> (reject_submission || submission_at_capacity
+                                    ? result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                               "submission rejected")
+                                    : result_t<void>::success ());
+         },
+       .replaced = [] (const auto &) {},
+       .commit_relocation_route = [] (const auto &, const auto &, const auto &) { return false; },
+       .prepare_relocation_target_route = [] (const auto &, std::uint64_t) { return false; }});
     source->start ();
     target->start ();
     const auto target_rid = target->status ().routing_id ();
@@ -185,7 +192,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         const auto hex = sample.at ("hex").get<std::string> ();
         std::vector<std::uint8_t> head;
         for (std::size_t offset = 0; offset < hex.size (); offset += 2)
-            head.push_back (static_cast<std::uint8_t> (std::stoul (hex.substr (offset, 2), nullptr, 16)));
+            head.push_back (
+              static_cast<std::uint8_t> (std::stoul (hex.substr (offset, 2), nullptr, 16)));
         return head;
     };
     const auto pump = [&] {
@@ -214,8 +222,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             task_t<void> on_connected (stream_t &) override { co_return; }
             task_t<void> on_disconnected (stream_t &) override { co_return; }
             task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
-            task_t<void> on_packet (stream_t &, const session_message_context_t &,
-                                    const message_t &) override
+            task_t<void>
+            on_packet (stream_t &, const session_message_context_t &, const message_t &) override
             {
                 assert (detail::capture_current_serial_turn ());
                 const auto handled = co_await owner.dispatch_ready (
@@ -235,11 +243,12 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         const auto trigger_payload = zlink::message_t::from ("{}");
         const auto &canonical = golden.at ("canonical");
         for (std::size_t index = 0; index < canonical.size (); ++index) {
-            const auto channel = index == 0
-              ? std::optional<std::uint8_t>{}
-              : std::optional<std::uint8_t>{static_cast<std::uint8_t> (index == 1 ? 0 : 255)};
-            auto call = actor_gateway.actor_context (actor_ref)
-                          .bound_session ().send (std::string (512, 'r'));
+            const auto channel =
+              index == 0
+                ? std::optional<std::uint8_t>{}
+                : std::optional<std::uint8_t>{static_cast<std::uint8_t> (index == 1 ? 0 : 255)};
+            auto call = actor_gateway.actor_context (actor_ref).bound_session ().send (
+              std::string (512, 'r'));
             if (channel)
                 call.unreliable (*channel);
             call.async ().result ().value ();
@@ -259,11 +268,11 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
 
             std::promise<void> dispatched;
             auto finished = dispatched.get_future ();
-            assert (streams.dispatch_packet_async (
-              session, stream, trigger_header, trigger_payload, [&] (const auto &result) {
-                  assert (result);
-                  dispatched.set_value ();
-              }));
+            assert (streams.dispatch_packet_async (session, stream, trigger_header, trigger_payload,
+                                                   [&] (const auto &result) {
+                                                       assert (result);
+                                                       dispatched.set_value ();
+                                                   }));
             assert (finished.wait_for (5s) == std::future_status::ready);
             assert (writes.size () == index + 2);
             assert (writes.back ().kind () == detail::stream_message_kind_t::send);
@@ -347,11 +356,12 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         assert (drops.front ().reason == message_flow_reason_t::backpressure);
         assert (!drops.front ().packet_name && drops.front ().stream_session_id == session_id);
         observed->clear ();
-        const auto replacement = target->sessions ().open (
-          zlink::routing_id_t::from ("replacement").to_hex ());
+        const auto replacement =
+          target->sessions ().open (zlink::routing_id_t::from ("replacement").to_hex ());
         const auto [rebind_error, updated] =
           target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
-        assert (rebind_error == stateful::stateful_error_t::none && updated.binding_generation == 6);
+        assert (rebind_error == stateful::stateful_error_t::none
+                && updated.binding_generation == 6);
         submit (reliable, true, false);
         acknowledge_delivery (clock::now () + 5s);
         drops = observed->snapshot ();
@@ -425,7 +435,8 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
           return task_t<void> (result_t<void>::success ());
       });
     gateway.bind_session_stream (previous.key, stream, stream_codec_t::message_pack,
-                                 stream.session_id (), binding.binding_generation, previous_actor, 1);
+                                 stream.session_id (), binding.binding_generation, previous_actor,
+                                 1);
     assert (gateway.record_bound_session_route (
       previous_actor, session_owner->status ().routing_id (),
       zlink::routing_id_t::from (connection.connection_id),
@@ -448,15 +459,15 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
             return zlink::framework::task_t<bind_result_t> (
               zlink::framework::result_t<bind_result_t>::success (bind_result_t{}));
         },
-      .send = [gateway, jobs, streams] (const protocol::bound_session_send_t &send,
-                                const stateful::stream_binding_t &matched,
-                                std::vector<zlink::message_t> parts,
-                                std::optional<message_flow_reason_t> *drop_reason) {
-          assert (jobs->snapshot ().permits_in_use == 0);
-          assert (parts.size () == 1);
-          return detail::submit_bound_session_frame (
-            gateway, streams, send, matched, std::move (parts), drop_reason);
-      },
+      .send =
+        [gateway, jobs, streams] (
+          const protocol::bound_session_send_t &send, const stateful::stream_binding_t &matched,
+          std::vector<zlink::message_t> parts, std::optional<message_flow_reason_t> *drop_reason) {
+            assert (jobs->snapshot ().permits_in_use == 0);
+            assert (parts.size () == 1);
+            return detail::submit_bound_session_frame (gateway, streams, send, matched,
+                                                       std::move (parts), drop_reason);
+        },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,
                                      const stateful::stream_binding_t &,
@@ -472,8 +483,8 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                   stream_header_flags_t::none, std::nullopt, "ProjectionPush");
     const auto frame = streams.encode_frame (header, zlink::message_t::from ("{}"));
     assert (frame);
-    const auto application = protocol::application_payload_t::from_parts (
-      {zlink::message_t::from (frame.value ())});
+    const auto application =
+      protocol::application_payload_t::from_parts ({zlink::message_t::from (frame.value ())});
     auto queued = mesh::service_mailbox_record_t::from_parts (
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
       zlink::framework::detail::backend::materialize_binding_parts (
@@ -540,7 +551,7 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
         },
       .send =
         [&deliveries] (const protocol::bound_session_send_t &, const stateful::stream_binding_t &,
-                      std::vector<zlink::message_t>, auto *) {
+                       std::vector<zlink::message_t>, auto *) {
             deliveries.fetch_add (1, std::memory_order_acq_rel);
             return task_t<void> (result_t<void>::success ());
         },

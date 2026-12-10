@@ -165,10 +165,10 @@ class stream_session_registry_t
      * current Session-owned binding together. Await transport completion outside the lane. */
     template <typename Submit>
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
-                                           std::uint64_t object_generation,
-                                           std::uint64_t binding_generation,
-                                           const dispatch_options_t &dispatch,
-                                           const Submit &submit)
+                                            std::uint64_t object_generation,
+                                            std::uint64_t binding_generation,
+                                            const dispatch_options_t &dispatch,
+                                            const Submit &submit)
     {
         return submit_outbound (
           actor_id, object_generation, binding_generation, dispatch, &submit,
@@ -203,13 +203,15 @@ class stream_session_registry_t
     std::optional<stream_binding_t> current_binding (const std::string &actor_id) const;
 
   private:
-    using outbound_submit_t = task_t<void> (*) (
-      const void *, const stream_binding_t &, std::optional<message_flow_reason_t> *);
+    using outbound_submit_t = task_t<void> (*) (const void *,
+                                                const stream_binding_t &,
+                                                std::optional<message_flow_reason_t> *);
     task_t<result_t<void>> submit_outbound (const std::string &actor_id,
-                                           std::uint64_t object_generation,
-                                           std::uint64_t binding_generation,
-                                           const dispatch_options_t &dispatch,
-                                           const void *context, outbound_submit_t submit);
+                                            std::uint64_t object_generation,
+                                            std::uint64_t binding_generation,
+                                            const dispatch_options_t &dispatch,
+                                            const void *context,
+                                            outbound_submit_t submit);
     struct session_binding_aggregate_t
     {
         stream_binding_t binding;

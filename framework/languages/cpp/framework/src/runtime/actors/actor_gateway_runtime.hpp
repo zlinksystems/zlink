@@ -138,9 +138,11 @@ struct actor_bound_session_transition_t
 
 using bound_session_reliable_sink_t =
   std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
-using bound_session_sink_t = std::function<task_t<void> (
-  std::string, stream_codec_t, const zlink::message_t &, std::optional<std::uint8_t>,
-  std::optional<message_flow_reason_t> *)>;
+using bound_session_sink_t = std::function<task_t<void> (std::string,
+                                                         stream_codec_t,
+                                                         const zlink::message_t &,
+                                                         std::optional<std::uint8_t>,
+                                                         std::optional<message_flow_reason_t> *)>;
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 
@@ -268,9 +270,12 @@ class actor_gateway_state_t
     using disconnect_dispatcher_t = std::function<task_t<void> (
       const actor_ref_t &, const std::optional<runtime::stateful::stream_binding_t> &)>;
     using bound_session_registrar_t = std::function<result_t<void> (const actor_ref_t &)>;
-    using bound_session_sender_t = std::function<task_t<result_t<void>> (
-      const actor_ref_t &, std::uint64_t, const stream_header_t &, const zlink::message_t &,
-      std::optional<std::uint8_t>)>;
+    using bound_session_sender_t =
+      std::function<task_t<result_t<void>> (const actor_ref_t &,
+                                            std::uint64_t,
+                                            const stream_header_t &,
+                                            const zlink::message_t &,
+                                            std::optional<std::uint8_t>)>;
     using membership_query_t = std::function<std::optional<spot_id_t> (const actor_ref_t &)>;
     using join_barrier_reserver_t =
       std::function<result_t<std::shared_ptr<deferred_barrier_t>> (const actor_ref_t &)>;
@@ -521,12 +526,13 @@ class actor_gateway_runtime_t
                                                 std::string packet_name,
                                                 stream_codec_t codec,
                                                 const zlink::message_t &payload) const;
-    task_t<void> submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
-                                          std::string packet_name,
-                                          stream_codec_t codec,
-                                          const zlink::message_t &payload,
-                                          std::optional<std::uint8_t> channel,
-                                          std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
+    task_t<void>
+    submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
+                               std::string packet_name,
+                               stream_codec_t codec,
+                               const zlink::message_t &payload,
+                               std::optional<std::uint8_t> channel,
+                               std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);

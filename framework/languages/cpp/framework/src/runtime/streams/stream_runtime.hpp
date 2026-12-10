@@ -152,7 +152,7 @@ class stream_runtime_t
     std::map<std::string, std::optional<std::string>> advertise_hosts () const;
 
     result_t<std::vector<std::uint8_t>> encode_header (const stream_header_t &header,
-                                                        bool byte_stream_unreliable = false) const;
+                                                       bool byte_stream_unreliable = false) const;
     result_t<stream_header_t> decode_header (const std::vector<std::uint8_t> &bytes,
                                              bool *forbidden_datagram_kind = nullptr) const;
     static result_t<stream_header_t> decode_header (std::span<const std::uint8_t> bytes,
@@ -176,9 +176,11 @@ class stream_runtime_t
                       std::shared_ptr<stream_reply_submission_t> admission_reply = {},
                       std::optional<message_flow_reason_t> *drop_reason = nullptr);
     // The awaiting caller owns the optional outcome until the writer settles.
-    static task_t<void> submit_bound_session_push (
-      const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
-      std::optional<message_flow_reason_t> *drop_reason);
+    static task_t<void>
+    submit_bound_session_push (const stream_t &stream,
+                               stream_header_t header,
+                               const zlink::message_t &payload,
+                               std::optional<message_flow_reason_t> *drop_reason);
     static stream_header_t make_terminal_header (stream_message_kind_t kind,
                                                  const stream_header_t &request_header,
                                                  stream_metadata_t admission_metadata = {});

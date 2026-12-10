@@ -248,8 +248,8 @@ result_t<stream_header_t> header_codec_t::decode (const std::vector<std::uint8_t
     stream_header_t header;
     namespace wire = zlink::detail::stream_wire;
     const auto kind = bytes[offset++];
-    header.kind = kind == wire::unreliable_kind ? message_kind_t::send
-                                                : static_cast<message_kind_t> (kind);
+    header.kind =
+      kind == wire::unreliable_kind ? message_kind_t::send : static_cast<message_kind_t> (kind);
     header.codec = static_cast<codec_t> (bytes[offset++]);
     header.flags = static_cast<header_flags_t> (bytes[offset++]);
     if (kind == wire::unreliable_kind) {

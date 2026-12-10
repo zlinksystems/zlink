@@ -95,12 +95,11 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
         using bind_result_t = host::bound_session_bind_operation_result_t;
         return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
     };
-    operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &,
-                                               const auto &,
+    operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &, const auto &,
                                                std::vector<zlink::message_t> parts, auto *) {
         if (parts.size () != 1)
-            return task_t<void> (result_t<void>::failure (
-              framework_error_kind_t::protocol_error, "expected one STREAM frame"));
+            return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                                          "expected one STREAM frame"));
         deliveries->fetch_add (1, std::memory_order_release);
         delivered->set_value ();
         return task_t<void> (result_t<void>::success ());

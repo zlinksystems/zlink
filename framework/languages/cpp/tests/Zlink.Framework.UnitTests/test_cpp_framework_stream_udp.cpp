@@ -69,7 +69,8 @@ class reliable_session_t final : public session_t
     {
     }
 
-    task_t<void> on_packet (stream_t &stream, const session_message_context_t &context,
+    task_t<void> on_packet (stream_t &stream,
+                            const session_message_context_t &context,
                             const message_t &) override
     {
         if (context.packet_name == "Held") {
@@ -83,25 +84,32 @@ class reliable_session_t final : public session_t
         if (context.packet_name == "UnreliableContract") {
             try {
                 co_await stream.write_packet (message_t::from (std::string ("compressed")))
-                  .packet_name ("MustNotArrive").unreliable (2).compress ().async ();
+                  .packet_name ("MustNotArrive")
+                  .unreliable (2)
+                  .compress ()
+                  .async ();
             }
             catch (const framework_exception_t &error) {
                 rejected_compression = error.kind () == framework_error_kind_t::invalid_operation;
             }
             co_await stream.write_packet (message_t::from (std::string ("unreliable")))
-              .packet_name ("UnreliablePush").unreliable (7).async ();
+              .packet_name ("UnreliablePush")
+              .unreliable (7)
+              .async ();
             co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
             co_return;
         }
-        const auto actor = actor_ref_access_t::make (
-          node_rid_t::from_string ("node"), "player", "reliable-actor", 1);
+        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
+                                                     "reliable-actor", 1);
         if (context.packet_name == "UnreliablePushes") {
             const auto oversize = message_t::from (std::string (2048, 'x'));
-            auto oversized_session = stream.write_packet (oversize)
-                                       .packet_name ("MustNotArrive").unreliable (1).async ();
-            auto oversized_bound =
-              _gateway.actor_context (actor).bound_session ().send (std::string (2048, 'x'))
-                .unreliable (2).async ();
+            auto oversized_session =
+              stream.write_packet (oversize).packet_name ("MustNotArrive").unreliable (1).async ();
+            auto oversized_bound = _gateway.actor_context (actor)
+                                     .bound_session ()
+                                     .send (std::string (2048, 'x'))
+                                     .unreliable (2)
+                                     .async ();
             unsigned rejected = 0;
             for (auto *submission : {&oversized_session, &oversized_bound}) {
                 try {
@@ -113,9 +121,14 @@ class reliable_session_t final : public session_t
             }
             rejected_oversize = rejected == 2;
             co_await stream.write_packet (message_t::from (std::string ("session")))
-              .packet_name ("SessionPush").unreliable (1).async ();
-            co_await _gateway.actor_context (actor).bound_session ().send (std::string ("bound"))
-              .unreliable (2).async ();
+              .packet_name ("SessionPush")
+              .unreliable (1)
+              .async ();
+            co_await _gateway.actor_context (actor)
+              .bound_session ()
+              .send (std::string ("bound"))
+              .unreliable (2)
+              .async ();
             co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
             co_return;
         }
@@ -139,13 +152,17 @@ class reliable_session_t final : public session_t
             require (error == stateful_error_t::none, "register bound STREAM for push");
             require (static_cast<bool> (_gateway.record_bound_session_route (
                        actor, zlink::routing_id_t::from ("node"), rid, 1, 1, 1,
-                       binding.binding_generation)), "publish bound STREAM route");
+                       binding.binding_generation)),
+                     "publish bound STREAM route");
             zlink::framework::runtime::stream_host_core_test_faults ()
               .backpressure_next_actor_push.store (true);
             bool rejected = false;
             try {
-                co_await _gateway.actor_context (actor).bound_session ().send (std::string ("push"))
-                  .unreliable (2).async ();
+                co_await _gateway.actor_context (actor)
+                  .bound_session ()
+                  .send (std::string ("push"))
+                  .unreliable (2)
+                  .async ();
             }
             catch (const framework_exception_t &error) {
                 rejected = error.kind () == framework_error_kind_t::unavailable;
@@ -163,13 +180,15 @@ class reliable_session_t final : public session_t
         if (unknown_route) {
             try {
                 co_await stream.write_packet (message_t::from (std::string ("push")))
-                  .packet_name ("NoRoute").unreliable (7).async ();
+                  .packet_name ("NoRoute")
+                  .unreliable (7)
+                  .async ();
                 unknown_route->set_value (false);
             }
             catch (const framework_exception_t &error) {
                 unknown_route->set_value (
                   std::string_view (error.what ()).find ("transport route is unknown")
-                    != std::string_view::npos);
+                  != std::string_view::npos);
             }
         }
     }
@@ -186,8 +205,11 @@ class reliable_session_t final : public session_t
     std::shared_ptr<zlink::framework::runtime::stateful::stream_session_registry_t> _registry;
 };
 
-void reliable_send (std::string_view scheme, const char *cert, const char *key,
-                    bool backpressure = false, std::string_view contract = {})
+void reliable_send (std::string_view scheme,
+                    const char *cert,
+                    const char *key,
+                    bool backpressure = false,
+                    std::string_view contract = {})
 {
     service_collection_t services;
     handler_registry_t handlers;
@@ -251,11 +273,11 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
         auto other = session.other_packet.get_future ();
         bool first = true;
         (void) access::observe_shutdown (host, {.defer_connection_ready = [&] (const auto &event) {
-            if (!std::exchange (first, false))
-                return false;
-            deferred.set_value (event);
-            return true;
-        }});
+                                             if (!std::exchange (first, false))
+                                                 return false;
+                                             deferred.set_value (event);
+                                             return true;
+                                         }});
         const auto port = std::stoul (endpoint.substr (endpoint.rfind (':') + 1));
         using boost::asio::ip::tcp;
         const tcp::endpoint address (boost::asio::ip::address_v4::loopback (),
@@ -265,10 +287,12 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
         blocked.connect (address);
         require (ready.wait_for (2s) == std::future_status::ready, "delay first ConnectionReady");
         const auto send = [&] (tcp::socket &socket, const char *name) {
-            const auto frame = runtime.encode_frame (
-              stream_header_t (stream_message_kind_t::send, stream_codec_t::json,
-                               stream_header_flags_t::none, std::nullopt, name),
-              zlink::message_t::from ("{}")).value ();
+            const auto frame =
+              runtime
+                .encode_frame (stream_header_t (stream_message_kind_t::send, stream_codec_t::json,
+                                                stream_header_flags_t::none, std::nullopt, name),
+                               zlink::message_t::from ("{}"))
+                .value ();
             boost::asio::write (socket, boost::asio::buffer (frame));
         };
         send (blocked, "Held");
@@ -293,12 +317,15 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
         boost::asio::io_context io;
         tcp::socket socket (io);
         const auto port = std::stoul (endpoint.substr (endpoint.rfind (':') + 1));
-        socket.connect ({boost::asio::ip::address_v4::loopback (),
-                         static_cast<unsigned short> (port)});
-        const auto frame = runtime.encode_frame (
-          stream_header_t (stream_message_kind_t::request, stream_codec_t::json,
-                           stream_header_flags_t::has_request_seq, 1, "UnreliableContract"),
-          zlink::message_t::from ("{}")).value ();
+        socket.connect (
+          {boost::asio::ip::address_v4::loopback (), static_cast<unsigned short> (port)});
+        const auto frame =
+          runtime
+            .encode_frame (stream_header_t (stream_message_kind_t::request, stream_codec_t::json,
+                                            stream_header_flags_t::has_request_seq, 1,
+                                            "UnreliableContract"),
+                           zlink::message_t::from ("{}"))
+            .value ();
         boost::asio::write (socket, boost::asio::buffer (frame));
         bool saw_unreliable = false;
         bool saw_response = false;
@@ -307,8 +334,8 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
             std::array<std::uint8_t, 6> prefix{};
             boost::asio::read (socket, boost::asio::buffer (prefix));
             const auto header_size = (std::size_t (prefix[0]) << 8) | prefix[1];
-            const auto body_size = (std::size_t (prefix[2]) << 24)
-                                   | (std::size_t (prefix[3]) << 16) | (prefix[4] << 8) | prefix[5];
+            const auto body_size = (std::size_t (prefix[2]) << 24) | (std::size_t (prefix[3]) << 16)
+                                   | (prefix[4] << 8) | prefix[5];
             std::vector<std::uint8_t> bytes (header_size + body_size);
             boost::asio::read (socket, boost::asio::buffer (bytes));
             require (header_size >= 5, "complete STREAM header");
@@ -321,8 +348,8 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
                 saw_compressed = true;
                 continue;
             }
-            saw_unreliable = kind == 6 && header_size >= 8
-                             && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
+            saw_unreliable =
+              kind == 6 && header_size >= 8 && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
             std::cout << "TCP push kind: " << unsigned (kind) << '\n';
             if (kind == 1)
                 break;
@@ -332,12 +359,12 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
             std::array<std::uint8_t, 6> prefix{};
             boost::asio::read (socket, boost::asio::buffer (prefix));
             const auto header_size = (std::size_t (prefix[0]) << 8) | prefix[1];
-            const auto body_size = (std::size_t (prefix[2]) << 24)
-                                   | (std::size_t (prefix[3]) << 16) | (prefix[4] << 8) | prefix[5];
+            const auto body_size = (std::size_t (prefix[2]) << 24) | (std::size_t (prefix[3]) << 16)
+                                   | (prefix[4] << 8) | prefix[5];
             std::vector<std::uint8_t> bytes (header_size + body_size);
             boost::asio::read (socket, boost::asio::buffer (bytes));
-            saw_unreliable = header_size >= 8 && bytes[1] == 6
-                             && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
+            saw_unreliable =
+              header_size >= 8 && bytes[1] == 6 && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
         }
         std::cout << "TCP wire kind 6: " << saw_unreliable
                   << "; compression rejected: " << session.rejected_compression
@@ -360,28 +387,34 @@ void reliable_send (std::string_view scheme, const char *cert, const char *key,
       "SessionPush", [&] (const auto &message) { session_push.set_value (message); });
     auto bound_subscription = client.on<std::string> (
       message_name<std::string> (), [&] (const auto &message) { bound_push.set_value (message); });
-    const auto reply = client.request (connector::packet_t{
-      .name = "Probe", .codec = connector::codec_t::json, .payload = {'{', '}'}})
-                         .timeout (2s).submit<std::string> ();
+    const auto reply =
+      client
+        .request (connector::packet_t{
+          .name = "Probe", .codec = connector::codec_t::json, .payload = {'{', '}'}})
+        .timeout (2s)
+        .submit<std::string> ();
     if (backpressure) {
         require (static_cast<bool> (reply), "Core backpressure probe returned the Session ID");
         test::acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
         const auto events = observed->snapshot ();
-        require (events.size () == 1 && events.front ().reason == message_flow_reason_t::backpressure
-                   && events.front ().outcome == message_flow_outcome_t::dropped
-                   && events.front ().error_action == dispatch_error_action_t::drop
-                   && events.front ().stream_session_id == reply.value ()
-                   && !events.front ().packet_name,
-                 "Core backpressure reported once with the matched Session ID");
+        require (
+          events.size () == 1 && events.front ().reason == message_flow_reason_t::backpressure
+            && events.front ().outcome == message_flow_outcome_t::dropped
+            && events.front ().error_action == dispatch_error_action_t::drop
+            && events.front ().stream_session_id == reply.value () && !events.front ().packet_name,
+          "Core backpressure reported once with the matched Session ID");
         client.close ();
         host.stop ();
         return;
     }
     require (reply && reply.value () == "ok", "reliable Actor binding completed");
     // The first reply follows the Actor bound and generation controls on the reliable lane.
-    const auto pushed = client.request (connector::packet_t{
-      .name = "UnreliablePushes", .codec = connector::codec_t::json, .payload = {'{', '}'}})
-                          .timeout (2s).submit<std::string> ();
+    const auto pushed =
+      client
+        .request (connector::packet_t{
+          .name = "UnreliablePushes", .codec = connector::codec_t::json, .payload = {'{', '}'}})
+        .timeout (2s)
+        .submit<std::string> ();
     require (pushed && pushed.value () == "ok", "unreliable send probe completed");
     require (session.rejected_oversize, "Core rejects oversize Session and bound Actor sends");
     auto session_result = session_push.get_future ();
@@ -558,11 +591,14 @@ void remote_send ()
       [&] (const actor_ref_t &, std::uint64_t, const stream_header_t &header,
            const zlink::message_t &payload, std::optional<std::uint8_t> channel) {
           delivered.set_value (header.kind () == stream_message_kind_t::send && !header.unreliable
-                                 && channel == 17 && payload.size () > 890);
-          return task_t<result_t<void>> (result_t<result_t<void>>::success (
-            result_t<void>::success ()));
+                               && channel == 17 && payload.size () > 890);
+          return task_t<result_t<void>> (
+            result_t<result_t<void>>::success (result_t<void>::success ()));
       });
-    gateway.actor_context (actor).bound_session ().send (std::string (901, 'r')).unreliable (17)
+    gateway.actor_context (actor)
+      .bound_session ()
+      .send (std::string (901, 'r'))
+      .unreliable (17)
       .submit ();
     auto terminal = delivered.get_future ();
     require (terminal.wait_for (std::chrono::seconds (2)) == std::future_status::ready
@@ -587,9 +623,10 @@ int main (int argc, char **argv)
             return 0;
         }
 #endif
-        if (argc == 2 && (std::string_view (argv[1]) == "unreliable-contract"
-                          || std::string_view (argv[1]) == "delayed-ready"
-                          || std::string_view (argv[1]) == "unknown-route")) {
+        if (argc == 2
+            && (std::string_view (argv[1]) == "unreliable-contract"
+                || std::string_view (argv[1]) == "delayed-ready"
+                || std::string_view (argv[1]) == "unknown-route")) {
             reliable_send ("tcp", "", "", false, argv[1]);
             return 0;
         }

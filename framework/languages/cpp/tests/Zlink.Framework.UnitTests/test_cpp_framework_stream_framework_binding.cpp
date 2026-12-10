@@ -472,9 +472,8 @@ int binding_submission_order ()
       registrar_sent && headers.size () == 3 && headers[0].packet_name () == "$zlink.actor.bound"
       && headers[1].packet_name () == "$zlink.actor.generation" && headers[2].actor_slot () == 1;
     auto delayed = gateway.actor_context (actor).bound_session ().send (std::string ("delayed"));
-    const auto token = gateway_state->sync ([&] {
-        return gateway_state->actors_by_id.at ("binding-order-actor").binding_token;
-    });
+    const auto token = gateway_state->sync (
+      [&] { return gateway_state->actors_by_id.at ("binding-order-actor").binding_token; });
     const runtime::stateful::stream_binding_t captured{
       .binding_generation = token,
       .actor = {runtime::stateful::object_kind_t::actor, "binding-order-actor", 1}};
@@ -492,8 +491,9 @@ int binding_submission_order ()
             break;
         std::this_thread::yield ();
     } while (std::chrono::steady_clock::now () < observation);
-    if (gateway.submit_session_owner_push (captured, "retained.push", stream_codec_t::raw,
-                                            zlink::message_t::from ("retained"), std::nullopt)
+    if (gateway
+          .submit_session_owner_push (captured, "retained.push", stream_codec_t::raw,
+                                      zlink::message_t::from ("retained"), std::nullopt)
           .result ())
         return 4;
     const auto late = delayed.async ().result ();

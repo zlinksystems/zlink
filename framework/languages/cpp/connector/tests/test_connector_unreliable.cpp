@@ -17,19 +17,23 @@ using namespace std::chrono_literals;
 
 namespace
 {
-void write_frame (tcp::socket &socket, std::uint8_t kind, std::string_view name,
-                  std::vector<std::uint8_t> payload, std::uint16_t slot = 0,
+void write_frame (tcp::socket &socket,
+                  std::uint8_t kind,
+                  std::string_view name,
+                  std::vector<std::uint8_t> payload,
+                  std::uint16_t slot = 0,
                   std::uint16_t generation = 0)
 {
     std::vector<std::uint8_t> header{0xf2, kind, 0, std::uint8_t (slot ? 0x20 : 0)};
     if (kind == 6)
-        header.insert (header.end (), {7, std::uint8_t (generation >> 8), std::uint8_t (generation)});
+        header.insert (header.end (),
+                       {7, std::uint8_t (generation >> 8), std::uint8_t (generation)});
     header.push_back (std::uint8_t (name.size ()));
     header.insert (header.end (), name.begin (), name.end ());
     if (slot)
         header.insert (header.end (), {std::uint8_t (slot >> 8), std::uint8_t (slot)});
-    std::vector<std::uint8_t> frame{0, std::uint8_t (header.size ()), 0, 0, 0,
-                                    std::uint8_t (payload.size ())};
+    std::vector<std::uint8_t> frame{0, std::uint8_t (header.size ()), 0, 0,
+                                    0, std::uint8_t (payload.size ())};
     frame.insert (frame.end (), header.begin (), header.end ());
     frame.insert (frame.end (), payload.begin (), payload.end ());
     boost::system::error_code error;
@@ -88,8 +92,8 @@ int main (int argc, char **argv)
         std::cerr << "connector error " << static_cast<int> (error.code) << '\n';
     });
     const auto connected = connector.connect ();
-    const bool passed = connected && result.wait_for (2s) == std::future_status::ready
-                        && result.get ();
+    const bool passed =
+      connected && result.wait_for (2s) == std::future_status::ready && result.get ();
     connector.close ();
     std::cout << (actor ? "actor generation" : "one-way kind 6") << ": "
               << (passed ? "PASS" : "FAIL") << '\n';

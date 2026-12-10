@@ -79,8 +79,7 @@ apply_bound_session_bind_async (
                  session_owner, session_rid, binding_generation = bind.binding.generation,
                  authority_owner_generation = bind.actor.authority_owner_generation,
                  owner_lease_generation = bind.actor.owner_lease_generation] (
-                  std::string packet_name, stream_codec_t codec,
-                  const zlink::message_t &payload,
+                  std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
                   std::optional<std::uint8_t> channel,
                   std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
         const auto application_mesh = lock_runtime_owner (weak_application_mesh);

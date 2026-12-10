@@ -291,7 +291,8 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
     const auto owner = zlink::routing_id_t::from ("session-owner");
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor, "admitted-rebind", 7, 13, "mesh", "actor-owner"};
-    const auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
+    const auto observations =
+      std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
     const auto mode =
       std::make_shared<std::atomic<message_flow_log_mode_t>> (message_flow_log_mode_t::detailed);
     dispatch_options_t dispatch;
@@ -303,7 +304,8 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
 
     const auto publish = [&] (const zlink::routing_id_t &rid, std::uint64_t generation) {
         auto connection = registry->open (rid.to_hex ());
-        const auto [error, binding] = registry->bind_remote (connection, actor, 11, 17, {}, generation);
+        const auto [error, binding] =
+          registry->bind_remote (connection, actor, 11, 17, {}, generation);
         if (error != stateful::stateful_error_t::none || binding.binding_generation != generation)
             return false;
         gateway.bind_session_stream (actor.key, stream, stream_codec_t::json, stream.session_id (),
@@ -337,14 +339,15 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
         auto next = zlink::routing_id_t::from ("next-session-" + std::to_string (attempt));
         if (!publish (next, 20 + attempt))
             return 4;
-        writer->complete (fails
-          ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
-          : result_t<void>::success ());
+        writer->complete (
+          fails ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
+                : result_t<void>::success ());
         if (static_cast<bool> (pending.result ()) == fails)
             return 5;
         const auto expected_id = current.to_hex ();
         const auto completion = [&] (const auto &event) {
-            return event.detail_stage == (fails ? "session_owner_push" : "detached_delivery_complete")
+            return event.detail_stage
+                     == (fails ? "session_owner_push" : "detached_delivery_complete")
                    && event.detail_result == (fails ? "sink failure" : "ok")
                    && event.stream_session_id == expected_id;
         };

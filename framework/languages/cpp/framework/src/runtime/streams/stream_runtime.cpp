@@ -1003,9 +1003,9 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
                                     std::shared_ptr<stream_reply_submission_t> admission_reply,
                                     std::optional<message_flow_reason_t> *drop_reason)
 {
-    return [state = std::move (state), admission_reply = std::move (admission_reply), drop_reason] (
-             const stream_header_t &submitted_header,
-             const zlink::message_t &submitted_payload) -> task_t<void> {
+    return [state = std::move (state), admission_reply = std::move (admission_reply),
+            drop_reason] (const stream_header_t &submitted_header,
+                          const zlink::message_t &submitted_payload) -> task_t<void> {
         check_stream_shutdown (*state);
         if (state->closed.stop_requested ()) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -1045,9 +1045,11 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void> stream_runtime_t::submit_bound_session_push (
-  const stream_t &stream, stream_header_t header, const zlink::message_t &payload,
-  std::optional<message_flow_reason_t> *drop_reason)
+task_t<void>
+stream_runtime_t::submit_bound_session_push (const stream_t &stream,
+                                             stream_header_t header,
+                                             const zlink::message_t &payload,
+                                             std::optional<message_flow_reason_t> *drop_reason)
 {
     propagate_flow (header);
     stream_write_call_state_t call (std::move (header), payload, stream._state->compression_codec,
@@ -1641,8 +1643,7 @@ void write_header (const stream_header_view_t &header,
 } // namespace
 
 result_t<std::vector<std::uint8_t>>
-stream_runtime_t::encode_header (const stream_header_t &header,
-                                 bool byte_stream_unreliable) const
+stream_runtime_t::encode_header (const stream_header_t &header, bool byte_stream_unreliable) const
 {
     auto view = borrow_header (header);
     if (byte_stream_unreliable && header.unreliable)
@@ -1685,10 +1686,8 @@ result_t<void> stream_runtime_t::validate_frame_representation (std::size_t head
     return result_t<void>::success ();
 }
 
-result_t<std::vector<std::uint8_t>>
-stream_runtime_t::encode_frame (const stream_header_t &header,
-                                const zlink::message_t &payload,
-                                bool byte_stream_unreliable) const
+result_t<std::vector<std::uint8_t>> stream_runtime_t::encode_frame (
+  const stream_header_t &header, const zlink::message_t &payload, bool byte_stream_unreliable) const
 {
     auto encoded_header = encode_header (header, byte_stream_unreliable);
     if (!encoded_header) {
@@ -1780,9 +1779,8 @@ stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t ki
     return header;
 }
 
-result_t<stream_header_t>
-stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
-                                 bool *forbidden_datagram_kind) const
+result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
+                                                           bool *forbidden_datagram_kind) const
 {
     return decode_header (bytes, message_flow_tracer_t (_state->dispatch).flow_tracing (),
                           forbidden_datagram_kind);
@@ -1804,7 +1802,7 @@ result_t<stream_header_fields_t> decode_stream_header_view (
                                    && bytes[1] == wire::unreliable_kind;
         if (*forbidden_datagram_kind)
             return header_result_t::failure (framework_error_kind_t::protocol_error,
-                                              "Unreliable kind on a datagram connection");
+                                             "Unreliable kind on a datagram connection");
     }
     if (bytes.size () < 5) {
         return header_result_t::failure (framework_error_kind_t::protocol_error,
@@ -1822,16 +1820,17 @@ result_t<stream_header_fields_t> decode_stream_header_view (
     }
     const auto wire_kind = bytes[offset++];
     const auto kind = wire_kind == wire::unreliable_kind
-      ? stream_message_kind_t::send : static_cast<stream_message_kind_t> (wire_kind);
+                        ? stream_message_kind_t::send
+                        : static_cast<stream_message_kind_t> (wire_kind);
     const auto codec = static_cast<stream_codec_t> (bytes[offset++]);
     const auto flags = static_cast<stream_header_flags_t> (bytes[offset++]);
     std::optional<wire::unreliable_fields_t> unreliable;
     if (wire_kind == wire::unreliable_kind) {
-        unreliable = wire::decode_unreliable_fields (
-          bytes.subspan (offset), static_cast<std::uint8_t> (flags));
+        unreliable = wire::decode_unreliable_fields (bytes.subspan (offset),
+                                                     static_cast<std::uint8_t> (flags));
         if (!unreliable)
             return header_result_t::failure (framework_error_kind_t::protocol_error,
-                                              "Invalid unreliable STREAM header");
+                                             "Invalid unreliable STREAM header");
         offset += wire::unreliable_fields_size;
     }
     std::optional<std::uint64_t> request_seq;
@@ -1942,7 +1941,7 @@ result_t<stream_header_fields_t> decode_stream_header_view (
     }
 
     stream_header_fields_t header{kind,        codec,   flags,       request_seq, name,
-                                  correlation, flow_id, flow_origin, actor_slot, unreliable};
+                                  correlation, flow_id, flow_origin, actor_slot,  unreliable};
     if (auto valid = validate_stream_header (header, has_metadata); !valid) {
         return result_access_t::failure<stream_header_fields_t> (valid.exception ());
     }
@@ -1950,23 +1949,23 @@ result_t<stream_header_fields_t> decode_stream_header_view (
 }
 
 result_t<stream_header_t> stream_runtime_t::decode_header (std::span<const std::uint8_t> bytes,
-                                 bool capture_flow,
-                                 bool *forbidden_datagram_kind)
+                                                           bool capture_flow,
+                                                           bool *forbidden_datagram_kind)
 {
     stream_metadata_t metadata;
     auto add_metadata = [&] (std::string_view key, std::string_view value) {
         metadata.with (std::string (key), std::string (value));
     };
-    const auto decoded = decode_stream_header_view (std::as_bytes (bytes), capture_flow,
-                                                    std::ref (add_metadata), forbidden_datagram_kind);
+    const auto decoded = decode_stream_header_view (
+      std::as_bytes (bytes), capture_flow, std::ref (add_metadata), forbidden_datagram_kind);
     if (!decoded)
         return result_access_t::failure<stream_header_t> (decoded.exception ());
     const auto &wire = decoded.value ();
     stream_header_t header (wire.kind, wire.codec, wire.flags, wire.request_seq,
                             std::string (wire.packet_name), std::move (metadata));
     if (wire.unreliable)
-        header.unreliable = stream_unreliable_t{wire.unreliable->channel,
-                                                wire.unreliable->binding_generation};
+        header.unreliable =
+          stream_unreliable_t{wire.unreliable->channel, wire.unreliable->binding_generation};
     if (wire.correlation_id)
         header.with_correlation_id (std::string (*wire.correlation_id));
     if (wire.flow_id && wire.flow_origin)
@@ -2511,7 +2510,7 @@ result_t<void> stream_runtime_t::dispatch_error_async (packet_stream_session_t &
 }
 
 void stream_runtime_t::attach_unreliable_receive (stream_t &stream,
-                                             std::function<void ()> count_stale) const
+                                                  std::function<void ()> count_stale) const
 {
     stream._state->udp = true;
     stream._state->count_stale_unreliable = std::move (count_stale);
