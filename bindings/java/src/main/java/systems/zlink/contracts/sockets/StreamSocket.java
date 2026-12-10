@@ -24,8 +24,16 @@ public interface StreamSocket extends Socket {
     void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress);
 
     /**
-     * Submits an unreliable STREAM packet. Returns false for a non-UDP transport.
-     * The binding copies the bytes before returning.
+     * Submits an unreliable message on a logical channel into Core's per-connection
+     * latest-per-channel queue. Every network STREAM route has one: UDP sends the body as a
+     * datagram with the Core unreliable prefix, and TCP, TLS, WS, WSS and IPC send it in the
+     * byte stream, where the encoded header must be an Unreliable (kind 6) header. The body is
+     * the encoded STREAM header and payload; the binding copies the bytes before returning. A
+     * body over 890 bytes (STREAM_UDP_MAX_UNRELIABLE_BODY) fails with EMSGSIZE.
+     *
+     * <p>Returns true when queued. Returns false when Core reports NOT_SUPPORTED because the
+     * route has no unreliable queue (an inproc peer); treat it as a failure. There is no
+     * reliable fallback (stream-connector spec 5.1).
      */
     boolean sendUnreliable(
         RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload);

@@ -73,6 +73,12 @@ final class ZLinkStreamReceiveDispatcher {
             dispatchControl(header, payload);
             return;
         }
+        if (header.unreliable() != null && header.actorSlot() != null) {
+            // Spec 5.6: this connector keeps no binding generation (it does not read
+            // $zlink.actor.generation), so an Actor-slot unreliable packet has no generation to
+            // match and is dropped; the connection stays open.
+            return;
+        }
         if (header.kind() == ZLinkStreamWireProtocol.KIND_SEND
                 && (ZLinkStreamAdmissionQueue.POSITION.equals(header.name())
                         || ZLinkStreamAdmissionQueue.TICKET.equals(header.name()))) {

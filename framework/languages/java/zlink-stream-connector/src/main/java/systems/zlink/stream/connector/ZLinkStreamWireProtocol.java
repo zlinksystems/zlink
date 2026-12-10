@@ -26,6 +26,8 @@ final class ZLinkStreamWireProtocol {
     static final int KIND_RESPONSE = 3;
     static final int KIND_ERROR = 4;
     static final int KIND_CONTROL = 5;
+    /** Wire kind of an unreliable one-way packet (spec 4.2); a decoded header carries KIND_SEND. */
+    static final int KIND_UNRELIABLE = 6;
 
     static final int FLAG_HAS_REQUEST_SEQ = 0x01;
     static final int FLAG_HAS_METADATA = 0x02;
@@ -43,6 +45,7 @@ final class ZLinkStreamWireProtocol {
                     | FLAG_HAS_ACTOR_SLOT;
     static final int MAX_PACKET_NAME_BYTES = MAX_UNSIGNED_BYTE;
     private static final int MAX_METADATA_BYTES = 1024;
+    private static final int UNRELIABLE_FIXED_BYTES = 3;
 
     private ZLinkStreamWireProtocol() {}
 
@@ -127,6 +130,15 @@ final class ZLinkStreamWireProtocol {
         int kind = Byte.toUnsignedInt(buffer.get());
         int codec = Byte.toUnsignedInt(buffer.get());
         int flags = Byte.toUnsignedInt(buffer.get());
+        Unreliable unreliable = null;
+        if (kind == KIND_UNRELIABLE) {
+            requireRemaining(buffer, UNRELIABLE_FIXED_BYTES, "unreliable fields");
+            unreliable =
+                    new Unreliable(
+                            Byte.toUnsignedInt(buffer.get()), Short.toUnsignedInt(buffer.getShort()));
+            // The rest is a Send header (spec 4.2); the packet goes to the Send handler.
+            kind = KIND_SEND;
+        }
         Long requestSeq = null;
         if ((flags & FLAG_HAS_REQUEST_SEQ) != 0) {
             requireRemaining(buffer, Long.BYTES, "request sequence");
@@ -187,7 +199,9 @@ final class ZLinkStreamWireProtocol {
                         correlationId,
                         null,
                         0,
-                        actorSlot);
+                        actorSlot,
+                        unreliable);
+        validateUnreliable(decoded);
         validateHeader(decoded, decoded.name());
         return decoded;
     }
@@ -403,6 +417,17 @@ final class ZLinkStreamWireProtocol {
         return name;
     }
 
+    /** Spec 4.3 and 4.5: no request seq or compression; a slot and a generation come together. */
+    private static void validateUnreliable(Header header) {
+        if (header.unreliable() == null) {
+            return;
+        }
+        if ((header.flags() & (FLAG_HAS_REQUEST_SEQ | FLAG_PAYLOAD_COMPRESSED)) != 0
+                || (header.actorSlot() != null) != (header.unreliable().bindingGeneration() != 0)) {
+            throw new IllegalArgumentException("unreliable packet header is invalid");
+        }
+    }
+
     private static boolean isReply(int kind) {
         return kind == KIND_RESPONSE || kind == KIND_ERROR;
     }
@@ -425,6 +450,9 @@ final class ZLinkStreamWireProtocol {
         }
     }
 
+    /** Channel and binding generation of a received kind 6 packet. */
+    record Unreliable(int channel, int bindingGeneration) {}
+
     record Header(
             int kind,
             int codec,
@@ -435,9 +463,26 @@ final class ZLinkStreamWireProtocol {
             String correlationId,
             String flowId,
             int flowOrigin,
-            Integer actorSlot) {
+            Integer actorSlot,
+            Unreliable unreliable) {
         Header {
             metadata = Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+        }
+
+        Header(
+                int kind,
+                int codec,
+                int flags,
+                Long requestSeq,
+                String name,
+                Map<String, String> metadata,
+                String correlationId,
+                String flowId,
+                int flowOrigin,
+                Integer actorSlot) {
+            this(
+                    kind, codec, flags, requestSeq, name, metadata, correlationId, flowId,
+                    flowOrigin, actorSlot, null);
         }
 
         Header(
@@ -471,6 +516,7 @@ final class ZLinkStreamWireProtocol {
                     correlationId,
                     flowId,
                     flowOrigin,
+                    null,
                     null);
         }
     }

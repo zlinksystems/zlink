@@ -209,6 +209,35 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
+    void awaitRouteBlocksUntilConnectionReadyAndFailsOnUnknownTransportOrTimeout() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(
+                        context.createStreamSocket(), new ZLinkStateLane(), new Admission())) {
+            var late = new Thread(() -> {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ignored) {
+                }
+                ready(stream, PEER, "tcp://127.0.0.1:1");
+            });
+            long start = System.nanoTime();
+            late.start();
+            stream.awaitRoute(PEER, Duration.ofSeconds(5));
+            assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(250),
+                    "awaitRoute returned before ConnectionReady");
+            assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(PEER));
+            late.join();
+
+            var unknown = RoutingId.from("unknown");
+            ready(stream, unknown, "foo://x");
+            assertThrows(IllegalStateException.class,
+                    () -> stream.awaitRoute(unknown, Duration.ofSeconds(5)));
+            assertThrows(IllegalStateException.class,
+                    () -> stream.awaitRoute(RoutingId.from("never"), Duration.ofMillis(100)));
+        }
+    }
+
+    @Test
     void boundActorFrameTakesTheSessionsRouteInOneEncode() throws Exception {
         for (boolean byteStream : List.of(true, false)) {
             var admission = new Admission();

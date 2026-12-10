@@ -1619,6 +1619,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 boolean corePrefix = info != null && info.unreliable();
                 // A kind 6 packet on a UDP connection is a decode error: with the Core prefix it
                 // came over UDP, without it when the connection's route is a datagram route.
+                if (header.unreliable().isPresent() && !corePrefix && stream.route(routingId).isEmpty()) {
+                    stream.awaitRoute(routingId, routeWait(streamNode));
+                }
                 if (corePrefix
                         || stream.route(routingId).orElse(null) == ZLinkStreamRoute.DATAGRAM) {
                     ZLinkStreamHeaderCodec.rejectUnreliableOnDatagram(header);
@@ -2295,6 +2298,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     }
 
     /** Constructs outside the state lane. Only one admission result can be published per peer. */
+    /** The longest a packet waits for its connection's ConnectionReady: the liveness bound. */
+    private static Duration routeWait(StreamNodeRegistration streamNode) {
+        Duration wait = streamNode.heartbeatTimeout();
+        return wait.isZero() || wait.isNegative() ? Duration.ofSeconds(5) : wait;
+    }
+
     private SessionState getOrCreateSessionState(
             StreamNodeRegistration streamNode,
             ZLinkBackendStreamSocket stream,
@@ -2318,6 +2327,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
         SessionState state;
         try {
+            // A Session made by a data packet must not run before the monitor thread has handled
+            // this connection's ConnectionReady and set its route. The ConnectionReady path itself
+            // (no initiating packet) sets the route first.
+            if (initiatingPacket != null) {
+                stream.awaitRoute(routingId, routeWait(streamNode));
+            }
             state = createSessionState(streamNode, stream, routingId);
         } catch (RuntimeException | Error failure) {
             var result =

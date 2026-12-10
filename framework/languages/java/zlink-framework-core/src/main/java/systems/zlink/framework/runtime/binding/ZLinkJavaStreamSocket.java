@@ -61,7 +61,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private volatile boolean udpEnabled;
     // The route of each connection, set once from the local endpoint Core reports in
     // ConnectionReady and dropped when the connection ends.
-    private final Map<RoutingId, ZLinkStreamRoute> routes = new ConcurrentHashMap<>();
+    private final Map<RoutingId, CompletableFuture<ZLinkStreamRoute>> routes =
+            new ConcurrentHashMap<>();
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
     // Core admission waits belong to the affected Session/Actor binding, not this socket owner.
@@ -356,23 +357,43 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      * set.
      */
     private RuntimeException setRoute(RoutingId routingId, String localEndpoint) {
+        CompletableFuture<ZLinkStreamRoute> slot =
+                routes.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
         try {
             ZLinkStreamRoute route = ZLinkStreamRoute.fromLocalEndpoint(localEndpoint);
-            ZLinkStreamRoute previous = routes.putIfAbsent(routingId, route);
-            if (previous != null && previous != route) {
+            if (!slot.complete(route) && !route.equals(slot.getNow(null))) {
                 return new IllegalStateException(
                         "STREAM connection " + routingId + " reported a different transport in '"
                                 + localEndpoint + "'.");
             }
             return null;
         } catch (IllegalStateException unknownTransport) {
+            slot.completeExceptionally(unknownTransport);
             return unknownTransport;
         }
     }
 
     @Override
     public Optional<ZLinkStreamRoute> route(RoutingId routingId) {
-        return Optional.ofNullable(routes.get(routingId));
+        CompletableFuture<ZLinkStreamRoute> slot = routes.get(routingId);
+        return slot != null && slot.isDone() && !slot.isCompletedExceptionally()
+                ? Optional.of(slot.join())
+                : Optional.empty();
+    }
+
+    @Override
+    public void awaitRoute(RoutingId routingId, Duration timeout) {
+        CompletableFuture<ZLinkStreamRoute> slot =
+                routes.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
+        try {
+            slot.get(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting for the route", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IllegalStateException(
+                    "STREAM connection " + routingId + " has no usable route", failure);
+        }
     }
 
     void receiveMonitorEvents(

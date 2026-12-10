@@ -106,6 +106,74 @@ final class ConnectorDispatchTest {
         }
     }
 
+    /** A hand-built kind 6 header (spec 4.2): marker, kind, codec RAW, flags, channel, generation. */
+    private static byte[] kindSix(String name, int flags, int channel, int generation, Integer slot) {
+        byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+        java.io.ByteArrayOutputStream header = new java.io.ByteArrayOutputStream();
+        header.write(0xF2);
+        header.write(6);
+        header.write(0);
+        header.write(flags | (slot == null ? 0 : 0x20));
+        header.write(channel);
+        header.write(generation >> 8);
+        header.write(generation);
+        header.write(nameBytes.length);
+        header.writeBytes(nameBytes);
+        if (slot != null) {
+            header.write(slot >> 8);
+            header.write(slot);
+        }
+        return header.toByteArray();
+    }
+
+    @Test
+    void unreliableKindSixFromTheServerReachesTheSendHandler() throws Exception {
+        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
+            ZLinkStreamConnector connector =
+                    ZLinkStreamConnectorFactory.create(
+                            server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+            try {
+                AtomicInteger received = new AtomicInteger();
+                connector.on(
+                        "Pushed",
+                        message -> {
+                            received.incrementAndGet();
+                            message.payload().payload().close();
+                            return CompletableFuture.completedFuture(null);
+                        });
+                ConnectorTestAwait.await(connector.connect());
+                server.sendRawAsync(kindSix("Pushed", 0, 3, 0, null),
+                        TcpStreamConnectorTestServer.bytes("ok")).join();
+                // An Actor-slot packet has no generation to match here: dropped, connection kept.
+                server.sendRawAsync(kindSix("Pushed", 0, 3, 1, 7),
+                        TcpStreamConnectorTestServer.bytes("ok")).join();
+                server.sendAsync(send("Pushed"), TcpStreamConnectorTestServer.bytes("ok")).join();
+                TcpStreamConnectorTestServer.awaitCondition(() -> received.get() == 2);
+                assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());
+            } finally {
+                ConnectorTestAwait.await(connector.close());
+            }
+        }
+    }
+
+    @Test
+    void malformedUnreliableHeaderIsADecodeErrorThatEndsTheConnection() throws Exception {
+        // compressed flag (0x04) is not allowed on an Unreliable packet (spec 4.3, 4.5)
+        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
+            ZLinkStreamConnector connector =
+                    ZLinkStreamConnectorFactory.create(
+                            server.options(ZLinkStreamDispatchMode.IMMEDIATE));
+            try {
+                ConnectorTestAwait.await(connector.connect());
+                server.sendRawAsync(kindSix("Pushed", 0x04, 3, 0, null), new byte[0]).join();
+                TcpStreamConnectorTestServer.awaitCondition(
+                        () -> connector.closeReason().isPresent());
+            } finally {
+                ConnectorTestAwait.await(connector.close());
+            }
+        }
+    }
+
     @Test
     void unprefixedUnknownControlEndsTheConnection() throws Exception {
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {

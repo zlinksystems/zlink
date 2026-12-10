@@ -560,6 +560,36 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void sessionCreatedByADataPacketWaitsForConnectionReadyOfItsConnection() throws Exception {
+        var stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        stream.routeGate = new CountDownLatch(1);
+        var routeKnownWhenSessionBuilt = new java.util.concurrent.atomic.AtomicBoolean();
+        TestSession.constructionHook =
+                () -> routeKnownWhenSessionBuilt.set(stream.route(PEER_A).isPresent());
+        try {
+            var runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            // The monitor thread handles ConnectionReady 300 ms after the first data packet.
+            new Thread(
+                            () -> {
+                                try {
+                                    Thread.sleep(300);
+                                } catch (InterruptedException ignored) {
+                                }
+                                stream.routeGate.countDown();
+                            })
+                    .start();
+            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            assertTrue(routeKnownWhenSessionBuilt.get(), "Session ran before ConnectionReady");
+            awaitCondition(() -> session.packetNames.contains("initial"), "initial not dispatched");
+        } finally {
+            TestSession.constructionHook = null;
+        }
+    }
+
+    @Test
     void malformedRoutingIdPacketsReuseSessionAndPublicSessionId() throws Exception {
         var stream = new FakeStream();
         var runtime = startDeterministic(stream, new java.util.concurrent.atomic.AtomicLong());
@@ -4696,10 +4726,29 @@ final class ZLinkStreamRuntimeIngressTest {
     static class FakeStream implements ZLinkBackendStreamSocket {
         final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
                 new java.util.concurrent.ConcurrentHashMap<>();
+        // Injected delay: ConnectionReady is handled only when this gate opens.
+        volatile CountDownLatch routeGate;
 
         @Override
         public Optional<ZLinkStreamRoute> route(RoutingId rid) {
+            CountDownLatch gate = routeGate;
+            if (gate != null && gate.getCount() > 0) {
+                return Optional.empty();
+            }
             return Optional.ofNullable(routes.get(rid));
+        }
+
+        // Not annotated: the call exists only once the runtime waits for ConnectionReady.
+        public void awaitRoute(RoutingId rid, java.time.Duration timeout) {
+            CountDownLatch gate = routeGate;
+            try {
+                if (gate != null && !gate.await(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                    throw new IllegalStateException("ConnectionReady did not arrive");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
         }
 
         volatile Runnable readabilityObserver = () -> {};
