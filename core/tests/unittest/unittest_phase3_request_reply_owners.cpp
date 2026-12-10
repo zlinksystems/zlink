@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "contract_socket_pair_fixture.hpp"
+#include "sockets/common/blocking_receive_test_hook.hpp"
 #include "api/socket/part_helper_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include <atomic>
@@ -1096,6 +1097,286 @@ void test_blocking_completion_pull_observes_command_consumed_before_wait ()
     as_socket (dealer)->release_completion_poller (&pair);
     test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router);
+}
+
+enum class blocking_receive_schedule_t
+{
+    after_claim,
+    after_drain,
+    registered_waiter,
+    reply_slot_redrive
+};
+
+struct blocking_receive_barrier_t
+{
+    blocking_receive_barrier_t (blocking_receive_schedule_t schedule_) :
+        phase (schedule_ == blocking_receive_schedule_t::after_claim
+                 ? zlink::blocking_receive_test_phase_t::after_first_miss
+                 : zlink::blocking_receive_test_phase_t::before_mailbox_wait)
+    {
+    }
+
+    zlink::blocking_receive_test_phase_t phase;
+    one_shot_barrier_t barrier;
+    std::chrono::steady_clock::time_point entered_at;
+};
+
+void blocking_receive_barrier_hook (zlink::blocking_receive_test_phase_t phase_,
+                                    void *data_)
+{
+    blocking_receive_barrier_t &gate =
+      *static_cast<blocking_receive_barrier_t *> (data_);
+    if (gate.phase != phase_)
+        return;
+    zlink::test_set_blocking_receive_hook (NULL, NULL);
+    gate.entered_at = std::chrono::steady_clock::now ();
+    wait_in_one_shot_barrier (&gate.barrier);
+}
+
+struct blocking_receive_activation_t
+{
+    std::thread::id worker;
+    bool applied_by_worker = false;
+};
+
+void observe_blocking_receive_activation (void *data_, int type_, bool,
+                                          bool owns_turn_)
+{
+    blocking_receive_activation_t &activation =
+      *static_cast<blocking_receive_activation_t *> (data_);
+    if (type_ == zlink::command_t::activate_read && owns_turn_
+        && std::this_thread::get_id () == activation.worker)
+        activation.applied_by_worker = true;
+}
+
+uint64_t receive_progress_epoch (zlink::socket_base_t *core_)
+{
+    uint64_t epoch = 0;
+    core_->test_receive_owner_snapshot (&epoch, NULL, NULL);
+    return epoch;
+}
+
+void exercise_blocking_receive (blocking_receive_schedule_t schedule_)
+{
+    using clock = std::chrono::steady_clock;
+    using milliseconds = std::chrono::milliseconds;
+    const bool pause = schedule_ == blocking_receive_schedule_t::after_claim
+                       || schedule_ == blocking_receive_schedule_t::after_drain;
+    const bool redrive =
+      schedule_ == blocking_receive_schedule_t::reply_slot_redrive;
+    const int timeout = 200;
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer_a = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *dealer_b = test_context_socket (ZLINK_SOCKET_DEALER);
+    set_routing_id_text (router, "blocking-router");
+    set_routing_id_text (dealer_a, "blocking-a");
+    set_routing_id_text (dealer_b, "blocking-b");
+    contract_socket_pair_t pair_a (dealer_a, router, 1);
+    contract_socket_pair_t pair_b (dealer_b, router, 2);
+    zlink::socket_base_t *const core = as_socket (router);
+    zlink::mailbox_t *const mailbox =
+      static_cast<zlink::mailbox_t *> (core->get_mailbox ());
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVTIMEO, &timeout, sizeof (timeout)));
+
+    // Keep A's completion drain under fixture ownership. B's activation
+    // still belongs to the ROUTER command owner on the scheduled thread.
+    if (pause || redrive) {
+        TEST_ASSERT_TRUE (
+          as_socket (dealer_a)->acquire_completion_poller (&pair_a));
+    }
+    const zlink_completion_id_t a_id = send_public_request (dealer_a, "A");
+    const router_part_t a_request = receive_router_part_now (router);
+    TEST_ASSERT_NOT_EQUAL (0, a_request.reply_token);
+
+    namespace reqrep = zlink::socket_reqrep_internal;
+    const std::shared_ptr<reqrep::socket_request_reply_state_t> state =
+      core->request_reply_state ();
+    if (redrive) {
+        // Keep A's actual reply target. Simulate the other occupied slots
+        // using the same capacity setup as the receive transaction test.
+        {
+            std::lock_guard<std::mutex> lock (state->mutex);
+            state->reply_target_slots = reqrep::max_reply_target_slots;
+        }
+        send_public_request (dealer_b, "B");
+        contract_socket_pair_t::pump_owner (core);
+    }
+
+    const zlink_routing_id_t *source = NULL;
+    zlink_reply_token_t token = 0;
+    zlink_msg_t part;
+    size_t count = 0;
+    // Park an empty B pipe for the activation cases, or park B on reply
+    // admission with its request still queued for the redrive case.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_router_recv (router, &source, &token, &part, 1, &count,
+                         ZLINK_RECV_FLAGS_DONTWAIT));
+    TEST_ASSERT_FALSE (mailbox->has_command_pending_hint ());
+    (void) mailbox->wait_for_command_signal (0);
+    TEST_ASSERT_EQUAL_INT (-1, mailbox->wait_for_command_signal (0));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+
+    blocking_receive_barrier_t gate (schedule_);
+    blocking_receive_activation_t activation;
+    if (pause)
+        core->test_set_receive_command_sync_probe_hook (
+          observe_blocking_receive_activation, &activation);
+    zlink_msg_t b_request;
+    zlink_msg_t reply;
+    if (!redrive)
+        init_part (&b_request, "B");
+    if (pause || redrive)
+        init_part (&reply, "A-reply");
+
+    std::mutex done_mutex;
+    std::condition_variable done_changed;
+    bool done = false;
+    zlink_recv_result_t result = ZLINK_RECV_INTERNAL_ERROR;
+    zlink_routing_id_t received_rid = {};
+    clock::time_point finished;
+    std::thread receiver ([&] {
+        if (pause)
+            zlink::test_set_blocking_receive_hook (
+              blocking_receive_barrier_hook, &gate);
+        result = zlink_router_recv (router, &source, &token, &part, 1, &count,
+                                    ZLINK_RECV_FLAGS_NONE);
+        finished = clock::now ();
+        if (result == ZLINK_RECV_OK)
+            received_rid = *source;
+        std::lock_guard<std::mutex> lock (done_mutex);
+        done = true;
+        done_changed.notify_one ();
+    });
+
+    const bool reached = pause
+                           ? gate.barrier.wait_until_entered (1000)
+                           : zlink_test_wait_until_step (100, 1, [&] {
+                                 return core->test_command_waiter_count () != 0;
+                             });
+    const uint64_t epoch_before = receive_progress_epoch (core);
+    clock::time_point released = clock::now ();
+    zlink_submit_result_t b_submit = ZLINK_SUBMIT_INTERNAL_ERROR;
+    zlink_submit_result_t a_reply = ZLINK_SUBMIT_INTERNAL_ERROR;
+    bool pending_after_request = false;
+    bool pending_after_reply = false;
+    uint64_t epoch_after_reply = epoch_before;
+    if (reached && !redrive) {
+        zlink_completion_id_t b_id = 0;
+        b_submit = zlink_request (dealer_b, NULL, &b_request, 1,
+                                  ZLINK_SEND_FLAGS_DONTWAIT, 120000, NULL,
+                                  &b_id);
+        pending_after_request = mailbox->has_command_pending_hint ();
+    }
+    if (reached && (pause || redrive)) {
+        std::thread worker ([&] {
+            activation.worker = std::this_thread::get_id ();
+            released = clock::now ();
+            a_reply = zlink_reply (router, &a_request.source_rid,
+                                   a_request.reply_token, &reply, 1);
+        });
+        worker.join ();
+        pending_after_reply = mailbox->has_command_pending_hint ();
+        epoch_after_reply = receive_progress_epoch (core);
+    }
+    if (pause) {
+        released = clock::now ();
+        gate.barrier.release ();
+    }
+    bool completed = false;
+    {
+        std::unique_lock<std::mutex> lock (done_mutex);
+        completed = done_changed.wait_for (lock, milliseconds (1000),
+                                           [&] { return done; });
+    }
+    if (!completed)
+        (void) zlink_ctx_shutdown (get_test_context ());
+    receiver.join ();
+    if (pause)
+        core->test_set_receive_command_sync_probe_hook (NULL, NULL);
+
+    if (redrive) {
+        std::lock_guard<std::mutex> lock (state->mutex);
+        state->reply_target_slots = state->router_reply_targets.size ();
+    }
+
+    const long long elapsed = std::chrono::duration_cast<milliseconds> (
+                                finished - released).count ();
+    const long long held_us =
+      pause && reached
+        ? std::chrono::duration_cast<std::chrono::microseconds> (
+            released - gate.entered_at).count ()
+        : 0;
+    printf ("blocking receive %d: post-release=%lld ms hook=%lld us "
+            "epoch=%llu->%llu hint=%d->%d\n",
+            static_cast<int> (schedule_), elapsed, held_us,
+            static_cast<unsigned long long> (epoch_before),
+            static_cast<unsigned long long> (epoch_after_reply),
+            pending_after_request, pending_after_reply);
+    TEST_ASSERT_TRUE (reached);
+    TEST_ASSERT_TRUE (completed);
+    if (!redrive) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, b_submit);
+        assert_part_consumed (&b_request);
+    }
+    if (pause) {
+        TEST_ASSERT_EQUAL_INT (1, gate.barrier.calls.load ());
+        TEST_ASSERT_TRUE (pending_after_request);
+        TEST_ASSERT_TRUE (activation.applied_by_worker);
+    }
+    if (pause || redrive) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, a_reply);
+        assert_part_consumed (&reply);
+        TEST_ASSERT_FALSE (pending_after_reply);
+        TEST_ASSERT_GREATER_THAN_UINT64 (epoch_before, epoch_after_reply);
+    }
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+    TEST_ASSERT_EQUAL_UINT64 (1, count);
+    TEST_ASSERT_NOT_EQUAL (0, token);
+    TEST_ASSERT_EQUAL_UINT (pair_b.rids[0].size, received_rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (pair_b.rids[0].data, received_rid.data,
+                              received_rid.size);
+    TEST_ASSERT_EQUAL_STRING ("B", part_string (&part).c_str ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&part));
+
+    if (pause || redrive) {
+        zlink_completion_t completion = receive_completion_now (dealer_a);
+        TEST_ASSERT_EQUAL_UINT64 (a_id, completion.completion_id);
+        TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+        TEST_ASSERT_EQUAL_UINT64 (1, completion.reply_part_count);
+        TEST_ASSERT_EQUAL_STRING (
+          "A-reply", part_string (&completion.reply_parts[0]).c_str ());
+        zlink_completion_close (&completion);
+        as_socket (dealer_a)->release_completion_poller (&pair_a);
+    }
+    test_context_socket_close_zero_linger (dealer_b);
+    test_context_socket_close_zero_linger (dealer_a);
+    test_context_socket_close_zero_linger (router);
+    if (schedule_ == blocking_receive_schedule_t::after_drain)
+        TEST_ASSERT_LESS_THAN_INT64 (20000, held_us);
+    TEST_ASSERT_LESS_THAN_INT64 (100, elapsed);
+}
+
+void test_blocking_receive_observes_progress_after_claim ()
+{
+    exercise_blocking_receive (blocking_receive_schedule_t::after_claim);
+}
+
+void test_blocking_receive_observes_progress_after_drain ()
+{
+    exercise_blocking_receive (blocking_receive_schedule_t::after_drain);
+}
+
+void test_blocking_receive_wakes_registered_waiter ()
+{
+    exercise_blocking_receive (blocking_receive_schedule_t::registered_waiter);
+}
+
+void test_blocking_receive_wakes_after_reply_slot_redrive ()
+{
+    exercise_blocking_receive (blocking_receive_schedule_t::reply_slot_redrive);
 }
 
 void test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline ()
@@ -2365,6 +2646,14 @@ int main ()
         RUN_TEST (test_zero_copy_reply_payload_export_oom_releases_outside_poller_drain);
     if (should_run_phase3_request_test ("test_blocking_completion_pull_observes_command_consumed_before_wait"))
         RUN_TEST (test_blocking_completion_pull_observes_command_consumed_before_wait);
+    if (should_run_phase3_request_test ("test_blocking_receive_observes_progress_after_claim"))
+        RUN_TEST (test_blocking_receive_observes_progress_after_claim);
+    if (should_run_phase3_request_test ("test_blocking_receive_observes_progress_after_drain"))
+        RUN_TEST (test_blocking_receive_observes_progress_after_drain);
+    if (should_run_phase3_request_test ("test_blocking_receive_wakes_registered_waiter"))
+        RUN_TEST (test_blocking_receive_wakes_registered_waiter);
+    if (should_run_phase3_request_test ("test_blocking_receive_wakes_after_reply_slot_redrive"))
+        RUN_TEST (test_blocking_receive_wakes_after_reply_slot_redrive);
     if (should_run_phase3_request_test ("test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline"))
         RUN_TEST (test_blocking_completion_pull_overlaps_poller_and_keeps_entry_deadline);
     if (should_run_phase3_request_test ("test_blocking_request_send_drains_owned_completions_to_break_hwm_cycle"))

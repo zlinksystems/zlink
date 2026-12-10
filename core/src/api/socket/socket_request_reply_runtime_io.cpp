@@ -1577,8 +1577,13 @@ void zlink::socket_base_t::reply_target_slots_released (
     socket_receive_entry_scope_t lock (receive);
     const size_t redriven =
       xredrive_reply_token_waiters (released_slots_);
-    if (redriven != 0)
+    if (redriven != 0) {
         notify_receive_progress ();
+        // FQ reactivated a readable pipe without a mailbox command. Wake
+        // blocking receivers when the returned capacity admits its record.
+        if (router_reply_receive_slot_available ())
+            static_cast<mailbox_t *> (_mailbox)->signal ();
+    }
     errno = saved_errno;
 }
 
