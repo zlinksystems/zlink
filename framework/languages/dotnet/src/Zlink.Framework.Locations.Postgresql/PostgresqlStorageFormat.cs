@@ -11,7 +11,8 @@ internal static class PostgresqlStorageFormat
     internal const long MaxTime = 9_223_372_036_854;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static long[] OrderedUniqueLocks(IEnumerable<long> numbers) => numbers.Distinct().Order().ToArray();
+    internal static long[] OrderedUniqueLocks(IEnumerable<long> numbers) =>
+        numbers.Distinct().Order().ToArray();
 
     internal static long LockNumber(string locationNamespace, byte[] key)
     {
