@@ -93,13 +93,13 @@ The snapshot packet (`NetworkSyncObjectsV2`) contains the following.
 
 `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, and `input_feedback` are carried only on the first fragment (`index` 0) sent to that receiver at that opportunity, once even if there are several fragments.
 
-Periodic fragments are sent on unreliable channels and are not held back. A later fragment replacing an earlier one on the same channel is decided by the Core latest-per-channel rule ([STREAM socket](../../../../../../core/doc/spec/core/socket/08-stream.en.md), one latest per channel on each UDP connection). Reliable packets (§4.3) go to each receiver in the order sent. `input_feedback` is carried on the first fragment and then cleared. It is also cleared when the time axis is realigned. If several inputs are processed before the first fragment is sent, only the result of the last processed input goes out.
+Periodic fragments are sent on unreliable channels and are not held back. A later fragment replacing an earlier one on the same channel is decided by the Core latest-per-channel rule ([STREAM socket](../../../../../../core/doc/spec/core/socket/08-stream.en.md), one latest per channel on each UDP connection). Reliable packets (§4.3) go to each receiver in the order sent. `input_feedback` is carried on the first fragment and cleared once that fragment is accepted. It is also cleared when the time axis is realigned. If several inputs are processed before the first fragment is sent, only the result of the last processed input goes out.
 
-If there is no receiver, `CaptureObjects` is not called.
+If there is no receiver, `CaptureObjects` is not called. A receiver whose fragment submission from the previous opportunity has not finished skips selection at that opportunity. Its scores keep accumulating, and the first-place priority of a newly visible object carries over to the next opportunity.
 
 ### 4.1 Object selector
 
-For each receiver r and each object o visible to it, the server keeps an accumulated score s(r,o). At each opportunity every visible o adds priority × interest weight to s. `Put` gives the priority, default 1. The area of interest ([13](13-area-of-interest.ko.md), Korean only) gives the interest weight; without an area of interest every object is visible with weight 1. An o that has just become visible is packed first at that opportunity. Within the per-opportunity fragment budget K (option `SnapshotFragments`, default 4), objects are packed in descending s, and each packed o has s reset to 0.
+For each receiver r and each object o visible to it, the server keeps an accumulated score s(r,o). At each opportunity every visible o adds priority × interest weight to s. `Put` gives the priority, default 1. The area of interest ([13](13-area-of-interest.ko.md), Korean only) gives the interest weight; without an area of interest every object is visible with weight 1. An o that has just become visible is packed first at that opportunity. Within the per-opportunity fragment budget K (option `SnapshotFragments`, default 4), objects are packed in descending s, and each packed o has the score it had when packed subtracted from s (score accumulated while sending remains).
 
 s(r,o) is created at 0 when o first becomes visible to r and is removed when o is removed, when o leaves r's area of interest, when r leaves or reconnects, or when the epoch changes. After a reconnect or epoch change, the receiver restarts from a reliable full packet (§4.3).
 
@@ -107,7 +107,7 @@ The number of score entries never exceeds (number of receivers × objects visibl
 
 ### 4.2 Fragments
 
-The fragmenter cuts only at object boundaries and fits each fragment within the Core unreliable limit. Core owns the limit value; the plugin learns it only from the rejection result. Periodic fragment k (0 ≤ k < K) goes on unreliable channel `1 + k` (§6). Fragments do not wait for each other and are applied independently.
+The fragmenter cuts only at object boundaries and fits each fragment within the Core unreliable limit. Core owns the limit value; the plugin learns it only from the rejection result. For each receiver, the fragmenter uses the largest accepted fragment size as the starting size of the next fragment (starting without a bound at first and after a rebind, reconnect, or epoch change), and only when Core rejects a fragment for size does it split that fragment's object list in half and send again. Periodic fragment k (0 ≤ k < K) goes on unreliable channel `1 + k` (§6). Fragments do not wait for each other and are applied independently.
 
 If a single object exceeds the unreliable limit, that object is sent in the next reliable packet and `zlink.network_sync.objects.too_large` increases by 1.
 
