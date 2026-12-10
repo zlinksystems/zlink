@@ -3674,7 +3674,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             sessionNode.setBoundSessionSendHandler(
                     (sourceNodeRid, sourceNodeGeneration, command, payload) -> {
                         boolean accepted =
-                                sessionOwner.acceptBoundSessionSendAsync(command, payload)
+                                sessionOwner
+                                        .acceptBoundSessionSendAsync(command, payload)
                                         .toCompletableFuture()
                                         .join();
                         return boundPushCalls.incrementAndGet() == 1

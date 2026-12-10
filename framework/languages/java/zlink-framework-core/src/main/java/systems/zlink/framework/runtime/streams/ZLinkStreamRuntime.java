@@ -968,8 +968,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (current == null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        return current
-                .applyRelocationSealCommand(command)
+        return current.applyRelocationSealCommand(command)
                 .thenCompose(
                         reply ->
                                 reply == null || reply.sealed()

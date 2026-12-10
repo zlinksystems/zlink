@@ -18,8 +18,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
-import systems.zlink.framework.runtime.streams.ZLinkStreamBindingIndex;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
+import systems.zlink.framework.runtime.streams.ZLinkStreamBindingIndex;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkSessionActor;
@@ -318,9 +318,21 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             Duration sessionRelocationSealTimeout,
             LongSupplier bindingGenerations,
             LongSupplier nanoTime) {
-        this(spotNode, stream, sessionRid, actors, serializer, localActorDispatcher,
-                nativeSessionRelayAttached, defaultCodec, flow, sessionRelocationSealTimeout,
-                bindingGenerations, nanoTime, null, () -> true);
+        this(
+                spotNode,
+                stream,
+                sessionRid,
+                actors,
+                serializer,
+                localActorDispatcher,
+                nativeSessionRelayAttached,
+                defaultCodec,
+                flow,
+                sessionRelocationSealTimeout,
+                bindingGenerations,
+                nanoTime,
+                null,
+                () -> true);
     }
 
     public ZLinkSessionActorsRuntime(
@@ -337,9 +349,21 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             LongSupplier bindingGenerations,
             ZLinkStreamBindingIndex bindingIndex,
             BooleanSupplier pushAdmissionOpen) {
-        this(spotNode, stream, sessionRid, actors, serializer, localActorDispatcher,
-                nativeSessionRelayAttached, defaultCodec, flow, sessionRelocationSealTimeout,
-                bindingGenerations, System::nanoTime, bindingIndex, pushAdmissionOpen);
+        this(
+                spotNode,
+                stream,
+                sessionRid,
+                actors,
+                serializer,
+                localActorDispatcher,
+                nativeSessionRelayAttached,
+                defaultCodec,
+                flow,
+                sessionRelocationSealTimeout,
+                bindingGenerations,
+                System::nanoTime,
+                bindingIndex,
+                pushAdmissionOpen);
     }
 
     private ZLinkSessionActorsRuntime(
@@ -357,7 +381,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             LongSupplier nanoTime,
             ZLinkStreamBindingIndex bindingIndex,
             BooleanSupplier pushAdmissionOpen) {
-        this.bindingIndex = bindingIndex == null ? new ZLinkStreamBindingIndex(stateLane) : bindingIndex;
+        this.bindingIndex =
+                bindingIndex == null ? new ZLinkStreamBindingIndex(stateLane) : bindingIndex;
         this.pushRoutes = this.bindingIndex.forSession(this, pushAdmissionOpen, stream, sessionRid);
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
         this.bindingGenerations = Objects.requireNonNull(bindingGenerations, "bindingGenerations");
@@ -492,13 +517,18 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         "Session disconnected while relocation state was pending"));
         CompletionStage<Void> retired =
                 stopped == null ? CompletableFuture.completedFuture(null) : stopped.retired();
-        return retired.thenCompose(ignoredRetirement -> CompletableFuture.allOf(
-                        current.stream()
-                                .map(
-                                        actor ->
-                                                notifyDisconnectedSafely(
-                                                        actor, timeout, deadline, forcedStop))
-                                .toArray(CompletableFuture[]::new)))
+        return retired.thenCompose(
+                        ignoredRetirement ->
+                                CompletableFuture.allOf(
+                                        current.stream()
+                                                .map(
+                                                        actor ->
+                                                                notifyDisconnectedSafely(
+                                                                        actor,
+                                                                        timeout,
+                                                                        deadline,
+                                                                        forcedStop))
+                                                .toArray(CompletableFuture[]::new)))
                 .handle(
                         (ignored, error) ->
                                 CompletableFuture.allOf(
@@ -898,7 +928,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         CompletionStage<Void> publication =
                                                                 pushRoutes.publish(
                                                                         actor.actorId(),
-                                                                        actor.ref().objectGeneration(),
+                                                                        actor.ref()
+                                                                                .objectGeneration(),
                                                                         actor.bindingGeneration(),
                                                                         actor.actorSlot());
                                                         return new BindingPublication(
@@ -907,7 +938,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             .thenCompose(
                                     publication -> {
                                         finishBindingInstall(actor, publication.cleanup());
-                                        return publication.indexed()
+                                        return publication
+                                                .indexed()
                                                 .thenCompose(ignored -> publication.physical())
                                                 .thenApply(ignored -> actor);
                                     });
@@ -1081,8 +1113,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                             if (!replacementExists) {
                                 StoredBindingRoute route = bindingRoutes.remove(actor.actorId());
                                 if (route != null) {
-                                    retired = pushRoutes.retire(
-                                            actor.actorId(), route.bindingGeneration());
+                                    retired =
+                                            pushRoutes.retire(
+                                                    actor.actorId(), route.bindingGeneration());
                                 }
                                 IngressGate removed = ingressGates.remove(actor.actorId());
                                 if (removed != null) {
@@ -1108,7 +1141,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                 removal == null
                                         ? CompletableFuture.<Void>completedFuture(null)
                                         : removal.retired()
-                                                .thenCompose(ignored -> finishRemoval(actor, removal.cleanup())))
+                                                .thenCompose(
+                                                        ignored ->
+                                                                finishRemoval(
+                                                                        actor, removal.cleanup())))
                 .whenComplete(
                         (ignored, failure) -> {
                             // Callers may discard the stage, so report failures here.
@@ -1146,7 +1182,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private record BindingCleanup(List<HeldIngress> held, SealTerminal seal) {}
 
     private record BindingPublication(
-            BindingCleanup cleanup, CompletionStage<Void> physical, CompletionStage<Void> indexed) {}
+            BindingCleanup cleanup,
+            CompletionStage<Void> physical,
+            CompletionStage<Void> indexed) {}
 
     private record BindingRemoval(BindingCleanup cleanup, CompletionStage<Void> retired) {}
 
@@ -1390,14 +1428,16 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         if (stopped == null) {
             return;
         }
-        stopped.retired().whenComplete(
-                (ignored, retirementFailure) -> {
-                    if (retirementFailure != null) failure.addSuppressed(retirementFailure);
-                    finishRelocationClose(stopped, failure, actorId);
-                });
+        stopped.retired()
+                .whenComplete(
+                        (ignored, retirementFailure) -> {
+                            if (retirementFailure != null) failure.addSuppressed(retirementFailure);
+                            finishRelocationClose(stopped, failure, actorId);
+                        });
     }
 
-    private void finishRelocationClose(StopRelocationState stopped, Throwable failure, String actorId) {
+    private void finishRelocationClose(
+            StopRelocationState stopped, Throwable failure, String actorId) {
         try {
             stream.disconnectPeer(sessionRid);
         } catch (RuntimeException disconnectFailure) {
@@ -1814,7 +1854,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                     flight.actor()
                                             .commitPreparedNativeActorRoute(flight.targetActor());
                                     // Relocation changes the ingress destination only. The indexed
-                                    // outbound generation, physical Session and actor slot stay current.
+                                    // outbound generation, physical Session and actor slot stay
+                                    // current.
                                     bindingRoutes.put(
                                             flight.command().actor().actorId(),
                                             current.toTarget(
