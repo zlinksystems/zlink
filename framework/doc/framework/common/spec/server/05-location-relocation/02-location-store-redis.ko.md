@@ -446,6 +446,7 @@ golden fixture로 검증하는 key·value byte — 만으로 다음을 확인한
   다르게 맞춰도 결과가 같다.
 - Cursor는 4,096 bytes까지 opaque하게 왕복하고 page는 1,000 item·4 MiB bound를 지킨다.
 - Cancellation이나 결과 유실 뒤 직접 읽기와 version으로 commit 여부를 재구성할 수 있다.
+- `StoreNow`에 retention을 더한 만료 시각이 9,223,372,036,854이면 commit되고, 1 ms 더 크면 argument validation error이며 mutation은 0이다.
 - Redis provider public declaration에 authority·reservation·aggregate DTO, script와 key
   layout type이 없다.
 - 같은 Redis와 분리 Redis 구성에서 Location Store와 Relocation Store를 각각 등록해 사용할

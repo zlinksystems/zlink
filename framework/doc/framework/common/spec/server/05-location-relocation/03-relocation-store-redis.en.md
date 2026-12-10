@@ -333,6 +333,7 @@ verifies with the store record golden fixture. Each item leads to one test.
   reference.
 - A payload that failed before Location Store publication becomes an orphan-cleanup target after
   retention expiry.
+- In `Put` and `Renew`, an expiry of provider current time plus retention equal to 9,223,372,036,854 succeeds, and one millisecond more returns an argument validation error without changing the payload or its expiry.
 - Location Store and Relocation Store can each be registered on the same Redis and on different
   Redis configurations.
 - The SPI has no operation for querying Actor/Spot move history.
