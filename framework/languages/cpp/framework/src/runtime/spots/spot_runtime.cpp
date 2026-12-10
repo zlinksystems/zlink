@@ -1,46 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
-
-#include <zlink/framework/contracts/configuration/zlink_builder.hpp>
-
-#include "runtime/actors/actor_gateway_runtime.hpp"
-#include "runtime/channels/channel_reply_writer.hpp"
-#include "runtime/channels/channel_runtime.hpp"
-#include "runtime/channels/channel_runtime_manager.hpp"
-#include "runtime/channels/route_channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
-#include "runtime/diagnostics/monitoring_runtime.hpp"
-#include "runtime/diagnostics/runtime_metrics.hpp"
-#include "runtime/diagnostics/message_flow_tracer.hpp"
-#include "runtime/dispatch/offload_executor.hpp"
-#include "runtime/execution/actor_execution_context.hpp"
-#include "runtime/execution/serial_execution_queue.hpp"
-#include "runtime/stateful/accepted_actor_record.hpp"
-#include "runtime/execution/task_result.hpp"
-#include "runtime/locations/actor_authority_payload.hpp"
-#include "runtime/locations/authority_key_codec.hpp"
-#include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/sha256.hpp"
-#include "runtime/mesh/mesh_node_runtime.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
-#include "runtime/configuration/request_defaults.hpp"
-#include "runtime/messaging/client_call_codec.hpp"
-#include "runtime/messaging/envelope_codec.hpp"
-#include "runtime/spots/instance_spot_application.hpp"
-#include "runtime/messaging/request_failure_mapper.hpp"
-#include "runtime/messaging/request_deadline.hpp"
-#include "runtime/messaging/submit_result_mapper.hpp"
-#include "runtime/spots/spot_route_internal_dispatcher.hpp"
-#include "runtime/diagnostics/flow_context.hpp"
-#include "runtime/spots/spot_route_packets.hpp"
-#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
-#include "runtime/timers/core_timer_drain_loop.hpp"
-#include "runtime/utils/uuid.hpp"
-
+#include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
-
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/timers.hpp>
 #include <zlink/Contracts/Errors/errors.hpp>
@@ -48,7 +12,6 @@
 #include <zlink/Contracts/Messaging/received.hpp>
 #include <zlink/Contracts/Messaging/topic_message.hpp>
 #include <zlink/Contracts/Sockets/results.hpp>
-
 #include <algorithm>
 #include <charconv>
 #include <cassert>
@@ -68,7 +31,6 @@
 
 namespace zlink::framework
 {
-
 namespace service = runtime::host;
 
 namespace
@@ -80,303 +42,6 @@ using detail::report_actor_dispatch_stage_trace_lazy;
 using detail::report_spot_dispatch_error;
 using detail::resolve_target_spot_generation;
 
-const char *metric_spot_kind (const detail::spot_context_state_t &context) noexcept
-{
-    return context.is_entry_spot () ? "entry" : context.is_instance_spot () ? "instance" : "user";
-}
-
-struct spot_handler_terminal_t : task_completion_source_t<zlink::message_t>
-{
-    std::function<void ()> release_admission;
-    runtime::handler_entry_t before_application_handler;
-    std::optional<std::pair<zlink::message_t, spot_inbound_message_t>> carrier;
-};
-
-void settle_handler_admission_once (
-  const std::shared_ptr<spot_handler_terminal_t> &terminal) noexcept
-{
-    if (!terminal)
-        return;
-    terminal->before_application_handler = {};
-    auto owned = std::move (terminal->release_admission);
-    if (!owned)
-        return;
-    try {
-        owned ();
-    }
-    catch (...) {
-    }
-}
-
-std::string spot_mesh_channel_name (const std::shared_ptr<detail::spot_context_state_t> &state)
-{
-    if (state && !state->spot_name.empty ()) {
-        return state->spot_name;
-    }
-    return "spot-mesh";
-}
-
-std::optional<std::string>
-optional_spot_route_channel_name (const std::shared_ptr<detail::spot_context_state_t> &state)
-{
-    if (!state || !state->node || !state->channel_runtime) {
-        return std::nullopt;
-    }
-    struct route_channel_projection_t
-    {
-        std::shared_ptr<detail::channel_runtime_state_t> channel_runtime;
-        std::optional<std::string> configured;
-        std::optional<std::string> accepted;
-    };
-    const auto projection =
-      state->node->lane
-        .run ([&] {
-            route_channel_projection_t result{.channel_runtime = state->channel_runtime,
-                                              .configured =
-                                                state->node->snapshot.spot_route_channel_name};
-            if (state->node->snapshot.accepted_route_channels.size () == 1) {
-                result.accepted =
-                  state->node->snapshot.accepted_route_channels.front ().channel_name;
-            }
-            return result;
-        })
-        .get ();
-    if (!projection.channel_runtime)
-        return std::nullopt;
-    return projection.channel_runtime->lane
-      .run ([&] () -> std::optional<std::string> {
-          if (projection.configured) {
-              if (projection.channel_runtime->route_channels.find (*projection.configured)
-                  != projection.channel_runtime->route_channels.end ()) {
-                  return projection.configured;
-              }
-          }
-          if (projection.channel_runtime->route_channels.size () == 1) {
-              return projection.channel_runtime->route_channels.begin ()->first;
-          }
-          if (projection.accepted) {
-              if (projection.channel_runtime->route_channels.find (*projection.accepted)
-                  != projection.channel_runtime->route_channels.end ()) {
-                  return projection.accepted;
-              }
-          }
-          return std::nullopt;
-      })
-      .get ();
-}
-
-runtime::messaging::message_parts_t
-encode_spot_route_parts (runtime::messaging::message_kind_t kind,
-                         const std::string &route_channel_name,
-                         const std::string &packet_name,
-                         zlink::message_t payload,
-                         std::chrono::milliseconds timeout,
-                         std::map<std::string, std::string> metadata)
-{
-    runtime::messaging::client_call_codec_t codec;
-    auto header = codec.create_envelope (kind, route_channel_name, packet_name, timeout);
-    header.metadata = std::move (metadata);
-    runtime::messaging::envelope_codec_t envelope;
-    return envelope.encode_raw_body_parts (header, std::move (payload));
-}
-
-std::exception_ptr
-spot_request_terminal_exception (runtime::foundation::operation_terminal_t terminal)
-{
-    switch (terminal) {
-        case runtime::foundation::operation_terminal_t::timed_out:
-            return std::make_exception_ptr (detail::make_boundary_exception (
-              detail::boundary_error_t::timed_out, "SPOT mesh request timed out"));
-        case runtime::foundation::operation_terminal_t::cancelled:
-            return detail::make_cancellation_exception ("SPOT mesh request was cancelled");
-        case runtime::foundation::operation_terminal_t::transport_failed:
-        case runtime::foundation::operation_terminal_t::route_unavailable:
-            return std::make_exception_ptr (detail::make_boundary_exception (
-              detail::boundary_error_t::disconnected, "SPOT mesh request lost its connection"));
-        case runtime::foundation::operation_terminal_t::shutdown:
-            return std::make_exception_ptr (detail::make_boundary_exception (
-              detail::boundary_error_t::shutdown,
-              "SPOT mesh request stopped because the runtime is shutting down"));
-        case runtime::foundation::operation_terminal_t::completed:
-            break;
-    }
-    return std::make_exception_ptr (
-      framework_exception_t (framework_error_kind_t::internal_failure,
-                             "SPOT mesh request completed without a terminal result"));
-}
-
-request_task_t<runtime::messaging::message_parts_t>
-request_spot_parts_async (service::spot_handle_t egress,
-                          const zlink::routing_id_t &target_node_rid,
-                          const spot_id_t &target_spot_id,
-                          std::uint64_t target_generation,
-                          runtime::messaging::message_parts_t parts,
-                          std::chrono::milliseconds timeout)
-{
-    auto source =
-      std::make_shared<task_completion_source_t<runtime::messaging::message_parts_t>> ();
-    auto output = source->task ();
-    auto admitted = co_await detail::request_admission_source_t{};
-    detail::observe_request_failure (output, admitted);
-    try {
-        const auto &native_parts = parts.items ();
-        if (native_parts.empty ()) {
-            source->complete (result_t<runtime::messaging::message_parts_t>::failure (
-              framework_error_kind_t::protocol_error,
-              "SPOT mesh request requires at least one message part"));
-            co_return co_await output;
-        }
-        service::pending_operation_t operation_id;
-        const auto submitted = co_await egress.request_to_spot (
-          target_node_rid, target_spot_id, target_generation, native_parts, operation_id,
-          zlink::send_flags_t::none, timeout, {},
-          [source] (runtime::foundation::operation_terminal_t terminal,
-                    result_t<std::vector<zlink::message_t>> decoded) mutable {
-              if (terminal != runtime::foundation::operation_terminal_t::completed) {
-                  source->complete (
-                    detail::result_access_t::failure<runtime::messaging::message_parts_t> (
-                      spot_request_terminal_exception (terminal)));
-                  return;
-              }
-              if (!decoded) {
-                  source->complete (detail::propagate_failure<runtime::messaging::message_parts_t> (
-                    decoded, "SPOT mesh request reply decode failed"));
-                  return;
-              }
-              source->complete (result_t<runtime::messaging::message_parts_t>::success (
-                runtime::messaging::message_parts_t (std::move (decoded.value ()))));
-          });
-        if (submitted != zlink::submit_result_t::ok) {
-            source->complete (
-              detail::result_access_t::failure<runtime::messaging::message_parts_t> (
-                runtime::messaging::map_submit_result_exception (
-                  submitted, "SPOT mesh request was not submitted")));
-            co_return co_await output;
-        }
-        co_await detail::request_admitted_t{};
-    }
-    catch (const framework_exception_t &error) {
-        source->complete (
-          detail::result_access_t::failure<runtime::messaging::message_parts_t> (error));
-    }
-    catch (const zlink::request_error_t &error) {
-        source->complete (detail::result_access_t::failure<runtime::messaging::message_parts_t> (
-          runtime::messaging::map_request_result_exception (error.result (), error.what ())));
-    }
-    catch (const zlink::submit_error_t &error) {
-        source->complete (detail::result_access_t::failure<runtime::messaging::message_parts_t> (
-          runtime::messaging::map_submit_result_exception (error.result (), error.what ())));
-    }
-    catch (const std::exception &error) {
-        source->complete (
-          detail::is_cancellation_exception (error)
-            ? detail::result_access_t::failure<runtime::messaging::message_parts_t> (
-                std::current_exception ())
-            : result_t<runtime::messaging::message_parts_t>::failure (
-                framework_error_kind_t::internal_failure, error.what ()));
-    }
-    co_return co_await output;
-}
-
-request_task_t<runtime::messaging::message_parts_t>
-request_spot_mesh_parts (std::shared_ptr<detail::spot_context_state_t> state,
-                         node_rid_t node_rid,
-                         spot_id_t spot_id,
-                         runtime::messaging::message_parts_t parts,
-                         std::chrono::milliseconds timeout)
-{
-    if (!state) {
-        co_return result_t<runtime::messaging::message_parts_t>::failure (
-          framework_error_kind_t::protocol_error, "SPOT context is not configured");
-    }
-    auto native = state->native_spot.lock ();
-    if (!native) {
-        co_return result_t<runtime::messaging::message_parts_t>::failure (
-          framework_error_kind_t::not_found, "SPOT mesh route requires a running native Spot");
-    }
-    try {
-        const auto target_node_rid = zlink::routing_id_t::from (std::string (node_rid.value ()));
-        const auto target_generation =
-          co_await resolve_target_spot_generation (state->node, target_node_rid, spot_id);
-        if (!target_generation) {
-            co_return result_t<runtime::messaging::message_parts_t>::failure (
-              framework_error_kind_t::not_found,
-              "SPOT mesh request target generation is unavailable");
-        }
-        co_return co_await detail::request_submission (request_spot_parts_async (
-          *native, target_node_rid, spot_id, *target_generation, std::move (parts), timeout));
-    }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<runtime::messaging::message_parts_t> (error);
-    }
-    catch (const std::exception &error) {
-        co_return result_t<runtime::messaging::message_parts_t>::failure (
-          framework_error_kind_t::internal_failure, error.what ());
-    }
-}
-
-request_task_t<zlink::message_t>
-request_spot_mesh_message (const std::shared_ptr<detail::spot_context_state_t> &state,
-                           node_rid_t node_rid,
-                           spot_id_t spot_id,
-                           runtime::messaging::message_parts_t parts,
-                           std::chrono::milliseconds timeout)
-{
-    auto source = std::make_shared<task_completion_source_t<zlink::message_t>> ();
-    auto output = source->task ();
-    auto reply = request_spot_mesh_parts (state, std::move (node_rid), std::move (spot_id),
-                                          std::move (parts), timeout);
-    auto admitted = detail::request_task_access_t::admission_source (reply);
-    auto physical_reply = detail::request_task_access_t::physical_reply (reply);
-    detail::observe_task_completion (
-      physical_reply,
-      [source] (const result_t<runtime::messaging::message_parts_t> &reply_result) mutable {
-          try {
-              if (!reply_result) {
-                  source->complete (detail::propagate_failure<zlink::message_t> (
-                    reply_result, "SPOT mesh request failed"));
-                  return;
-              }
-              runtime::messaging::envelope_codec_t envelope;
-              auto reply_header = envelope.decode_header (reply_result.value (), false);
-              if (!reply_header) {
-                  source->complete (result_t<zlink::message_t>::failure (
-                    reply_header.error_kind (), reply_header.error ()
-                                                  ? reply_header.error ()->what ()
-                                                  : "SPOT route reply header decode failed"));
-                  return;
-              }
-              if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
-                  runtime::messaging::request_failure_mapper_t failure_mapper;
-                  source->complete (detail::result_access_t::failure<zlink::message_t> (
-                    failure_mapper.error_header_exception (
-                      reply_header.value ().error_code.value_or ("request_failed"),
-                      reply_header.value ().error_message.value_or ("SPOT route request failed"),
-                      "SPOT route request")));
-                  return;
-              }
-              auto body = envelope.decode_body (reply_result.value ());
-              if (!body) {
-                  source->complete (detail::propagate_failure<zlink::message_t> (
-                    body, "SPOT route reply body decode failed"));
-                  return;
-              }
-              source->complete (result_t<zlink::message_t>::success (body.value ()));
-          }
-          catch (const framework_exception_t &error) {
-              source->complete (detail::result_access_t::failure<zlink::message_t> (error));
-          }
-          catch (const std::exception &error) {
-              source->complete (result_t<zlink::message_t>::failure (
-                framework_error_kind_t::internal_failure, error.what ()));
-          }
-          catch (...) {
-              source->complete (result_t<zlink::message_t>::failure (
-                framework_error_kind_t::internal_failure, "SPOT route reply processing failed"));
-          }
-      });
-    return request_task_t<zlink::message_t> (std::move (output), std::move (admitted));
-}
 } // namespace
 
 namespace detail
@@ -1093,2168 +758,933 @@ service::spot_close_begin_t spot_context_state_t::local_close_step ()
     };
 }
 
-namespace
+} // namespace detail
+
+} // namespace zlink::framework
+
+namespace zlink::framework::detail
 {
 
-/* Runs a Close Store step (step 1 or 4). A Close that holds its own
- * lifecycle item (`resume`) runs the step on the Framework blocking-call
- * executor, so the item returns its turn while the Location Store works and
- * resumes through the gate (handler turn and execution gate §7); a step that
- * cannot start there ends with ShuttingDown. A Close without its own item
- * runs in its caller's turn, and the step runs there. */
-template <typename T>
-task_t<T> run_close_step (std::function<task_t<T> ()> step, const detail::task_scheduler_t &resume)
+std::optional<framework_error_kind_t>
+spot_node_builder_state_t::actor_destroy_rejection (const std::string &key) const
 {
-    if (!resume)
-        return step ();
-    return runtime::run_blocking_step<T> (std::move (step));
+    const auto found = destroying_actors.find (key);
+    if (found == destroying_actors.end ())
+        return std::nullopt;
+    return found->second->closing_accepted ? framework_error_kind_t::not_found
+                                           : framework_error_kind_t::unavailable;
 }
 
-} // namespace
-
-void spot_context_state_t::close_now (
-  service::spot_close_begin_t begin,
-  service::spot_close_done_t done,
-  detail::task_scheduler_t resume,
-  spot_close_reason_t reason,
-  std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
-  std::chrono::system_clock::time_point deadline,
-  std::stop_token cleanup_cancellation)
+void spot_serial_executor_t::attach_preparation (const std::shared_ptr<preparation_t> &preparation)
 {
-    auto owner = state_lane_owner ();
-    if (!owner) {
-        done (result_t<bool>::success (false));
-        return;
-    }
-    const auto start =
-      owner->lane
-        .run ([this, &owner, reason] {
-            close_start_t result;
-            // Idle cleanup sealed the activation first.
-            if (close_reservation != 0)
-                return result;
-            if (node.get () != owner.get ())
-                return result;
-            if (closed) {
-                result.path = close_path_t::failed;
-                return result;
-            }
-            // Actor membership keeps admission and authority. A Join or leave
-            // accepted earlier on this lane has decided its membership.
-            if (reason != spot_close_reason_t::host_shutdown && actor_count != 0)
-                return result;
-            result.path = close_path_t::start;
-            result.kind = metric_spot_kind (*this);
-            result.token = reserve_close_core (*owner, close_reservation_kind_t::explicit_close);
-            if (reason == spot_close_reason_t::host_shutdown) {
-                result.authority_begin = local_close_step ();
-            } else if (is_instance_spot () && owner->begin_instance_spot_close) {
-                result.authority_begin = [begin = owner->begin_instance_spot_close, id = spot_id,
-                                          name = spot_name, generation = object_generation,
-                                          owner_generation = authority_owner_generation] {
-                    return begin (id, name, generation, owner_generation);
-                };
-            } else if (!is_instance_spot () && !is_entry_spot () && owner->begin_user_spot_close) {
-                result.authority_begin = [begin = owner->begin_user_spot_close, id = spot_id,
-                                          generation = object_generation,
-                                          owner_generation = authority_owner_generation] {
-                    return begin (id, generation, owner_generation);
-                };
-            } else {
-                result.authority_begin = local_close_step ();
-            }
-            return result;
-        })
-        .get ();
-    if (start.path == close_path_t::not_executed) {
-        done (result_t<bool>::success (false));
-        return;
-    }
-    if (start.path == close_path_t::failed) {
-        done (result_t<bool>::failure (framework_error_kind_t::unavailable,
-                                       "Spot Close failed after admission was sealed"));
-        return;
-    }
+    std::atomic_store (&_preparation, preparation);
+    preparation->release_aliases =
+      [weak_self = weak_from_this (), weak_preparation = std::weak_ptr (preparation),
+       previous = std::move (preparation->release_aliases)] (result_t<void> result) mutable {
+          try {
+              if (auto self = weak_self.lock ()) {
+                  auto expected = weak_preparation.lock ();
+                  if (std::atomic_compare_exchange_strong (&self->_preparation, &expected,
+                                                           std::shared_ptr<preparation_t>{}))
+                      self->update_preparation_policy ({});
+              }
+          }
+          catch (...) {
+              if (result)
+                  result = detail::current_exception_result<void> ();
+          }
+          return previous ? previous (std::move (result)) : result;
+      };
+    update_preparation_policy (preparation);
+}
 
-    // The Close ends its reservation in the same lane turn that takes the
-    // merged requests, so every merged request receives this result.
-    const auto token = start.token;
-    auto settle = [self = shared_from_this (), owner, done, token,
-                   kind = start.kind] (result_t<bool> result) {
-        auto merged = owner->lane
-                        .run ([&] {
-                            self->clear_close_reservation_core (token);
-                            return std::exchange (self->merged_close_results, {});
-                        })
-                        .get ();
-        if (result && result.value ()) {
-            runtime::runtime_metrics_t metrics (owner->monitoring);
-            if (metrics.enabled ())
-                metrics.updown ("zlink.spot.count", "{spot}", -1,
-                                {{"mesh_name", owner->snapshot.name}, {"spot_kind", kind}});
+std::shared_ptr<spot_serial_executor_t::preparation_t>
+spot_serial_executor_t::begin_preparation (std::shared_ptr<detail::deferred_barrier_t> lifecycle)
+{
+    auto preparation = std::make_shared<preparation_t> ();
+    if (!lifecycle) {
+        auto reserved = _spot_queue->reserve_barrier_next ("spot-preparation");
+        if (!reserved)
+            throw *reserved.error ();
+        lifecycle = reserved.value ();
+        preparation->admission =
+          std::make_shared<const preparation_t::admission_t> (preparation_t::closed_t{});
+    } else {
+        // An existing lifecycle operation has no activation record to admit.
+        // Close retains every pending intent until its own terminal.
+        preparation->admission =
+          std::make_shared<const preparation_t::admission_t> (preparation_t::first_record_t{});
+    }
+    preparation->lifecycle = std::move (lifecycle);
+    try {
+        attach_preparation (preparation);
+    }
+    catch (...) {
+        finish_preparation ();
+        throw;
+    }
+    return preparation;
+}
+
+void spot_serial_executor_t::admit_preparation_message (std::shared_ptr<const void> message)
+{
+    auto preparation = std::atomic_load (&_preparation);
+    if (!preparation)
+        return;
+    auto admission = std::atomic_load (&preparation->admission);
+    if (!admission || !std::holds_alternative<preparation_t::closed_t> (*admission))
+        return;
+    if (std::atomic_compare_exchange_strong (&preparation->admission, &admission,
+                                             std::make_shared<const preparation_t::admission_t> (
+                                               preparation_t::first_record_t{std::move (message)})))
+        update_preparation_policy (preparation);
+}
+
+void spot_serial_executor_t::close_preparation_admission ()
+{
+    if (const auto preparation = std::atomic_load (&_preparation)) {
+        std::atomic_store (
+          &preparation->admission,
+          std::make_shared<const preparation_t::admission_t> (preparation_t::closed_t{}));
+        update_preparation_policy (preparation);
+    }
+}
+
+void spot_serial_executor_t::open_preparation_admission ()
+{
+    if (const auto preparation = std::atomic_load (&_preparation)) {
+        std::atomic_store (&preparation->admission,
+                           std::shared_ptr<const preparation_t::admission_t>{});
+        update_preparation_policy ({});
+    }
+}
+
+task_t<void>
+spot_serial_executor_t::finish_preparation (detail::deferred_barrier_t::async_work_t cleanup)
+{
+    auto preparation = std::atomic_load (&_preparation);
+    if (!preparation)
+        return task_t<void> (result_t<void>::success ());
+    auto release = std::exchange (preparation->release_aliases, {});
+    if (!release)
+        return preparation->terminal.task ();
+    // The terminal is published after the lifecycle barrier has completed. Barrier
+    // completion releases the node and schedules the next drain on the executors, so a
+    // waiter that resumes at the terminal (the host closing its executors after a
+    // failed startup) must not run ahead of that tail.
+    auto settle = [preparation, release = std::move (release)] (
+                    result_t<void> result, const auto &complete_barrier) mutable {
+        std::atomic_store (&preparation->admission,
+                           std::shared_ptr<const preparation_t::admission_t>{});
+        // The terminal publisher consumes this operation's alias chain once;
+        // every other publisher waits for the same task.
+        result = release (std::move (result));
+        try {
+            complete_barrier (result);
         }
-        done (result);
-        for (auto &waiter : merged)
-            waiter (result);
+        catch (...) {
+            preparation->terminal.complete (result);
+            throw;
+        }
+        preparation->terminal.complete (result);
+        return result;
     };
-    service::after_close_step (
-      run_close_step<service::spot_close_commit_t> (
-        begin ? std::move (begin) : start.authority_begin, resume),
-      resume,
-      [self = shared_from_this (), owner, token, settle, reason, resume, operation, deadline,
-       cleanup_cancellation] (result_t<service::spot_close_commit_t> commit) mutable {
-          if (!commit) {
-              settle (result_t<bool>::failure (commit.error_kind (),
-                                               commit.error () ? commit.error ()->what ()
-                                                               : "Spot Close step 1 failed"));
+    const auto activated = preparation->lifecycle->activate_async (
+      [self = shared_from_this (), cleanup = std::move (cleanup), settle] (auto complete) {
+          auto finish = [settle, complete] (result_t<void> result) mutable {
+              (void) settle (std::move (result),
+                             [&complete] (const result_t<void> &settled) { complete (settled); });
+          };
+          if (!cleanup) {
+              finish (result_t<void>::success ());
               return;
           }
-          if (!commit.value ().release) {
-              // Step 1 ended the Close and left the authority unchanged.
-              settle (std::move (commit.value ().result));
-              return;
+          try {
+              self->close_preparation_admission ();
+              cleanup (finish);
           }
-          self->run_local_close_steps (owner, token, std::move (commit.value ().release),
-                                       std::move (commit.value ().reincarnate),
-                                       std::move (commit.value ().discard_reincarnation),
-                                       std::move (settle), std::move (resume), reason, operation,
-                                       deadline, cleanup_cancellation);
+          catch (...) {
+              finish (detail::current_exception_result<void> ());
+          }
       });
+    if (!activated)
+        (void) settle (activated, [] (const result_t<void> &) {});
+    return preparation->terminal.task ();
 }
 
-void spot_context_state_t::run_local_close_steps (
-  const std::shared_ptr<spot_node_builder_state_t> &owner,
-  std::uint64_t token,
-  std::function<task_t<bool> ()> release,
-  std::function<task_t<authority_snapshot_t> ()> reincarnate,
-  std::function<task_t<bool> (const authority_snapshot_t &)> discard_reincarnation,
-  service::spot_close_done_t done,
-  detail::task_scheduler_t resume,
-  spot_close_reason_t reason,
-  std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
-  std::chrono::system_clock::time_point deadline,
-  std::stop_token cleanup_cancellation)
+void spot_serial_executor_t::execution_operation_changed ()
 {
-    struct initialize_reincarnation_t
-    {
-        static task_t<bool> run (std::shared_ptr<spot_context_state_t> self,
-                                 std::shared_ptr<spot_node_builder_state_t> owner,
-                                 authority_snapshot_t next,
-                                 std::shared_ptr<const void> original,
-                                 std::shared_ptr<spot_serial_executor_t::preparation_t> operation)
-        {
-            spot_node_runtime_t node (owner);
-            auto creating = [&] {
-                const auto command =
-                  std::static_pointer_cast<const instance_spot_retained_message_t> (original);
-                // The retained activation carries the v1 multipart envelope; the
-                // initial message is its body and the flow fields live in its header.
-                auto decoded = runtime::messaging::decode_instance_spot_application (
-                  command->original_activation->application_payload,
-                  command->original_activation->activation.request
-                    ? runtime::messaging::message_kind_t::request
-                    : runtime::messaging::message_kind_t::command,
-                  message_flow_tracer_t (owner->dispatch).flow_tracing ());
-                auto &decoded_header = decoded.value ().header;
-                auto flow = runtime::flow_context_t::enter (
-                  decoded_header.flow_id
-                    ? std::make_optional (std::string (*decoded_header.flow_id))
-                    : std::nullopt,
-                  decoded_header.flow_origin, message_flow_tracer_t (owner->dispatch).mode (),
-                  flow_origin_t::inbound, std::nullopt);
-                return node.create_spot_context (
-                  command->original_activation->activation.target.stable_type, self->spot_id,
-                  std::move (decoded.value ().body), next.object_generation,
-                  next.allocation.target.mesh_name, {}, next.authority_owner_generation,
-                  self->serial_queue, nullptr, operation);
-            }();
-            try {
-                const auto created = co_await creating;
-                co_return created->state == spot_create_state_t::created;
-            }
-            catch (const framework_exception_t &) {
-                throw;
-            }
-            catch (const std::exception &error) {
-                // Async creation bypasses run_blocking_step's synchronous
-                // catch; Close consumers require the same Framework failure.
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             error.what ());
-            }
-            catch (...) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             "Spot creation failed");
-            }
-        }
-    };
-    // Steps 3 and 4: OnClosing once, local cleanup, then the fenced release.
-    auto finish = [self = shared_from_this (), owner, token, release = std::move (release),
-                   reincarnate = std::move (reincarnate), done,
-                   discard_reincarnation = std::move (discard_reincarnation), resume, reason,
-                   operation, deadline, cleanup_cancellation] () mutable {
-        const bool sealed =
-          owner->lane.run ([&] { return self->close_reservation == token && self->closed; }).get ();
-        if (!sealed) {
-            done (result_t<bool>::failure (framework_error_kind_t::internal_failure,
-                                           "Spot Close lost its sealed activation"));
-            return;
-        }
-        try {
-            self->close_application_then_release_location (owner, reason, token, deadline,
-                                                           cleanup_cancellation);
-        }
-        catch (...) {
-            // Closing stays committed after local release failure.
-            done (::zlink::framework::detail::result_access_t::failure<bool> (
-              std::current_exception ()));
-            return;
-        }
-        auto pending = self->serial_queue ? self->serial_queue->first_pending_message_or_close ()
-                                          : task_t<std::shared_ptr<const void>> (
-                                              result_t<std::shared_ptr<const void>>::success ({}));
-        service::after_close_step (
-          std::move (pending), resume,
-          [self, owner, done, release, reincarnate, discard_reincarnation, resume,
-           operation] (result_t<std::shared_ptr<const void>> probed) mutable {
-              if (!probed) {
-                  done (result_t<bool>::failure (probed.error_kind (), probed.error ()->what ()));
-                  return;
-              }
-              const auto original = probed.value ();
-              const auto fail_pending = [self, owner, resume, done] (const result_t<bool> &failure,
-                                                                     result_t<bool> terminal) {
-                  auto pending =
-                    self->serial_queue
-                      ? self->serial_queue->pending_messages ()
-                      : task_t<std::vector<std::shared_ptr<const void>>> (
-                          result_t<std::vector<std::shared_ptr<const void>>>::success ({}));
-                  service::after_close_step (
-                    std::move (pending), resume,
-                    [self, owner, failure, done, terminal] (
-                      result_t<std::vector<std::shared_ptr<const void>>> messages) mutable {
-                        if (!messages) {
-                            report_spot_close_diagnostic (owner, std::string (self->spot_id),
-                                                          "pending_query_failed",
-                                                          messages.exception ());
-                            done (result_t<bool>::failure (messages.error_kind (),
-                                                           messages.error ()->what ()));
-                            return;
-                        }
-                        const auto kind = failure ? framework_error_kind_t::internal_failure
-                                                  : failure.error_kind ();
-                        const auto message =
-                          failure.error () ? std::string (failure.error ()->what ())
-                                           : "Spot initialization did not create an incarnation";
-                        for (const auto &retained : messages.value ()) {
-                            const auto command =
-                              std::static_pointer_cast<const instance_spot_retained_message_t> (
-                                retained);
-                            if (command->completion)
-                                command->completion->complete (
-                                  result_t<zlink::message_t>::failure (kind, message));
-                        }
-                        owner->lane
-                          .run ([&] {
-                              const auto found =
-                                owner->spot_contexts_by_id.find (std::string (self->spot_id));
-                              if (found != owner->spot_contexts_by_id.end ()
-                                  && spot_context_access_t::state (found->second) == self)
-                                  owner->spot_contexts_by_id.erase (found);
-                          })
-                          .get ();
-                        done (terminal);
-                    });
-              };
-              // Spot address messaging §7 step 3: drain or relocation forbids
-              // Reincarnate, and its kind ends the Instance intent messages left after
-              // the release. Accepted messages are never placed again.
-              const auto boundary =
-                owner->lane
-                  .run ([&] {
-                      const auto phase = owner->host_lifecycle
-                                           ? std::optional{owner->host_lifecycle ().phase}
-                                           : std::nullopt;
-                      return phase == framework_runtime_state_t::draining
-                               ? std::optional{framework_error_kind_t::shutting_down}
-                             : phase == framework_runtime_state_t::relocating
-                                 || phase == framework_runtime_state_t::relocated
-                               ? std::optional{framework_error_kind_t::unavailable}
-                               : std::optional<framework_error_kind_t>{};
-                  })
-                  .get ();
-              if (original && !boundary && reincarnate) {
-                  service::after_close_step (
-                    run_close_step<authority_snapshot_t> (reincarnate, resume), resume,
-                    [self, owner, done, resume, original, discard_reincarnation, fail_pending,
-                     operation] (result_t<authority_snapshot_t> snapshot) {
-                        if (!snapshot) {
-                            const auto failure = result_t<bool>::failure (
-                              snapshot.error_kind (), snapshot.error ()
-                                                        ? snapshot.error ()->what ()
-                                                        : "Spot Reincarnate failed");
-                            fail_pending (failure, failure);
-                            return;
-                        }
-                        const auto next = snapshot.value ();
-                        service::after_close_step (
-                          run_close_step<bool> (
-                            [self, owner, next, original, operation] () -> task_t<bool> {
-                                return initialize_reincarnation_t::run (self, owner, next, original,
-                                                                        operation);
-                            },
-                            resume),
-                          resume,
-                          [done, next, discard_reincarnation, resume,
-                           fail_pending] (result_t<bool> initialized) {
-                              if (initialized && initialized.value ()) {
-                                  done (initialized);
-                                  return;
-                              }
-                              service::after_close_step (
-                                run_close_step<bool> (
-                                  [discard_reincarnation, next] {
-                                      return discard_reincarnation (next);
-                                  },
-                                  resume),
-                                resume, [done, initialized, fail_pending] (result_t<bool> deleted) {
-                                    const auto failure =
-                                      !deleted ? deleted
-                                      : !initialized
-                                        ? initialized
-                                        : result_t<bool>::failure (
-                                            framework_error_kind_t::internal_failure,
-                                            "Spot initialization did not create an incarnation");
-                                    fail_pending (failure, failure);
-                                });
-                          });
-                    });
-                  return;
-              }
-              service::after_close_step (
-                run_close_step<bool> (release, resume), resume,
-                [done, owner, self, original, boundary,
-                 fail_pending] (result_t<bool> result) mutable {
-                    if (original && boundary) {
-                        fail_pending (
-                          result_t<bool>::failure (
-                            *boundary, *boundary == framework_error_kind_t::shutting_down
-                                         ? "Spot Close released its authority during host drain"
-                                         : "Spot Close released its authority during relocation"),
-                          result);
-                        return;
-                    }
-                    owner->lane
-                      .run ([&] {
-                          const auto found =
-                            owner->spot_contexts_by_id.find (std::string (self->spot_id));
-                          if (found != owner->spot_contexts_by_id.end ()
-                              && spot_context_access_t::state (found->second) == self)
-                              owner->spot_contexts_by_id.erase (found);
-                      })
-                      .get ();
-                    done (result);
-                });
-          });
-    };
-    auto after_closing = [self = shared_from_this (), owner, reason, finish, done,
-                          resume] () mutable {
-        if (reason != spot_close_reason_t::host_shutdown) {
-            finish ();
-            return;
-        }
-        // Host relocation §14: keep membership through OnClosing, then use
-        // the Actor owner to retire each member before releasing the Spot.
-        service::after_close_step (
-          run_close_step<bool> (
-            [self, owner] () -> task_t<bool> {
-                const auto node = owner;
-                const auto context = self;
-                auto members = co_await node->lane.run_task ([node, context] {
-                    std::vector<actor_ref_t> result;
-                    for (const auto &[id, type] : node->actor_types_by_id) {
-                        const auto key = type + ":" + id;
-                        const auto membership = node->actor_spot_ids.find (key);
-                        if (membership != node->actor_spot_ids.end ()
-                            && membership->second == context->spot_id) {
-                            result.push_back (::zlink::framework::detail::actor_ref_access_t::make (
-                              context->node_rid, type, id, node->actor_generations.at (key)));
-                        }
-                    }
-                    return result;
-                });
-                spot_node_runtime_t runtime (node);
-                for (const auto &member : members) {
-                    const auto removed = co_await runtime.discard_local_actor_async (member);
-                    if (!removed)
-                        co_return removed;
-                }
-                co_return true;
-            },
-            resume),
-          resume, [finish, done] (result_t<bool> result) mutable {
-              if (!result) {
-                  done (std::move (result));
-                  return;
-              }
-              finish ();
-          });
-    };
-    owner->lane.run ([&] { closed = reason; }).get ();
-    cancel_timers ();
-    try {
-        const auto instance = spot_instance;
-        auto on_closing =
-          owner->lane.run ([&] { return std::exchange (lifecycle.on_closing, {}); }).get ();
-        if (on_closing && instance) {
-            service::after_close_step (
-              invoke_spot_closing (std::move (on_closing), instance.get (),
-                                   spot_closing_context_t{reason, deadline}, cleanup_cancellation),
-              resume,
-              [self = shared_from_this (), owner, instance,
-               after_closing] (result_t<void> result) mutable {
-                  if (!result)
-                      report_spot_close_diagnostic (owner, std::string (self->spot_id),
-                                                    "on_closing_failed", result.exception ());
-                  after_closing ();
-              });
-            return;
-        }
+    assert_on_lane ();
+    if (_spot_queue)
+        _spot_queue->execution_operation_changed ();
+    for (const auto &[_, executor] : _actor_executors)
+        executor->queue ()->execution_operation_changed ();
+    for (const auto &[_, queue] : _timer_queues)
+        queue->execution_operation_changed ();
+}
+
+bool spot_serial_executor_t::execute_spot (std::string name,
+                                           queue_t::async_work_t work,
+                                           runtime::serial_work_options_t options) const
+{
+    return _spot_queue
+           && _spot_queue->try_post_async (std::move (name), std::move (work), std::move (options));
+}
+
+spot_serial_executor_t::actor_executor_ptr_t
+spot_serial_executor_t::find_actor_executor (const std::string &actor_id) const
+{
+    if (!_state_lane || _state_lane->is_on_lane ())
+        return find_actor_executor_on_lane (actor_id);
+    return _state_lane->run ([this, &actor_id] { return find_actor_executor_on_lane (actor_id); })
+      .get ();
+}
+
+void spot_serial_executor_t::erase_actor_queue (const std::string &actor_id)
+{
+    if (!_state_lane || _state_lane->is_on_lane ()) {
+        erase_actor_queue_on_lane (actor_id);
+        return;
     }
-    catch (...) {
-        report_spot_close_diagnostic (owner, std::string (spot_id), "on_closing_failed",
-                                      std::current_exception ());
+    _state_lane->run ([this, &actor_id] { erase_actor_queue_on_lane (actor_id); }).get ();
+}
+
+void spot_serial_executor_t::replace_actor_queue (std::string actor_id, queue_ptr_t queue)
+{
+    if (!_state_lane || _state_lane->is_on_lane ()) {
+        replace_actor_queue_on_lane (std::move (actor_id), std::move (queue));
+        return;
     }
-    after_closing ();
+    _state_lane
+      ->run ([this, actor_id = std::move (actor_id), queue = std::move (queue)] () mutable {
+          replace_actor_queue_on_lane (std::move (actor_id), std::move (queue));
+      })
+      .get ();
 }
 
-void report_spot_close_diagnostic (const std::shared_ptr<spot_node_builder_state_t> &owner,
-                                   std::string_view spot_id,
-                                   std::string_view result,
-                                   std::exception_ptr error) noexcept
+void spot_serial_executor_t::cancel_timers ()
 {
-    try {
-        report_spot_dispatch_trace (owner, message_flow_outcome_t::completed,
-                                    dispatch_error_surface_t::spot_actor,
-                                    dispatch_message_kind_t::control, "spot_close", {}, spot_id, {},
-                                    {}, message_flow_result_t::failed, std::nullopt, result, error);
-    }
-    catch (...) {
-    }
+    const auto take_queues = [this] { return std::exchange (_timer_queues, {}); };
+    const auto queues = !_state_lane || _state_lane->is_on_lane ()
+                          ? take_queues ()
+                          : _state_lane->run (take_queues).get ();
+    for (const auto &[_, queue] : queues)
+        if (queue)
+            queue->cancel_pending ();
 }
 
-bool spot_context_state_t::is_current_callback_thread () const
+bool spot_serial_executor_t::execute_actor (const std::string &actor_id,
+                                            std::string name,
+                                            queue_t::async_work_t work,
+                                            runtime::serial_work_options_t options,
+                                            bool current_turn,
+                                            std::function<void ()> rejected)
 {
-    return current_callback_context == this;
+    const auto executor = current_turn ? actor_executor_ptr_t{} : prepare_actor_executor (actor_id);
+    return execute_actor (executor, std::move (name), std::move (work), std::move (options),
+                          current_turn, std::move (rejected));
 }
 
-bool spot_context_state_t::try_post_serial (std::string name,
-                                            std::function<void ()> work,
-                                            runtime::serial_work_options_t options)
+bool spot_serial_executor_t::execute_actor (const actor_executor_ptr_t &executor,
+                                            std::string name,
+                                            queue_t::async_work_t work,
+                                            runtime::serial_work_options_t options,
+                                            bool current_turn,
+                                            std::function<void ()> rejected)
 {
-    if (!admit ())
-        return false;
-    const auto queue = serial_queue;
-    if (!queue) {
-        work ();
-        return true;
-    }
-    return queue->try_post (std::move (name), std::move (work), std::move (options));
-}
-
-bool spot_context_state_t::try_post_serial_after_current_turn (
-  std::string name, std::function<void ()> work, runtime::serial_work_options_t options)
-{
-    return try_post_serial_task_after_current_turn (
-      std::move (name),
-      [work = std::move (work)] () mutable {
-          work ();
-          return task_t<void> (result_t<void>::success ());
-      },
-      std::move (options));
-}
-
-bool spot_context_state_t::try_post_serial_task_after_current_turn (
-  std::string name, std::function<task_t<void> ()> work, runtime::serial_work_options_t options)
-{
-    if (!admit ())
-        return false;
-    const auto queue = serial_queue;
-    if (!queue) {
-        auto pending = std::make_shared<task_t<void>> (work ());
-        detail::observe_task_completion (*pending, [pending, work = std::move (work), owner = node,
-                                                    id = spot_id] (const result_t<void> &terminal) {
-            report_actor_control_terminal (owner, terminal, id);
+    if (current_turn && _spot_queue) {
+        options.transfer_owner_reservation = {};
+        work ([] (std::function<void ()> finish) {
+            if (finish)
+                finish ();
         });
         return true;
     }
-    const auto current_turn = detail::capture_current_serial_turn ();
-    if (owns_current_serial_turn () && current_turn && !current_turn->is_after_active_phase ())
-        return queue->try_post_deferred_task (std::move (name), std::move (work));
-    return queue->try_post_async (
+    if (!executor)
+        return false;
+    if (!uses_spot_execution_gate ())
+        return executor->execute_actor (std::move (name), std::move (work), std::move (options));
+    return executor->execute_actor (
       std::move (name),
-      [work = std::move (work)] (auto resume) mutable {
-          auto pending = std::make_shared<task_t<void>> (work ());
-          detail::observe_task_completion (
-            *pending, [pending, work = std::move (work),
-                       resume = std::move (resume)] (const result_t<void> &terminal) mutable {
-                resume ([terminal] { terminal.value (); });
-            });
-      },
-      std::move (options));
-}
-
-bool spot_context_state_t::try_post_serial_async (
-  std::string name,
-  runtime::serial_execution_queue_t::async_work_t work,
-  runtime::serial_work_options_t options)
-{
-    // The caller admitted this work and holds its claim (admit).
-    const auto queue = serial_queue;
-    if (!queue) {
-        work ([] (std::function<void ()> completion) {
-            if (completion) {
-                completion ();
-            }
-        });
-        return true;
-    }
-    return queue->try_post_async (std::move (name), std::move (work), std::move (options));
-}
-
-void spot_context_state_t::run_serial_task_async (
-  std::string name,
-  std::function<task_t<void> ()> work,
-  std::function<void (result_t<void>)> completion,
-  std::function<void (const std::shared_ptr<runtime::serial_execution_queue_t> &,
-                      runtime::serial_submission_id_t)> submission_callback,
-  std::function<void ()> activation_callback,
-  std::function<void (bool)> cancellation_observed,
-  std::function<void ()> transfer_owner_reservation,
-  std::size_t transferred_owner_byte_cost,
-  std::shared_ptr<serial_turn_t> accepted_turn)
-{
-    transferred_owner_reservation_guard_t owner_reservation (
-      std::move (transfer_owner_reservation));
-    if (!completion)
-        return;
-    if (!work) {
-        owner_reservation.settle ();
-        completion (result_t<void>::success ());
-        return;
-    }
-
-    if (!accepted_turn && !admit ()) {
-        completion (detail::result_access_t::failure<void> (admission_error ()));
-        return;
-    }
-    const auto queue = serial_queue;
-    const auto current_turn = detail::capture_current_serial_turn ();
-    const bool released_current_turn =
-      queue && current_turn && current_turn->released () && current_turn->belongs_to (queue.get ());
-    const bool run_inline = !queue || (!released_current_turn && owns_current_serial_turn ());
-    if (run_inline) {
-        owner_reservation.settle ();
-        try {
-            if (activation_callback)
-                activation_callback ();
-            callback_context_scope_t callback_scope (this);
-            auto observed = std::make_shared<task_t<void>> (work ());
-            // The work object owns the Spot and Actor the callback references
-            // until the callback terminal.
-            detail::observe_task_completion (*observed, [observed, work = std::move (work),
-                                                         completion = std::move (completion)] (
-                                                          const result_t<void> &value) mutable {
-                completion (value ? result_t<void>::success ()
-                                  : result_t<void>::failure (value.error_kind (),
-                                                             value.error () != nullptr
-                                                               ? value.error ()->what ()
-                                                               : "spot lifecycle callback failed"));
-            });
-        }
-        catch (const framework_exception_t &error) {
-            completion (detail::result_access_t::failure<void> (error));
-        }
-        catch (const std::exception &error) {
-            completion (
-              result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
-        }
-        catch (...) {
-            completion (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                 "spot lifecycle callback failed"));
-        }
-        return;
-    }
-
-    struct async_state_t
-    {
-        std::mutex mutex;
-        bool started = false;
-        bool cancellation_requested = false;
-        bool settled = false;
-        std::function<void (result_t<void>)> completion;
-    };
-    auto state = std::make_shared<async_state_t> ();
-    state->completion = std::move (completion);
-    auto settle = [state] (result_t<void> value) mutable {
-        std::function<void (result_t<void>)> callback;
-        {
-            std::lock_guard lock (state->mutex);
-            if (state->settled)
-                return;
-            state->settled = true;
-            if (state->cancellation_requested) {
-                value = result_t<void>::failure (
-                  framework_error_kind_t::shutting_down,
-                  "spot serial lifecycle task was cancelled during shutdown");
-            }
-            callback = std::move (state->completion);
-        }
-        if (callback)
-            callback (std::move (value));
-    };
-    auto request_cancel = [state, settle,
-                           cancellation_observed = std::move (cancellation_observed)] () mutable {
-        bool settle_queued = false;
-        {
-            std::lock_guard lock (state->mutex);
-            if (state->settled)
-                return;
-            state->cancellation_requested = true;
-            settle_queued = !state->started;
-            if (cancellation_observed)
-                cancellation_observed (state->started);
-        }
-        if (settle_queued) {
-            settle (result_t<void>::failure (
-              framework_error_kind_t::shutting_down,
-              "spot serial lifecycle task was cancelled before activation"));
-        }
-    };
-    const std::weak_ptr<spot_context_state_t> weak_owner = weak_from_this ();
-    runtime::serial_execution_queue_t::async_work_t execute =
-      [weak_owner, accepted_turn, work = std::move (work), state, settle,
-       activation_callback = std::move (activation_callback)] (auto complete) mutable {
-          bool cancelled_before_start = false;
-          {
-              std::lock_guard lock (state->mutex);
-              cancelled_before_start = state->settled || state->cancellation_requested;
-              if (!cancelled_before_start)
-                  state->started = true;
-          }
-          if (cancelled_before_start) {
+      [gate = _spot_queue, work = std::move (work),
+       rejected = std::move (rejected)] (auto complete) mutable {
+          if (!gate || gate->closed ()) {
+              if (rejected)
+                  rejected ();
               complete ([] {});
               return;
           }
-          if (activation_callback)
-              activation_callback ();
-          auto owner = weak_owner.lock ();
-          if (!owner) {
-              complete ([settle] () mutable {
-                  settle (result_t<void>::failure (
-                    framework_error_kind_t::shutting_down,
-                    "spot lifecycle owner was released before activation"));
-              });
+          work (std::move (complete));
+      },
+      std::move (options));
+}
+
+bool spot_serial_executor_t::execute_actor_lifecycle (const actor_executor_ptr_t &executor,
+                                                      std::string name,
+                                                      queue_t::async_work_t work,
+                                                      std::function<void ()> rejected)
+{
+    runtime::serial_work_options_t options;
+    options.lane = runtime::serial_work_lane_t::lifecycle;
+    options.holds_application_while_waiting = true;
+    options.completion = [rejected] (result_t<void> result) {
+        if (!result)
+            rejected ();
+    };
+    const auto gate = uses_spot_execution_gate () ? _spot_queue : queue_ptr_t{};
+    auto callback_name = name;
+    return execute_actor (
+      executor, std::move (name),
+      [gate, name = std::move (callback_name), work = std::move (work),
+       rejected] (auto actor_complete) mutable {
+          if (!gate) {
+              work (std::move (actor_complete));
               return;
           }
-          owner->enter_callback ();
-          try {
-              callback_context_scope_t callback_scope (owner.get ());
-              auto observed = std::make_shared<task_t<void>> (work ());
-              detail::observe_task_completion (
-                *observed, [owner, accepted_turn, observed, work = std::move (work), settle,
-                            complete] (const result_t<void> &value) mutable {
-                    const auto final_result =
-                      value
-                        ? result_t<void>::success ()
-                        : detail::propagate_failure<void> (value, "spot lifecycle callback failed");
-                    auto finish = [owner, settle, final_result] () mutable {
-                        owner->leave_callback ();
-                        settle (final_result);
-                        final_result.value ();
-                    };
-                    complete (std::move (finish));
+          runtime::serial_work_options_t callback_options;
+          callback_options.lane = runtime::serial_work_lane_t::lifecycle;
+          callback_options.holds_application_while_waiting = true;
+          callback_options.completion = [actor_complete, rejected] (result_t<void> result) {
+              if (!result) {
+                  rejected ();
+                  actor_complete ([] {});
+              }
+          };
+          const auto posted = gate->try_post_async (
+            std::move (name),
+            [work = std::move (work), actor_complete] (auto spot_complete) mutable {
+                work ([spot_complete, actor_complete] (std::function<void ()> finish) {
+                    spot_complete ([finish = std::move (finish), actor_complete] {
+                        if (finish)
+                            finish ();
+                        actor_complete ([] {});
+                    });
                 });
+            },
+            std::move (callback_options));
+          if (!posted) {
+              rejected ();
+              actor_complete ([] {});
           }
-          catch (const framework_exception_t &error) {
-              complete ([owner, settle, error] () mutable {
-                  owner->leave_callback ();
-                  settle (detail::result_access_t::failure<void> (error));
-                  throw error;
-              });
-          }
-          catch (const std::exception &error) {
-              const auto message = std::string (error.what ());
-              complete ([owner, settle, message] () mutable {
-                  owner->leave_callback ();
-                  settle (
-                    result_t<void>::failure (framework_error_kind_t::internal_failure, message));
-                  throw framework_exception_t (framework_error_kind_t::internal_failure, message);
-              });
-          }
-          catch (...) {
-              const auto error = std::current_exception ();
-              complete ([owner, settle, error] () mutable {
-                  owner->leave_callback ();
-                  settle (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                   "spot lifecycle callback failed"));
-                  std::rethrow_exception (error);
-              });
-          }
-      };
-    if (accepted_turn) {
-        owner_reservation.settle ();
-        if (!queue->try_post_continuation (std::move (name), std::move (execute), accepted_turn,
-                                           true))
-            settle (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                             "Spot continuation executor is stopping"));
-        return;
+      },
+      std::move (options), false, rejected);
+}
+
+result_t<spot_serial_executor_t::actor_queue_submission_t>
+spot_serial_executor_t::execute_actor_cancellable (const std::string &actor_id,
+                                                   std::string name,
+                                                   queue_t::async_work_t work,
+                                                   std::function<void ()> cancel,
+                                                   runtime::serial_work_options_t options)
+{
+    auto executor = prepare_actor_executor (actor_id);
+    if (!executor)
+        return result_t<actor_queue_submission_t>::failure (framework_error_kind_t::shutting_down,
+                                                            "Actor handoff queue is unavailable");
+    if (uses_spot_execution_gate ()) {
+        work = [gate = _spot_queue, work = std::move (work)] (auto complete) mutable {
+            // Replay is infrastructure that can deliver new Spot records. Its Actor
+            // claim stays active, while those records need the shared Spot gate.
+            if (auto turn = detail::capture_current_serial_turn ();
+                turn && turn->belongs_to (gate.get ()))
+                (void) turn->release ();
+            work (std::move (complete));
+        };
     }
-    const auto submitted = queue->try_post_cancellable_async (
-      std::move (name), std::move (execute), std::move (request_cancel),
-      runtime::serial_work_options_t{.lane = runtime::serial_work_lane_t::lifecycle,
-                                     .byte_cost = transferred_owner_byte_cost,
-                                     .transfer_owner_reservation = owner_reservation.callback (),
-                                     .holds_application_while_waiting = true});
-    if (submitted)
-        owner_reservation.dismiss ();
-    if (submitted && submission_callback)
-        submission_callback (queue, submitted.value ());
-    if (!submitted) {
-        owner_reservation.settle ();
-        settle (result_t<void>::failure (
+    const auto submitted = executor->execute_actor (std::move (name), std::move (work),
+                                                    std::move (cancel), std::move (options));
+    if (!submitted)
+        return result_t<actor_queue_submission_t>::failure (
           submitted.error_kind (), submitted.error () != nullptr ? submitted.error ()->what ()
-                                                                 : "spot serial queue is closed"));
+                                                                 : "Actor handoff queue is closed");
+    return result_t<actor_queue_submission_t>::success (
+      actor_queue_submission_t{executor->queue (), submitted.value ()});
+}
+
+bool spot_serial_executor_t::execute_timer (const std::string &timer_name,
+                                            std::string name,
+                                            queue_t::async_work_t work,
+                                            runtime::serial_work_options_t options)
+{
+    if (uses_spot_execution_gate ()) {
+        options.transfer_owner_reservation = {};
+        return _spot_queue
+               && _spot_queue->try_post_async (std::move (name), std::move (work),
+                                               std::move (options));
+    }
+    const auto queue = timer_queue (timer_name);
+    return queue && queue->try_post_async (std::move (name), std::move (work), std::move (options));
+}
+
+void spot_serial_executor_t::close (std::vector<task_t<void>> *completions,
+                                    queue_t::execution_status_t status)
+{
+    std::vector<queue_ptr_t> queues;
+    if (!_state_lane || _state_lane->is_on_lane ())
+        queues = close_on_lane ();
+    else
+        queues = _state_lane->run ([this] { return close_on_lane (); }).get ();
+    for (const auto &queue : queues) {
+        if (!queue)
+            continue;
+        if (completions)
+            completions->push_back (queue->cancel_pending_async (status));
+        else
+            queue->cancel_pending (status);
     }
 }
 
-task_t<void> spot_context_state_t::run_serial_task (std::string name,
-                                                    std::function<task_t<void> ()> work)
+spot_serial_executor_t::queue_t::application_start_policy_t
+spot_serial_executor_t::preparation_policy (const std::shared_ptr<preparation_t> &preparation)
 {
-    auto completion = std::make_shared<task_completion_source_t<void>> ();
-    auto result = completion->task ();
-    run_serial_task_async (
-      std::move (name), std::move (work),
-      [completion] (result_t<void> value) mutable { completion->complete (std::move (value)); });
+    if (!preparation || !std::atomic_load (&preparation->admission))
+        return {};
+    return [weak_preparation =
+              std::weak_ptr (preparation)] (const std::shared_ptr<const void> &message) noexcept {
+        const auto preparation = weak_preparation.lock ();
+        const auto admission = preparation ? std::atomic_load (&preparation->admission) : nullptr;
+        if (!admission)
+            return true;
+        const auto first = std::get_if<preparation_t::first_record_t> (admission.get ());
+        return first && first->message && first->message == message;
+    };
+}
+
+void spot_serial_executor_t::update_preparation_policy (std::shared_ptr<preparation_t> preparation)
+{
+    _spot_queue->set_application_start_policy (preparation_policy (preparation));
+    auto update = [self = shared_from_this (), preparation = std::move (preparation)] {
+        for (const auto &[_, executor] : self->_actor_executors)
+            executor->queue ()->set_application_start_policy (preparation_policy (preparation));
+        for (const auto &[_, queue] : self->_timer_queues)
+            queue->set_application_start_policy (preparation_policy (preparation));
+    };
+    if (!_state_lane || _state_lane->is_on_lane ())
+        update ();
+    else if (!_state_lane->try_post (std::move (update)))
+        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                     "Spot preparation owner lane is unavailable");
+}
+
+spot_serial_executor_t::actor_executor_ptr_t
+spot_serial_executor_t::actor_executor_on_lane (const std::string &actor_id)
+{
+    assert_on_lane ();
+    auto &executor = _actor_executors[actor_id];
+    if (!executor && _worker_executor) {
+        executor =
+          std::make_shared<actor_executor_t> (_worker_executor, queue_ptr_t{}, _spot_queue);
+        executor->queue ()->set_application_start_policy (
+          preparation_policy (std::atomic_load (&_preparation)));
+        if (_execution_admission)
+            executor->queue ()->set_execution_policy (_execution_admission);
+        publish_actor_executor_snapshot ();
+    }
+    return executor;
+}
+
+spot_serial_executor_t::actor_executor_ptr_t
+spot_serial_executor_t::find_actor_executor_snapshot (const std::string &actor_id) const noexcept
+{
+    const auto snapshot = actor_executor_snapshot ();
+    if (!snapshot)
+        return {};
+    const auto found = snapshot->find (actor_id);
+    return found == snapshot->end () ? actor_executor_ptr_t{} : found->second;
+}
+
+void spot_serial_executor_t::replace_actor_queue_on_lane (std::string actor_id, queue_ptr_t queue)
+{
+    assert_on_lane ();
+    _actor_executors.insert_or_assign (
+      actor_id,
+      std::make_shared<actor_executor_t> (_worker_executor, std::move (queue), _spot_queue));
+    if (_execution_admission)
+        _actor_executors.at (actor_id)->queue ()->set_execution_policy (_execution_admission);
+    _actor_executors.at (actor_id)->queue ()->set_application_start_policy (
+      preparation_policy (std::atomic_load (&_preparation)));
+    publish_actor_executor_snapshot ();
+}
+
+spot_serial_executor_t::queue_ptr_t
+spot_serial_executor_t::timer_queue_on_lane (const std::string &timer_name)
+{
+    assert_on_lane ();
+    auto &queue = _timer_queues[timer_name];
+    if (!queue && _worker_executor) {
+        queue = std::make_shared<queue_t> (
+          *_worker_executor, runtime::serial_execution_queue_options_t{},
+          queue_t::error_handler_t{}, runtime::serial_lane_policy_t::actor_delivery ());
+        queue->set_application_start_policy (preparation_policy (std::atomic_load (&_preparation)));
+        if (_execution_admission)
+            queue->set_execution_policy (
+              [spot = _spot_queue] (const queue_t &) { return spot->execution_status (); });
+    }
+    return queue;
+}
+
+std::vector<spot_serial_executor_t::queue_ptr_t>
+spot_serial_executor_t::timer_queues_on_lane () const
+{
+    assert_on_lane ();
+    std::vector<queue_ptr_t> result;
+    result.reserve (_timer_queues.size ());
+    for (const auto &[_, queue] : _timer_queues)
+        result.push_back (queue);
     return result;
 }
 
-bool spot_context_state_t::run_serial_sync (std::string name, std::function<void ()> work)
+std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::close_on_lane ()
 {
-    if (!work) {
-        return true;
-    }
-    if (!admit ()) {
-        return false;
-    }
-    if (is_current_callback_thread () || owns_current_serial_turn ()) {
-        callback_context_scope_t callback_scope (this);
-        work ();
-        return true;
-    }
-
-    /* The caller waits for its own lifecycle item, not for the whole queue:
-     * an earlier accepted lifecycle operation can keep its FIFO position while
-     * it waits for infrastructure, and this item still runs after it. The
-     * guard completes the wait when the queue runs or discards the item. */
-    struct item_released_t
-    {
-        std::promise<void> released;
-        ~item_released_t () { released.set_value (); }
-    };
-    auto item_guard = std::make_shared<item_released_t> ();
-    auto item_released = item_guard->released.get_future ();
-    std::exception_ptr error;
-    bool ran = false;
-    std::function<void ()> item = [&, item_guard] {
-        ran = true;
-        enter_callback ();
-        try {
-            callback_context_scope_t callback_scope (this);
-            work ();
-        }
-        catch (...) {
-            error = std::current_exception ();
-        }
-        leave_callback ();
-    };
-    const auto queue = serial_queue;
-    bool posted = true;
-    if (queue)
-        posted =
-          queue->try_post (std::move (name), std::move (item),
-                           runtime::serial_work_options_t{runtime::serial_work_lane_t::lifecycle});
-    else
-        item ();
-    item = {};
-    item_guard.reset ();
-    item_released.wait ();
-    if (!posted) {
-        return false;
-    }
-    if (error) {
-        std::rethrow_exception (error);
-    }
-    return ran;
+    assert_on_lane ();
+    std::vector<queue_ptr_t> queues;
+    queues.reserve (1 + _actor_executors.size () + _timer_queues.size ());
+    if (_spot_queue)
+        queues.push_back (_spot_queue);
+    for (const auto &[_, executor] : _actor_executors)
+        if (executor)
+            queues.push_back (executor->queue ());
+    for (const auto &[_, queue] : _timer_queues)
+        queues.push_back (queue);
+    _actor_executors.clear ();
+    _timer_queues.clear ();
+    publish_actor_executor_snapshot ();
+    return queues;
 }
 
-bool spot_context_state_t::owns_current_serial_turn () const
+task_t<void> spot_context_state_t::admitted_callbacks_terminal ()
 {
-    const auto turn = detail::capture_current_serial_turn ();
-    const auto queue = serial_queue;
-    return turn && queue && turn->belongs_to (queue.get ());
-}
-
-void spot_context_state_t::defer_relocation_ready ()
-{
-    if (execution_mode != user_spot_execution_mode_t::spot_wide
-        || relocation_coordination_mode != spot_relocation_coordination_mode_t::application_signaled
-        || is_entry_spot () || is_instance_spot () || !owns_current_serial_turn ()) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
-                                     "relocation readiness can be deferred only from an "
-                                     "application-signaled SpotWide User Spot turn");
-    }
-    if (state_sync ([this] { return relocation_ready_deferred; })) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
-                                     "relocation readiness is already deferred");
-    }
-    // Collect membership when this lifecycle item reaches its FIFO position:
-    // earlier Join callbacks have settled and later ones remain behind it.
-    auto reserved =
-      serial_queue->reserve_barrier_next ("relocation-ready", true, [self = shared_from_this ()] {
-          return self->state_lane_owner ()->lane.run_task ([self] {
-              std::vector<std::shared_ptr<runtime::serial_execution_queue_t>> queues;
-              const auto coordinator = self->ensure_spot_serial_executor ();
-              for (const auto &[key, membership] : self->node->actor_spot_ids) {
-                  if (membership == self->spot_id)
-                      queues.push_back (coordinator->actor_executor (key)->queue ());
-              }
-              return queues;
-          });
-      });
-    if (!reserved) {
-        throw framework_exception_t (reserved.error_kind (),
-                                     "relocation readiness barrier queue is closed");
-    }
-    const auto registering_turn = detail::capture_current_serial_turn ();
-    const auto complete_without_relocation =
-      state_sync ([this, barrier = reserved.value (), registering_turn] {
-          relocation_ready_deferred = true;
-          relocation_ready_barrier = barrier;
-          relocation_ready_turn = registering_turn;
-          return !relocation_boundary_active;
-      });
-    if (complete_without_relocation)
-        complete_relocation_ready (spot_relocation_ready_outcome_t::continued);
-}
-
-void spot_context_state_t::ensure_relocation_turn_open () const
-{
-    const auto current_turn = detail::capture_current_serial_turn ();
-    if (!owns_current_serial_turn () || !current_turn || current_turn->is_after_active_phase ())
-        return;
-    const auto deferring_turn = state_sync ([this] { return relocation_ready_turn.lock (); });
-    if (deferring_turn == current_turn) {
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "Framework operations are not allowed after relocation "
-                                     "readiness is deferred in the current Spot turn");
-    }
-}
-
-void spot_context_state_t::complete_relocation_ready (spot_relocation_ready_outcome_t outcome)
-{
-    auto barrier = state_sync ([this] {
-        if (!relocation_ready_deferred)
-            return std::shared_ptr<deferred_barrier_t>{};
-        return std::exchange (relocation_ready_barrier, {});
-    });
-    const auto complete = [this, outcome] {
-        std::shared_ptr<void> instance;
-        std::function<void (void *, const spot_relocation_ready_completion_t &)> callback;
-        std::tie (instance, callback) = state_sync ([this] {
-            std::shared_ptr<void> current_instance;
-            std::function<void (void *, const spot_relocation_ready_completion_t &)>
-              current_callback;
-            if (!relocation_ready_deferred)
-                return std::make_pair (std::move (current_instance), std::move (current_callback));
-            relocation_ready_deferred = false;
-            relocation_ready_turn.reset ();
-            current_instance = spot_instance;
-            current_callback = lifecycle.on_relocation_ready_completed;
-            return std::make_pair (std::move (current_instance), std::move (current_callback));
-        });
-        if (instance && callback)
-            callback (instance.get (), spot_relocation_ready_completion_t{outcome});
-    };
-    if (barrier) {
-        const auto activated = barrier->activate_async (
-          [complete] (deferred_barrier_t::async_completion_t release) mutable {
-              try {
-                  complete ();
-                  release (result_t<void>::success ());
-              }
-              catch (const framework_exception_t &error) {
-                  release (detail::result_access_t::failure<void> (error));
-              }
-              catch (const std::exception &error) {
-                  release (result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                                    error.what ()));
-              }
-              catch (...) {
-                  release (
-                    result_t<void>::failure (framework_error_kind_t::internal_failure,
-                                             "relocation readiness completion callback failed"));
-              }
-          });
-        if (!activated) {
-            throw framework_exception_t (activated.error_kind (),
-                                         "relocation readiness barrier is already terminal");
-        }
-        return;
-    }
-    (void) run_serial_sync ("relocation-ready-completed", complete);
-}
-
-void spot_context_state_t::drain_serial ()
-{
-    if (const auto queue = serial_queue) {
-        queue->drain ();
-    }
-}
-
-task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
-spot_node_runtime_t::spot_execution_queue (std::string spot_key) const
-{
-    return _state->lane.run_task ([state = _state, key = std::move (spot_key)] {
-        const auto found = state->spot_contexts_by_id.find (key);
-        const auto context = found == state->spot_contexts_by_id.end ()
-                               ? nullptr
-                               : spot_context_access_t::state (found->second);
-        return context ? context->serial_queue
-                       : std::shared_ptr<runtime::serial_execution_queue_t>{};
+    return state_sync ([this] {
+        if (!admitted_callback_terminal)
+            admitted_callback_terminal = std::make_shared<task_completion_source_t<void>> ();
+        const auto terminal = admitted_callback_terminal;
+        settle_admitted_callbacks_core ();
+        return terminal->task ();
     });
 }
 
-task_t<std::shared_ptr<runtime::serial_application_target_t>>
-spot_node_runtime_t::prepare_spot_dispatch (
-  std::string key, std::optional<runtime::protocol::spot_route_fence_t> route) const
+void spot_context_state_t::detach_application_instance (
+  bool notify_closing,
+  spot_close_reason_t close_reason,
+  std::chrono::system_clock::time_point deadline,
+  std::stop_token cleanup_cancellation)
 {
-    auto state = _state;
-    co_return co_await state->lane.run_task ([state, key = std::move (key),
-                                              route = std::move (route)] {
-        const auto found = state->spot_contexts_by_id.find (key);
-        const auto context = found == state->spot_contexts_by_id.end ()
-                               ? nullptr
-                               : spot_context_access_t::state (found->second);
-        if (!context)
-            throw detail::make_framework_origin_exception (
-              framework_error_kind_t::unavailable, "Spot route owner is no longer registered");
-        if (route) {
-            const auto lifecycle = context->node ? context->node->location_lifecycle : nullptr;
-            const auto queue = context->ensure_spot_serial_executor ()->spot_queue ();
-            const auto lease = lifecycle
-                                 ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
-                                 : std::optional<location_owner_token_t>{};
-            if (!context->accepts_route_fence (*route, lease))
-                throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
-                                                               "Spot route fence is stale");
-        }
-        (void) context->ensure_spot_serial_executor ();
-        auto target = std::make_shared<runtime::serial_application_target_t> ();
-        if (!context->admit (true))
-            throw context->admission_error ();
-        target->queue = context->serial_queue;
-        target->context = context;
-        target->instance = context->spot_instance;
-        target->terminal = [state, context] {
-            if (state->lane.is_on_lane ()) {
-                context->leave_callback ();
-            } else if (!state->lane.try_post ([context] { context->leave_callback (); })) {
-                state->runtime_failures ()->report (std::make_exception_ptr (
-                  std::runtime_error ("Spot admission owner lane is closed")));
-            }
-        };
-        return target;
+    auto lifetime_guard = shared_from_this ();
+    state_sync ([this, close_reason] {
+        admission_sealed = true;
+        if (serial_queue)
+            serial_queue->invalidate_execution_ready ();
+        closed = close_reason;
     });
-}
 
-} // namespace detail
-
-node_rid_t::node_rid_t (std::string value) : _value (std::move (value))
-{
-}
-
-node_rid_t node_rid_t::from_string (std::string value)
-{
-    return node_rid_t (std::move (value));
-}
-
-std::string_view node_rid_t::value () const noexcept
-{
-    return _value;
-}
-
-bool node_rid_t::empty () const noexcept
-{
-    return _value.empty ();
-}
-
-spot_context_t::erased_request_call_t::erased_request_call_t (framework_exception_t error) :
-    _error (std::move (error))
-{
-}
-
-spot_context_t::erased_request_call_t::erased_request_call_t (
-  std::string packet_name,
-  serializer_registry_t *serializers,
-  std::function<request_task_t<zlink::message_t> (
-    const std::string &,
-    std::chrono::milliseconds,
-    const request_call_t<zlink::message_t>::metadata_map_t &)> submit,
-  request_call_t<zlink::message_t>::preflight_fn_t preflight) :
-    _packet_name (std::move (packet_name)),
-    _serializers (serializers),
-    _submit (std::move (submit)),
-    _preflight (std::move (preflight))
-{
-}
-
-spot_context_t::spot_context_t () : _state (std::make_shared<detail::spot_context_state_t> ())
-{
-}
-
-spot_context_t::spot_context_t (std::shared_ptr<detail::spot_context_state_t> state) :
-    _state (std::move (state))
-{
-    if (_state) {
-        _worker_scheduler = _state->worker_scheduler;
-    }
-}
-
-spot_context_t::~spot_context_t () = default;
-spot_context_t::spot_context_t (spot_context_t &&) noexcept = default;
-
-spot_relocation_ready_call_t::spot_relocation_ready_call_t (
-  std::shared_ptr<detail::spot_context_state_t> state) :
-    _state (std::move (state))
-{
-}
-
-spot_relocation_ready_call_t::~spot_relocation_ready_call_t () = default;
-spot_relocation_ready_call_t::spot_relocation_ready_call_t (
-  spot_relocation_ready_call_t &&) noexcept = default;
-
-void spot_relocation_ready_call_t::defer ()
-{
-    if (!_state) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
-                                     "relocation readiness call is not bound to a Spot");
-    }
-    _state->defer_relocation_ready ();
-}
-
-entry_spot_context_t::entry_spot_context_t () = default;
-
-entry_spot_context_t::entry_spot_context_t (const spot_context_t &context) :
-    spot_context_t (context._state)
-{
-}
-
-entry_spot_context_t::entry_spot_context_t (std::shared_ptr<detail::spot_context_state_t> state) :
-    spot_context_t (std::move (state))
-{
-}
-
-entry_spot_context_t::~entry_spot_context_t () = default;
-entry_spot_context_t::entry_spot_context_t (entry_spot_context_t &&) noexcept = default;
-
-instance_spot_context_t::instance_spot_context_t () = default;
-
-instance_spot_context_t::instance_spot_context_t (const spot_context_t &context) :
-    spot_context_t (context._state)
-{
-}
-
-instance_spot_context_t::instance_spot_context_t (
-  std::shared_ptr<detail::spot_context_state_t> state) :
-    spot_context_t (std::move (state))
-{
-}
-
-instance_spot_context_t::~instance_spot_context_t () = default;
-instance_spot_context_t::instance_spot_context_t (instance_spot_context_t &&) noexcept = default;
-
-node_rid_t spot_context_t::node_rid () const
-{
-    return _state->node_rid;
-}
-
-std::string_view spot_context_t::mesh_name () const
-{
-    return _state->mesh_name;
-}
-
-spot_id_t spot_context_t::spot_id () const
-{
-    return _state->spot_id;
-}
-
-std::uint64_t spot_context_t::object_generation () const noexcept
-{
-    return _state ? _state->object_generation : 0;
-}
-
-bool spot_context_t::has_same_source_fence (const spot_context_t &other) const noexcept
-{
-    return _state && _state == other._state;
-}
-
-std::string spot_context_t::spot_name () const
-{
-    return _state->spot_name;
-}
-
-spot_handler_registry_t spot_context_t::handlers ()
-{
-    return spot_handler_registry_t (_state);
-}
-
-spot_relocation_ready_call_t spot_context_t::relocation_ready ()
-{
-    return spot_relocation_ready_call_t (_state);
-}
-
-spot_manager_t spot_context_t::manager () const
-{
-    return spot_manager_t (_state->node, _state);
-}
-
-route_client_t spot_context_t::spot_route_client () const
-{
-    if (!_state || !_state->node) {
-        return route_client_t ();
-    }
-    const auto route_client =
-      std::atomic_load_explicit (&_state->node->route_client, std::memory_order_acquire);
-    return route_client ? *route_client : route_client_t ();
-}
-
-channel_client_t spot_context_t::outbound () const
-{
-    if (!_state->channel_runtime) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                     "SPOT channel outbound runtime is not configured");
-    }
-    auto state = std::weak_ptr<detail::spot_context_state_t> (_state);
-    return channel_client_t (message_bus_t (_state->channel_runtime, [state] {
-        const auto locked = state.lock ();
-        if (!locked)
-            return result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                            "Spot execution context is no longer available");
-        try {
-            locked->ensure_relocation_turn_open ();
-            return result_t<void>::success ();
-        }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<void> (error);
-        }
-    }));
-}
-
-void spot_context_t::ensure_submission_open () const
-{
-    if (!_state) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
-                                     "Spot execution context is not configured");
-    }
-    _state->ensure_relocation_turn_open ();
-}
-
-std::function<result_t<void> ()> spot_context_t::submission_preflight () const
-{
-    auto state = std::weak_ptr<detail::spot_context_state_t> (_state);
-    return [state] {
-        const auto locked = state.lock ();
-        if (!locked) {
-            return result_t<void>::failure (framework_error_kind_t::not_configured,
-                                            "Spot execution context is no longer available");
-        }
-        try {
-            locked->ensure_relocation_turn_open ();
-            return result_t<void>::success ();
-        }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<void> (error);
-        }
-    };
-}
-
-task_t<bool> spot_context_t::close ()
-{
-    return close_erased ();
-}
-
-task_t<bool> spot_context_t::close_erased ()
-{
-    const auto state = _state;
-    if (!state)
-        return task_t<bool> (result_t<bool>::success (false));
-    if (state->is_instance_spot () && state->state_sync ([state] {
-            return state->closed == spot_close_reason_t::relocation_out;
-        })) {
-        return task_t<bool> (detail::result_access_t::failure<bool> (detail::with_failure_code (
-          detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
-                                                   "Instance Spot owner is moving"),
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving))));
-    }
-    state->ensure_relocation_turn_open ();
-    if (state->serial_queue && state->serial_queue->is_current_lifecycle_turn ())
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "A Spot cannot close itself from its lifecycle callback.");
-    auto completion = std::make_shared<task_completion_source_t<bool>> ();
-    auto closed = completion->task ();
-    state->request_close (
-      {}, [completion] (result_t<bool> result) { completion->complete (std::move (result)); });
-    return closed;
-}
-
-void detail::spot_context_state_t::cancel_timers () noexcept
-{
-    detail::timer_runtime_t::cancel_all (*this);
-}
-
-serializer_registry_t *spot_context_t::serializer_registry () const noexcept
-{
-    if (!_state || !_state->channel_runtime) {
-        return nullptr;
-    }
-    return _state->channel_runtime->serializers;
-}
-
-send_call_t spot_context_t::send_to_erased (node_rid_t node_rid,
-                                            spot_id_t spot_id,
-                                            std::string packet_name,
-                                            zlink::message_t payload)
-{
-    if (node_rid.empty () || spot_id.empty ()) {
-        return send_call_t (result_t<void>::failure (framework_error_kind_t::not_found,
-                                                     "target spot route is empty"));
-    }
-    auto state = _state;
-    return send_call_t (
-      std::move (packet_name),
-      [state, node_rid = std::move (node_rid), spot_id = std::move (spot_id),
-       payload = std::move (payload)] (
-        const std::string &submitted_packet_name,
-        const send_call_t::metadata_map_t &metadata) mutable -> task_t<void> {
-          if (!state) {
-              throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                           "SPOT context is not configured");
-          }
-          try {
-              state->ensure_relocation_turn_open ();
-          }
-          catch (const framework_exception_t &error) {
-              throw error;
-          }
-          if (auto route_channel_name = optional_spot_route_channel_name (state)) {
-              detail::channel_runtime_manager_t manager (state->channel_runtime);
-              auto &runtime = manager.get_route_channel (*route_channel_name);
-              auto parts = encode_spot_route_parts (
-                runtime::messaging::message_kind_t::command, *route_channel_name,
-                submitted_packet_name, payload, std::chrono::milliseconds::zero (), metadata);
-              co_await runtime.submit_spot_send_parts (
-                zlink::routing_id_t::from (std::string (node_rid.value ())), spot_id,
-                std::move (parts));
-              co_return;
-          }
-          auto native = state->native_spot.lock ();
-          if (!native) {
-              throw framework_exception_t (framework_error_kind_t::not_found,
-                                           "SPOT mesh route requires a running native Spot");
-          }
-          try {
-              const auto channel_name = spot_mesh_channel_name (state);
-              auto parts = encode_spot_route_parts (runtime::messaging::message_kind_t::command,
-                                                    channel_name, submitted_packet_name, payload,
-                                                    std::chrono::milliseconds::zero (), metadata);
-              auto native_parts = parts.items ();
-              if (native_parts.empty ()) {
-                  throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                               "SPOT mesh send requires at least one message part");
-              }
-              const auto target_node_rid =
-                zlink::routing_id_t::from (std::string (node_rid.value ()));
-              const auto target_spot_id = spot_id;
-              const auto target_generation = co_await resolve_target_spot_generation (
-                state->node, target_node_rid, target_spot_id);
-              if (!target_generation) {
-                  throw framework_exception_t (framework_error_kind_t::not_found,
-                                               "SPOT mesh send target generation is unavailable");
-              }
-              const auto submitted = co_await native->send_to_spot (
-                target_node_rid, target_spot_id, *target_generation, native_parts);
-              if (submitted != zlink::submit_result_t::ok) {
-                  throw framework_exception_t (
-                    runtime::messaging::map_submit_result_error_kind (submitted),
-                    "SPOT mesh send was not submitted");
-              }
-              co_return;
-          }
-          catch (const framework_exception_t &error) {
-              throw error;
-          }
-          catch (const std::exception &error) {
-              throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
-          }
-      });
-}
-
-spot_context_t::erased_request_call_t spot_context_t::request_to_erased (node_rid_t node_rid,
-                                                                         spot_id_t spot_id,
-                                                                         std::string packet_name,
-                                                                         zlink::message_t payload)
-{
-    if (node_rid.empty () || spot_id.empty ()) {
-        return erased_request_call_t (
-          framework_exception_t (framework_error_kind_t::not_found, "target spot route is empty"));
-    }
-    auto state = _state;
-    const auto target_spot_id = spot_id;
-    return erased_request_call_t (
-      std::move (packet_name), serializer_registry (),
-      [state, node_rid = std::move (node_rid), spot_id = std::move (spot_id),
-       payload = std::move (payload)] (
-        const std::string &submitted_packet_name, std::chrono::milliseconds timeout,
-        const request_call_t<zlink::message_t>::metadata_map_t &metadata) mutable
-      -> request_task_t<zlink::message_t> {
-          if (!state) {
-              return request_task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
-                framework_error_kind_t::protocol_error, "SPOT context is not configured"));
-          }
-          const auto request_started = std::chrono::steady_clock::now ();
-          try {
-              if (auto route_channel_name = optional_spot_route_channel_name (state)) {
-                  detail::channel_runtime_manager_t manager (state->channel_runtime);
-                  auto &runtime = manager.get_route_channel (*route_channel_name);
-                  const auto effective_timeout = timeout > std::chrono::milliseconds::zero ()
-                                                   ? timeout
-                                                   : runtime.default_request_timeout ();
-                  auto parts = encode_spot_route_parts (runtime::messaging::message_kind_t::request,
-                                                        *route_channel_name, submitted_packet_name,
-                                                        payload, effective_timeout, metadata);
-                  auto pending = runtime.request_reply_spot_parts (
-                    zlink::routing_id_t::from (std::string (node_rid.value ())), spot_id,
-                    std::move (parts), request_started + effective_timeout);
-                  return detail::project_request_reply<zlink::message_t> (
-                    pending,
-                    [state, submitted_packet_name, route_channel_name = *route_channel_name,
-                     spot_id] (const result_t<runtime::messaging::message_parts_t> &reply)
-                      -> result_t<zlink::message_t> {
-                        if (!reply) {
-                            if (reply.error_kind () == framework_error_kind_t::not_found) {
-                                report_spot_dispatch_error (
-                                  state->node, dispatch_error_surface_t::spot_route,
-                                  dispatch_message_kind_t::request,
-                                  dispatch_error_reason_t::handler_missing,
-                                  dispatch_error_action_t::reply_error, submitted_packet_name,
-                                  route_channel_name, std::string (spot_id), std::nullopt,
-                                  reply.error () ? std::make_exception_ptr (*reply.error ())
-                                                 : std::exception_ptr{});
-                            }
-                            return detail::propagate_failure<zlink::message_t> (
-                              reply, "SPOT route request failed");
-                        }
-                        runtime::messaging::envelope_codec_t envelope;
-                        auto body = envelope.decode_body (reply.value ());
-                        if (!body) {
-                            return result_t<zlink::message_t>::failure (
-                              body.error_kind (), body.error ()
-                                                    ? body.error ()->what ()
-                                                    : "SPOT route reply body decode failed");
-                        }
-                        return result_t<zlink::message_t>::success (body.value ());
-                    });
-              }
-              auto native = state->native_spot.lock ();
-              if (!native) {
-                  return request_task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::not_found,
-                    "SPOT mesh route requires a running native Spot"));
-              }
-              const auto effective_timeout =
-                timeout > std::chrono::milliseconds::zero () ? timeout : std::chrono::seconds (30);
-              const auto channel_name = spot_mesh_channel_name (state);
-              auto parts = encode_spot_route_parts (runtime::messaging::message_kind_t::request,
-                                                    channel_name, submitted_packet_name, payload,
-                                                    effective_timeout, metadata);
-              return request_spot_mesh_message (state, std::move (node_rid), std::move (spot_id),
-                                                std::move (parts), effective_timeout);
-          }
-          catch (const framework_exception_t &error) {
-              return request_task_t<zlink::message_t> (
-                detail::result_access_t::failure<zlink::message_t> (error));
-          }
-      },
-      [state, target_spot_id] (bool release_turn) {
-          if (state) {
-              try {
-                  state->ensure_relocation_turn_open ();
-              }
-              catch (const framework_exception_t &error) {
-                  return detail::result_access_t::failure<void> (error);
-              }
-          }
-          if (!release_turn && state && state->spot_id == target_spot_id
-              && state->owns_current_serial_turn ()) {
-              return result_t<void>::failure (
-                framework_error_kind_t::invalid_operation,
-                "awaited request requires the current Spot execution gate");
-          }
-          return result_t<void>::success ();
-      });
-}
-
-spot_context_t &spot_context_t::register_packet_erased (std::string packet_name,
-                                                        std::type_index payload_type)
-{
-    const auto duplicate = std::any_of (_state->packets.begin (), _state->packets.end (),
-                                        [&] (const spot_packet_descriptor_t &descriptor) {
-                                            return descriptor.packet_name == packet_name;
-                                        });
-    if (duplicate) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "duplicate spot packet registration");
-    }
-    _state->packets.push_back (spot_packet_descriptor_t{std::move (packet_name), payload_type});
-    return *this;
-}
-
-std::vector<spot_packet_descriptor_t> spot_context_t::packet_registry () const
-{
-    return _state->packets;
-}
-
-spot_handler_registry_t::spot_handler_registry_t () :
-    _state (std::make_shared<detail::spot_context_state_t> ())
-{
-}
-
-spot_handler_registry_t::spot_handler_registry_t (
-  std::shared_ptr<detail::spot_context_state_t> state) :
-    _state (std::move (state))
-{
-}
-
-spot_handler_registry_t::~spot_handler_registry_t () = default;
-spot_handler_registry_t::spot_handler_registry_t (spot_handler_registry_t &&) noexcept = default;
-spot_handler_registry_t &
-spot_handler_registry_t::operator= (spot_handler_registry_t &&) noexcept = default;
-
-spot_handler_registry_t &spot_handler_registry_t::add_handler_erased (spot_handler_kind_t kind,
-                                                                      std::string packet_name,
-                                                                      std::string topic,
-                                                                      std::type_index handler_type,
-                                                                      std::type_index payload_type,
-                                                                      std::type_index actor_type,
-                                                                      std::type_index reply_type,
-                                                                      invoker_t invoker,
-                                                                      std::string channel_name)
-{
-    if (kind == spot_handler_kind_t::subscription
-        && (channel_name.empty () || is_blank (channel_name))) {
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "SPOT subscription channel name is required");
-    }
-    if (kind == spot_handler_kind_t::subscription && topic.empty ()) {
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "SPOT subscription handler topic is required for '"
-                                       + std::string (handler_type.name ()) + "' (packet '"
-                                       + packet_name + "')");
-    }
-    const auto duplicate = find_handler (kind, packet_name, topic, actor_type, channel_name);
-    if (duplicate) {
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "duplicate spot handler registration");
-    }
-
-    if (kind == spot_handler_kind_t::subscription) {
-        const auto native =
-          _state->node ? _state->node->lane.run ([&] { return _state->native_spot.lock (); }).get ()
-                       : std::shared_ptr<service::spot_t>{};
-        if (native) {
-            native->set_subscription (channel_name, topic);
-        }
-    }
-    _state->handlers.push_back (
-      spot_handler_descriptor_t{kind, std::move (packet_name), std::move (topic), handler_type,
-                                payload_type, actor_type, reply_type, std::move (channel_name)});
-    _state->handler_invokers.push_back (std::move (invoker));
-    return *this;
-}
-
-void spot_handler_registry_t::register_actor_admission_erased (
-  std::type_index actor_type, detail::spot_actor_admission_callbacks_t callbacks)
-{
-    const bool registered = _state->actor_admissions.contains (actor_type);
-    _state->actor_admissions[actor_type] = std::move (callbacks);
-    if (!registered) {
-        const auto owner = std::weak_ptr<detail::spot_node_builder_state_t> (_state->node);
-        for (const auto kind :
-             {spot_handler_kind_t::actor_request, spot_handler_kind_t::actor_send})
-            add_handler_erased (
-              kind, runtime::protocol::session_disconnected_packet_name, {},
-              std::type_index (typeid (void)), std::type_index (typeid (zlink::message_t)),
-              actor_type, std::type_index (typeid (zlink::message_t)),
-              [owner, actor_type] (void *, void *actor, service_provider_t &services,
-                                   serializer_registry_t &, const zlink::message_t &body,
-                                   const spot_inbound_message_t &) {
-                  return detail::spot_node_runtime_t (owner.lock ())
-                    .notify_actor_disconnected_erased (
-                      actor, actor_type, services.get_required<detail::actor_gateway_runtime_t> (),
-                      body);
-              });
-    }
-}
-
-std::vector<spot_handler_descriptor_t> spot_handler_registry_t::descriptors () const
-{
-    return _state->handlers;
-}
-
-spot_handler_kind_t
-spot_handler_registry_t::resolve_actor_packet_kind (std::string_view packet_name,
-                                                    std::type_index actor_type) const
-{
-    for (const auto &descriptor : _state->handlers) {
-        if (descriptor.kind == spot_handler_kind_t::actor_request
-            && descriptor.packet_name == packet_name && descriptor.actor_type == actor_type) {
-            return spot_handler_kind_t::actor_request;
-        }
-    }
-    for (const auto &descriptor : _state->handlers) {
-        if (descriptor.kind == spot_handler_kind_t::actor_send
-            && descriptor.packet_name == packet_name && descriptor.actor_type == actor_type) {
-            return spot_handler_kind_t::actor_send;
-        }
-    }
-    return spot_handler_kind_t::actor_request;
-}
-
-std::optional<std::size_t>
-spot_handler_registry_t::find_handler (spot_handler_kind_t kind,
-                                       std::string_view packet_name,
-                                       std::string_view topic,
-                                       std::type_index actor_type,
-                                       std::string_view channel_name) const
-{
-    for (std::size_t index = 0; index < _state->handlers.size (); ++index) {
-        const auto &descriptor = _state->handlers[index];
-        if (descriptor.kind == kind && descriptor.packet_name == packet_name
-            && descriptor.topic == topic && descriptor.actor_type == actor_type
-            && descriptor.channel_name == channel_name)
-            return index;
-    }
-    return std::nullopt;
-}
-
-task_t<zlink::message_t>
-spot_handler_registry_t::invoke_erased (spot_handler_kind_t kind,
-                                        std::string_view packet_name,
-                                        std::string_view topic,
-                                        std::type_index actor_type,
-                                        void *spot,
-                                        void *actor,
-                                        service_provider_t &services,
-                                        serializer_registry_t &serializers,
-                                        zlink::message_t message,
-                                        spot_inbound_message_t metadata) const
-{
-    return invoke_erased ({}, kind, packet_name, topic, actor_type, spot, actor, services,
-                          serializers, std::move (message), std::move (metadata));
-}
-
-task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
-  runtime::handler_entry_t before_application_handler,
-  spot_handler_kind_t kind,
-  std::string_view packet_name,
-  std::string_view topic,
-  std::type_index actor_type,
-  void *spot,
-  void *actor,
-  service_provider_t &services,
-  serializer_registry_t &serializers,
-  zlink::message_t message,
-  spot_inbound_message_t metadata,
-  bool serial_dispatch,
-  std::string actor_execution_key,
-  std::string actor_execution_spot_id,
-  std::function<std::optional<result_t<zlink::message_t>> (
-    const zlink::message_t &, const spot_inbound_message_t &)> before_invoke,
-  actor_queue_dispatch_t actor_queue_dispatch,
-  std::function<void ()> after_application_admission,
-  std::function<void ()> transfer_owner_reservation,
-  std::size_t transferred_owner_byte_cost,
-  std::function<void ()> application_admission_terminal,
-  std::function<std::optional<bool> (std::function<bool ()>)> admit_actor_queue,
-  std::shared_ptr<const void> retained_message,
-  std::shared_ptr<runtime::serial_application_record_t> application_record,
-  std::function<void ()> on_application_export,
-  std::string_view actor_execution_id) const
-{
-    const auto selected = find_handler (
-      kind, packet_name, topic, actor_type,
-      metadata.channel_name ? std::string_view (*metadata.channel_name) : std::string_view{});
-    const auto retained_trace_owner = _state->node
-                                        ? std::shared_ptr<detail::spot_node_builder_state_t>{}
-                                        : _state->state_lane_owner ();
-    const auto &trace_owner = _state->node ? _state->node : retained_trace_owner;
-    if (selected) {
-        const auto handler_index = *selected;
-        const auto trace_message_kind = kind == spot_handler_kind_t::actor_send
-                                          ? dispatch_message_kind_t::actor_send
-                                          : dispatch_message_kind_t::actor_request;
-        std::string trace_packet_name;
-        std::string trace_actor_id;
-        std::string trace_spot_id;
-        if (trace_owner) {
-            if (detail::message_flow_tracer_t (trace_owner->dispatch)
-                  .enabled (message_flow_log_mode_t::detailed)) {
-                detail::message_flow_tracer_t (trace_owner->dispatch)
-                  .trace (message_flow_log_mode_t::detailed, message_flow_outcome_t::received, [&] {
-                      trace_packet_name = packet_name;
-                      trace_actor_id = actor_execution_id;
-                      trace_spot_id = actor_execution_spot_id;
-                      return message_flow_event_t{
-                        .outcome = message_flow_outcome_t::received,
-                        .surface = dispatch_error_surface_t::spot_actor,
-                        .message_kind = trace_message_kind,
-                        .packet_name = trace_packet_name,
-                        .spot_id = trace_spot_id.empty () ? std::nullopt
-                                                          : std::make_optional (trace_spot_id),
-                        .actor_id = trace_actor_id.empty () ? std::nullopt
-                                                            : std::make_optional (trace_actor_id),
-                        .detail_stage = "invoke_erased.enter",
-                        .detail_result =
-                          std::string ("serial_dispatch=") + (serial_dispatch ? "true" : "false")};
-                  });
-            }
-        }
-        std::string callback_spot_id;
-        if (trace_owner && trace_owner->handler_invocation_for_tests) {
-            callback_spot_id = actor_execution_spot_id;
-            trace_owner->handler_invocation_for_tests (
-              detail::handler_invocation_phase_t::before_admission, packet_name,
-              actor_execution_spot_id, actor_execution_id);
-        }
-        auto completion = std::make_shared<spot_handler_terminal_t> ();
-        if (application_record && before_application_handler)
-            application_record->admission.retain_initial (std::move (before_application_handler));
-        auto task = completion->task ();
-        if (retained_message) {
-            const auto original =
-              std::static_pointer_cast<const detail::instance_spot_retained_message_t> (
-                retained_message);
-            original->completion = completion;
-        }
-        auto state = _state;
-        const auto coordinator = state->ensure_spot_serial_executor ();
-        const bool requires_spot_serial = coordinator && coordinator->uses_spot_execution_gate ();
-        if (actor_queue_dispatch == actor_queue_dispatch_t::acquire && !actor_execution_key.empty ()
-            && coordinator) {
-            serial_dispatch = true;
-        }
-        if (trace_owner
-            && detail::message_flow_tracer_t (trace_owner->dispatch)
-                 .enabled (message_flow_log_mode_t::detailed)) {
-            report_actor_dispatch_stage_trace_lazy (
-              trace_owner, message_flow_outcome_t::received, trace_message_kind, trace_packet_name,
-              trace_spot_id, trace_actor_id, "invoke_erased.queue_select", [&] {
-                  return std::string ("actor_queue=coordinator")
-                         + " spot_serial=" + (requires_spot_serial ? "true" : "false");
-              });
-        }
-        if (!serial_dispatch) {
-            const bool admission_preclaimed = static_cast<bool> (application_admission_terminal);
-            if (!admission_preclaimed
-                && !state->admit (true,
-                                  static_cast<const detail::instance_spot_retained_message_t *> (
-                                    retained_message.get ()))) {
-                return task_t<zlink::message_t> (
-                  detail::result_access_t::failure<zlink::message_t> (state->admission_error ()));
-            }
-            completion->release_admission =
-              admission_preclaimed ? std::move (application_admission_terminal)
-                                   : std::function<void ()>{[state] { state->leave_callback (); }};
-            const auto admission_terminal = completion;
+    auto owner = state_lane_owner ();
+    if (!owner) {
+        // Compatibility for an already-detached test/context. Production
+        // contexts retain lane_owner from activation until destruction.
+        auto instance = std::move (spot_instance);
+        std::exception_ptr callback_error;
+        if (notify_closing && lifecycle.on_closing && instance) {
             try {
-                detail::callback_context_scope_t callback_scope (state.get ());
-                std::shared_ptr<std::pair<zlink::message_t, spot_inbound_message_t>> carrier;
-                if (application_record) {
-                    application_record->set_invocation (std::move (message), std::move (metadata));
-                    carrier = {application_record, &*application_record->invocation ()};
-                } else {
-                    completion->carrier.emplace (std::move (message), std::move (metadata));
-                    carrier = {completion, &*completion->carrier};
-                }
-                runtime::actor_execution_scope_t actor_execution (
-                  std::move (actor_execution_key), std::move (actor_execution_spot_id));
-                if (after_application_admission)
-                    after_application_admission ();
-                if (application_record)
-                    application_record->retire_invocation = {};
-                if (application_record)
-                    application_record->admission.enter_handler ();
-                else if (before_application_handler)
-                    before_application_handler ();
-                auto handler_task = state->handler_invokers[handler_index](
-                  spot, actor, services, serializers, carrier->first, carrier->second);
-                detail::observe_task_completion (
-                  handler_task, [state, completion, carrier, admission_terminal, trace_message_kind,
-                                 trace_packet_name, trace_spot_id, trace_actor_id] (
-                                  const result_t<zlink::message_t> &result) mutable {
-                      if (state->node
-                          && detail::message_flow_tracer_t (state->node->dispatch)
-                               .enabled (message_flow_log_mode_t::detailed)) {
-                          report_actor_dispatch_stage_trace_lazy (
-                            state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                            trace_packet_name, trace_spot_id, trace_actor_id,
-                            "invoke_erased.application_handler", [&] {
-                                return std::string ("result=finished success=")
-                                       + (result ? "true" : "false");
-                            });
-                      }
-                      settle_handler_admission_once (admission_terminal);
-                      if (result) {
-                          completion->complete (
-                            result_t<zlink::message_t>::success (result.value ()));
-                          return;
-                      }
-                      completion->complete (result_t<zlink::message_t>::failure (
-                        result.error_kind (), result.error () != nullptr ? result.error ()->what ()
-                                                                         : "spot handler failed"));
-                  });
-            }
-            catch (const framework_exception_t &error) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (detail::result_access_t::failure<zlink::message_t> (error));
-            }
-            catch (const std::exception &error) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, error.what ()));
+                invoke_spot_closing (lifecycle.on_closing, instance.get (),
+                                     spot_closing_context_t{close_reason, deadline},
+                                     cleanup_cancellation)
+                  .result ()
+                  .value ();
             }
             catch (...) {
-                report_actor_dispatch_stage_trace (
-                  state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                  trace_packet_name, trace_spot_id, trace_actor_id,
-                  "invoke_erased.application_handler", "result=finished success=false");
-                settle_handler_admission_once (admission_terminal);
-                completion->complete (result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure, "spot handler threw an exception"));
+                callback_error = std::current_exception ();
             }
-            return task;
         }
-        const bool has_transferred_owner_reservation =
-          static_cast<bool> (transfer_owner_reservation);
-        runtime::serial_work_options_t work_options{
-          runtime::serial_work_lane_t::application, transferred_owner_byte_cost,
-          admit_actor_queue ? std::function<void ()>{} : transfer_owner_reservation};
-        work_options.retained_message = retained_message;
-        std::shared_ptr<std::pair<zlink::message_t, spot_inbound_message_t>> carrier;
-        if (application_record) {
-            application_record->set_invocation (std::move (message), std::move (metadata));
-            carrier = {application_record, &*application_record->invocation ()};
-        } else {
-            completion->carrier.emplace (std::move (message), std::move (metadata));
-            carrier = {completion, &*completion->carrier};
+        cancel_timers ();
+        timer_handler_instances.clear ();
+        instance.reset ();
+        if (activation_scope) {
+            activation_scope->close ();
+            activation_scope.reset ();
         }
-        if (application_record)
-            work_options.application_record = application_record;
-        auto dispatch_flow = runtime::flow_context_t::current ();
-        auto trace_serial_queue = coordinator ? coordinator->spot_queue () : state->serial_queue;
-        std::function<bool (std::string, runtime::serial_execution_queue_t::async_work_t,
-                            runtime::serial_work_options_t)>
-          post_serial;
-        if (coordinator && !actor_execution_key.empty ()) {
-            const auto current_turn = actor_queue_dispatch == actor_queue_dispatch_t::current_turn;
-            // Executor preparation may enter the node lane. Complete it before
-            // the transfer coordinator atomically retains or posts this packet.
-            const auto executor = current_turn
-                                    ? detail::spot_serial_executor_t::actor_executor_ptr_t{}
-                                    : coordinator->prepare_actor_executor (actor_execution_key);
-            post_serial = [coordinator, executor, completion, current_turn] (
-                            std::string name, runtime::serial_execution_queue_t::async_work_t work,
-                            runtime::serial_work_options_t options) {
-                auto rejected = [completion] {
-                    completion->complete (result_t<zlink::message_t>::failure (
-                      framework_error_kind_t::shutting_down,
-                      "spot serial queue is closed or stopping"));
-                };
-                return coordinator->execute_actor (executor, std::move (name), std::move (work),
-                                                   std::move (options), current_turn,
-                                                   std::move (rejected));
-            };
-        } else {
-            post_serial = [state] (std::string name,
-                                   runtime::serial_execution_queue_t::async_work_t work,
-                                   runtime::serial_work_options_t options) {
-                return state->try_post_serial_async (std::move (name), std::move (work),
-                                                     std::move (options));
-            };
-        }
-        const bool admission_preclaimed = static_cast<bool> (application_admission_terminal);
-        // The work is admitted here, before its queue: a turn that starts
-        // after the seal still runs it (Spot address messaging §7 step 2).
-        if (!admission_preclaimed
-            && !state->admit (true, static_cast<const detail::instance_spot_retained_message_t *> (
-                                      retained_message.get ()))) {
-            return task_t<zlink::message_t> (
-              detail::result_access_t::failure<zlink::message_t> (state->admission_error ()));
-        }
-        completion->release_admission =
-          admission_preclaimed ? std::move (application_admission_terminal)
-                               : std::function<void ()>{[state] { state->leave_callback (); }};
-        const auto admission_terminal = completion;
-        if (application_record) {
-            application_record->retire_invocation =
-              [completion, admission_terminal,
-               on_application_export =
-                 std::move (on_application_export)] (result_t<void> terminal) {
-                  if (terminal && on_application_export)
-                      on_application_export ();
-                  settle_handler_admission_once (admission_terminal);
-                  completion->complete (terminal
-                                          ? result_t<zlink::message_t>::success (zlink::message_t{})
-                                          : detail::propagate_failure<zlink::message_t> (
-                                              terminal, "Actor application queue stopped"));
-              };
-        }
-        completion->before_application_handler = std::move (before_application_handler);
-        runtime::serial_execution_queue_t::async_work_t work =
-          [state, handler_index, spot, actor, &services, &serializers,
-           carrier = std::move (carrier), completion, dispatch_flow = std::move (dispatch_flow),
-           actor_execution_key = std::move (actor_execution_key),
-           actor_execution_spot_id = std::move (actor_execution_spot_id),
-           before_invoke = std::move (before_invoke), trace_message_kind, trace_packet_name,
-           trace_actor_id, trace_spot_id, admission_terminal, retained_message, application_record,
-           actor_queue_dispatch, kind] (auto complete) mutable {
-              runtime::flow_context_t::scope_t callback_flow (std::move (dispatch_flow));
-              // incarnation을 넘길 때는 원본 activation record를 그대로 사용한다.
-              if (state->closed) {
-                  if (retained_message) {
-                      const auto original =
-                        std::static_pointer_cast<const detail::instance_spot_retained_message_t> (
-                          retained_message);
-                      if (original->completion) {
-                          auto pending = original->completion->task ();
-                          if (pending.await_ready ()) {
-                              const auto terminal = detail::task_result_access_t::read (pending);
-                              complete ([state, completion, admission_terminal, terminal] {
-                                  settle_handler_admission_once (admission_terminal);
-                                  completion->complete (terminal);
-                              });
-                              return;
-                          }
-                      }
-                  }
-                  const auto owner = state->state_lane_owner ();
-                  const auto current = owner ? owner->lane.run_sync ([&] {
-                      const auto found =
-                        owner->spot_contexts_by_id.find (std::string (state->spot_id));
-                      return found == owner->spot_contexts_by_id.end ()
-                               ? std::shared_ptr<detail::spot_context_state_t>{}
-                               : detail::spot_context_access_t::state (found->second);
-                  })
-                                             : std::shared_ptr<detail::spot_context_state_t>{};
-                  if (retained_message && !current) {
-                      const auto original =
-                        std::static_pointer_cast<const detail::instance_spot_retained_message_t> (
-                          retained_message);
-                      if (original->resume_missing) {
-                          auto running = std::make_shared<task_t<zlink::message_t>> (
-                            original->resume_missing ());
-                          detail::observe_task_terminal (
-                            *running, [state, running, completion, admission_terminal,
-                                       complete] (const result_t<zlink::message_t> &result) {
-                                complete ([state, completion, admission_terminal, result] {
-                                    settle_handler_admission_once (admission_terminal);
-                                    completion->complete (result);
-                                });
-                            });
-                          return;
-                      }
-                  }
-                  if (!retained_message || !current || current == state
-                      || !current->spot_instance) {
-                      complete ([state, completion, admission_terminal, retained_message] {
-                          settle_handler_admission_once (admission_terminal);
-                          completion->complete (
-                            retained_message
-                              ? result_t<zlink::message_t>::failure (
-                                  framework_error_kind_t::internal_failure, "SPOT is closed.")
-                              : detail::result_access_t::failure<zlink::message_t> (
-                                  state->admission_error ()));
-                      });
-                      return;
-                  }
-                  const auto original =
-                    std::static_pointer_cast<const detail::instance_spot_retained_message_t> (
-                      retained_message);
-                  const auto now = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                     std::chrono::system_clock::now ().time_since_epoch ())
-                                     .count ();
-                  if (original->original_activation->activation.target.authority_owner_generation
-                        == 0
-                      && original->original_activation->activation.target.deadline_unix_ms <= now) {
-                      complete ([state, completion, admission_terminal] {
-                          settle_handler_admission_once (admission_terminal);
-                          completion->complete (result_t<zlink::message_t>::failure (
-                            framework_error_kind_t::deadline_exceeded,
-                            "Instance Spot activation deadline expired"));
-                      });
-                      return;
-                  }
-                  auto empty_services = current->activation_scope
-                                          ? std::shared_ptr<service_provider_t>{}
-                                          : std::make_shared<service_provider_t> ();
-                  auto &provider = current->activation_scope
-                                     ? current->activation_scope->provider ()
-                                     : *empty_services;
-                  auto replay = spot_handler_registry_t (current).invoke_erased (
-                    {}, spot_handler_kind_t::packet, state->handlers[handler_index].packet_name, {},
-                    std::type_index (typeid (void)), current->spot_instance.get (), nullptr,
-                    provider, *current->channel_runtime->serializers, carrier->first,
-                    carrier->second, false);
-                  detail::observe_task_completion (
-                    replay, [state, current, carrier, completion, admission_terminal, complete,
-                             empty_services] (const result_t<zlink::message_t> &result) mutable {
-                        complete ([state, completion, admission_terminal, result] {
-                            settle_handler_admission_once (admission_terminal);
-                            completion->complete (result);
-                        });
-                    });
-                  return;
-              }
+        node.reset ();
+        channel_runtime.reset ();
+        if (callback_error)
+            std::rethrow_exception (callback_error);
+        return;
+    }
 
-              runtime::actor_execution_scope_t actor_execution (
-                std::move (actor_execution_key), std::move (actor_execution_spot_id));
-              report_actor_dispatch_stage_trace (
-                state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                trace_packet_name, trace_spot_id, trace_actor_id,
-                "invoke_erased.serial_queue_execute", "started=true");
-              // This adapter delivers the task result in both execution modes.
-              // A current-turn replay belongs to its enclosing handler task;
-              // only a newly acquired queued handler reports a gate terminal.
-              auto finish_handler = [completion, admission_terminal, complete,
-                                     turn =
-                                       actor_queue_dispatch == actor_queue_dispatch_t::acquire
-                                         ? detail::capture_current_serial_turn ()
-                                         : nullptr] (result_t<zlink::message_t> result) mutable {
-                  complete (
-                    [completion, admission_terminal, turn, result = std::move (result)] () mutable {
-                        const auto terminal =
-                          result ? result_t<void>::success ()
-                                 : detail::propagate_failure<void> (result, "spot handler failed");
-                        settle_handler_admission_once (admission_terminal);
-                        completion->complete (std::move (result));
-                        if (turn)
-                            terminal.value ();
-                    });
-              };
-              try {
-                  if (before_invoke) {
-                      auto redirected = before_invoke (carrier->first, carrier->second);
-                      if (redirected) {
-                          complete ([completion, admission_terminal,
-                                     result = std::move (*redirected)] () mutable {
-                              settle_handler_admission_once (admission_terminal);
-                              completion->complete (std::move (result));
-                          });
-                          return;
-                      }
-                  }
-                  detail::callback_context_scope_t callback_scope (state.get ());
-                  if (application_record)
-                      application_record->retire_invocation = {};
-                  if (application_record)
-                      application_record->admission.enter_handler ();
-                  else if (completion->before_application_handler)
-                      completion->before_application_handler ();
-                  auto handler_task = state->handler_invokers[handler_index](
-                    spot, actor, services, serializers, carrier->first, carrier->second);
-                  detail::observe_task_completion (
-                    handler_task, [state, finish_handler, carrier, trace_message_kind,
-                                   trace_packet_name, trace_spot_id, trace_actor_id,
-                                   kind] (const result_t<zlink::message_t> &result) mutable {
-                        if (state->node
-                            && detail::message_flow_tracer_t (state->node->dispatch)
-                                 .enabled (message_flow_log_mode_t::detailed)) {
-                            report_actor_dispatch_stage_trace_lazy (
-                              state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                              trace_packet_name, trace_spot_id, trace_actor_id,
-                              "invoke_erased.application_handler", [&] {
-                                  return std::string ("result=finished success=")
-                                         + (result ? "true" : "false");
-                              });
-                        }
-                        if (result) {
-                            finish_handler (result);
-                        } else if (kind == spot_handler_kind_t::packet) {
-                            finish_handler (detail::result_access_t::failure<zlink::message_t> (
-                              detail::spot_application_failure (result)));
-                        } else {
-                            finish_handler (result_t<zlink::message_t>::failure (
-                              result.error_kind (),
-                              result.error () ? result.error ()->what () : "spot handler failed"));
-                        }
-                    });
-              }
-              catch (const framework_exception_t &error) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (detail::result_access_t::failure<zlink::message_t> (error));
-              }
-              catch (const std::exception &error) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, error.what ()));
-              }
-              catch (...) {
-                  report_actor_dispatch_stage_trace (
-                    state->node, message_flow_outcome_t::dispatched, trace_message_kind,
-                    trace_packet_name, trace_spot_id, trace_actor_id,
-                    "invoke_erased.application_handler", "result=finished success=false");
-                  finish_handler (result_t<zlink::message_t>::failure (
-                    framework_error_kind_t::internal_failure, "spot handler threw an exception"));
-              }
-          };
-        work_options.completion = [admission_terminal] (result_t<void> terminal) {
-            if (!terminal) {
-                settle_handler_admission_once (admission_terminal);
-                admission_terminal->complete (detail::propagate_failure<zlink::message_t> (
-                  terminal, "Spot handler queue stopped"));
-            }
-        };
-        const auto submit = [&] {
-            return post_serial ("spot-handler", std::move (work), std::move (work_options));
-        };
-        const auto admission =
-          admit_actor_queue ? admit_actor_queue (submit) : std::make_optional (submit ());
-        if (!admission) {
-            settle_handler_admission_once (admission_terminal);
-            if (after_application_admission)
-                after_application_admission ();
-            return task_t<zlink::message_t> (
-              result_t<zlink::message_t>::success (zlink::message_t{}));
-        }
-        const bool posted = *admission;
-        if (posted && admit_actor_queue && transfer_owner_reservation)
-            transfer_owner_reservation ();
-        if (trace_owner
-            && detail::message_flow_tracer_t (trace_owner->dispatch)
-                 .enabled (message_flow_log_mode_t::detailed)) {
-            report_actor_dispatch_stage_trace_lazy (
-              trace_owner,
-              posted && (kind == spot_handler_kind_t::packet || !application_record)
-                ? message_flow_outcome_t::admitted
-                : message_flow_outcome_t::received,
-              trace_message_kind, trace_packet_name, trace_spot_id, trace_actor_id,
-              "invoke_erased.post_serial", [&] {
-                  return std::string ("posted=") + (posted ? "true" : "false")
-                         + (trace_serial_queue
-                              ? " closed="
-                                  + std::string (trace_serial_queue->closed () ? "true" : "false")
-                                  + " pending="
-                                  + std::to_string (trace_serial_queue->pending_count ())
-                              : " queue=inline");
-              });
-        }
-        if (trace_owner && trace_owner->handler_invocation_for_tests)
-            trace_owner->handler_invocation_for_tests (
-              detail::handler_invocation_phase_t::after_queue_submission, packet_name,
-              callback_spot_id, actor_execution_id);
-        if (!posted) {
-            // The queue did not take the work: its admission ends here.
-            if (!admission_preclaimed)
-                settle_handler_admission_once (admission_terminal);
-            /* Spot address messaging §7 step 3: the Close that releases this
-                 * incarnation closed its queue in the same decision, so a retained
-                 * Instance intent message is refused before admission with the
-                 * owner fence. */
-            if (retained_message && state->state_sync ([&state] { return state->closed; }))
-                return task_t<zlink::message_t> (
-                  detail::result_access_t::failure<zlink::message_t> (detail::with_failure_code (
-                    detail::make_framework_origin_exception (
-                      framework_error_kind_t::unavailable,
-                      "The Instance Spot incarnation released its authority."),
-                    static_cast<std::uint32_t> (
-                      runtime::protocol::framework_error_code::spotMoving))));
-            /* Dispatch rejection is framework-generated (zlink.origin
-             * marker on the resulting error reply). */
-            return task_t<zlink::message_t> (detail::result_access_t::failure<zlink::message_t> (
-              detail::make_framework_origin_exception (framework_error_kind_t::shutting_down,
-                                                       "spot serial queue is closed or stopping")));
-        }
-        if (after_application_admission)
-            after_application_admission ();
-        return task;
+    const auto reservation =
+      owner->lane
+        .run ([this, &owner] {
+            if (close_reservation != 0)
+                return std::make_pair (close_reservation, false);
+            return std::make_pair (reserve_close_core (*owner, close_reservation_kind_t::teardown),
+                                   true);
+        })
+        .get ();
+    std::exception_ptr detach_error;
+    try {
+        detach_application_instance_reserved (owner, reservation.first, notify_closing,
+                                              close_reason, deadline, cleanup_cancellation);
     }
-    if (kind == spot_handler_kind_t::actor_send && trace_owner) {
-        detail::dispatch_error_reporter_t (trace_owner->dispatch).report_lazy ([&] {
-            return message_dispatch_error_event_t{
-              .surface = dispatch_error_surface_t::spot_actor,
-              .message_kind = dispatch_message_kind_t::actor_send,
-              .reason = dispatch_error_reason_t::handler_missing,
-              .action = dispatch_error_action_t::drop,
-              .packet_name = std::string (packet_name),
-              .spot_id = actor_execution_spot_id,
-              .actor_id = actor_execution_id.empty ()
-                            ? std::nullopt
-                            : std::make_optional (std::string (actor_execution_id)),
-              .correlation_id = metadata.correlation_id,
-              .mesh_name = trace_owner->snapshot.name};
-        });
-        runtime::runtime_metrics_t metrics (trace_owner->monitoring);
-        if (metrics.enabled ())
-            metrics.counter ("zlink.mesh_node.messages.dropped", "{message}", 1,
-                             {{"mesh_name", trace_owner->snapshot.name},
-                              {"surface", "actor"},
-                              {"message_kind", "send"},
-                              {"reason", "no_handler"}});
+    catch (...) {
+        detach_error = std::current_exception ();
     }
-    std::ostringstream error_message;
-    error_message << "spot handler is not registered: packet='" << packet_name << "', topic='"
-                  << topic << "', kind=" << static_cast<int> (kind) << ", actor_type='"
-                  << actor_type.name () << "', registered=[";
-    for (std::size_t index = 0; index < _state->handlers.size (); ++index) {
-        if (index > 0) {
-            error_message << "; ";
-        }
-        const auto &descriptor = _state->handlers[index];
-        error_message << "packet='" << descriptor.packet_name << "', topic='" << descriptor.topic
-                      << "', kind=" << static_cast<int> (descriptor.kind) << ", actor_type='"
-                      << descriptor.actor_type.name () << "'";
+    if (reservation.second) {
+        // A Close that merged into this teardown finds no incarnation left.
+        auto merged = owner->lane
+                        .run ([this, token = reservation.first] {
+                            clear_close_reservation_core (token);
+                            return std::exchange (merged_close_results, {});
+                        })
+                        .get ();
+        for (auto &waiter : merged)
+            waiter (result_t<bool>::success (false));
     }
-    error_message << "]";
-    /* Route resolution failure is framework-generated (zlink.origin marker on
-     * the resulting error reply); it must stay distinguishable from an
-     * application handler's own not_found. */
-    return task_t<zlink::message_t> (
-      detail::result_access_t::failure<zlink::message_t> (detail::make_framework_origin_exception (
-        framework_error_kind_t::not_found, error_message.str ())));
+    if (detach_error)
+        std::rethrow_exception (detach_error);
 }
 
-} // namespace zlink::framework
+std::shared_ptr<spot_serial_executor_t> spot_context_state_t::ensure_spot_serial_executor ()
+{
+    if (spot_serial_executor)
+        return spot_serial_executor;
+    auto owner = lane_owner.lock ();
+    if (!owner)
+        owner = node;
+    const auto worker_executor = serial_executor ? serial_executor
+                                 : owner         ? owner->worker_executor
+                                                 : nullptr;
+    if (!owner || !worker_executor)
+        return spot_serial_executor;
+    if (!owner->lane.is_on_lane ())
+        return owner->lane
+          .run ([this, owner] { return ensure_spot_serial_executor_on_lane (owner->lane); })
+          .get ();
+    return ensure_spot_serial_executor_on_lane (owner->lane);
+}
+
+std::shared_ptr<spot_serial_executor_t>
+spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t &state_lane)
+{
+    assert (state_lane.is_on_lane ());
+    if (spot_serial_executor)
+        return spot_serial_executor;
+    const auto lane_owner_state = lane_owner.lock ();
+    const auto owner = lane_owner_state ? lane_owner_state : node;
+    const auto worker_executor = serial_executor ? serial_executor
+                                 : owner         ? owner->worker_executor
+                                                 : nullptr;
+    if (!worker_executor)
+        return {};
+    const auto policy = is_entry_spot () ? runtime::serial_lane_policy_t::entry_spot ()
+                        : execution_mode == user_spot_execution_mode_t::spot_wide
+                          ? runtime::serial_lane_policy_t::spot_wide ()
+                          : runtime::serial_lane_policy_t::per_actor_spot ();
+    spot_serial_executor = std::make_shared<spot_serial_executor_t> (
+      worker_executor, state_lane, policy, serial_queue,
+      owner && owner->location_lifecycle
+        ? owner->location_lifecycle->execution_runtime ().execution_policy ()
+        : runtime::serial_execution_queue_t::execution_admission_t{});
+    serial_queue = spot_serial_executor->spot_queue ();
+    return spot_serial_executor;
+}
+
+bool spot_context_state_t::accepts_route_fence (
+  const runtime::protocol::spot_route_fence_t &target,
+  const std::optional<location_owner_token_t> &owner_token) const noexcept
+{
+    return target.spot_id == spot_id
+           && target.authority_owner_generation == authority_owner_generation && owner_token
+           && owner_token->lease_generation == target.owner_lease_generation;
+}
+
+std::uint64_t spot_context_state_t::begin_idle_close_reservation ()
+{
+    auto owner = state_lane_owner ();
+    if (!owner)
+        return 0;
+    return state_sync ([this, &owner] {
+        if (node.get () != owner.get () || closed || actor_count != 0
+            || !lifecycle_domain.allows_idle_eviction ()) {
+            return std::uint64_t{0};
+        }
+        if (close_reservation != 0)
+            return close_reservation_kind == close_reservation_kind_t::idle ? close_reservation
+                                                                            : std::uint64_t{0};
+        return reserve_close_core (*owner, close_reservation_kind_t::idle);
+    });
+}
+
+void spot_context_state_t::cancel_idle_close_reservation (std::uint64_t token) noexcept
+{
+    try {
+        if (auto owner = state_lane_owner ()) {
+            state_sync ([this, token] {
+                if (!closed && close_reservation == token
+                    && close_reservation_kind == close_reservation_kind_t::idle) {
+                    clear_close_reservation_core (token);
+                    admission_sealed = false;
+                }
+            });
+        }
+    }
+    catch (...) {
+    }
+}
+
+bool spot_context_state_t::idle_close_ready (std::uint64_t reservation)
+{
+    auto owner = state_lane_owner ();
+    if (!owner)
+        return false;
+    const auto sealed = owner->lane
+                          .run ([this, &owner, reservation] {
+                              return reservation != 0 && close_reservation == reservation
+                                     && close_reservation_kind == close_reservation_kind_t::idle
+                                     && node.get () == owner.get () && !closed && actor_count == 0
+                                     && lifecycle_domain.allows_idle_eviction ()
+                                     && callback_depth == 0 && admission_sealed
+                                     && idle_age_allows_close_core (*owner);
+                          })
+                          .get ();
+    return sealed && idle_quiescent ();
+}
+
+void spot_context_state_t::commit_idle_close (std::uint64_t reservation)
+{
+    auto owner = state_lane_owner ();
+    if (!owner)
+        return;
+    const auto committed =
+      owner->lane
+        .run ([this, reservation] {
+            if (close_reservation != reservation
+                || close_reservation_kind != close_reservation_kind_t::idle || closed)
+                return false;
+            closed = spot_close_reason_t::idle_evicted;
+            return true;
+        })
+        .get ();
+    if (committed)
+        close_application_then_release_location (owner, spot_close_reason_t::idle_evicted,
+                                                 reservation);
+}
+
+std::uint64_t spot_context_state_t::reserve_close_core (spot_node_builder_state_t &owner,
+                                                        close_reservation_kind_t kind)
+{
+    auto token = next_close_reservation++;
+    if (token == 0) {
+        token = next_close_reservation++;
+    }
+    if (next_close_reservation == 0)
+        next_close_reservation = 1;
+    if (serial_queue)
+        serial_queue->invalidate_execution_ready ();
+    close_reservation = token;
+    close_reservation_kind = kind;
+    const auto found = owner.spot_contexts_by_id.find (std::string (spot_id));
+    close_registered_context =
+      found == owner.spot_contexts_by_id.end () ? nullptr : std::addressof (found->second);
+    return token;
+}
+
+void spot_context_state_t::clear_close_reservation_core (std::uint64_t token) noexcept
+{
+    if (token == 0 || close_reservation != token)
+        return;
+    close_reservation = 0;
+    close_reservation_kind = close_reservation_kind_t::none;
+    close_registered_context = nullptr;
+}
+
+bool spot_context_state_t::idle_age_allows_close_core (const spot_node_builder_state_t &owner) const
+{
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds> (
+                          std::chrono::steady_clock::now ().time_since_epoch ())
+                          .count ();
+    const auto timeout_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds> (owner.instance_spot_idle_timeout)
+        .count ();
+    const auto last_ns = last_application_work_completed_ns.load (std::memory_order_relaxed);
+    return last_ns > 0 && now_ns >= last_ns && now_ns - last_ns >= timeout_ns;
+}
+
+void spot_context_state_t::detach_application_instance_reserved (
+  const std::shared_ptr<spot_node_builder_state_t> &owner,
+  std::uint64_t token,
+  bool notify_closing,
+  spot_close_reason_t close_reason,
+  std::chrono::system_clock::time_point deadline,
+  std::stop_token cleanup_cancellation)
+{
+    auto work =
+      owner->lane
+        .run ([this, &owner, token] {
+            if (close_reservation != token || node.get () != owner.get ())
+                return application_detach_work_t{};
+            return application_detach_work_t{std::move (spot_instance), lifecycle.on_closing};
+        })
+        .get ();
+
+    std::exception_ptr callback_error;
+    if (notify_closing && work.on_closing && work.instance) {
+        try {
+            invoke_spot_closing (work.on_closing, work.instance.get (),
+                                 spot_closing_context_t{close_reason, deadline},
+                                 cleanup_cancellation)
+              .result ()
+              .value ();
+        }
+        catch (...) {
+            callback_error = std::current_exception ();
+        }
+    }
+
+    // The reservation transfers the closed activation's teardown resources
+    // to this coordinator. Timer/native callbacks remain outside state turns.
+    cancel_timers ();
+    auto scope = owner->lane
+                   .run ([this, token] {
+                       if (close_reservation != token)
+                           return std::shared_ptr<service_scope_t>{};
+                       timer_handler_instances.clear ();
+                       return activation_scope;
+                   })
+                   .get ();
+    work.instance.reset ();
+    if (scope)
+        scope->close ();
+    owner->lane
+      .run ([this, &owner, token, &scope] {
+          if (close_reservation != token)
+              return;
+          if (activation_scope == scope)
+              activation_scope.reset ();
+          if (node.get () == owner.get ())
+              node.reset ();
+          channel_runtime.reset ();
+      })
+      .get ();
+
+    if (callback_error)
+        std::rethrow_exception (callback_error);
+}
+
+void spot_context_state_t::close_application_then_release_location (
+  const std::shared_ptr<spot_node_builder_state_t> &owner,
+  spot_close_reason_t reason,
+  std::uint64_t token,
+  std::chrono::system_clock::time_point deadline,
+  std::stop_token cleanup_cancellation)
+{
+    std::exception_ptr closing_error;
+    try {
+        // The location remains published until OnClosing has completed, so
+        // another node cannot create a competing incarnation while the
+        // application is still preserving its final state.
+        detach_application_instance_reserved (owner, token, true, reason, deadline,
+                                              cleanup_cancellation);
+    }
+    catch (...) {
+        closing_error = std::current_exception ();
+    }
+    const auto rid = std::string (spot_id);
+    // An OnClosing failure is a diagnostic; cleanup continues and the Close
+    // result does not change (Spot address messaging §7 step 3).
+    if (closing_error)
+        report_spot_close_diagnostic (owner, rid, "on_closing_failed", closing_error);
+
+    auto *location_lifecycle =
+      owner->lane
+        .run ([this, &owner, token] {
+            return close_reservation == token ? owner->location_lifecycle : nullptr;
+        })
+        .get ();
+    try {
+        if (location_lifecycle) {
+            (void) location_lifecycle->release_spot (spot_location_key_t{rid});
+        }
+    }
+    catch (...) {
+        if (reason != spot_close_reason_t::explicit_close)
+            owner->lane.run ([this, token] { clear_close_reservation_core (token); }).get ();
+        throw;
+    }
+
+    owner->lane
+      .run ([this, &owner, &rid, token, reason] {
+          if (close_reservation != token)
+              return;
+          const auto context = owner->spot_contexts_by_id.find (rid);
+          const auto exact_context =
+            context != owner->spot_contexts_by_id.end ()
+            && std::addressof (context->second) == close_registered_context;
+          if (exact_context) {
+              if (reason != spot_close_reason_t::explicit_close)
+                  owner->spot_contexts_by_id.erase (context);
+              owner->spot_names_by_id.erase (rid);
+              owner->native_spots_by_id.erase (rid);
+              for (auto iterator = owner->spot_ids_by_name.begin ();
+                   iterator != owner->spot_ids_by_name.end (); ++iterator) {
+                  if (iterator->second == rid) {
+                      owner->spot_ids_by_name.erase (iterator);
+                      break;
+                  }
+              }
+          }
+          // Explicit Close keeps its reservation through the authority release.
+          // Its settlement clears the reservation and takes merged completions.
+          if (reason != spot_close_reason_t::explicit_close)
+              clear_close_reservation_core (token);
+      })
+      .get ();
+}
+
+std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_ref_t &actor_ref,
+                                                                   const std::string &key,
+                                                                   std::shared_ptr<void> instance,
+                                                                   bool refuse_destroyed) const
+{
+    return _state->lane
+      .run ([&] {
+          auto &slot = _state->actor_instances[key];
+          if (!slot) {
+              if (refuse_destroyed && _state->destroyed_actor_keys.contains (key)) {
+                  _state->actor_instances.erase (key);
+                  return std::shared_ptr<void>{};
+              }
+              /* A concurrent creator that won the race keeps its instance; the
+                 * loser's copy is released when this frame ends. */
+              slot = std::move (instance);
+          }
+          detail::record_actor_instance_index_unlocked (*_state, actor_ref, slot.get ());
+          return slot;
+      })
+      .get ();
+}
+
+} // namespace zlink::framework::detail
+
+namespace zlink::framework::detail
+{
+
+spot_serial_executor_t::spot_serial_executor_t (
+  std::shared_ptr<runtime::offload_executor_t> worker_executor,
+  runtime::state_lane_t &state_lane,
+  runtime::serial_lane_policy_t spot_policy,
+  queue_ptr_t spot_queue,
+  queue_t::execution_admission_t execution_admission) :
+    _worker_executor (std::move (worker_executor)),
+    _state_lane (&state_lane),
+    _spot_policy (std::move (spot_policy)),
+    _execution_admission (std::move (execution_admission))
+{
+    _spot_queue = std::move (spot_queue);
+    if (!_spot_queue && _worker_executor) {
+        _spot_queue =
+          std::make_shared<queue_t> (_worker_executor, runtime::serial_execution_queue_options_t{},
+                                     queue_t::error_handler_t{}, _spot_policy);
+    }
+    if (_spot_queue && _execution_admission)
+        _spot_queue->set_execution_policy (_execution_admission);
+}
+
+} // namespace zlink::framework::detail

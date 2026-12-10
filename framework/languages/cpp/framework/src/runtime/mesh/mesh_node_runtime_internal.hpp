@@ -20,6 +20,29 @@ send_relocation_data_task (std::shared_ptr<runtime::host::public_host_runtime_t>
 framework_exception_t configuration_error (std::string message);
 } // namespace mesh_node_runtime_internal
 
+host::actor_join_operation_result_t actor_join_typed_terminal (framework_error_kind_t kind,
+                                                               std::uint32_t cause_code = 0);
+
+// actorJoin(28) receiver admission, extracted so unit tests can pin its
+// approval-only shape (spec 15 §4.2, spec 51 §9). Admission of a User Spot
+// join runs the application admission callback and registers the
+// relocation temporary queue (the identity-keyed pending admission on the
+// actor transfer coordinator) with the prepared factory, then replies
+// approval. No Actor instance is constructed or installed, no target
+// location is claimed, and no membership/commit runs during admission —
+// capture/restore/target CAS/membership/application dispatch belong to the
+// transfer/commit stages the direct-transfer flow already runs
+// (admit_remote_actor_to_spot → prepare_remote_actor_to_spot → finalize).
+// A newer attempt for the same actor identity replaces a parked older
+// attempt (later-attempt-wins, spec 15 §4.2). Entry Spot admission registers
+// the same preparation and skips the User Spot admission callback.
+task_t<host::actor_join_operation_result_t>
+admit_wire_actor_join (std::shared_ptr<spot_node_builder_state_t> spot_state,
+                       zlink::routing_id_t local_node_rid,
+                       runtime::protocol::actor_join_request_t request,
+                       std::optional<runtime::protocol::application_payload_t> payload,
+                       serializer_registry_t *serializers);
+
 struct mesh_node_runtime_t::remote_actor_join_state_t
 {
     actor_ref_t actor;

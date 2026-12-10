@@ -76,6 +76,8 @@ int main ()
         }
     }
     const auto spot_runtime_header = read_text_file (spot_runtime_dir / "spot_runtime.hpp");
+    const auto spot_runtime_ingress_internal =
+      read_text_file (spot_runtime_dir / "spot_runtime_ingress_internal.hpp");
     const auto spot_runtime_surface =
       spot_runtime + spot_runtime_header
       + read_text_file (spot_runtime_dir / "spot_runtime_internal.hpp");
@@ -136,10 +138,21 @@ int main ()
       root / "framework/src/runtime/locations/location_auto_connect_host_service.hpp");
     const auto location_runtime =
       read_text_file (root / "framework/src/runtime/locations/location_runtime.hpp");
-    const auto client_server_location_runtime = read_text_file (
-      root / "framework/src/runtime/client_server/client_server_location_runtime.cpp");
+    const auto location_runtime_cpp =
+      read_text_file (root / "framework/src/runtime/locations/location_runtime.cpp");
+    const auto location_runtime_resolvers =
+      read_text_file (root / "framework/src/runtime/locations/location_runtime_resolvers.cpp");
+    const auto client_server_location_runtime =
+      read_text_file (root
+                      / "framework/src/runtime/client_server/client_server_location_runtime.cpp")
+      + read_text_file (
+        root / "framework/src/runtime/client_server/client_server_location_runtime_dispatch.cpp")
+      + read_text_file (
+        root / "framework/src/runtime/client_server/client_server_location_runtime_worker.cpp");
     const auto store_location_resolvers =
-      read_text_file (root / "framework/src/runtime/locations/store_location_resolvers.hpp");
+      read_text_file (root / "framework/src/runtime/locations/store_location_resolvers.hpp")
+      + location_runtime_cpp + location_runtime_resolvers
+      + read_text_file (root / "framework/src/runtime/locations/location_store_format.cpp");
     const auto authority_key_codec =
       read_text_file (root / "framework/src/runtime/locations/authority_key_codec.hpp");
     const auto in_memory_location_store =
@@ -147,7 +160,9 @@ int main ()
       + read_text_file (root / "framework/src/runtime/locations/in_memory_location_store.cpp");
     const auto provider_location_repository =
       read_text_file (root / "framework/src/runtime/locations/provider_location_repository.hpp")
-      + read_text_file (root / "framework/src/runtime/locations/provider_location_repository.cpp");
+      + read_text_file (root / "framework/src/runtime/locations/provider_location_repository.cpp")
+      + read_text_file (
+        root / "framework/src/runtime/locations/provider_location_repository_aggregate.cpp");
     const auto public_store_adapters =
       read_text_file (root / "framework/src/runtime/stateful/public_store_adapters.hpp");
     const auto actor_client =
@@ -157,18 +172,31 @@ int main ()
     const auto live_location_reader =
       read_text_file (root / "framework/src/runtime/locations/live_location_reader.hpp");
     const auto app_host = root / "framework/src/runtime/host";
-    const auto app_runtime = read_text_file (app_host / "app.cpp")
-                             + read_text_file (app_host / "app_actor_gateway.cpp")
-                             + read_text_file (app_host / "app_framework_assembly.cpp")
-                             + read_text_file (app_host / "app_instance_spot.cpp")
-                             + read_text_file (app_host / "app_maintenance.cpp")
-                             + read_text_file (app_host / "app_store_repositories.cpp")
-                             + read_text_file (app_host / "app_internal.hpp");
+    const auto app_runtime =
+      read_text_file (app_host / "app.cpp") + read_text_file (app_host / "app_actor_gateway.cpp")
+      + read_text_file (app_host / "app_actor_gateway_bind.cpp")
+      + read_text_file (app_host / "app_framework_assembly.cpp")
+      + read_text_file (app_host / "app_framework_assembly_setup.cpp")
+      + read_text_file (app_host / "app_framework_assembly_location_services.cpp")
+      + read_text_file (app_host / "app_framework_assembly_mesh.cpp")
+      + read_text_file (app_host / "app_framework_assembly_mesh_callbacks.cpp")
+      + read_text_file (app_host / "app_framework_assembly_mesh_transport.cpp")
+      + read_text_file (app_host / "app_framework_assembly_gateway.cpp")
+      + read_text_file (app_host / "app_framework_assembly_transports.cpp")
+      + read_text_file (app_host / "app_framework_assembly_support.cpp")
+      + read_text_file (app_host / "app_framework_options.cpp")
+      + read_text_file (app_host / "app_runtime_status.cpp")
+      + read_text_file (app_host / "app_instance_spot.cpp")
+      + read_text_file (app_host / "app_maintenance.cpp")
+      + read_text_file (app_host / "app_store_repositories.cpp")
+      + read_text_file (app_host / "app_internal.hpp");
     const auto dispatch_events =
       read_text_file (root / "framework/src/runtime/diagnostics/dispatch_events.hpp");
     const auto mesh_runtime_source = root / "framework/src/runtime/mesh";
     const auto mesh_node_runtime =
       read_text_file (mesh_runtime_source / "mesh_node_runtime.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_start.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join_admission.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_sessions.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_configuration.cpp")
@@ -181,6 +209,9 @@ int main ()
       read_text_file (root / "framework/src/runtime/spots/actor_transfer_coordinator.cpp");
     const auto mesh_node_host_service =
       read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service_start.cpp")
+      + read_text_file (root
+                        / "framework/src/runtime/mesh/mesh_node_host_service_start_receive.cpp")
       + read_text_file (root
                         / "framework/src/runtime/mesh/mesh_node_host_actor_creation_completion.cpp")
       + read_text_file (root
@@ -189,6 +220,8 @@ int main ()
       + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_descriptors.cpp")
       + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_dispatch.cpp")
       + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_operations.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_actor_creation_local.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_actor_creation_codec.cpp")
       + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_placement.cpp")
       + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_user_spot.cpp");
     const auto framework_message =
@@ -202,7 +235,9 @@ int main ()
     const auto raw_fanout_owner =
       read_text_file (root / "framework/src/runtime/fanout/raw_fanout_owner.cpp");
     const auto raw_mesh_node_owner =
-      read_text_file (root / "framework/src/runtime/mesh/raw_mesh_node_owner.cpp");
+      read_text_file (root / "framework/src/runtime/mesh/raw_mesh_node_owner.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/raw_mesh_node_receive.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/raw_mesh_node_replies.cpp");
     const auto service_topology_registry =
       read_text_file (root / "framework/src/runtime/mesh/service_topology_registry.hpp");
     const auto service_wire_codec =
@@ -215,11 +250,14 @@ int main ()
     const auto public_host_runtime =
       read_text_file (stateful_runtime / "public_host_runtime.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_authority.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_spot_close.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_authority_activation.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_authority_batch.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_authority_recovery.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_messaging.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_relocation.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_target_authority.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_records.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_relocation_restore.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_relocation_finish.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_relocation_finalize.cpp")
@@ -236,7 +274,9 @@ int main ()
       read_text_file (unit_tests / "test_cpp_framework_actor_gateway_session_binding.cpp")
       + read_text_file (unit_tests / "test_cpp_framework_actor_gateway_relay_dispatch.cpp");
     const auto actor_gateway_runtime =
-      read_text_file (root / "framework/src/runtime/actors/actor_gateway_runtime.cpp");
+      read_text_file (root / "framework/src/runtime/actors/actor_gateway_runtime.cpp")
+      + read_text_file (root / "framework/src/runtime/actors/actor_gateway_session_manager.cpp")
+      + read_text_file (root / "framework/src/runtime/actors/actor_gateway_routes.cpp");
     const auto message_flow_unit =
       read_text_file (root / "tests/Zlink.Framework.UnitTests/test_cpp_framework_message_flow.cpp");
     const auto channel_outbound_exchange =
@@ -365,12 +405,13 @@ int main ()
                   "IMP-CP-04", "duplicate STREAM packet session names are not rejected");
 
     /* IMP-CP-07 — pending and regressed actor rows never resolve successfully. */
-    gate.require (store_location_resolvers.find ("version < observed") != std::string::npos,
+    gate.require (location_runtime_resolvers.find ("version < observed") != std::string::npos,
                   "IMP-CP-07", "actor resolver does not reject regressed generations");
-    gate.require (store_location_resolvers.find ("row.actor_ref") != std::string::npos
-                    && store_location_resolvers.find ("actor_ref_access_t::empty (*row.actor_ref)")
-                         != std::string::npos,
-                  "IMP-CP-07", "actor resolver does not reject pending actor rows");
+    gate.require (
+      location_runtime_resolvers.find ("row.actor_ref") != std::string::npos
+        && location_runtime_resolvers.find ("actor_ref_access_t::empty (*row.actor_ref)")
+             != std::string::npos,
+      "IMP-CP-07", "actor resolver does not reject pending actor rows");
     gate.require (app_runtime.find ("actor_location_observer") != std::string::npos, "IMP-CP-07",
                   "actor resolver and runtime query do not share generation state");
 
@@ -757,18 +798,17 @@ int main ()
         && spot_route_packets.find ("completionOnly") == std::string::npos,
       "E2E-CP-53",
       "cross-node Actor Join still defers target activation or sends a second completion request");
-    const auto target_finalizer_begin =
-      spot_runtime.find ("void spot_node_runtime_t::finalize_remote_actor_to_spot_async (");
+    const auto target_finalizer_source =
+      read_text_file (spot_runtime_dir / "spot_runtime_actor_join_finalize.cpp");
+    const auto target_finalizer_begin = target_finalizer_source.find (
+      "void spot_node_runtime_t::finalize_remote_actor_to_spot_async (");
     const auto target_finalizer_end =
-      target_finalizer_begin == std::string::npos
-        ? std::string::npos
-        : spot_runtime.find ("spot_node_runtime_t::finalize_remote_actor_to_spot (",
-                             target_finalizer_begin);
+      target_finalizer_source.find ("\n} // namespace detail", target_finalizer_begin);
     const auto target_finalizer =
       target_finalizer_begin == std::string::npos || target_finalizer_end == std::string::npos
         ? std::string{}
-        : spot_runtime.substr (target_finalizer_begin,
-                               target_finalizer_end - target_finalizer_begin);
+        : target_finalizer_source.substr (target_finalizer_begin,
+                                          target_finalizer_end - target_finalizer_begin);
     gate.require (
       mesh_node_runtime.find ("deliver_remote_actor_join(*s,accepted)") == std::string::npos
         && target_finalizer.find ("actor_join_accepted_t{") != std::string::npos
@@ -843,20 +883,22 @@ int main ()
     const auto recovery_republish =
       location_auto_connect.find ("_runtime->republish_descriptors (", recovery_owner_check);
     const auto recovery_publisher =
-      location_runtime.find ("auto pending = publish (intent, cancellation, deadline);");
-    const auto recovery_accept = location_runtime.find ("static task_t<void> heartbeat_accept");
-    const auto recovery_episode = location_runtime.find (
+      location_runtime_cpp.find ("auto pending = publish (intent, cancellation, deadline);");
+    const auto recovery_accept =
+      location_runtime_cpp.find ("task_t<void> location_runtime_t::heartbeat_accept");
+    const auto recovery_episode = location_runtime_cpp.find (
       "const auto episode = recovering ? attempt->requested_outage : nullptr;", recovery_accept);
-    const auto recovery_new_token = location_runtime.find (
+    const auto recovery_new_token = location_runtime_cpp.find (
       "if (publishing || (episode && episode->token.lease_generation != token.lease_generation))",
       recovery_episode);
-    const auto recovery_start = location_runtime.find (
+    const auto recovery_start = location_runtime_cpp.find (
       "runtime->republish_descriptors (location_write_intent_t::renew,", recovery_new_token);
-    const auto recovery_cancel = location_runtime.find ("attempt->cancellation,", recovery_start);
+    const auto recovery_cancel =
+      location_runtime_cpp.find ("attempt->cancellation,", recovery_start);
     const auto recovery_submitted =
-      location_runtime.find ("co_await submitted->task ();", recovery_cancel);
+      location_runtime_cpp.find ("co_await submitted->task ();", recovery_cancel);
     const auto recovery_objects =
-      location_runtime.find ("return recover_execution (", recovery_submitted);
+      location_runtime_cpp.find ("return recover_execution (", recovery_submitted);
     const auto recovery_invalidation = location_auto_connect.find (
       "invalidate_all_routes_after_store_recovery_async ();", recovery_republish);
     const auto recovery_diff =
@@ -1070,7 +1112,8 @@ int main ()
                               "      [this, claim, retained_record] { return admit_core (claim, "
                               "retained_record); });")
              != std::string::npos
-        && spot_runtime.find ("class actor_dispatch_admission_token_t final") != std::string::npos
+        && spot_runtime_ingress_internal.find ("class actor_dispatch_admission_token_t final")
+             != std::string::npos
         && spot_runtime.find ("admission_token->acquire_dispatch_phase") != std::string::npos
         && spot_runtime.find ("admission_token->inherit_materialized_context") != std::string::npos
         && spot_runtime.find ("admission_token ? admission_token->handler_terminal ()")
@@ -1117,7 +1160,7 @@ int main ()
      * handler-wide mailbox lock. */
     gate.require (
       spot_runtime.find ("coordinator->execute_actor (") != std::string::npos
-        && spot_runtime_header.find ("executor->execute_actor (") != std::string::npos
+        && spot_runtime.find ("executor->execute_actor (") != std::string::npos
         && spot_runtime.find ("execute_actor_cancellable") != std::string::npos
         && spot_runtime_surface.find ("class spot_serial_executor_t") != std::string::npos
         && actor_serial_executor.find ("class actor_serial_executor_t") != std::string::npos

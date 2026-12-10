@@ -119,6 +119,19 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                                     object_creation_key_t reserve_key,
                                     object_reservation_fence_t fence,
                                     creation_operation_identity_t operation);
+    // The reference parameters and target_runtime point into the caller's coroutine frame: the caller
+    // must co_await this task at once (mesh_node_host_operations.cpp does), never store or detach it.
+    task_t<actor_create_result_t> create_reserved_local_actor (
+      std::vector<std::shared_ptr<detail::mesh_node_runtime_t>>::iterator target_runtime,
+      const mesh_node_descriptor_t &target,
+      actor_id_t &actor_id,
+      std::string &stable_type,
+      const std::optional<message_t> &request,
+      std::chrono::milliseconds timeout,
+      const object_creation_key_t &reserve_key,
+      const object_reservation_fence_t &fence,
+      const creation_operation_identity_t &operation,
+      std::chrono::system_clock::time_point operation_deadline);
     task_t<actor_create_result_t>
     complete_local_actor_creation (task_t<zlink::framework::detail::actor_join_reply_t> joining,
                                    mesh_node_descriptor_t target,
@@ -193,6 +206,10 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     make_application_owner_work (std::shared_ptr<detail::mesh_node_runtime_t> node,
                                  std::shared_ptr<detail::mesh_node_builder_state_t> registration,
                                  std::string owner);
+    std::shared_ptr<offload_executor_t::role_t> make_node_receive_role (
+      const std::shared_ptr<detail::mesh_node_runtime_t> &node,
+      const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
+      const std::shared_ptr<std::optional<application_job_queue_t::permit_t>> &receive_permit);
     std::optional<location_owner_token_t> current_location_owner () const;
     bool write_mesh_descriptor_state (framework_runtime_state_t state) noexcept;
     void request_descriptor_publication ();

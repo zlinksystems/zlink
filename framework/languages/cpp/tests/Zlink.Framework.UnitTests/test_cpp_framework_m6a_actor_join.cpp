@@ -22,7 +22,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>

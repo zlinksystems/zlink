@@ -1700,7 +1700,7 @@ int main (int argc, char **argv)
                          "co_await await_task_result");
     ok &= file_contains (root / "framework/src/runtime/spots/spot_runtime.cpp",
                          "runtime::serial_execution_queue_t");
-    ok &= file_contains (root / "framework/src/runtime/spots/spot_runtime.cpp",
+    ok &= file_contains (root / "framework/src/runtime/spots/spot_runtime_close.cpp",
                          "try_post_serial_async");
     ok &= file_contains (root / "framework/src/runtime/streams/stream_runtime.cpp",
                          "detail::observe_task_completion");
@@ -2077,10 +2077,12 @@ int main (int argc, char **argv)
                          "actor_request_call_t request (actor_id_t actor_id");
     ok &= file_contains (root / "framework/src/runtime/actors/actor_client.cpp",
                          "actor_authority_key (actor_id)");
-    ok &=
-      file_does_not_contain (root / "framework/src/runtime/locations/store_location_resolvers.hpp",
-                             "\"1:\" + std::string (object_id)",
-                             "Location reads must not fall back to legacy Actor authority keys");
+    for (const auto *source : {"store_location_resolvers.hpp", "location_runtime.cpp",
+                               "location_runtime_resolvers.cpp", "location_store_format.cpp"}) {
+        ok &= file_does_not_contain (
+          root / "framework/src/runtime/locations" / source, "\"1:\" + std::string (object_id)",
+          "Location reads must not fall back to legacy Actor authority keys");
+    }
     ok &= file_contains (root / "CMakeLists.txt", "framework/src/runtime/actors/actor_client.cpp");
 
     ok &= public_headers_do_not_include_runtime (root / "framework/include");

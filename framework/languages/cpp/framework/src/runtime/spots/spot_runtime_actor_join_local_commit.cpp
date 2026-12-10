@@ -1,0 +1,716 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+
+#include "spot_runtime_internal.hpp"
+
+#include <zlink/framework/contracts/configuration/zlink_builder.hpp>
+
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/channels/channel_runtime.hpp"
+#include "runtime/channels/channel_runtime_manager.hpp"
+#include "runtime/channels/route_channel_runtime.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/diagnostics/runtime_metrics.hpp"
+#include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/actor_execution_context.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
+#include "runtime/execution/task_result.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/sha256.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
+#include "runtime/configuration/request_defaults.hpp"
+#include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/messaging/request_deadline.hpp"
+#include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/spots/spot_route_internal_dispatcher.hpp"
+#include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/streams/stream_runtime.hpp"
+#include "runtime/timers/timer_runtime.hpp"
+#include "runtime/timers/core_timer_drain_loop.hpp"
+#include "runtime/utils/uuid.hpp"
+
+#include <zlink/framework/contracts/channels/call.hpp>
+
+#include <zlink/Contracts/Core/routing_id.hpp>
+#include <zlink/Contracts/Eventing/timers.hpp>
+#include <zlink/Contracts/Errors/errors.hpp>
+#include <zlink/Contracts/Messaging/message.hpp>
+#include <zlink/Contracts/Messaging/received.hpp>
+#include <zlink/Contracts/Messaging/topic_message.hpp>
+#include <zlink/Contracts/Sockets/results.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <cassert>
+#include <cctype>
+#include <chrono>
+#include <exception>
+#include <future>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <span>
+#include <sstream>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace zlink::framework
+{
+
+namespace service = runtime::host;
+
+namespace detail
+{
+
+void order_bound_session_handoff (std::vector<detail::handoff_packet_t> &backlog)
+{
+    std::map<std::uint64_t, std::vector<std::size_t>> positions_by_binding;
+    for (std::size_t index = 0; index < backlog.size (); ++index) {
+        const auto binding =
+          handoff_u64 (backlog[index].metadata, detail::bound_session_relay_binding_key);
+        const auto sequence =
+          handoff_u64 (backlog[index].metadata, detail::bound_session_relay_sequence_key);
+        if (sequence && *sequence != 0)
+            positions_by_binding[binding.value_or (0)].push_back (index);
+    }
+    for (const auto &[binding, positions] : positions_by_binding) {
+        (void) binding;
+        if (positions.size () < 2)
+            continue;
+        std::vector<std::pair<std::uint64_t, detail::handoff_packet_t>> ordered;
+        ordered.reserve (positions.size ());
+        for (const auto position : positions) {
+            const auto sequence =
+              handoff_u64 (backlog[position].metadata, detail::bound_session_relay_sequence_key);
+            ordered.emplace_back (*sequence, std::move (backlog[position]));
+        }
+        std::stable_sort (
+          ordered.begin (), ordered.end (),
+          [] (const auto &left, const auto &right) { return left.first < right.first; });
+        for (std::size_t index = 0; index < positions.size (); ++index)
+            backlog[positions[index]] = std::move (ordered[index].second);
+    }
+}
+
+task_t<std::function<void (std::function<void (result_t<void>)>)>>
+spot_node_runtime_t::commit_accepted_actor_join (
+  const std::string &key,
+  spot_context_t &context,
+  const actor_ref_t &committed,
+  std::type_index actor_type,
+  void *actor,
+  const spot_actor_admission_callbacks_t &admission,
+  bool create_entry_actor,
+  const zlink::message_t &create_request,
+  std::string operation_id,
+  bool &authority_committed,
+  std::optional<std::chrono::steady_clock::time_point> deadline)
+{
+    authority_committed = false;
+    struct commit_plan_t
+    {
+        std::optional<spot_context_t> previous_context;
+        std::shared_ptr<service::mesh_node_t> native_node;
+        std::shared_ptr<void> target_spot_instance;
+        serializer_registry_t *serializers = nullptr;
+        std::string node_rid;
+        spot_id_t target_spot_id;
+        bool create_entry_actor = false;
+        bool create_native_actor = false;
+        bool valid = false;
+    };
+    auto &target_state = *context._state;
+    const auto plan =
+      _state->lane
+        .run ([&] {
+            commit_plan_t result;
+            const auto target = find_context_core (context.spot_id ());
+            if (!target || target->_state.get () != context._state.get ()
+                || !target_state.accepts_membership_core (*_state)) {
+                return result;
+            }
+            if (const auto previous = _state->actor_spot_ids.find (key);
+                previous != _state->actor_spot_ids.end ()) {
+                auto previous_context = find_context_core (previous->second);
+                if (previous_context)
+                    result.previous_context.emplace (std::move (*previous_context));
+            }
+            result.native_node = _state->native_node.lock ();
+            result.target_spot_instance = target_state.spot_instance;
+            result.serializers =
+              target_state.channel_runtime ? target_state.channel_runtime->serializers : nullptr;
+            result.node_rid = detail::effective_spot_node_rid (_state->snapshot);
+            result.target_spot_id = target_state.spot_id;
+            result.create_entry_actor = create_entry_actor && target_state.is_entry_spot ()
+                                        && !_state->actor_created_keys.contains (key)
+                                        && admission.on_create_actor;
+            result.create_native_actor = result.native_node && !_state->native_actors.contains (key)
+                                         && !_state->mesh_runtime_owned_native_actor_ids.contains (
+                                           std::string (committed.actor_id ().value ()));
+            result.valid = true;
+            return result;
+        })
+        .get ();
+    if (!plan.valid) {
+        throw framework_exception_t (framework_error_kind_t::not_found,
+                                     "target spot is not registered");
+    }
+    const auto caller_owns_source_turn =
+      plan.previous_context && plan.previous_context->_state->owns_current_serial_turn ();
+    bool created_entry_actor = false;
+    if (plan.create_entry_actor) {
+        if (!plan.serializers) {
+            throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                         "spot create actor requires a serializer registry");
+        }
+        result_t<actor_create_response_t> create_result =
+          result_t<actor_create_response_t>::failure (
+            framework_error_kind_t::internal_failure,
+            "Entry Spot actor creation callback did not complete");
+        auto create_actor = [&] () -> task_t<void> {
+            create_result = co_await runtime::await_result (admission.on_create_actor (
+              plan.target_spot_instance.get (), actor, create_request, *plan.serializers));
+        };
+        const bool caller_owns_target_turn =
+          caller_owns_source_turn && plan.previous_context->_state.get () == context._state.get ();
+        if (caller_owns_target_turn)
+            co_await create_actor ();
+        else
+            co_await target_state.run_serial_task ("spot-actor-create", create_actor);
+        if (!create_result.value ().accepted)
+            throw framework_exception_t (framework_error_kind_t::rejected,
+                                         "Entry Spot rejected Actor creation");
+        created_entry_actor =
+          _state->lane
+            .run ([&] {
+                const auto target = find_context_core (plan.target_spot_id);
+                if (!target || target->_state.get () != context._state.get ()
+                    || !target_state.accepts_membership_core (*_state)
+                    || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
+                    return false;
+                }
+                _state->actor_created_keys.insert (key);
+                return true;
+            })
+            .get ();
+        if (!created_entry_actor) {
+            throw framework_exception_t (framework_error_kind_t::not_found,
+                                         "target spot is not registered");
+        }
+    }
+    /*
+     * Publish membership before lifecycle callbacks. Application callbacks
+     * observe the committed target Context, and a callback failure must not
+     * roll authority back to the previous owner.
+     */
+    auto services = _state->lane.run ([&] { return _state->root_services; }).get ();
+    if (services && _state->location_lifecycle) {
+        auto &repository = services->get_required<location_repository_t> ();
+        const auto authority_key = runtime::actor_authority_key (committed.actor_id ().value ());
+        auto current = co_await repository.read_authority (authority_key);
+        std::optional<framework_error_kind_t> commit_failure;
+        for (;;) {
+            const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+            auto member = snapshot
+                            ? runtime::decode_direct_actor_authority_payload (snapshot->payload)
+                            : std::nullopt;
+            if (snapshot && snapshot->object_generation != committed.object_generation ())
+                throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                             "Actor generation does not match current authority");
+            if (!member)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Actor membership authority is unavailable");
+            if (member->has_relocation_state
+                || member->state == runtime::actor_authority_state_t::closing)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Actor membership is sealed");
+            if (commit_failure)
+                throw framework_exception_t (*commit_failure, "Actor membership commit conflicted");
+            const auto kind = target_state.is_entry_spot ()
+                                ? runtime::actor_authority_spot_kind_t::entry
+                                : runtime::actor_authority_spot_kind_t::user;
+            const auto generation =
+              target_state.is_entry_spot ()
+                ? (plan.native_node ? plan.native_node->status ().lifecycle_generation ()
+                                    : target_state.object_generation)
+                : target_state.object_generation;
+            if (member->current_spot_id != std::string (target_state.spot_id)
+                || member->current_spot_generation != generation
+                || member->current_spot_kind != kind) {
+                member->current_spot_id = std::string (target_state.spot_id);
+                member->current_spot_generation = generation;
+                member->current_spot_kind = kind;
+                std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
+                if (plan.native_node)
+                    confirm = co_await plan.native_node->prepare_store_ready (
+                      {runtime::stateful::object_kind_t::actor,
+                       std::string (committed.actor_id ().value ()), snapshot->object_generation,
+                       snapshot->authority_owner_generation, snapshot->allocation.target.mesh_name,
+                       std::string (snapshot->allocation.target.node_rid.value ())});
+                const auto stored = co_await repository.compare_exchange_authority (
+                  authority_key, snapshot->store_version,
+                  authority_put_t{runtime::encode_actor_authority_payload (*member), deadline});
+                if (std::holds_alternative<authority_generation_exhausted_t> (stored))
+                    throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                                 "Actor authority generation is exhausted");
+                if (const auto *conflict = std::get_if<authority_conflict_t> (&stored)) {
+                    current = conflict->current;
+                    commit_failure =
+                      conflict->membership_failure.value_or (framework_error_kind_t::unavailable);
+                    continue;
+                }
+                if (const auto *ready = std::get_if<authority_stored_t> (&stored); ready && confirm)
+                    co_await confirm (ready->snapshot);
+            }
+            break;
+        }
+    }
+    authority_committed = true;
+    const auto location_updated =
+      update_actor_location_after_move (_state, committed, target_state, false);
+    if (!location_updated) {
+        throw framework_exception_t (location_updated.error_kind (),
+                                     location_updated.error ()
+                                       ? location_updated.error ()->what ()
+                                       : "actor committed location update failed");
+    }
+    std::unique_ptr<service::actor_t> native_actor;
+    if (plan.create_native_actor) {
+        native_actor = std::make_unique<service::actor_t> (plan.native_node->create_actor (
+          std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (committed)),
+          std::string (committed.actor_id ().value ())));
+    }
+    std::function<result_t<void> (const actor_ref_t &)> update_actor_registry_ref;
+    struct leave_projection_t
+    {
+        std::shared_ptr<spot_context_state_t> context;
+        std::shared_ptr<void> spot_instance;
+        std::function<task_t<void> (void *, void *)> callback;
+        std::shared_ptr<void> actor_instance;
+    } leave;
+    const auto route_committed =
+      _state->lane
+        .run ([&] {
+            const auto target = find_context_core (plan.target_spot_id);
+            if (!target || target->_state.get () != context._state.get ()
+                || !target_state.accepts_membership_core (*_state)
+                || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
+                return false;
+            }
+            std::optional<spot_context_t> previous_context;
+            if (const auto previous = _state->actor_spot_ids.find (key);
+                previous != _state->actor_spot_ids.end ()) {
+                auto selected = find_context_core (previous->second);
+                if (selected)
+                    previous_context.emplace (std::move (*selected));
+            }
+            if (previous_context)
+                decrement_actor_count_unlocked (*previous_context->_state);
+            // Replace the native projection without discarding the committed owner fence.
+            _state->native_actors.erase (key);
+            _state->destroyed_actor_keys.erase (key);
+            if (native_actor && !_state->native_actors.contains (key)
+                && !_state->mesh_runtime_owned_native_actor_ids.contains (
+                  std::string (committed.actor_id ().value ()))) {
+                _state->native_actors.emplace (key, std::move (native_actor));
+            }
+            detail::record_actor_context_route_unlocked (*_state, key, plan.node_rid, target_state,
+                                                         committed.object_generation ());
+            update_actor_registry_ref = _state->update_actor_registry_ref;
+            if (previous_context) {
+                const auto previous_admission =
+                  previous_context->_state->actor_admissions.find (actor_type);
+                if (previous_admission != previous_context->_state->actor_admissions.end ()
+                    && previous_admission->second.on_leave_actor
+                    && previous_context->_state->spot_instance) {
+                    leave.context = previous_context->_state;
+                    leave.spot_instance = previous_context->_state->spot_instance;
+                    leave.callback = previous_admission->second.on_leave_actor;
+                    if (const auto instance = _state->actor_instances.find (key);
+                        instance != _state->actor_instances.end ())
+                        leave.actor_instance = instance->second;
+                }
+            }
+            return true;
+        })
+        .get ();
+    if (!route_committed) {
+        throw framework_exception_t (framework_error_kind_t::not_found,
+                                     "target spot is not registered");
+    }
+    if (update_actor_registry_ref) {
+        const auto updated = update_actor_registry_ref (committed);
+        if (!updated) {
+            throw framework_exception_t (updated.error_kind (), updated.error ()
+                                                                  ? updated.error ()->what ()
+                                                                  : "actor ref update failed");
+        }
+    }
+    if (actor_transfer_marker_enabled ()) {
+        emit_actor_transfer_marker ("location_committed", committed,
+                                    operation_id.empty () ? key : std::move (operation_id),
+                                    context.spot_id (), _state->node_rid);
+    }
+
+    if (!created_entry_actor && admission.on_actor_joined) {
+        co_await target_state.run_serial_task ("spot-actor-joined", [&] {
+            return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
+        });
+    }
+    if (!leave.callback)
+        co_return std::function<void (std::function<void (result_t<void>)>)>{};
+    co_return [leave = std::move (leave), actor,
+               state = _state] (std::function<void (result_t<void>)> completed) mutable {
+        leave.context->run_serial_task_async (
+          "spot-actor-leave",
+          [leave, actor] {
+              return leave.callback (leave.spot_instance.get (),
+                                     leave.actor_instance ? leave.actor_instance.get () : actor);
+          },
+          [state, spot_id = leave.context->spot_id,
+           completed = std::move (completed)] (result_t<void> left) mutable {
+              report_actor_leave_failure (state, left, spot_id);
+              if (completed)
+                  completed (std::move (left));
+          });
+    };
+}
+
+task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_ref,
+                                                              std::vector<handoff_packet_t> backlog,
+                                                              service_provider_t services,
+                                                              std::string transfer_id,
+                                                              bool reuse_active_actor_queue,
+                                                              std::function<bool ()> stop_requested)
+{
+    if (backlog.empty ())
+        co_return;
+    order_bound_session_handoff (backlog);
+    const auto key = actor_key (actor_ref);
+    std::optional<spot_id_t> location;
+    std::shared_ptr<spot_context_state_t> context_state;
+    std::shared_ptr<void> actor_instance;
+    std::type_index actor_type{typeid (void)};
+    co_await _state->lane.run_task ([&] {
+        if (const auto local = _state->actor_spot_ids.find (key);
+            local != _state->actor_spot_ids.end ()) {
+            location = local->second;
+        } else if (const auto routed = _state->actor_routes.find (key);
+                   routed != _state->actor_routes.end ()) {
+            location = routed->second.spot_id;
+        }
+        const auto factory = _state->actor_factories.find (
+          std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)));
+        const auto actor = _state->actor_instances.find (key);
+        if (location && factory != _state->actor_factories.end ()
+            && actor != _state->actor_instances.end () && actor->second) {
+            const auto context = find_context_core (*location);
+            if (context && context->_state->spot_instance) {
+                context_state = context->_state;
+                actor_instance = actor->second;
+                actor_type = factory->second.actor_type;
+            }
+        }
+    });
+
+    struct fail_handoff_packet_t
+    {
+        static task_t<void> run (std::decay_t<decltype (_state)> node,
+                                 std::decay_t<decltype (actor_ref)> actor_ref,
+                                 std::decay_t<decltype (transfer_id)> transfer_id,
+                                 handoff_packet_t packet,
+                                 framework_error_kind_t kind,
+                                 std::string message)
+        {
+            const auto terminal_route =
+              packet.is_request ? handoff_terminal_route (packet.metadata) : std::nullopt;
+            const auto failure = result_t<zlink::message_t>::failure (kind, std::move (message));
+            if (spot_node_runtime_t (node).actor_transfer_marker_enabled (
+                  message_flow_result_t::failed)) {
+                spot_node_runtime_t (node).emit_actor_transfer_marker (
+                  "handoff_replay_failed", actor_ref, transfer_id, std::nullopt, std::nullopt,
+                  failure.exception ());
+            }
+            const auto sent = co_await runtime::await_result (settle_handoff_packet (
+              node, packet.application_record, packet.is_request, terminal_route, failure));
+            if ((!sent || !sent.value ())
+                && spot_node_runtime_t (node).actor_transfer_marker_enabled (
+                  message_flow_result_t::failed)) {
+                spot_node_runtime_t (node).emit_actor_transfer_marker (
+                  "handoff_terminal_send_failed", actor_ref, transfer_id, std::nullopt,
+                  std::nullopt,
+                  !sent ? sent.exception ()
+                        : std::make_exception_ptr (framework_exception_t (
+                            framework_error_kind_t::unavailable,
+                            "Actor handoff terminal send was not accepted")));
+            }
+        }
+    };
+    auto terminal_failure = [node = _state, actor_ref,
+                             transfer_id] (handoff_packet_t &packet, framework_error_kind_t kind,
+                                           std::string message) -> task_t<void> {
+        return fail_handoff_packet_t::run (node, actor_ref, transfer_id, std::move (packet), kind,
+                                           std::move (message));
+    };
+    if (!context_state || !location || !context_state->channel_runtime
+        || !context_state->channel_runtime->serializers) {
+        for (auto &packet : backlog) {
+            if (!packet.is_request) {
+                detail::dispatch_error_reporter_t (_state->dispatch).report_lazy ([&] {
+                    auto event = message_dispatch_error_event_t{
+                      .surface = dispatch_error_surface_t::spot_actor,
+                      .message_kind = dispatch_message_kind_t::actor_send,
+                      .reason = dispatch_error_reason_t::stale_target,
+                      .action = dispatch_error_action_t::drop,
+                      .packet_name = packet.packet_name,
+                      .actor_id = std::string (actor_ref.actor_id ().value ()),
+                      .mesh_name = _state->snapshot.name};
+                    if (runtime::flow_context_t::tracing (
+                          detail::message_flow_tracer_t (_state->dispatch).mode ())
+                        && packet.application_record) {
+                        const auto decoded = detail::decode_actor_packet_header (
+                          packet.application_record->application_header (),
+                          stream_message_kind_t::send, true);
+                        const auto &header = decoded.value ();
+                        event.flow_id = header.flow_id;
+                        event.flow_origin = header.flow_origin;
+                    }
+                    return event;
+                });
+                runtime::runtime_metrics_t metrics (_state->monitoring);
+                if (metrics.enabled ())
+                    metrics.counter ("zlink.mesh_node.messages.dropped", "{message}", 1,
+                                     {{"mesh_name", _state->snapshot.name},
+                                      {"surface", "actor"},
+                                      {"message_kind", "send"},
+                                      {"reason", "stale_target"}});
+            }
+            co_await terminal_failure (packet, framework_error_kind_t::unavailable,
+                                       "target Actor handoff replay owner is unavailable");
+        }
+        co_return;
+    }
+    for (auto &packet : backlog) {
+        if (stop_requested && stop_requested ()) {
+            co_await terminal_failure (packet, framework_error_kind_t::shutting_down,
+                                       "target Actor handoff replay was cancelled during shutdown");
+            continue;
+        }
+        if (spot_node_runtime_t (_state).actor_transfer_marker_enabled ()) {
+            emit_actor_transfer_marker ("handoff_replay_enqueued", actor_ref, transfer_id,
+                                        *location);
+        }
+        auto *invocation =
+          packet.application_record ? packet.application_record->invocation () : nullptr;
+        spot_inbound_message_t metadata =
+          invocation ? std::move (invocation->second)
+                     : spot_inbound_message_t{.content_type = std::move (packet.content_type),
+                                              .values = std::move (packet.metadata)};
+        const auto terminal_route =
+          packet.is_request ? handoff_terminal_route (metadata.values) : std::nullopt;
+        const auto replay_operation =
+          terminal_route ? std::make_optional (terminal_route->operation) : std::nullopt;
+        if (replay_operation) {
+            const auto claim = _state->dispatched_request_replies.claim (
+              actor_request_dedup_key (key, *replay_operation));
+            if (claim.state != runtime::exactly_once_claim_state::claimed)
+                continue;
+        }
+        const auto kind =
+          packet.is_request ? spot_handler_kind_t::actor_request : spot_handler_kind_t::actor_send;
+        result_t<zlink::message_t> result = result_t<zlink::message_t>::failure (
+          framework_error_kind_t::internal_failure, "Actor handoff replay did not complete");
+        std::exception_ptr replay_exception;
+        std::optional<runtime::flow_context_t::scope_t> flow_scope;
+        try {
+            const auto mode = detail::message_flow_tracer_t (_state->dispatch).mode ();
+            if (runtime::flow_context_t::tracing (mode) && packet.application_record) {
+                const auto decoded = detail::decode_actor_packet_header (
+                  packet.application_record->application_header (),
+                  packet.is_request ? stream_message_kind_t::request : stream_message_kind_t::send,
+                  true);
+                const auto &header = decoded.value ();
+                flow_scope.emplace (runtime::flow_context_t::enter (
+                  header.flow_id, header.flow_origin, mode, flow_origin_t::inbound, std::nullopt));
+            }
+            if (packet.application_record && !packet.application_record->invocation ()) {
+                runtime::stateful::with_accepted_application (
+                  *packet.application_record->payload (), [&] (auto, const auto &application) {
+                      std::array<std::span<const std::byte>, 2> descriptors;
+                      auto parts =
+                        application.parts ()
+                          ? runtime::messaging::message_parts_t::borrow (*application.parts ())
+                          : runtime::messaging::message_parts_t::borrow (
+                              std::span<const std::span<const std::byte>> (descriptors)
+                                .first (runtime::protocol::decode_application_part_views (
+                                  application, descriptors)));
+                      auto body = runtime::messaging::envelope_codec_t{}.decode_body (parts);
+                      if (!body)
+                          std::rethrow_exception (body.exception ());
+                      packet.application_record->set_invocation (std::move (body.value ()),
+                                                                 std::move (metadata));
+                  });
+                metadata = std::move (packet.application_record->invocation ()->second);
+            }
+            result = result_t<zlink::message_t>::success (
+              co_await spot_handler_registry_t (context_state)
+                .invoke_erased (
+                  {}, kind, packet.packet_name, {}, actor_type, context_state->spot_instance.get (),
+                  actor_instance.get (), services, *context_state->channel_runtime->serializers,
+                  packet.application_record && packet.application_record->invocation ()
+                    ? packet.application_record->invocation ()->first
+                    : zlink::message_t::from (std::move (packet.payload)),
+                  std::move (metadata), true, key, std::string (*location), {},
+                  reuse_active_actor_queue
+                    ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
+                    : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+                  {}, {}, 0, {}, {}, {}, packet.application_record, {},
+                  actor_ref.actor_id ().value ()));
+        }
+        catch (const framework_exception_t &error) {
+            replay_exception = std::current_exception ();
+            result = result_t<zlink::message_t>::failure (error.kind (), error.what ());
+        }
+        catch (const std::exception &error) {
+            replay_exception = std::current_exception ();
+            result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
+                                                          error.what ());
+        }
+        if (replay_operation) {
+            const auto dedup_key = actor_request_dedup_key (key, *replay_operation);
+            if (result)
+                (void) _state->dispatched_request_replies.complete (dedup_key, result.value ());
+            else
+                (void) _state->dispatched_request_replies.erase (dedup_key);
+        }
+        if (!result
+            && spot_node_runtime_t (_state).actor_transfer_marker_enabled (
+              message_flow_result_t::failed)) {
+            emit_actor_transfer_marker ("handoff_replay_failed", actor_ref, transfer_id,
+                                        std::nullopt, std::nullopt,
+                                        replay_exception ? replay_exception : result.exception ());
+        }
+        const auto sent = co_await runtime::await_result (settle_handoff_packet (
+          _state, packet.application_record, packet.is_request, terminal_route, result));
+        if ((!sent || !sent.value ())
+            && spot_node_runtime_t (_state).actor_transfer_marker_enabled (
+              message_flow_result_t::failed)) {
+            emit_actor_transfer_marker ("handoff_terminal_send_failed", actor_ref, transfer_id,
+                                        std::nullopt, std::nullopt,
+                                        !sent ? sent.exception ()
+                                              : std::make_exception_ptr (framework_exception_t (
+                                                  framework_error_kind_t::unavailable,
+                                                  "Actor handoff terminal send was not accepted")));
+        }
+    }
+}
+
+void spot_node_runtime_t::enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
+                                                        std::vector<handoff_packet_t> backlog,
+                                                        service_provider_t &services,
+                                                        std::string transfer_id)
+{
+    auto replay_owner = std::make_shared<spot_node_runtime_t> (_state);
+    auto replay = replay_owner->replay_actor_handoff_batch (
+      actor_ref, std::move (backlog), services, std::move (transfer_id), false, {});
+    // Register the terminal observer before this fire-and-forget entry returns:
+    // the replay coroutine owns its serial handler and terminal-send continuations.
+    detail::observe_task_completion (replay, [replay_owner] (const result_t<void> &) {});
+}
+
+void spot_node_runtime_t::replay_actor_handoff_until_move_closed (const actor_ref_t &actor_ref)
+{
+    replay_actor_handoff_core (actor_ref).result ().value ();
+}
+
+task_t<void>
+spot_node_runtime_t::replay_actor_handoff_until_move_closed_async (actor_ref_t actor_ref)
+{
+    co_await replay_actor_handoff_core (actor_ref);
+}
+
+task_t<std::size_t> spot_node_runtime_t::sweep_abandoned_actor_leaves_async (
+  std::function<void ()> after_coordinator_snapshot)
+{
+    struct pending_leave_identity_t
+    {
+        std::string key;
+        std::string transfer_id;
+        std::uint64_t source_generation;
+        std::string source_spot_id;
+        std::string target_spot_id;
+        runtime::protocol::actor_route_fence_t target_fence;
+    };
+    const auto state = _state;
+    auto identities = co_await state->lane.run_task ([state] {
+        std::vector<pending_leave_identity_t> result;
+        result.reserve (state->pending_remote_actor_leaves.size ());
+        for (const auto &pending : state->pending_remote_actor_leaves)
+            result.push_back ({actor_key (pending.source_actor), pending.transfer_id,
+                               pending.source_actor.object_generation (), pending.source_spot_id,
+                               pending.target_spot_id, pending.target_fence});
+        return result;
+    });
+    std::erase_if (identities, [state] (const auto &identity) {
+        return state->actor_transfer_coordinator->matches_remote_source_transfer (
+          identity.key, identity.transfer_id);
+    });
+    const auto identity_key = [] (const auto &identity) {
+        return std::pair<std::string_view, std::string_view>{identity.key, identity.transfer_id};
+    };
+    std::ranges::sort (identities, {}, identity_key);
+    if (after_coordinator_snapshot)
+        after_coordinator_snapshot ();
+    co_return co_await state->lane.run_task ([state, &identities, identity_key] {
+        return std::erase_if (state->pending_remote_actor_leaves, [&] (const auto &entry) {
+            const auto key = actor_key (entry.source_actor);
+            const auto candidates = std::ranges::equal_range (
+              identities, std::pair<std::string_view, std::string_view>{key, entry.transfer_id}, {},
+              identity_key);
+            return std::ranges::any_of (candidates, [&] (const auto &identity) {
+                return identity.source_generation == entry.source_actor.object_generation ()
+                       && identity.source_spot_id == entry.source_spot_id
+                       && identity.target_spot_id == entry.target_spot_id
+                       && identity.target_fence == entry.target_fence;
+            });
+        });
+    });
+}
+
+task_t<void> spot_node_runtime_t::discard_source_actor_leaves (actor_ref_t actor_ref)
+{
+    const auto state = _state;
+    const auto key = actor_key (actor_ref);
+    co_await state->lane.run_task ([state, &key] {
+        std::erase_if (state->pending_remote_actor_leaves,
+                       [&] (const auto &entry) { return actor_key (entry.source_actor) == key; });
+    });
+}
+
+task_t<void> spot_node_runtime_t::replay_actor_handoff_core (const actor_ref_t &actor_ref)
+{
+    auto owner = std::make_shared<spot_node_runtime_t> (_state);
+    auto opened = owner->open_local_actor_handoff (actor_ref);
+    detail::observe_task_completion (opened, [owner] (const result_t<result_t<void>> &terminal) {
+        if (!terminal || !terminal.value ())
+            owner->_state->runtime_failures ()->report (terminal ? terminal.value ().exception ()
+                                                                 : terminal.exception ());
+    });
+    return task_t<void> (result_t<void>::success ());
+}
+
+} // namespace detail
+
+} // namespace zlink::framework

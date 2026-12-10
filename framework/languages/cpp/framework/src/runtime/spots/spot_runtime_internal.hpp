@@ -90,6 +90,10 @@ class join_completion_delivery_fence_scope_t
     bool _settled = false;
 };
 
+void order_bound_session_handoff (std::vector<detail::handoff_packet_t> &backlog);
+std::uint64_t owner_node_generation (const detail::spot_context_state_t &context);
+inline constexpr std::size_t max_spot_relocation_state_bytes = 64u * 1024u * 1024u;
+
 std::string actor_request_dedup_prefix (std::string_view actor_key);
 
 std::string actor_request_dedup_key (std::string_view actor_key,
