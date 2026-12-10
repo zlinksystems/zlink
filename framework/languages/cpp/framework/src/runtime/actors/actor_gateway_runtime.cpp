@@ -14,7 +14,7 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_runtime.hpp"
-#include "runtime/streams/stream_header_encoder.hpp"
+#include "runtime/streams/stream_header_codec.hpp"
 
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -660,20 +660,20 @@ encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink:
 {
     using runtime::messaging::message_kind_t;
     stream_header_view_t wire{
-      header.metadata.values (),
-      header.kind == message_kind_t::command ? stream_message_kind_t::send
-                                             : stream_message_kind_t::request,
-      stream_codec_from_content_type (header.content_type),
-      stream_header_flags_t::none,
-      header.kind == message_kind_t::command ? std::nullopt
-                                             : std::make_optional (actor_wire_request_sequence),
-      header.message_name,
-      header.correlation_id.empty ()
-        ? std::nullopt
-        : std::make_optional (std::string_view (header.correlation_id)),
-      std::nullopt,
-      std::nullopt,
-      std::nullopt};
+      {header.kind == message_kind_t::command ? stream_message_kind_t::send
+                                              : stream_message_kind_t::request,
+       stream_codec_from_content_type (header.content_type),
+       stream_header_flags_t::none,
+       header.kind == message_kind_t::command ? std::nullopt
+                                              : std::make_optional (actor_wire_request_sequence),
+       header.message_name,
+       header.correlation_id.empty ()
+         ? std::nullopt
+         : std::make_optional (std::string_view (header.correlation_id)),
+       std::nullopt,
+       std::nullopt,
+       std::nullopt},
+      header.metadata.values ()};
     // Match the owning header's empty-id and incomplete-pair semantics.
     if (header.flow_id && header.flow_origin) {
         if (!header.flow_id->empty ())
@@ -685,6 +685,40 @@ encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink:
     return {std::move (encoded.value ()), std::move (body)};
 }
 
+namespace
+{
+result_t<runtime::messaging::envelope_header_t> decode_actor_packet_header (
+  std::span<const std::byte> bytes, stream_message_kind_t expected_kind, bool capture_flow)
+{
+    using runtime::messaging::envelope_header_t;
+    using runtime::messaging::header_text_t;
+    using runtime::messaging::message_kind_t;
+    envelope_header_t header{.content_type = {}};
+    auto add_metadata = [&] (std::string_view key, std::string_view value) {
+        header.metadata.insert_or_assign (std::string (key), std::string (value));
+    };
+    const auto decoded = decode_stream_header_view (bytes, capture_flow, std::ref (add_metadata));
+    if (!decoded)
+        return result_access_t::failure<envelope_header_t> (decoded.exception ());
+    const auto &wire = decoded.value ();
+    if (wire.kind != expected_kind)
+        return result_t<envelope_header_t>::failure (
+          framework_error_kind_t::protocol_error,
+          "Actor STREAM kind does not match its service command");
+    header.kind = wire.kind == stream_message_kind_t::send ? message_kind_t::command
+                                                           : message_kind_t::request;
+    header.channel_name = header_text_t::view (actor_message_channel_name);
+    header.content_type = header_text_t::view (stream_content_type (wire.codec));
+    header.message_name = wire.packet_name;
+    if (wire.correlation_id)
+        header.correlation_id = *wire.correlation_id;
+    if (wire.flow_id)
+        header.flow_id.emplace (*wire.flow_id);
+    header.flow_origin = wire.flow_origin;
+    return result_t<envelope_header_t>::success (std::move (header));
+}
+} // namespace
+
 result_t<runtime::messaging::envelope_header_t>
 decode_actor_packet_header (const runtime::messaging::message_parts_t &parts,
                             stream_message_kind_t expected_kind,
@@ -693,36 +727,13 @@ decode_actor_packet_header (const runtime::messaging::message_parts_t &parts,
     if (parts.size () != 2)
         return result_t<runtime::messaging::envelope_header_t>::failure (
           framework_error_kind_t::protocol_error, "Actor typed message requires two parts");
-    return decode_actor_packet_header (parts[0], expected_kind, capture_flow);
+    return decode_actor_packet_header (parts.part_bytes (0), expected_kind, capture_flow);
 }
 
 result_t<runtime::messaging::envelope_header_t> decode_actor_packet_header (
   const zlink::message_t &header_part, stream_message_kind_t expected_kind, bool capture_flow)
 {
-    using runtime::messaging::envelope_header_t;
-    using runtime::messaging::message_kind_t;
-    auto decoded = stream_runtime_t::decode_header (header_part.to_bytes (), capture_flow);
-    if (!decoded)
-        return result_t<envelope_header_t>::failure (decoded.error_kind (),
-                                                     decoded.error ()->what ());
-    const auto &wire = decoded.value ();
-    if (wire.kind () != expected_kind)
-        return result_t<envelope_header_t>::failure (
-          framework_error_kind_t::protocol_error,
-          "Actor STREAM kind does not match its service command");
-    envelope_header_t header;
-    header.kind = wire.kind () == stream_message_kind_t::send ? message_kind_t::command
-                                                              : message_kind_t::request;
-    header.channel_name = actor_message_channel_name;
-    header.message_name = wire.packet_name ();
-    header.content_type = stream_content_type (wire.codec ());
-    header.metadata = wire.metadata ().values ();
-    if (const auto correlation = wire.correlation_id ())
-        header.correlation_id = *correlation;
-    if (const auto flow = wire.flow_id ())
-        header.flow_id = std::string (*flow);
-    header.flow_origin = wire.flow_origin ();
-    return result_t<envelope_header_t>::success (std::move (header));
+    return decode_actor_packet_header (header_part.bytes (), expected_kind, capture_flow);
 }
 
 runtime::messaging::message_parts_t

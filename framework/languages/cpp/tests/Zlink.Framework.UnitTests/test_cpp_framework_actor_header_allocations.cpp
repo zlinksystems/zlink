@@ -4,6 +4,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -83,6 +84,80 @@ TEST (ActorHeaderAllocations, EncoderOwnsOnlyTheFinalPartContainer)
             result.reset ();
         }
     }
+}
+
+TEST (ActorHeaderAllocations, RequestDecodeDoesNotAllocateAHeaderBuffer)
+{
+    auto expected = input (true, true);
+    expected.channel_name = detail::actor_message_channel_name;
+    auto warm = detail::encode_actor_packet (expected, zlink::message_t{});
+    fw::runtime::host::receive_record_t record{};
+    record.kind = fw::runtime::host::record_kind_t::actor_request;
+    auto warm_parts = std::move (warm).take_items ();
+    ASSERT_TRUE (fw::runtime::decode_mesh_record_header (record, warm_parts, true));
+
+    std::optional<fw::result_t<std::optional<msg::envelope_header_t>>> result;
+    const auto header_size = warm_parts.front ().size ();
+    fw::tests::allocation_measurement_t allocations;
+    {
+        auto parts = detail::encode_actor_packet (expected, zlink::message_t{}).take_items ();
+        allocations = fw::tests::measure_allocations ([&] {
+            result.emplace (fw::runtime::decode_mesh_record_header (record, parts, true));
+        });
+    }
+    std::cout << "actor_request_decode_new=" << allocations.count
+              << " largest_new=" << allocations.largest << " header_bytes=" << header_size << '\n';
+    // The individual owned fields are smaller than the complete STREAM header.
+    EXPECT_LT (allocations.largest, header_size);
+    ASSERT_TRUE (*result);
+    ASSERT_TRUE (result->value ());
+    const auto &decoded = *result->value ();
+    EXPECT_EQ (decoded.kind, expected.kind);
+    EXPECT_EQ (decoded.channel_name, expected.channel_name);
+    EXPECT_EQ (decoded.message_name, expected.message_name);
+    EXPECT_EQ (decoded.content_type, expected.content_type);
+    EXPECT_EQ (decoded.correlation_id, expected.correlation_id);
+    EXPECT_EQ (decoded.metadata, expected.metadata);
+    EXPECT_EQ (decoded.flow_id, expected.flow_id);
+    EXPECT_EQ (decoded.flow_origin, expected.flow_origin);
+}
+
+TEST (ActorHeaderAllocations, RequestDecodePreservesMetadataBoundaries)
+{
+    // STREAM JSON request with sequence 1, packet name p, and a metadata flag.
+    const std::vector<std::uint8_t> prefix{0xf2, 2, 1, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 'p'};
+    struct invalid_t
+    {
+        std::vector<std::uint8_t> metadata;
+        const char *error;
+    };
+    const invalid_t cases[]{
+      {{0}, "STREAM metadata length is missing"},
+      {{0, 2, 0}, "STREAM metadata is incomplete"},
+      {{0, 0}, "STREAM metadata count is missing"},
+      {{0, 1, 1}, "STREAM metadata key length is missing"},
+      {{0, 2, 1, 0}, "STREAM metadata key is incomplete"},
+      {{0, 4, 1, 1, 'k', 0}, "STREAM metadata value length is missing"},
+      {{0, 5, 1, 1, 'k', 0, 1}, "STREAM metadata value is incomplete"},
+      {{0, 2, 0, 0}, "STREAM metadata has trailing bytes"},
+    };
+    auto decode = [&] (const std::vector<std::uint8_t> &metadata) {
+        auto bytes = prefix;
+        bytes.insert (bytes.end (), metadata.begin (), metadata.end ());
+        return detail::decode_actor_packet_header (
+          msg::message_parts_t (zlink::message_t::from (bytes), zlink::message_t{}),
+          detail::stream_message_kind_t::request, false);
+    };
+    for (const auto &[metadata, error] : cases) {
+        const auto decoded = decode (metadata);
+        ASSERT_FALSE (decoded);
+        EXPECT_EQ (decoded.error_kind (), fw::framework_error_kind_t::protocol_error);
+        EXPECT_STREQ (decoded.error ()->what (), error);
+    }
+    const auto duplicate = decode ({0, 13, 2, 1, 'k', 0, 2, 'v', '1', 1, 'k', 0, 2, 'v', '2'});
+    ASSERT_TRUE (duplicate);
+    EXPECT_EQ (duplicate.value ().metadata.size (), 1u);
+    EXPECT_EQ (duplicate.value ().metadata.at ("k"), "v2");
 }
 
 TEST (ActorHeaderAllocations, CanonicalRequestHeaderBytes)
