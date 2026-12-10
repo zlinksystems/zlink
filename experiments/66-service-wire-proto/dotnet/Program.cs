@@ -1,0 +1,95 @@
+using System.Diagnostics;
+using Google.Protobuf;
+using Zlink.Experiments.ServiceWire.V1;
+using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
+
+if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] != "--measure"))
+    throw new ArgumentException("usage: Harness fixtures.tsv [--measure iterations]");
+var measure = args.Length == 3;
+var iterations = measure ? int.Parse(args[2]) : 100;
+if (iterations < 100)
+    throw new ArgumentOutOfRangeException(nameof(iterations));
+var count = 0;
+
+foreach (var row in File.ReadLines(args[0]))
+{
+    var fields = row.Split('\t');
+    var command = fields[0];
+    var label = command + " " + fields[1];
+    var legacy = fields[2].Split(',').Select(Convert.FromHexString).ToArray();
+    var protobuf = Convert.FromHexString(fields[3]);
+    var context = new Wire.DecodeContext(null, null, null, 65536 - int.Parse(fields[4]), 65536);
+    switch (command)
+    {
+        case "hello":
+            Check<Wire.Hello1, Hello>(1, Hello.Parser, Wire.EncodeHello1, Wire.DecodeHello1);
+            break;
+        case "actorJoin":
+            Check<Wire.ActorJoin28, ActorJoin>(28, ActorJoin.Parser, Wire.EncodeActorJoin28, Wire.DecodeActorJoin28);
+            break;
+        case "relocationPrepare":
+            Check<Wire.RelocationPrepare40, RelocationPrepare>(40, RelocationPrepare.Parser, Wire.EncodeRelocationPrepare40, Wire.DecodeRelocationPrepare40);
+            break;
+        default:
+            throw new InvalidDataException(command);
+    }
+    Console.WriteLine($"{label} {legacy.Sum(frame => frame.Length)} {protobuf.Length}");
+    count++;
+
+    void Check<TLegacy, TProto>(byte id, MessageParser<TProto> parser,
+        Func<TLegacy, Wire.DecodeContext, byte[][]> encodeLegacy,
+        Func<IReadOnlyList<byte[]>, Wire.DecodeContext, TLegacy> decodeLegacy)
+        where TProto : IMessage<TProto>
+    {
+        var header = new byte[] { 0x5a, 0x4d, 1, id, 0 };
+        var legacyValue = decodeLegacy(legacy, context);
+        var legacyEncoded = encodeLegacy(legacyValue, context);
+        if (legacyEncoded.Length != legacy.Length ||
+            !legacyEncoded.Zip(legacy).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second)))
+            throw new InvalidDataException($"{label} legacy round trip");
+
+        var protobufValue = DecodeProto(protobuf);
+        var protobufEncoded = EncodeProto(protobufValue);
+        if (!protobufEncoded.AsSpan().SequenceEqual(protobuf) || !protobufValue.Equals(DecodeProto(protobufEncoded)))
+            throw new InvalidDataException($"{label} protobuf round trip");
+
+        Loop(label + " legacy encode", () => encodeLegacy(legacyValue, context));
+        Loop(label + " legacy decode", () => decodeLegacy(legacyEncoded, context));
+        Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
+        Loop(label + " protobuf decode", () => DecodeProto(protobufEncoded));
+
+        byte[] EncodeProto(TProto value)
+        {
+            var frame = new byte[header.Length + value.CalculateSize()];
+            header.CopyTo(frame, 0);
+            value.WriteTo(frame.AsSpan(header.Length));
+            return frame;
+        }
+
+        TProto DecodeProto(byte[] frame)
+        {
+            if (!frame.AsSpan().StartsWith(header))
+                throw new InvalidDataException($"{label} protobuf header");
+            return parser.ParseFrom(frame.AsSpan(header.Length));
+        }
+    }
+}
+
+if (count != 9)
+    throw new InvalidDataException($"Expected 9 fixtures, found {count}");
+Console.WriteLine($".NET OK ({count} cases, {iterations} iterations per operation)");
+
+void Loop<T>(string label, Func<T> operation)
+{
+    T? sink = default;
+    if (measure)
+        for (var i = 0; i < 100; i++)
+            sink = operation();
+    var start = Stopwatch.GetTimestamp();
+    for (var i = 0; i < iterations; i++)
+        sink = operation();
+    var elapsed = Stopwatch.GetElapsedTime(start);
+    GC.KeepAlive(sink);
+    if (measure)
+        Console.WriteLine(FormattableString.Invariant($"{label} {elapsed.TotalMicroseconds / iterations:F3}"));
+}

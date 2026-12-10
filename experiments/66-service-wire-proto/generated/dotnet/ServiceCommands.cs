@@ -12,7 +12,7 @@ using scg = global::System.Collections.Generic;
 namespace Zlink.Experiments.ServiceWire.V1 {
 
   /// <summary>Holder for reflection information generated from service_commands.proto</summary>
-  public static partial class ServiceCommandsReflection {
+  internal static partial class ServiceCommandsReflection {
 
     #region Descriptor
     /// <summary>File descriptor for service_commands.proto</summary>
@@ -25,50 +25,109 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       byte[] descriptorData = global::System.Convert.FromBase64String(
           string.Concat(
             "ChZzZXJ2aWNlX2NvbW1hbmRzLnByb3RvEht6bGluay5leHBlcmltZW50LnNl",
-            "cnZpY2UudjEiGgoFSGVsbG8SEQoJYWRtaXNzaW9uGAEgASgNIrsBCgpSb3V0",
-            "ZUZlbmNlEgoKAmlkGAEgASgJEhIKCmdlbmVyYXRpb24YAiABKAYSFwoPdGFy",
-            "Z2V0X25vZGVfcmlkGAMgASgMEh4KFnRhcmdldF9ub2RlX2dlbmVyYXRpb24Y",
-            "BCABKAYSKwojZXhwZWN0ZWRfYXV0aG9yaXR5X293bmVyX2dlbmVyYXRpb24Y",
-            "BSABKAYSJwofZXhwZWN0ZWRfb3duZXJfbGVhc2VfZ2VuZXJhdGlvbhgGIAEo",
-            "BiJQChJBcHBsaWNhdGlvblBheWxvYWQSEwoLcGFja2V0X25hbWUYASABKAkS",
-            "FAoMY29udGVudF90eXBlGAIgASgJEg8KB3BheWxvYWQYAyABKAwi5wEKCUFj",
-            "dG9ySm9pbhITCgtjb3JyZWxhdGlvbhgBIAEoBhI2CgVhY3RvchgCIAEoCzIn",
-            "LnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5Sb3V0ZUZlbmNlEg0KBWVu",
-            "dHJ5GAMgASgIEjwKC3RhcmdldF9zcG90GAQgASgLMicuemxpbmsuZXhwZXJp",
-            "bWVudC5zZXJ2aWNlLnYxLlJvdXRlRmVuY2USQAoHcGF5bG9hZBgFIAEoCzIv",
-            "LnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5BcHBsaWNhdGlvblBheWxv",
-            "YWQiKQoMUmVsb2NhdGlvbklkEgwKBGhpZ2gYASABKAYSCwoDbG93GAIgASgG",
-            "IokBChBDb29yZGluYXRvckZlbmNlEhAKCG93bmVyX2lkGAEgASgJEhgKEGxl",
-            "YXNlX2dlbmVyYXRpb24YAiABKAYSEAoIbm9kZV9yaWQYAyABKAwSFwoPbm9k",
-            "ZV9nZW5lcmF0aW9uGAQgASgGEh4KFmV4cGVjdGVkX3N0b3JlX3ZlcnNpb24Y",
-            "BSABKAkiagoLVGFyZ2V0RmVuY2USEAoIbm9kZV9yaWQYASABKAwSFwoPbm9k",
-            "ZV9nZW5lcmF0aW9uGAIgASgGEhAKCG93bmVyX2lkGAMgASgJEh4KFm93bmVy",
-            "X2xlYXNlX2dlbmVyYXRpb24YBCABKAYiPQoOT2JqZWN0SWRlbnRpdHkSEAoI",
-            "YWN0b3JfaWQYASABKAkSGQoRb2JqZWN0X2dlbmVyYXRpb24YAiABKAYilAQK",
-            "EVJlbG9jYXRpb25QcmVwYXJlEj0KCnJlbG9jYXRpb24YASABKAsyKS56bGlu",
-            "ay5leHBlcmltZW50LnNlcnZpY2UudjEuUmVsb2NhdGlvbklkEiEKGXRhcmdl",
-            "dF9hdHRlbXB0X2dlbmVyYXRpb24YAiABKAYSQgoLY29vcmRpbmF0b3IYAyAB",
-            "KAsyLS56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuQ29vcmRpbmF0b3JG",
-            "ZW5jZRI4CgZ0YXJnZXQYBCABKAsyKC56bGluay5leHBlcmltZW50LnNlcnZp",
-            "Y2UudjEuVGFyZ2V0RmVuY2USFgoOaW5pdGlhdG9yX3JvbGUYBSABKA0SOwoG",
-            "b2JqZWN0GAYgASgLMisuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLk9i",
-            "amVjdElkZW50aXR5EhcKD3NvdXJjZV9ub2RlX3JpZBgHIAEoDBIeChZzb3Vy",
-            "Y2Vfbm9kZV9nZW5lcmF0aW9uGAggASgGEhwKFHBheWxvYWRfdG90YWxfbGVu",
-            "Z3RoGAkgASgGEhsKE3BheWxvYWRfY2h1bmtfY291bnQYCiABKA0SHwoXcGF5",
-            "bG9hZF9jaGVja3N1bV9jcmMzMmMYCyABKAcSGwoTYXBwbGljYXRpb25fdmVy",
-            "c2lvbhgMIAEoBBIYChBkZWFkbGluZV91bml4X21zGA0gASgGQiOqAiBabGlu",
-            "ay5FeHBlcmltZW50cy5TZXJ2aWNlV2lyZS5WMWIGcHJvdG8z"));
+            "cnZpY2UudjEiqAEKBUhlbGxvEkUKCnJvdXRlX21lc2gYASABKAsyLy56bGlu",
+            "ay5leHBlcmltZW50LnNlcnZpY2UudjEuUm91dGVNZXNoQWRtaXNzaW9uSAAS",
+            "SwoNY2xpZW50X3NlcnZlchgCIAEoCzIyLnpsaW5rLmV4cGVyaW1lbnQuc2Vy",
+            "dmljZS52MS5DbGllbnRTZXJ2ZXJBZG1pc3Npb25IAEILCglhZG1pc3Npb24i",
+            "nAIKElJvdXRlTWVzaEFkbWlzc2lvbhIRCgltZXNoX25hbWUYASABKAkSGQoR",
+            "c2VjdXJpdHlfaWRlbnRpdHkYAiABKAkSHAoUbGlmZWN5Y2xlX2dlbmVyYXRp",
+            "b24YAyABKAYSGwoTZGVzY3JpcHRvcl9yZXZpc2lvbhgEIAEoBhIbChNhZHZl",
+            "cnRpc2VkX2VuZHBvaW50GAUgASgJEjsKCGNoYW5uZWxzGAYgAygLMikuemxp",
+            "bmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLkNoYW5uZWxFbnRyeRJDCglleHRl",
+            "bnNpb24YByABKAsyMC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuRGVz",
+            "Y3JpcHRvckV4dGVuc2lvbiKfAQoVQ2xpZW50U2VydmVyQWRtaXNzaW9uEj4K",
+            "BmNsaWVudBgBIAEoCzIsLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5D",
+            "bGllbnRBZG1pc3Npb25IABI+CgZzZXJ2ZXIYAiABKAsyLC56bGluay5leHBl",
+            "cmltZW50LnNlcnZpY2UudjEuU2VydmVyQWRtaXNzaW9uSABCBgoEcm9sZSJy",
+            "Cg9DbGllbnRBZG1pc3Npb24SFAoMY2hhbm5lbF9uYW1lGAEgASgJEhkKEXNl",
+            "Y3VyaXR5X2lkZW50aXR5GAIgASgJEi4KJm5vcm1hbGl6ZWRfZWZmZWN0aXZl",
+            "X21heF9tZXNzYWdlX2J5dGVzGAMgASgNIoUCCg9TZXJ2ZXJBZG1pc3Npb24S",
+            "FAoMY2hhbm5lbF9uYW1lGAEgASgJEhIKCnNlcnZlcl9yaWQYAiABKAwSHAoU",
+            "bGlmZWN5Y2xlX2dlbmVyYXRpb24YAyABKAYSGwoTZGVzY3JpcHRvcl9yZXZp",
+            "c2lvbhgEIAEoBhIOCgZ3ZWlnaHQYBSABKA0SFQoNcnVudGltZV9zdGF0ZRgG",
+            "IAEoDRIZChFzZWN1cml0eV9pZGVudGl0eRgHIAEoCRIuCiZub3JtYWxpemVk",
+            "X2VmZmVjdGl2ZV9tYXhfbWVzc2FnZV9ieXRlcxgIIAEoDRIbChNhZHZlcnRp",
+            "c2VkX2VuZHBvaW50GAkgASgJIjQKDENoYW5uZWxFbnRyeRIUCgxjaGFubmVs",
+            "X25hbWUYASABKAkSDgoGd2VpZ2h0GAIgASgNIhoKCFRleHRMaXN0Eg4KBnZh",
+            "bHVlcxgBIAMoCSJZChZTdGF0ZWZ1bENhcGFiaWxpdHlMaXN0Ej8KBnZhbHVl",
+            "cxgBIAMoCzIvLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5TdGF0ZWZ1",
+            "bENhcGFiaWxpdHkiwgEKElN0YXRlZnVsQ2FwYWJpbGl0eRITCgtvYmplY3Rf",
+            "a2luZBgBIAEoDRIMCgR0eXBlGAIgASgJEhkKEXJlbG9jYXRpb25fcG9saWN5",
+            "GAMgASgNEh0KFWFjdGl2ZV9jYXBhY2l0eV9saW1pdBgEIAEoDRIeChZwZW5k",
+            "aW5nX2NhcGFjaXR5X2xpbWl0GAUgASgNEhwKFGhhc19zbmFwc2hvdF9hZGFw",
+            "dGVyGAYgASgIEhEKCWF2YWlsYWJsZRgHIAEoBiLWAwoTRGVzY3JpcHRvckV4",
+            "dGVuc2lvbhIVCg1ydW50aW1lX3N0YXRlGAEgASgNEhsKE2FwcGxpY2F0aW9u",
+            "X3ZlcnNpb24YAiABKAQSOQoKc3BvdF90eXBlcxgDIAEoCzIlLnpsaW5rLmV4",
+            "cGVyaW1lbnQuc2VydmljZS52MS5UZXh0TGlzdBJSChVzdGF0ZWZ1bF9jYXBh",
+            "YmlsaXRpZXMYBCABKAsyMy56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEu",
+            "U3RhdGVmdWxDYXBhYmlsaXR5TGlzdBIdChBtYWludGVuYW5jZV93YXZlGAUg",
+            "ASgJSACIAQESHQoVcHJvdG9jb2xfY2FwYWJpbGl0aWVzGAYgAygJEhMKC29i",
+            "amVjdF9yb2xlGAcgASgNEhgKEHBsYWNlbWVudF93ZWlnaHQYCCABKA0SHQoV",
+            "YWN0aXZlX2NhcGFjaXR5X2xpbWl0GAkgASgNEh4KFnBlbmRpbmdfY2FwYWNp",
+            "dHlfbGltaXQYCiABKA0SHAoUYWN0aXZlX2NhcGFjaXR5X3VzZWQYCyABKA0S",
+            "HQoVcGVuZGluZ19jYXBhY2l0eV91c2VkGAwgASgNQhMKEV9tYWludGVuYW5j",
+            "ZV93YXZlIrsBCgpSb3V0ZUZlbmNlEgoKAmlkGAEgASgJEhIKCmdlbmVyYXRp",
+            "b24YAiABKAYSFwoPdGFyZ2V0X25vZGVfcmlkGAMgASgMEh4KFnRhcmdldF9u",
+            "b2RlX2dlbmVyYXRpb24YBCABKAYSKwojZXhwZWN0ZWRfYXV0aG9yaXR5X293",
+            "bmVyX2dlbmVyYXRpb24YBSABKAYSJwofZXhwZWN0ZWRfb3duZXJfbGVhc2Vf",
+            "Z2VuZXJhdGlvbhgGIAEoBiJQChJBcHBsaWNhdGlvblBheWxvYWQSEwoLcGFj",
+            "a2V0X25hbWUYASABKAkSFAoMY29udGVudF90eXBlGAIgASgJEg8KB3BheWxv",
+            "YWQYAyABKAwi5wEKCUFjdG9ySm9pbhITCgtjb3JyZWxhdGlvbhgBIAEoBhI2",
+            "CgVhY3RvchgCIAEoCzInLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5S",
+            "b3V0ZUZlbmNlEg0KBWVudHJ5GAMgASgIEjwKC3RhcmdldF9zcG90GAQgASgL",
+            "MicuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLlJvdXRlRmVuY2USQAoH",
+            "cGF5bG9hZBgFIAEoCzIvLnpsaW5rLmV4cGVyaW1lbnQuc2VydmljZS52MS5B",
+            "cHBsaWNhdGlvblBheWxvYWQiKQoMUmVsb2NhdGlvbklkEgwKBGhpZ2gYASAB",
+            "KAYSCwoDbG93GAIgASgGIokBChBDb29yZGluYXRvckZlbmNlEhAKCG93bmVy",
+            "X2lkGAEgASgJEhgKEGxlYXNlX2dlbmVyYXRpb24YAiABKAYSEAoIbm9kZV9y",
+            "aWQYAyABKAwSFwoPbm9kZV9nZW5lcmF0aW9uGAQgASgGEh4KFmV4cGVjdGVk",
+            "X3N0b3JlX3ZlcnNpb24YBSABKAkiagoLVGFyZ2V0RmVuY2USEAoIbm9kZV9y",
+            "aWQYASABKAwSFwoPbm9kZV9nZW5lcmF0aW9uGAIgASgGEhAKCG93bmVyX2lk",
+            "GAMgASgJEh4KFm93bmVyX2xlYXNlX2dlbmVyYXRpb24YBCABKAYiYQoLT3du",
+            "ZWRPYmplY3QSCgoCaWQYASABKAkSGQoRb2JqZWN0X2dlbmVyYXRpb24YAiAB",
+            "KAYSKwojZXhwZWN0ZWRfYXV0aG9yaXR5X293bmVyX2dlbmVyYXRpb24YAyAB",
+            "KAYiUQoMSW5zdGFuY2VTcG90EhUKDWluc3RhbmNlX3R5cGUYASABKAkSDwoH",
+            "c3BvdF9pZBgCIAEoCRIZChFvYmplY3RfZ2VuZXJhdGlvbhgDIAEoBiLWAQoO",
+            "T2JqZWN0SWRlbnRpdHkSOQoFYWN0b3IYASABKAsyKC56bGluay5leHBlcmlt",
+            "ZW50LnNlcnZpY2UudjEuT3duZWRPYmplY3RIABI9Cgl1c2VyX3Nwb3QYAiAB",
+            "KAsyKC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuT3duZWRPYmplY3RI",
+            "ABJCCg1pbnN0YW5jZV9zcG90GAMgASgLMikuemxpbmsuZXhwZXJpbWVudC5z",
+            "ZXJ2aWNlLnYxLkluc3RhbmNlU3BvdEgAQgYKBGtpbmQilAQKEVJlbG9jYXRp",
+            "b25QcmVwYXJlEj0KCnJlbG9jYXRpb24YASABKAsyKS56bGluay5leHBlcmlt",
+            "ZW50LnNlcnZpY2UudjEuUmVsb2NhdGlvbklkEiEKGXRhcmdldF9hdHRlbXB0",
+            "X2dlbmVyYXRpb24YAiABKAYSQgoLY29vcmRpbmF0b3IYAyABKAsyLS56bGlu",
+            "ay5leHBlcmltZW50LnNlcnZpY2UudjEuQ29vcmRpbmF0b3JGZW5jZRI4CgZ0",
+            "YXJnZXQYBCABKAsyKC56bGluay5leHBlcmltZW50LnNlcnZpY2UudjEuVGFy",
+            "Z2V0RmVuY2USFgoOaW5pdGlhdG9yX3JvbGUYBSABKA0SOwoGb2JqZWN0GAYg",
+            "ASgLMisuemxpbmsuZXhwZXJpbWVudC5zZXJ2aWNlLnYxLk9iamVjdElkZW50",
+            "aXR5EhcKD3NvdXJjZV9ub2RlX3JpZBgHIAEoDBIeChZzb3VyY2Vfbm9kZV9n",
+            "ZW5lcmF0aW9uGAggASgGEhwKFHBheWxvYWRfdG90YWxfbGVuZ3RoGAkgASgG",
+            "EhsKE3BheWxvYWRfY2h1bmtfY291bnQYCiABKA0SHwoXcGF5bG9hZF9jaGVj",
+            "a3N1bV9jcmMzMmMYCyABKAcSGwoTYXBwbGljYXRpb25fdmVyc2lvbhgMIAEo",
+            "BBIYChBkZWFkbGluZV91bml4X21zGA0gASgGQiOqAiBabGluay5FeHBlcmlt",
+            "ZW50cy5TZXJ2aWNlV2lyZS5WMWIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
-            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.Hello), global::Zlink.Experiments.ServiceWire.V1.Hello.Parser, new[]{ "Admission" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.Hello), global::Zlink.Experiments.ServiceWire.V1.Hello.Parser, new[]{ "RouteMesh", "ClientServer" }, new[]{ "Admission" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission), global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission.Parser, new[]{ "MeshName", "SecurityIdentity", "LifecycleGeneration", "DescriptorRevision", "AdvertisedEndpoint", "Channels", "Extension" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission), global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission.Parser, new[]{ "Client", "Server" }, new[]{ "Role" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ClientAdmission), global::Zlink.Experiments.ServiceWire.V1.ClientAdmission.Parser, new[]{ "ChannelName", "SecurityIdentity", "NormalizedEffectiveMaxMessageBytes" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ServerAdmission), global::Zlink.Experiments.ServiceWire.V1.ServerAdmission.Parser, new[]{ "ChannelName", "ServerRid", "LifecycleGeneration", "DescriptorRevision", "Weight", "RuntimeState", "SecurityIdentity", "NormalizedEffectiveMaxMessageBytes", "AdvertisedEndpoint" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ChannelEntry), global::Zlink.Experiments.ServiceWire.V1.ChannelEntry.Parser, new[]{ "ChannelName", "Weight" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.TextList), global::Zlink.Experiments.ServiceWire.V1.TextList.Parser, new[]{ "Values" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList), global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList.Parser, new[]{ "Values" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.StatefulCapability), global::Zlink.Experiments.ServiceWire.V1.StatefulCapability.Parser, new[]{ "ObjectKind", "Type", "RelocationPolicy", "ActiveCapacityLimit", "PendingCapacityLimit", "HasSnapshotAdapter", "Available" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension), global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension.Parser, new[]{ "RuntimeState", "ApplicationVersion", "SpotTypes", "StatefulCapabilities", "MaintenanceWave", "ProtocolCapabilities", "ObjectRole", "PlacementWeight", "ActiveCapacityLimit", "PendingCapacityLimit", "ActiveCapacityUsed", "PendingCapacityUsed" }, new[]{ "MaintenanceWave" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RouteFence), global::Zlink.Experiments.ServiceWire.V1.RouteFence.Parser, new[]{ "Id", "Generation", "TargetNodeRid", "TargetNodeGeneration", "ExpectedAuthorityOwnerGeneration", "ExpectedOwnerLeaseGeneration" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ApplicationPayload), global::Zlink.Experiments.ServiceWire.V1.ApplicationPayload.Parser, new[]{ "PacketName", "ContentType", "Payload" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ActorJoin), global::Zlink.Experiments.ServiceWire.V1.ActorJoin.Parser, new[]{ "Correlation", "Actor", "Entry", "TargetSpot", "Payload" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationId), global::Zlink.Experiments.ServiceWire.V1.RelocationId.Parser, new[]{ "High", "Low" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.CoordinatorFence), global::Zlink.Experiments.ServiceWire.V1.CoordinatorFence.Parser, new[]{ "OwnerId", "LeaseGeneration", "NodeRid", "NodeGeneration", "ExpectedStoreVersion" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.TargetFence), global::Zlink.Experiments.ServiceWire.V1.TargetFence.Parser, new[]{ "NodeRid", "NodeGeneration", "OwnerId", "OwnerLeaseGeneration" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity), global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity.Parser, new[]{ "ActorId", "ObjectGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.OwnedObject), global::Zlink.Experiments.ServiceWire.V1.OwnedObject.Parser, new[]{ "Id", "ObjectGeneration", "ExpectedAuthorityOwnerGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.InstanceSpot), global::Zlink.Experiments.ServiceWire.V1.InstanceSpot.Parser, new[]{ "InstanceType", "SpotId", "ObjectGeneration" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity), global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity.Parser, new[]{ "Actor", "UserSpot", "InstanceSpot" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::Zlink.Experiments.ServiceWire.V1.RelocationPrepare), global::Zlink.Experiments.ServiceWire.V1.RelocationPrepare.Parser, new[]{ "Relocation", "TargetAttemptGeneration", "Coordinator", "Target", "InitiatorRole", "Object", "SourceNodeRid", "SourceNodeGeneration", "PayloadTotalLength", "PayloadChunkCount", "PayloadChecksumCrc32C", "ApplicationVersion", "DeadlineUnixMs" }, null, null, null, null)
           }));
     }
@@ -77,9 +136,12 @@ namespace Zlink.Experiments.ServiceWire.V1 {
   }
   #region Messages
   /// <summary>
-  /// Comparable command bodies; the legacy 5-byte header and frame split are documented separately.
+  /// Field numbers follow schema order within each message or union. All fit in
+  /// one-byte tags. oneof tags replace closed-union discriminators and lengths.
+  /// The harness retains the common five-byte command header for both codecs.
   /// </summary>
-  public sealed partial class Hello : pb::IMessage<Hello>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class Hello : pb::IMessage<Hello>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -113,7 +175,15 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public Hello(Hello other) : this() {
-      admission_ = other.admission_;
+      switch (other.AdmissionCase) {
+        case AdmissionOneofCase.RouteMesh:
+          RouteMesh = other.RouteMesh.Clone();
+          break;
+        case AdmissionOneofCase.ClientServer:
+          ClientServer = other.ClientServer.Clone();
+          break;
+      }
+
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -123,16 +193,55 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       return new Hello(this);
     }
 
-    /// <summary>Field number for the "admission" field.</summary>
-    public const int AdmissionFieldNumber = 1;
-    private uint admission_;
+    /// <summary>Field number for the "route_mesh" field.</summary>
+    public const int RouteMeshFieldNumber = 1;
+    /// <summary>
+    /// 1 maps topology 1 (mesh) to a nested admission.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public uint Admission {
-      get { return admission_; }
+    public global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission RouteMesh {
+      get { return admissionCase_ == AdmissionOneofCase.RouteMesh ? (global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission) admission_ : null; }
       set {
         admission_ = value;
+        admissionCase_ = value == null ? AdmissionOneofCase.None : AdmissionOneofCase.RouteMesh;
       }
+    }
+
+    /// <summary>Field number for the "client_server" field.</summary>
+    public const int ClientServerFieldNumber = 2;
+    /// <summary>
+    /// 2 maps topology 2 to a nested admission.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission ClientServer {
+      get { return admissionCase_ == AdmissionOneofCase.ClientServer ? (global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission) admission_ : null; }
+      set {
+        admission_ = value;
+        admissionCase_ = value == null ? AdmissionOneofCase.None : AdmissionOneofCase.ClientServer;
+      }
+    }
+
+    private object admission_;
+    /// <summary>Enum of possible cases for the "admission" oneof.</summary>
+    public enum AdmissionOneofCase {
+      None = 0,
+      RouteMesh = 1,
+      ClientServer = 2,
+    }
+    private AdmissionOneofCase admissionCase_ = AdmissionOneofCase.None;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AdmissionOneofCase AdmissionCase {
+      get { return admissionCase_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearAdmission() {
+      admissionCase_ = AdmissionOneofCase.None;
+      admission_ = null;
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -150,7 +259,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (ReferenceEquals(other, this)) {
         return true;
       }
-      if (Admission != other.Admission) return false;
+      if (!object.Equals(RouteMesh, other.RouteMesh)) return false;
+      if (!object.Equals(ClientServer, other.ClientServer)) return false;
+      if (AdmissionCase != other.AdmissionCase) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -158,7 +269,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override int GetHashCode() {
       int hash = 1;
-      if (Admission != 0) hash ^= Admission.GetHashCode();
+      if (admissionCase_ == AdmissionOneofCase.RouteMesh) hash ^= RouteMesh.GetHashCode();
+      if (admissionCase_ == AdmissionOneofCase.ClientServer) hash ^= ClientServer.GetHashCode();
+      hash ^= (int) admissionCase_;
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -177,9 +290,13 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       output.WriteRawMessage(this);
     #else
-      if (Admission != 0) {
-        output.WriteRawTag(8);
-        output.WriteUInt32(Admission);
+      if (admissionCase_ == AdmissionOneofCase.RouteMesh) {
+        output.WriteRawTag(10);
+        output.WriteMessage(RouteMesh);
+      }
+      if (admissionCase_ == AdmissionOneofCase.ClientServer) {
+        output.WriteRawTag(18);
+        output.WriteMessage(ClientServer);
       }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
@@ -191,9 +308,13 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-      if (Admission != 0) {
-        output.WriteRawTag(8);
-        output.WriteUInt32(Admission);
+      if (admissionCase_ == AdmissionOneofCase.RouteMesh) {
+        output.WriteRawTag(10);
+        output.WriteMessage(RouteMesh);
+      }
+      if (admissionCase_ == AdmissionOneofCase.ClientServer) {
+        output.WriteRawTag(18);
+        output.WriteMessage(ClientServer);
       }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
@@ -205,8 +326,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int CalculateSize() {
       int size = 0;
-      if (Admission != 0) {
-        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(Admission);
+      if (admissionCase_ == AdmissionOneofCase.RouteMesh) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(RouteMesh);
+      }
+      if (admissionCase_ == AdmissionOneofCase.ClientServer) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(ClientServer);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -220,8 +344,2542 @@ namespace Zlink.Experiments.ServiceWire.V1 {
       if (other == null) {
         return;
       }
-      if (other.Admission != 0) {
-        Admission = other.Admission;
+      switch (other.AdmissionCase) {
+        case AdmissionOneofCase.RouteMesh:
+          if (RouteMesh == null) {
+            RouteMesh = new global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission();
+          }
+          RouteMesh.MergeFrom(other.RouteMesh);
+          break;
+        case AdmissionOneofCase.ClientServer:
+          if (ClientServer == null) {
+            ClientServer = new global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission();
+          }
+          ClientServer.MergeFrom(other.ClientServer);
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission();
+            if (admissionCase_ == AdmissionOneofCase.RouteMesh) {
+              subBuilder.MergeFrom(RouteMesh);
+            }
+            input.ReadMessage(subBuilder);
+            RouteMesh = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission();
+            if (admissionCase_ == AdmissionOneofCase.ClientServer) {
+              subBuilder.MergeFrom(ClientServer);
+            }
+            input.ReadMessage(subBuilder);
+            ClientServer = subBuilder;
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.RouteMeshAdmission();
+            if (admissionCase_ == AdmissionOneofCase.RouteMesh) {
+              subBuilder.MergeFrom(RouteMesh);
+            }
+            input.ReadMessage(subBuilder);
+            RouteMesh = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ClientServerAdmission();
+            if (admissionCase_ == AdmissionOneofCase.ClientServer) {
+              subBuilder.MergeFrom(ClientServer);
+            }
+            input.ReadMessage(subBuilder);
+            ClientServer = subBuilder;
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class RouteMeshAdmission : pb::IMessage<RouteMeshAdmission>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<RouteMeshAdmission> _parser = new pb::MessageParser<RouteMeshAdmission>(() => new RouteMeshAdmission());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<RouteMeshAdmission> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[1]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public RouteMeshAdmission() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public RouteMeshAdmission(RouteMeshAdmission other) : this() {
+      meshName_ = other.meshName_;
+      securityIdentity_ = other.securityIdentity_;
+      lifecycleGeneration_ = other.lifecycleGeneration_;
+      descriptorRevision_ = other.descriptorRevision_;
+      advertisedEndpoint_ = other.advertisedEndpoint_;
+      channels_ = other.channels_.Clone();
+      extension_ = other.extension_ != null ? other.extension_.Clone() : null;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public RouteMeshAdmission Clone() {
+      return new RouteMeshAdmission(this);
+    }
+
+    /// <summary>Field number for the "mesh_name" field.</summary>
+    public const int MeshNameFieldNumber = 1;
+    private string meshName_ = "";
+    /// <summary>
+    /// 1 is the first admission field; the name is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string MeshName {
+      get { return meshName_; }
+      set {
+        meshName_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "security_identity" field.</summary>
+    public const int SecurityIdentityFieldNumber = 2;
+    private string securityIdentity_ = "";
+    /// <summary>
+    /// 2 follows the mesh name; identity is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string SecurityIdentity {
+      get { return securityIdentity_; }
+      set {
+        securityIdentity_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "lifecycle_generation" field.</summary>
+    public const int LifecycleGenerationFieldNumber = 3;
+    private ulong lifecycleGeneration_;
+    /// <summary>
+    /// 3 keeps the lifecycle counter's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong LifecycleGeneration {
+      get { return lifecycleGeneration_; }
+      set {
+        lifecycleGeneration_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "descriptor_revision" field.</summary>
+    public const int DescriptorRevisionFieldNumber = 4;
+    private ulong descriptorRevision_;
+    /// <summary>
+    /// 4 keeps the revision counter's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong DescriptorRevision {
+      get { return descriptorRevision_; }
+      set {
+        descriptorRevision_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "advertised_endpoint" field.</summary>
+    public const int AdvertisedEndpointFieldNumber = 5;
+    private string advertisedEndpoint_ = "";
+    /// <summary>
+    /// 5 follows the counters; endpoints are UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string AdvertisedEndpoint {
+      get { return advertisedEndpoint_; }
+      set {
+        advertisedEndpoint_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "channels" field.</summary>
+    public const int ChannelsFieldNumber = 6;
+    private static readonly pb::FieldCodec<global::Zlink.Experiments.ServiceWire.V1.ChannelEntry> _repeated_channels_codec
+        = pb::FieldCodec.ForMessage(50, global::Zlink.Experiments.ServiceWire.V1.ChannelEntry.Parser);
+    private readonly pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.ChannelEntry> channels_ = new pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.ChannelEntry>();
+    /// <summary>
+    /// 6 carries the ordered vector of channel records.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.ChannelEntry> Channels {
+      get { return channels_; }
+    }
+
+    /// <summary>Field number for the "extension" field.</summary>
+    public const int ExtensionFieldNumber = 7;
+    private global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension extension_;
+    /// <summary>
+    /// 7 carries the final descriptor as a nested message.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension Extension {
+      get { return extension_; }
+      set {
+        extension_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as RouteMeshAdmission);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(RouteMeshAdmission other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (MeshName != other.MeshName) return false;
+      if (SecurityIdentity != other.SecurityIdentity) return false;
+      if (LifecycleGeneration != other.LifecycleGeneration) return false;
+      if (DescriptorRevision != other.DescriptorRevision) return false;
+      if (AdvertisedEndpoint != other.AdvertisedEndpoint) return false;
+      if(!channels_.Equals(other.channels_)) return false;
+      if (!object.Equals(Extension, other.Extension)) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (MeshName.Length != 0) hash ^= MeshName.GetHashCode();
+      if (SecurityIdentity.Length != 0) hash ^= SecurityIdentity.GetHashCode();
+      if (LifecycleGeneration != 0UL) hash ^= LifecycleGeneration.GetHashCode();
+      if (DescriptorRevision != 0UL) hash ^= DescriptorRevision.GetHashCode();
+      if (AdvertisedEndpoint.Length != 0) hash ^= AdvertisedEndpoint.GetHashCode();
+      hash ^= channels_.GetHashCode();
+      if (extension_ != null) hash ^= Extension.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (MeshName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(MeshName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SecurityIdentity);
+      }
+      if (LifecycleGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(LifecycleGeneration);
+      }
+      if (DescriptorRevision != 0UL) {
+        output.WriteRawTag(33);
+        output.WriteFixed64(DescriptorRevision);
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        output.WriteRawTag(42);
+        output.WriteString(AdvertisedEndpoint);
+      }
+      channels_.WriteTo(output, _repeated_channels_codec);
+      if (extension_ != null) {
+        output.WriteRawTag(58);
+        output.WriteMessage(Extension);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (MeshName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(MeshName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SecurityIdentity);
+      }
+      if (LifecycleGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(LifecycleGeneration);
+      }
+      if (DescriptorRevision != 0UL) {
+        output.WriteRawTag(33);
+        output.WriteFixed64(DescriptorRevision);
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        output.WriteRawTag(42);
+        output.WriteString(AdvertisedEndpoint);
+      }
+      channels_.WriteTo(ref output, _repeated_channels_codec);
+      if (extension_ != null) {
+        output.WriteRawTag(58);
+        output.WriteMessage(Extension);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (MeshName.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(MeshName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SecurityIdentity);
+      }
+      if (LifecycleGeneration != 0UL) {
+        size += 1 + 8;
+      }
+      if (DescriptorRevision != 0UL) {
+        size += 1 + 8;
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(AdvertisedEndpoint);
+      }
+      size += channels_.CalculateSize(_repeated_channels_codec);
+      if (extension_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Extension);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(RouteMeshAdmission other) {
+      if (other == null) {
+        return;
+      }
+      if (other.MeshName.Length != 0) {
+        MeshName = other.MeshName;
+      }
+      if (other.SecurityIdentity.Length != 0) {
+        SecurityIdentity = other.SecurityIdentity;
+      }
+      if (other.LifecycleGeneration != 0UL) {
+        LifecycleGeneration = other.LifecycleGeneration;
+      }
+      if (other.DescriptorRevision != 0UL) {
+        DescriptorRevision = other.DescriptorRevision;
+      }
+      if (other.AdvertisedEndpoint.Length != 0) {
+        AdvertisedEndpoint = other.AdvertisedEndpoint;
+      }
+      channels_.Add(other.channels_);
+      if (other.extension_ != null) {
+        if (extension_ == null) {
+          Extension = new global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension();
+        }
+        Extension.MergeFrom(other.Extension);
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            MeshName = input.ReadString();
+            break;
+          }
+          case 18: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 25: {
+            LifecycleGeneration = input.ReadFixed64();
+            break;
+          }
+          case 33: {
+            DescriptorRevision = input.ReadFixed64();
+            break;
+          }
+          case 42: {
+            AdvertisedEndpoint = input.ReadString();
+            break;
+          }
+          case 50: {
+            channels_.AddEntriesFrom(input, _repeated_channels_codec);
+            break;
+          }
+          case 58: {
+            if (extension_ == null) {
+              Extension = new global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension();
+            }
+            input.ReadMessage(Extension);
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            MeshName = input.ReadString();
+            break;
+          }
+          case 18: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 25: {
+            LifecycleGeneration = input.ReadFixed64();
+            break;
+          }
+          case 33: {
+            DescriptorRevision = input.ReadFixed64();
+            break;
+          }
+          case 42: {
+            AdvertisedEndpoint = input.ReadString();
+            break;
+          }
+          case 50: {
+            channels_.AddEntriesFrom(ref input, _repeated_channels_codec);
+            break;
+          }
+          case 58: {
+            if (extension_ == null) {
+              Extension = new global::Zlink.Experiments.ServiceWire.V1.DescriptorExtension();
+            }
+            input.ReadMessage(Extension);
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ClientServerAdmission : pb::IMessage<ClientServerAdmission>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<ClientServerAdmission> _parser = new pb::MessageParser<ClientServerAdmission>(() => new ClientServerAdmission());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<ClientServerAdmission> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[2]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientServerAdmission() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientServerAdmission(ClientServerAdmission other) : this() {
+      switch (other.RoleCase) {
+        case RoleOneofCase.Client:
+          Client = other.Client.Clone();
+          break;
+        case RoleOneofCase.Server:
+          Server = other.Server.Clone();
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientServerAdmission Clone() {
+      return new ClientServerAdmission(this);
+    }
+
+    /// <summary>Field number for the "client" field.</summary>
+    public const int ClientFieldNumber = 1;
+    /// <summary>
+    /// 1 maps role 1 to the client fields.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.ClientAdmission Client {
+      get { return roleCase_ == RoleOneofCase.Client ? (global::Zlink.Experiments.ServiceWire.V1.ClientAdmission) role_ : null; }
+      set {
+        role_ = value;
+        roleCase_ = value == null ? RoleOneofCase.None : RoleOneofCase.Client;
+      }
+    }
+
+    /// <summary>Field number for the "server" field.</summary>
+    public const int ServerFieldNumber = 2;
+    /// <summary>
+    /// 2 maps role 2 to the server fields.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.ServerAdmission Server {
+      get { return roleCase_ == RoleOneofCase.Server ? (global::Zlink.Experiments.ServiceWire.V1.ServerAdmission) role_ : null; }
+      set {
+        role_ = value;
+        roleCase_ = value == null ? RoleOneofCase.None : RoleOneofCase.Server;
+      }
+    }
+
+    private object role_;
+    /// <summary>Enum of possible cases for the "role" oneof.</summary>
+    public enum RoleOneofCase {
+      None = 0,
+      Client = 1,
+      Server = 2,
+    }
+    private RoleOneofCase roleCase_ = RoleOneofCase.None;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public RoleOneofCase RoleCase {
+      get { return roleCase_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearRole() {
+      roleCase_ = RoleOneofCase.None;
+      role_ = null;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as ClientServerAdmission);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(ClientServerAdmission other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (!object.Equals(Client, other.Client)) return false;
+      if (!object.Equals(Server, other.Server)) return false;
+      if (RoleCase != other.RoleCase) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (roleCase_ == RoleOneofCase.Client) hash ^= Client.GetHashCode();
+      if (roleCase_ == RoleOneofCase.Server) hash ^= Server.GetHashCode();
+      hash ^= (int) roleCase_;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (roleCase_ == RoleOneofCase.Client) {
+        output.WriteRawTag(10);
+        output.WriteMessage(Client);
+      }
+      if (roleCase_ == RoleOneofCase.Server) {
+        output.WriteRawTag(18);
+        output.WriteMessage(Server);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (roleCase_ == RoleOneofCase.Client) {
+        output.WriteRawTag(10);
+        output.WriteMessage(Client);
+      }
+      if (roleCase_ == RoleOneofCase.Server) {
+        output.WriteRawTag(18);
+        output.WriteMessage(Server);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (roleCase_ == RoleOneofCase.Client) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Client);
+      }
+      if (roleCase_ == RoleOneofCase.Server) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Server);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(ClientServerAdmission other) {
+      if (other == null) {
+        return;
+      }
+      switch (other.RoleCase) {
+        case RoleOneofCase.Client:
+          if (Client == null) {
+            Client = new global::Zlink.Experiments.ServiceWire.V1.ClientAdmission();
+          }
+          Client.MergeFrom(other.Client);
+          break;
+        case RoleOneofCase.Server:
+          if (Server == null) {
+            Server = new global::Zlink.Experiments.ServiceWire.V1.ServerAdmission();
+          }
+          Server.MergeFrom(other.Server);
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.ClientAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ClientAdmission();
+            if (roleCase_ == RoleOneofCase.Client) {
+              subBuilder.MergeFrom(Client);
+            }
+            input.ReadMessage(subBuilder);
+            Client = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.ServerAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ServerAdmission();
+            if (roleCase_ == RoleOneofCase.Server) {
+              subBuilder.MergeFrom(Server);
+            }
+            input.ReadMessage(subBuilder);
+            Server = subBuilder;
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.ClientAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ClientAdmission();
+            if (roleCase_ == RoleOneofCase.Client) {
+              subBuilder.MergeFrom(Client);
+            }
+            input.ReadMessage(subBuilder);
+            Client = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.ServerAdmission subBuilder = new global::Zlink.Experiments.ServiceWire.V1.ServerAdmission();
+            if (roleCase_ == RoleOneofCase.Server) {
+              subBuilder.MergeFrom(Server);
+            }
+            input.ReadMessage(subBuilder);
+            Server = subBuilder;
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
+  /// Direction is the schema constant clientToServer for both roles.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ClientAdmission : pb::IMessage<ClientAdmission>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<ClientAdmission> _parser = new pb::MessageParser<ClientAdmission>(() => new ClientAdmission());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<ClientAdmission> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[3]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientAdmission() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientAdmission(ClientAdmission other) : this() {
+      channelName_ = other.channelName_;
+      securityIdentity_ = other.securityIdentity_;
+      normalizedEffectiveMaxMessageBytes_ = other.normalizedEffectiveMaxMessageBytes_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ClientAdmission Clone() {
+      return new ClientAdmission(this);
+    }
+
+    /// <summary>Field number for the "channel_name" field.</summary>
+    public const int ChannelNameFieldNumber = 1;
+    private string channelName_ = "";
+    /// <summary>
+    /// 1 is the first role field; the channel name is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ChannelName {
+      get { return channelName_; }
+      set {
+        channelName_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "security_identity" field.</summary>
+    public const int SecurityIdentityFieldNumber = 2;
+    private string securityIdentity_ = "";
+    /// <summary>
+    /// 2 follows the channel; identity is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string SecurityIdentity {
+      get { return securityIdentity_; }
+      set {
+        securityIdentity_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "normalized_effective_max_message_bytes" field.</summary>
+    public const int NormalizedEffectiveMaxMessageBytesFieldNumber = 3;
+    private uint normalizedEffectiveMaxMessageBytes_;
+    /// <summary>
+    /// 3 is the cap; uint32 preserves its range.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint NormalizedEffectiveMaxMessageBytes {
+      get { return normalizedEffectiveMaxMessageBytes_; }
+      set {
+        normalizedEffectiveMaxMessageBytes_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as ClientAdmission);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(ClientAdmission other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ChannelName != other.ChannelName) return false;
+      if (SecurityIdentity != other.SecurityIdentity) return false;
+      if (NormalizedEffectiveMaxMessageBytes != other.NormalizedEffectiveMaxMessageBytes) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ChannelName.Length != 0) hash ^= ChannelName.GetHashCode();
+      if (SecurityIdentity.Length != 0) hash ^= SecurityIdentity.GetHashCode();
+      if (NormalizedEffectiveMaxMessageBytes != 0) hash ^= NormalizedEffectiveMaxMessageBytes.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        output.WriteRawTag(24);
+        output.WriteUInt32(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        output.WriteRawTag(24);
+        output.WriteUInt32(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ChannelName.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ChannelName);
+      }
+      if (SecurityIdentity.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(ClientAdmission other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ChannelName.Length != 0) {
+        ChannelName = other.ChannelName;
+      }
+      if (other.SecurityIdentity.Length != 0) {
+        SecurityIdentity = other.SecurityIdentity;
+      }
+      if (other.NormalizedEffectiveMaxMessageBytes != 0) {
+        NormalizedEffectiveMaxMessageBytes = other.NormalizedEffectiveMaxMessageBytes;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 18: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 24: {
+            NormalizedEffectiveMaxMessageBytes = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 18: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 24: {
+            NormalizedEffectiveMaxMessageBytes = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ServerAdmission : pb::IMessage<ServerAdmission>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<ServerAdmission> _parser = new pb::MessageParser<ServerAdmission>(() => new ServerAdmission());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<ServerAdmission> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[4]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ServerAdmission() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ServerAdmission(ServerAdmission other) : this() {
+      channelName_ = other.channelName_;
+      serverRid_ = other.serverRid_;
+      lifecycleGeneration_ = other.lifecycleGeneration_;
+      descriptorRevision_ = other.descriptorRevision_;
+      weight_ = other.weight_;
+      runtimeState_ = other.runtimeState_;
+      securityIdentity_ = other.securityIdentity_;
+      normalizedEffectiveMaxMessageBytes_ = other.normalizedEffectiveMaxMessageBytes_;
+      advertisedEndpoint_ = other.advertisedEndpoint_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ServerAdmission Clone() {
+      return new ServerAdmission(this);
+    }
+
+    /// <summary>Field number for the "channel_name" field.</summary>
+    public const int ChannelNameFieldNumber = 1;
+    private string channelName_ = "";
+    /// <summary>
+    /// 1 is the first role field; the channel name is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ChannelName {
+      get { return channelName_; }
+      set {
+        channelName_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "server_rid" field.</summary>
+    public const int ServerRidFieldNumber = 2;
+    private pb::ByteString serverRid_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 2 follows the channel; routing IDs are opaque bytes.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pb::ByteString ServerRid {
+      get { return serverRid_; }
+      set {
+        serverRid_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "lifecycle_generation" field.</summary>
+    public const int LifecycleGenerationFieldNumber = 3;
+    private ulong lifecycleGeneration_;
+    /// <summary>
+    /// 3 keeps the lifecycle counter's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong LifecycleGeneration {
+      get { return lifecycleGeneration_; }
+      set {
+        lifecycleGeneration_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "descriptor_revision" field.</summary>
+    public const int DescriptorRevisionFieldNumber = 4;
+    private ulong descriptorRevision_;
+    /// <summary>
+    /// 4 keeps the revision counter's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong DescriptorRevision {
+      get { return descriptorRevision_; }
+      set {
+        descriptorRevision_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "weight" field.</summary>
+    public const int WeightFieldNumber = 5;
+    private uint weight_;
+    /// <summary>
+    /// 5 follows the counters; varint encodes the bounded weight compactly.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint Weight {
+      get { return weight_; }
+      set {
+        weight_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "runtime_state" field.</summary>
+    public const int RuntimeStateFieldNumber = 6;
+    private uint runtimeState_;
+    /// <summary>
+    /// 6 preserves the small numeric runtime-state enum.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint RuntimeState {
+      get { return runtimeState_; }
+      set {
+        runtimeState_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "security_identity" field.</summary>
+    public const int SecurityIdentityFieldNumber = 7;
+    private string securityIdentity_ = "";
+    /// <summary>
+    /// 7 follows runtime state; identity is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string SecurityIdentity {
+      get { return securityIdentity_; }
+      set {
+        securityIdentity_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "normalized_effective_max_message_bytes" field.</summary>
+    public const int NormalizedEffectiveMaxMessageBytesFieldNumber = 8;
+    private uint normalizedEffectiveMaxMessageBytes_;
+    /// <summary>
+    /// 8 is the cap; uint32 preserves its range.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint NormalizedEffectiveMaxMessageBytes {
+      get { return normalizedEffectiveMaxMessageBytes_; }
+      set {
+        normalizedEffectiveMaxMessageBytes_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "advertised_endpoint" field.</summary>
+    public const int AdvertisedEndpointFieldNumber = 9;
+    private string advertisedEndpoint_ = "";
+    /// <summary>
+    /// 9 is last; endpoints are UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string AdvertisedEndpoint {
+      get { return advertisedEndpoint_; }
+      set {
+        advertisedEndpoint_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as ServerAdmission);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(ServerAdmission other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ChannelName != other.ChannelName) return false;
+      if (ServerRid != other.ServerRid) return false;
+      if (LifecycleGeneration != other.LifecycleGeneration) return false;
+      if (DescriptorRevision != other.DescriptorRevision) return false;
+      if (Weight != other.Weight) return false;
+      if (RuntimeState != other.RuntimeState) return false;
+      if (SecurityIdentity != other.SecurityIdentity) return false;
+      if (NormalizedEffectiveMaxMessageBytes != other.NormalizedEffectiveMaxMessageBytes) return false;
+      if (AdvertisedEndpoint != other.AdvertisedEndpoint) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ChannelName.Length != 0) hash ^= ChannelName.GetHashCode();
+      if (ServerRid.Length != 0) hash ^= ServerRid.GetHashCode();
+      if (LifecycleGeneration != 0UL) hash ^= LifecycleGeneration.GetHashCode();
+      if (DescriptorRevision != 0UL) hash ^= DescriptorRevision.GetHashCode();
+      if (Weight != 0) hash ^= Weight.GetHashCode();
+      if (RuntimeState != 0) hash ^= RuntimeState.GetHashCode();
+      if (SecurityIdentity.Length != 0) hash ^= SecurityIdentity.GetHashCode();
+      if (NormalizedEffectiveMaxMessageBytes != 0) hash ^= NormalizedEffectiveMaxMessageBytes.GetHashCode();
+      if (AdvertisedEndpoint.Length != 0) hash ^= AdvertisedEndpoint.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (ServerRid.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(ServerRid);
+      }
+      if (LifecycleGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(LifecycleGeneration);
+      }
+      if (DescriptorRevision != 0UL) {
+        output.WriteRawTag(33);
+        output.WriteFixed64(DescriptorRevision);
+      }
+      if (Weight != 0) {
+        output.WriteRawTag(40);
+        output.WriteUInt32(Weight);
+      }
+      if (RuntimeState != 0) {
+        output.WriteRawTag(48);
+        output.WriteUInt32(RuntimeState);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(58);
+        output.WriteString(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        output.WriteRawTag(64);
+        output.WriteUInt32(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        output.WriteRawTag(74);
+        output.WriteString(AdvertisedEndpoint);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (ServerRid.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(ServerRid);
+      }
+      if (LifecycleGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(LifecycleGeneration);
+      }
+      if (DescriptorRevision != 0UL) {
+        output.WriteRawTag(33);
+        output.WriteFixed64(DescriptorRevision);
+      }
+      if (Weight != 0) {
+        output.WriteRawTag(40);
+        output.WriteUInt32(Weight);
+      }
+      if (RuntimeState != 0) {
+        output.WriteRawTag(48);
+        output.WriteUInt32(RuntimeState);
+      }
+      if (SecurityIdentity.Length != 0) {
+        output.WriteRawTag(58);
+        output.WriteString(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        output.WriteRawTag(64);
+        output.WriteUInt32(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        output.WriteRawTag(74);
+        output.WriteString(AdvertisedEndpoint);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ChannelName.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ChannelName);
+      }
+      if (ServerRid.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeBytesSize(ServerRid);
+      }
+      if (LifecycleGeneration != 0UL) {
+        size += 1 + 8;
+      }
+      if (DescriptorRevision != 0UL) {
+        size += 1 + 8;
+      }
+      if (Weight != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(Weight);
+      }
+      if (RuntimeState != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(RuntimeState);
+      }
+      if (SecurityIdentity.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SecurityIdentity);
+      }
+      if (NormalizedEffectiveMaxMessageBytes != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(NormalizedEffectiveMaxMessageBytes);
+      }
+      if (AdvertisedEndpoint.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(AdvertisedEndpoint);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(ServerAdmission other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ChannelName.Length != 0) {
+        ChannelName = other.ChannelName;
+      }
+      if (other.ServerRid.Length != 0) {
+        ServerRid = other.ServerRid;
+      }
+      if (other.LifecycleGeneration != 0UL) {
+        LifecycleGeneration = other.LifecycleGeneration;
+      }
+      if (other.DescriptorRevision != 0UL) {
+        DescriptorRevision = other.DescriptorRevision;
+      }
+      if (other.Weight != 0) {
+        Weight = other.Weight;
+      }
+      if (other.RuntimeState != 0) {
+        RuntimeState = other.RuntimeState;
+      }
+      if (other.SecurityIdentity.Length != 0) {
+        SecurityIdentity = other.SecurityIdentity;
+      }
+      if (other.NormalizedEffectiveMaxMessageBytes != 0) {
+        NormalizedEffectiveMaxMessageBytes = other.NormalizedEffectiveMaxMessageBytes;
+      }
+      if (other.AdvertisedEndpoint.Length != 0) {
+        AdvertisedEndpoint = other.AdvertisedEndpoint;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 18: {
+            ServerRid = input.ReadBytes();
+            break;
+          }
+          case 25: {
+            LifecycleGeneration = input.ReadFixed64();
+            break;
+          }
+          case 33: {
+            DescriptorRevision = input.ReadFixed64();
+            break;
+          }
+          case 40: {
+            Weight = input.ReadUInt32();
+            break;
+          }
+          case 48: {
+            RuntimeState = input.ReadUInt32();
+            break;
+          }
+          case 58: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 64: {
+            NormalizedEffectiveMaxMessageBytes = input.ReadUInt32();
+            break;
+          }
+          case 74: {
+            AdvertisedEndpoint = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 18: {
+            ServerRid = input.ReadBytes();
+            break;
+          }
+          case 25: {
+            LifecycleGeneration = input.ReadFixed64();
+            break;
+          }
+          case 33: {
+            DescriptorRevision = input.ReadFixed64();
+            break;
+          }
+          case 40: {
+            Weight = input.ReadUInt32();
+            break;
+          }
+          case 48: {
+            RuntimeState = input.ReadUInt32();
+            break;
+          }
+          case 58: {
+            SecurityIdentity = input.ReadString();
+            break;
+          }
+          case 64: {
+            NormalizedEffectiveMaxMessageBytes = input.ReadUInt32();
+            break;
+          }
+          case 74: {
+            AdvertisedEndpoint = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ChannelEntry : pb::IMessage<ChannelEntry>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<ChannelEntry> _parser = new pb::MessageParser<ChannelEntry>(() => new ChannelEntry());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<ChannelEntry> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[5]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ChannelEntry() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ChannelEntry(ChannelEntry other) : this() {
+      channelName_ = other.channelName_;
+      weight_ = other.weight_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ChannelEntry Clone() {
+      return new ChannelEntry(this);
+    }
+
+    /// <summary>Field number for the "channel_name" field.</summary>
+    public const int ChannelNameFieldNumber = 1;
+    private string channelName_ = "";
+    /// <summary>
+    /// 1 identifies the entry with its UTF-8 name.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ChannelName {
+      get { return channelName_; }
+      set {
+        channelName_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "weight" field.</summary>
+    public const int WeightFieldNumber = 2;
+    private uint weight_;
+    /// <summary>
+    /// 2 is the bounded weight; varint favors small values.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint Weight {
+      get { return weight_; }
+      set {
+        weight_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as ChannelEntry);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(ChannelEntry other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ChannelName != other.ChannelName) return false;
+      if (Weight != other.Weight) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ChannelName.Length != 0) hash ^= ChannelName.GetHashCode();
+      if (Weight != 0) hash ^= Weight.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (Weight != 0) {
+        output.WriteRawTag(16);
+        output.WriteUInt32(Weight);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ChannelName.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(ChannelName);
+      }
+      if (Weight != 0) {
+        output.WriteRawTag(16);
+        output.WriteUInt32(Weight);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ChannelName.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ChannelName);
+      }
+      if (Weight != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(Weight);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(ChannelEntry other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ChannelName.Length != 0) {
+        ChannelName = other.ChannelName;
+      }
+      if (other.Weight != 0) {
+        Weight = other.Weight;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 16: {
+            Weight = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            ChannelName = input.ReadString();
+            break;
+          }
+          case 16: {
+            Weight = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class TextList : pb::IMessage<TextList>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<TextList> _parser = new pb::MessageParser<TextList>(() => new TextList());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<TextList> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[6]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TextList() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TextList(TextList other) : this() {
+      values_ = other.values_.Clone();
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public TextList Clone() {
+      return new TextList(this);
+    }
+
+    /// <summary>Field number for the "values" field.</summary>
+    public const int ValuesFieldNumber = 1;
+    private static readonly pb::FieldCodec<string> _repeated_values_codec
+        = pb::FieldCodec.ForString(10);
+    private readonly pbc::RepeatedField<string> values_ = new pbc::RepeatedField<string>();
+    /// <summary>
+    /// 1 stores ordered UTF-8 entries inside a presence-bearing wrapper.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<string> Values {
+      get { return values_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as TextList);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(TextList other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if(!values_.Equals(other.values_)) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      hash ^= values_.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      values_.WriteTo(output, _repeated_values_codec);
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      values_.WriteTo(ref output, _repeated_values_codec);
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      size += values_.CalculateSize(_repeated_values_codec);
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(TextList other) {
+      if (other == null) {
+        return;
+      }
+      values_.Add(other.values_);
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            values_.AddEntriesFrom(input, _repeated_values_codec);
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            values_.AddEntriesFrom(ref input, _repeated_values_codec);
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class StatefulCapabilityList : pb::IMessage<StatefulCapabilityList>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<StatefulCapabilityList> _parser = new pb::MessageParser<StatefulCapabilityList>(() => new StatefulCapabilityList());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<StatefulCapabilityList> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[7]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapabilityList() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapabilityList(StatefulCapabilityList other) : this() {
+      values_ = other.values_.Clone();
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapabilityList Clone() {
+      return new StatefulCapabilityList(this);
+    }
+
+    /// <summary>Field number for the "values" field.</summary>
+    public const int ValuesFieldNumber = 1;
+    private static readonly pb::FieldCodec<global::Zlink.Experiments.ServiceWire.V1.StatefulCapability> _repeated_values_codec
+        = pb::FieldCodec.ForMessage(10, global::Zlink.Experiments.ServiceWire.V1.StatefulCapability.Parser);
+    private readonly pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.StatefulCapability> values_ = new pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.StatefulCapability>();
+    /// <summary>
+    /// 1 stores ordered records inside a presence-bearing wrapper.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<global::Zlink.Experiments.ServiceWire.V1.StatefulCapability> Values {
+      get { return values_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as StatefulCapabilityList);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(StatefulCapabilityList other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if(!values_.Equals(other.values_)) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      hash ^= values_.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      values_.WriteTo(output, _repeated_values_codec);
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      values_.WriteTo(ref output, _repeated_values_codec);
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      size += values_.CalculateSize(_repeated_values_codec);
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(StatefulCapabilityList other) {
+      if (other == null) {
+        return;
+      }
+      values_.Add(other.values_);
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            values_.AddEntriesFrom(input, _repeated_values_codec);
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            values_.AddEntriesFrom(ref input, _repeated_values_codec);
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class StatefulCapability : pb::IMessage<StatefulCapability>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<StatefulCapability> _parser = new pb::MessageParser<StatefulCapability>(() => new StatefulCapability());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<StatefulCapability> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[8]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapability() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapability(StatefulCapability other) : this() {
+      objectKind_ = other.objectKind_;
+      type_ = other.type_;
+      relocationPolicy_ = other.relocationPolicy_;
+      activeCapacityLimit_ = other.activeCapacityLimit_;
+      pendingCapacityLimit_ = other.pendingCapacityLimit_;
+      hasSnapshotAdapter_ = other.hasSnapshotAdapter_;
+      available_ = other.available_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public StatefulCapability Clone() {
+      return new StatefulCapability(this);
+    }
+
+    /// <summary>Field number for the "object_kind" field.</summary>
+    public const int ObjectKindFieldNumber = 1;
+    private uint objectKind_;
+    /// <summary>
+    /// 1 preserves the small object-kind enum.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ObjectKind {
+      get { return objectKind_; }
+      set {
+        objectKind_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "type" field.</summary>
+    public const int TypeFieldNumber = 2;
+    private string type_ = "";
+    /// <summary>
+    /// 2 follows the kind; the type name is UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Type {
+      get { return type_; }
+      set {
+        type_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "relocation_policy" field.</summary>
+    public const int RelocationPolicyFieldNumber = 3;
+    private uint relocationPolicy_;
+    /// <summary>
+    /// 3 preserves the small relocation-policy enum.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint RelocationPolicy {
+      get { return relocationPolicy_; }
+      set {
+        relocationPolicy_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "active_capacity_limit" field.</summary>
+    public const int ActiveCapacityLimitFieldNumber = 4;
+    private uint activeCapacityLimit_;
+    /// <summary>
+    /// 4 preserves the first unsigned capacity.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ActiveCapacityLimit {
+      get { return activeCapacityLimit_; }
+      set {
+        activeCapacityLimit_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "pending_capacity_limit" field.</summary>
+    public const int PendingCapacityLimitFieldNumber = 5;
+    private uint pendingCapacityLimit_;
+    /// <summary>
+    /// 5 preserves the second unsigned capacity.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint PendingCapacityLimit {
+      get { return pendingCapacityLimit_; }
+      set {
+        pendingCapacityLimit_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "has_snapshot_adapter" field.</summary>
+    public const int HasSnapshotAdapterFieldNumber = 6;
+    private bool hasSnapshotAdapter_;
+    /// <summary>
+    /// 6 preserves the schema boolean.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool HasSnapshotAdapter {
+      get { return hasSnapshotAdapter_; }
+      set {
+        hasSnapshotAdapter_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "available" field.</summary>
+    public const int AvailableFieldNumber = 7;
+    private ulong available_;
+    /// <summary>
+    /// 7 keeps the availability counter's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong Available {
+      get { return available_; }
+      set {
+        available_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as StatefulCapability);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(StatefulCapability other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ObjectKind != other.ObjectKind) return false;
+      if (Type != other.Type) return false;
+      if (RelocationPolicy != other.RelocationPolicy) return false;
+      if (ActiveCapacityLimit != other.ActiveCapacityLimit) return false;
+      if (PendingCapacityLimit != other.PendingCapacityLimit) return false;
+      if (HasSnapshotAdapter != other.HasSnapshotAdapter) return false;
+      if (Available != other.Available) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ObjectKind != 0) hash ^= ObjectKind.GetHashCode();
+      if (Type.Length != 0) hash ^= Type.GetHashCode();
+      if (RelocationPolicy != 0) hash ^= RelocationPolicy.GetHashCode();
+      if (ActiveCapacityLimit != 0) hash ^= ActiveCapacityLimit.GetHashCode();
+      if (PendingCapacityLimit != 0) hash ^= PendingCapacityLimit.GetHashCode();
+      if (HasSnapshotAdapter != false) hash ^= HasSnapshotAdapter.GetHashCode();
+      if (Available != 0UL) hash ^= Available.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ObjectKind != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ObjectKind);
+      }
+      if (Type.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Type);
+      }
+      if (RelocationPolicy != 0) {
+        output.WriteRawTag(24);
+        output.WriteUInt32(RelocationPolicy);
+      }
+      if (ActiveCapacityLimit != 0) {
+        output.WriteRawTag(32);
+        output.WriteUInt32(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        output.WriteRawTag(40);
+        output.WriteUInt32(PendingCapacityLimit);
+      }
+      if (HasSnapshotAdapter != false) {
+        output.WriteRawTag(48);
+        output.WriteBool(HasSnapshotAdapter);
+      }
+      if (Available != 0UL) {
+        output.WriteRawTag(57);
+        output.WriteFixed64(Available);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ObjectKind != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ObjectKind);
+      }
+      if (Type.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Type);
+      }
+      if (RelocationPolicy != 0) {
+        output.WriteRawTag(24);
+        output.WriteUInt32(RelocationPolicy);
+      }
+      if (ActiveCapacityLimit != 0) {
+        output.WriteRawTag(32);
+        output.WriteUInt32(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        output.WriteRawTag(40);
+        output.WriteUInt32(PendingCapacityLimit);
+      }
+      if (HasSnapshotAdapter != false) {
+        output.WriteRawTag(48);
+        output.WriteBool(HasSnapshotAdapter);
+      }
+      if (Available != 0UL) {
+        output.WriteRawTag(57);
+        output.WriteFixed64(Available);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ObjectKind != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ObjectKind);
+      }
+      if (Type.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Type);
+      }
+      if (RelocationPolicy != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(RelocationPolicy);
+      }
+      if (ActiveCapacityLimit != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(PendingCapacityLimit);
+      }
+      if (HasSnapshotAdapter != false) {
+        size += 1 + 1;
+      }
+      if (Available != 0UL) {
+        size += 1 + 8;
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(StatefulCapability other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ObjectKind != 0) {
+        ObjectKind = other.ObjectKind;
+      }
+      if (other.Type.Length != 0) {
+        Type = other.Type;
+      }
+      if (other.RelocationPolicy != 0) {
+        RelocationPolicy = other.RelocationPolicy;
+      }
+      if (other.ActiveCapacityLimit != 0) {
+        ActiveCapacityLimit = other.ActiveCapacityLimit;
+      }
+      if (other.PendingCapacityLimit != 0) {
+        PendingCapacityLimit = other.PendingCapacityLimit;
+      }
+      if (other.HasSnapshotAdapter != false) {
+        HasSnapshotAdapter = other.HasSnapshotAdapter;
+      }
+      if (other.Available != 0UL) {
+        Available = other.Available;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -239,7 +2897,31 @@ namespace Zlink.Experiments.ServiceWire.V1 {
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
             break;
           case 8: {
-            Admission = input.ReadUInt32();
+            ObjectKind = input.ReadUInt32();
+            break;
+          }
+          case 18: {
+            Type = input.ReadString();
+            break;
+          }
+          case 24: {
+            RelocationPolicy = input.ReadUInt32();
+            break;
+          }
+          case 32: {
+            ActiveCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 40: {
+            PendingCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 48: {
+            HasSnapshotAdapter = input.ReadBool();
+            break;
+          }
+          case 57: {
+            Available = input.ReadFixed64();
             break;
           }
         }
@@ -258,7 +2940,31 @@ namespace Zlink.Experiments.ServiceWire.V1 {
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
             break;
           case 8: {
-            Admission = input.ReadUInt32();
+            ObjectKind = input.ReadUInt32();
+            break;
+          }
+          case 18: {
+            Type = input.ReadString();
+            break;
+          }
+          case 24: {
+            RelocationPolicy = input.ReadUInt32();
+            break;
+          }
+          case 32: {
+            ActiveCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 40: {
+            PendingCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 48: {
+            HasSnapshotAdapter = input.ReadBool();
+            break;
+          }
+          case 57: {
+            Available = input.ReadFixed64();
             break;
           }
         }
@@ -268,7 +2974,662 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class RouteFence : pb::IMessage<RouteFence>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class DescriptorExtension : pb::IMessage<DescriptorExtension>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<DescriptorExtension> _parser = new pb::MessageParser<DescriptorExtension>(() => new DescriptorExtension());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<DescriptorExtension> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[9]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public DescriptorExtension() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public DescriptorExtension(DescriptorExtension other) : this() {
+      runtimeState_ = other.runtimeState_;
+      applicationVersion_ = other.applicationVersion_;
+      spotTypes_ = other.spotTypes_ != null ? other.spotTypes_.Clone() : null;
+      statefulCapabilities_ = other.statefulCapabilities_ != null ? other.statefulCapabilities_.Clone() : null;
+      maintenanceWave_ = other.maintenanceWave_;
+      protocolCapabilities_ = other.protocolCapabilities_.Clone();
+      objectRole_ = other.objectRole_;
+      placementWeight_ = other.placementWeight_;
+      activeCapacityLimit_ = other.activeCapacityLimit_;
+      pendingCapacityLimit_ = other.pendingCapacityLimit_;
+      activeCapacityUsed_ = other.activeCapacityUsed_;
+      pendingCapacityUsed_ = other.pendingCapacityUsed_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public DescriptorExtension Clone() {
+      return new DescriptorExtension(this);
+    }
+
+    /// <summary>Field number for the "runtime_state" field.</summary>
+    public const int RuntimeStateFieldNumber = 1;
+    private uint runtimeState_;
+    /// <summary>
+    /// 1 retains TLV ID 1 and its small numeric enum.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint RuntimeState {
+      get { return runtimeState_; }
+      set {
+        runtimeState_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "application_version" field.</summary>
+    public const int ApplicationVersionFieldNumber = 2;
+    private ulong applicationVersion_;
+    /// <summary>
+    /// 2 retains TLV ID 2; nonnegative versions favor varints.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ApplicationVersion {
+      get { return applicationVersion_; }
+      set {
+        applicationVersion_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "spot_types" field.</summary>
+    public const int SpotTypesFieldNumber = 3;
+    private global::Zlink.Experiments.ServiceWire.V1.TextList spotTypes_;
+    /// <summary>
+    /// 3 retains TLV ID 3 and distinguishes absent from empty.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.TextList SpotTypes {
+      get { return spotTypes_; }
+      set {
+        spotTypes_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "stateful_capabilities" field.</summary>
+    public const int StatefulCapabilitiesFieldNumber = 4;
+    private global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList statefulCapabilities_;
+    /// <summary>
+    /// 4 retains TLV ID 4 and its presence.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList StatefulCapabilities {
+      get { return statefulCapabilities_; }
+      set {
+        statefulCapabilities_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "maintenance_wave" field.</summary>
+    public const int MaintenanceWaveFieldNumber = 5;
+    private readonly static string MaintenanceWaveDefaultValue = "";
+
+    private string maintenanceWave_;
+    /// <summary>
+    /// 5 retains TLV ID 5 and distinguishes absent from present-empty.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string MaintenanceWave {
+      get { return maintenanceWave_ ?? MaintenanceWaveDefaultValue; }
+      set {
+        maintenanceWave_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+    /// <summary>Gets whether the "maintenance_wave" field is set</summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool HasMaintenanceWave {
+      get { return maintenanceWave_ != null; }
+    }
+    /// <summary>Clears the value of the "maintenance_wave" field</summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearMaintenanceWave() {
+      maintenanceWave_ = null;
+    }
+
+    /// <summary>Field number for the "protocol_capabilities" field.</summary>
+    public const int ProtocolCapabilitiesFieldNumber = 6;
+    private static readonly pb::FieldCodec<string> _repeated_protocolCapabilities_codec
+        = pb::FieldCodec.ForString(50);
+    private readonly pbc::RepeatedField<string> protocolCapabilities_ = new pbc::RepeatedField<string>();
+    /// <summary>
+    /// 6 retains TLV ID 6; names are ordered UTF-8 text.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<string> ProtocolCapabilities {
+      get { return protocolCapabilities_; }
+    }
+
+    /// <summary>Field number for the "object_role" field.</summary>
+    public const int ObjectRoleFieldNumber = 7;
+    private uint objectRole_;
+    /// <summary>
+    /// 7 retains TLV ID 7 and its small numeric enum.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ObjectRole {
+      get { return objectRole_; }
+      set {
+        objectRole_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "placement_weight" field.</summary>
+    public const int PlacementWeightFieldNumber = 8;
+    private uint placementWeight_;
+    /// <summary>
+    /// 8 retains TLV ID 8; varint favors small weights.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint PlacementWeight {
+      get { return placementWeight_; }
+      set {
+        placementWeight_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "active_capacity_limit" field.</summary>
+    public const int ActiveCapacityLimitFieldNumber = 9;
+    private uint activeCapacityLimit_;
+    /// <summary>
+    /// 9 retains TLV ID 9 and its unsigned capacity.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ActiveCapacityLimit {
+      get { return activeCapacityLimit_; }
+      set {
+        activeCapacityLimit_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "pending_capacity_limit" field.</summary>
+    public const int PendingCapacityLimitFieldNumber = 10;
+    private uint pendingCapacityLimit_;
+    /// <summary>
+    /// 10 retains TLV ID 10 and its unsigned capacity.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint PendingCapacityLimit {
+      get { return pendingCapacityLimit_; }
+      set {
+        pendingCapacityLimit_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "active_capacity_used" field.</summary>
+    public const int ActiveCapacityUsedFieldNumber = 11;
+    private uint activeCapacityUsed_;
+    /// <summary>
+    /// 11 retains TLV ID 11 and its unsigned count.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ActiveCapacityUsed {
+      get { return activeCapacityUsed_; }
+      set {
+        activeCapacityUsed_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "pending_capacity_used" field.</summary>
+    public const int PendingCapacityUsedFieldNumber = 12;
+    private uint pendingCapacityUsed_;
+    /// <summary>
+    /// 12 retains TLV ID 12 and its unsigned count.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint PendingCapacityUsed {
+      get { return pendingCapacityUsed_; }
+      set {
+        pendingCapacityUsed_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as DescriptorExtension);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(DescriptorExtension other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (RuntimeState != other.RuntimeState) return false;
+      if (ApplicationVersion != other.ApplicationVersion) return false;
+      if (!object.Equals(SpotTypes, other.SpotTypes)) return false;
+      if (!object.Equals(StatefulCapabilities, other.StatefulCapabilities)) return false;
+      if (MaintenanceWave != other.MaintenanceWave) return false;
+      if(!protocolCapabilities_.Equals(other.protocolCapabilities_)) return false;
+      if (ObjectRole != other.ObjectRole) return false;
+      if (PlacementWeight != other.PlacementWeight) return false;
+      if (ActiveCapacityLimit != other.ActiveCapacityLimit) return false;
+      if (PendingCapacityLimit != other.PendingCapacityLimit) return false;
+      if (ActiveCapacityUsed != other.ActiveCapacityUsed) return false;
+      if (PendingCapacityUsed != other.PendingCapacityUsed) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (RuntimeState != 0) hash ^= RuntimeState.GetHashCode();
+      if (ApplicationVersion != 0UL) hash ^= ApplicationVersion.GetHashCode();
+      if (spotTypes_ != null) hash ^= SpotTypes.GetHashCode();
+      if (statefulCapabilities_ != null) hash ^= StatefulCapabilities.GetHashCode();
+      if (HasMaintenanceWave) hash ^= MaintenanceWave.GetHashCode();
+      hash ^= protocolCapabilities_.GetHashCode();
+      if (ObjectRole != 0) hash ^= ObjectRole.GetHashCode();
+      if (PlacementWeight != 0) hash ^= PlacementWeight.GetHashCode();
+      if (ActiveCapacityLimit != 0) hash ^= ActiveCapacityLimit.GetHashCode();
+      if (PendingCapacityLimit != 0) hash ^= PendingCapacityLimit.GetHashCode();
+      if (ActiveCapacityUsed != 0) hash ^= ActiveCapacityUsed.GetHashCode();
+      if (PendingCapacityUsed != 0) hash ^= PendingCapacityUsed.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (RuntimeState != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(RuntimeState);
+      }
+      if (ApplicationVersion != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(ApplicationVersion);
+      }
+      if (spotTypes_ != null) {
+        output.WriteRawTag(26);
+        output.WriteMessage(SpotTypes);
+      }
+      if (statefulCapabilities_ != null) {
+        output.WriteRawTag(34);
+        output.WriteMessage(StatefulCapabilities);
+      }
+      if (HasMaintenanceWave) {
+        output.WriteRawTag(42);
+        output.WriteString(MaintenanceWave);
+      }
+      protocolCapabilities_.WriteTo(output, _repeated_protocolCapabilities_codec);
+      if (ObjectRole != 0) {
+        output.WriteRawTag(56);
+        output.WriteUInt32(ObjectRole);
+      }
+      if (PlacementWeight != 0) {
+        output.WriteRawTag(64);
+        output.WriteUInt32(PlacementWeight);
+      }
+      if (ActiveCapacityLimit != 0) {
+        output.WriteRawTag(72);
+        output.WriteUInt32(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        output.WriteRawTag(80);
+        output.WriteUInt32(PendingCapacityLimit);
+      }
+      if (ActiveCapacityUsed != 0) {
+        output.WriteRawTag(88);
+        output.WriteUInt32(ActiveCapacityUsed);
+      }
+      if (PendingCapacityUsed != 0) {
+        output.WriteRawTag(96);
+        output.WriteUInt32(PendingCapacityUsed);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (RuntimeState != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(RuntimeState);
+      }
+      if (ApplicationVersion != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(ApplicationVersion);
+      }
+      if (spotTypes_ != null) {
+        output.WriteRawTag(26);
+        output.WriteMessage(SpotTypes);
+      }
+      if (statefulCapabilities_ != null) {
+        output.WriteRawTag(34);
+        output.WriteMessage(StatefulCapabilities);
+      }
+      if (HasMaintenanceWave) {
+        output.WriteRawTag(42);
+        output.WriteString(MaintenanceWave);
+      }
+      protocolCapabilities_.WriteTo(ref output, _repeated_protocolCapabilities_codec);
+      if (ObjectRole != 0) {
+        output.WriteRawTag(56);
+        output.WriteUInt32(ObjectRole);
+      }
+      if (PlacementWeight != 0) {
+        output.WriteRawTag(64);
+        output.WriteUInt32(PlacementWeight);
+      }
+      if (ActiveCapacityLimit != 0) {
+        output.WriteRawTag(72);
+        output.WriteUInt32(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        output.WriteRawTag(80);
+        output.WriteUInt32(PendingCapacityLimit);
+      }
+      if (ActiveCapacityUsed != 0) {
+        output.WriteRawTag(88);
+        output.WriteUInt32(ActiveCapacityUsed);
+      }
+      if (PendingCapacityUsed != 0) {
+        output.WriteRawTag(96);
+        output.WriteUInt32(PendingCapacityUsed);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (RuntimeState != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(RuntimeState);
+      }
+      if (ApplicationVersion != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ApplicationVersion);
+      }
+      if (spotTypes_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(SpotTypes);
+      }
+      if (statefulCapabilities_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(StatefulCapabilities);
+      }
+      if (HasMaintenanceWave) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(MaintenanceWave);
+      }
+      size += protocolCapabilities_.CalculateSize(_repeated_protocolCapabilities_codec);
+      if (ObjectRole != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ObjectRole);
+      }
+      if (PlacementWeight != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(PlacementWeight);
+      }
+      if (ActiveCapacityLimit != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ActiveCapacityLimit);
+      }
+      if (PendingCapacityLimit != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(PendingCapacityLimit);
+      }
+      if (ActiveCapacityUsed != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ActiveCapacityUsed);
+      }
+      if (PendingCapacityUsed != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(PendingCapacityUsed);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(DescriptorExtension other) {
+      if (other == null) {
+        return;
+      }
+      if (other.RuntimeState != 0) {
+        RuntimeState = other.RuntimeState;
+      }
+      if (other.ApplicationVersion != 0UL) {
+        ApplicationVersion = other.ApplicationVersion;
+      }
+      if (other.spotTypes_ != null) {
+        if (spotTypes_ == null) {
+          SpotTypes = new global::Zlink.Experiments.ServiceWire.V1.TextList();
+        }
+        SpotTypes.MergeFrom(other.SpotTypes);
+      }
+      if (other.statefulCapabilities_ != null) {
+        if (statefulCapabilities_ == null) {
+          StatefulCapabilities = new global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList();
+        }
+        StatefulCapabilities.MergeFrom(other.StatefulCapabilities);
+      }
+      if (other.HasMaintenanceWave) {
+        MaintenanceWave = other.MaintenanceWave;
+      }
+      protocolCapabilities_.Add(other.protocolCapabilities_);
+      if (other.ObjectRole != 0) {
+        ObjectRole = other.ObjectRole;
+      }
+      if (other.PlacementWeight != 0) {
+        PlacementWeight = other.PlacementWeight;
+      }
+      if (other.ActiveCapacityLimit != 0) {
+        ActiveCapacityLimit = other.ActiveCapacityLimit;
+      }
+      if (other.PendingCapacityLimit != 0) {
+        PendingCapacityLimit = other.PendingCapacityLimit;
+      }
+      if (other.ActiveCapacityUsed != 0) {
+        ActiveCapacityUsed = other.ActiveCapacityUsed;
+      }
+      if (other.PendingCapacityUsed != 0) {
+        PendingCapacityUsed = other.PendingCapacityUsed;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            RuntimeState = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            ApplicationVersion = input.ReadUInt64();
+            break;
+          }
+          case 26: {
+            if (spotTypes_ == null) {
+              SpotTypes = new global::Zlink.Experiments.ServiceWire.V1.TextList();
+            }
+            input.ReadMessage(SpotTypes);
+            break;
+          }
+          case 34: {
+            if (statefulCapabilities_ == null) {
+              StatefulCapabilities = new global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList();
+            }
+            input.ReadMessage(StatefulCapabilities);
+            break;
+          }
+          case 42: {
+            MaintenanceWave = input.ReadString();
+            break;
+          }
+          case 50: {
+            protocolCapabilities_.AddEntriesFrom(input, _repeated_protocolCapabilities_codec);
+            break;
+          }
+          case 56: {
+            ObjectRole = input.ReadUInt32();
+            break;
+          }
+          case 64: {
+            PlacementWeight = input.ReadUInt32();
+            break;
+          }
+          case 72: {
+            ActiveCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 80: {
+            PendingCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 88: {
+            ActiveCapacityUsed = input.ReadUInt32();
+            break;
+          }
+          case 96: {
+            PendingCapacityUsed = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            RuntimeState = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            ApplicationVersion = input.ReadUInt64();
+            break;
+          }
+          case 26: {
+            if (spotTypes_ == null) {
+              SpotTypes = new global::Zlink.Experiments.ServiceWire.V1.TextList();
+            }
+            input.ReadMessage(SpotTypes);
+            break;
+          }
+          case 34: {
+            if (statefulCapabilities_ == null) {
+              StatefulCapabilities = new global::Zlink.Experiments.ServiceWire.V1.StatefulCapabilityList();
+            }
+            input.ReadMessage(StatefulCapabilities);
+            break;
+          }
+          case 42: {
+            MaintenanceWave = input.ReadString();
+            break;
+          }
+          case 50: {
+            protocolCapabilities_.AddEntriesFrom(ref input, _repeated_protocolCapabilities_codec);
+            break;
+          }
+          case 56: {
+            ObjectRole = input.ReadUInt32();
+            break;
+          }
+          case 64: {
+            PlacementWeight = input.ReadUInt32();
+            break;
+          }
+          case 72: {
+            ActiveCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 80: {
+            PendingCapacityLimit = input.ReadUInt32();
+            break;
+          }
+          case 88: {
+            ActiveCapacityUsed = input.ReadUInt32();
+            break;
+          }
+          case 96: {
+            PendingCapacityUsed = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class RouteFence : pb::IMessage<RouteFence>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -282,7 +3643,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[1]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[10]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -320,6 +3681,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "id" field.</summary>
     public const int IdFieldNumber = 1;
     private string id_ = "";
+    /// <summary>
+    /// 1 is the route's UTF-8 object identifier.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string Id {
@@ -332,6 +3696,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "generation" field.</summary>
     public const int GenerationFieldNumber = 2;
     private ulong generation_;
+    /// <summary>
+    /// 2 keeps the object generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Generation {
@@ -344,6 +3711,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "target_node_rid" field.</summary>
     public const int TargetNodeRidFieldNumber = 3;
     private pb::ByteString targetNodeRid_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 3 follows object generation; routing IDs are opaque bytes.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString TargetNodeRid {
@@ -356,6 +3726,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "target_node_generation" field.</summary>
     public const int TargetNodeGenerationFieldNumber = 4;
     private ulong targetNodeGeneration_;
+    /// <summary>
+    /// 4 keeps the target generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong TargetNodeGeneration {
@@ -368,6 +3741,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "expected_authority_owner_generation" field.</summary>
     public const int ExpectedAuthorityOwnerGenerationFieldNumber = 5;
     private ulong expectedAuthorityOwnerGeneration_;
+    /// <summary>
+    /// 5 keeps the owner generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong ExpectedAuthorityOwnerGeneration {
@@ -380,6 +3756,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "expected_owner_lease_generation" field.</summary>
     public const int ExpectedOwnerLeaseGenerationFieldNumber = 6;
     private ulong expectedOwnerLeaseGeneration_;
+    /// <summary>
+    /// 6 keeps the lease generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong ExpectedOwnerLeaseGeneration {
@@ -642,7 +4021,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class ApplicationPayload : pb::IMessage<ApplicationPayload>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ApplicationPayload : pb::IMessage<ApplicationPayload>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -656,7 +4036,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[2]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[11]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -691,6 +4071,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "packet_name" field.</summary>
     public const int PacketNameFieldNumber = 1;
     private string packetName_ = "";
+    /// <summary>
+    /// 1 holds the UTF-8 packet name first.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string PacketName {
@@ -703,6 +4086,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "content_type" field.</summary>
     public const int ContentTypeFieldNumber = 2;
     private string contentType_ = "";
+    /// <summary>
+    /// 2 holds the UTF-8 content type second.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string ContentType {
@@ -715,6 +4101,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "payload" field.</summary>
     public const int PayloadFieldNumber = 3;
     private pb::ByteString payload_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 3 holds the opaque payload bytes last.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Payload {
@@ -905,7 +4294,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class ActorJoin : pb::IMessage<ActorJoin>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ActorJoin : pb::IMessage<ActorJoin>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -919,7 +4309,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[3]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[12]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -956,6 +4346,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "correlation" field.</summary>
     public const int CorrelationFieldNumber = 1;
     private ulong correlation_;
+    /// <summary>
+    /// 1 is the first field and retains the fixed-width correlation ID.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Correlation {
@@ -968,6 +4361,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "actor" field.</summary>
     public const int ActorFieldNumber = 2;
     private global::Zlink.Experiments.ServiceWire.V1.RouteFence actor_;
+    /// <summary>
+    /// 2 keeps the actor fence as a nested record.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.RouteFence Actor {
@@ -980,6 +4376,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "entry" field.</summary>
     public const int EntryFieldNumber = 3;
     private bool entry_;
+    /// <summary>
+    /// 3 keeps the entry bit as a protobuf boolean.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public bool Entry {
@@ -992,6 +4391,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "target_spot" field.</summary>
     public const int TargetSpotFieldNumber = 4;
     private global::Zlink.Experiments.ServiceWire.V1.RouteFence targetSpot_;
+    /// <summary>
+    /// 4 keeps the spot fence as a nested record.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.RouteFence TargetSpot {
@@ -1004,6 +4406,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "payload" field.</summary>
     public const int PayloadFieldNumber = 5;
     private global::Zlink.Experiments.ServiceWire.V1.ApplicationPayload payload_;
+    /// <summary>
+    /// 5 follows the header fields and preserves optional payload presence.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.ApplicationPayload Payload {
@@ -1269,7 +4674,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class RelocationId : pb::IMessage<RelocationId>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class RelocationId : pb::IMessage<RelocationId>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -1283,7 +4689,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[4]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[13]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -1317,6 +4723,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "high" field.</summary>
     public const int HighFieldNumber = 1;
     private ulong high_;
+    /// <summary>
+    /// 1 retains the high 64-bit word of the opaque identifier.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong High {
@@ -1329,6 +4738,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "low" field.</summary>
     public const int LowFieldNumber = 2;
     private ulong low_;
+    /// <summary>
+    /// 2 retains the low 64-bit word of the opaque identifier.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Low {
@@ -1495,7 +4907,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class CoordinatorFence : pb::IMessage<CoordinatorFence>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class CoordinatorFence : pb::IMessage<CoordinatorFence>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -1509,7 +4922,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[5]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[14]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -1546,6 +4959,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "owner_id" field.</summary>
     public const int OwnerIdFieldNumber = 1;
     private string ownerId_ = "";
+    /// <summary>
+    /// 1 is the UTF-8 coordinator owner identity.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string OwnerId {
@@ -1558,6 +4974,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "lease_generation" field.</summary>
     public const int LeaseGenerationFieldNumber = 2;
     private ulong leaseGeneration_;
+    /// <summary>
+    /// 2 keeps the lease generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong LeaseGeneration {
@@ -1570,6 +4989,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "node_rid" field.</summary>
     public const int NodeRidFieldNumber = 3;
     private pb::ByteString nodeRid_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 3 follows the lease; routing IDs are opaque bytes.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString NodeRid {
@@ -1582,6 +5004,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "node_generation" field.</summary>
     public const int NodeGenerationFieldNumber = 4;
     private ulong nodeGeneration_;
+    /// <summary>
+    /// 4 keeps the node generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong NodeGeneration {
@@ -1594,6 +5019,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "expected_store_version" field.</summary>
     public const int ExpectedStoreVersionFieldNumber = 5;
     private string expectedStoreVersion_ = "";
+    /// <summary>
+    /// 5 carries the opaque UTF-8 store version last.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string ExpectedStoreVersion {
@@ -1832,7 +5260,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class TargetFence : pb::IMessage<TargetFence>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class TargetFence : pb::IMessage<TargetFence>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -1846,7 +5275,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[6]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[15]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -1882,6 +5311,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "node_rid" field.</summary>
     public const int NodeRidFieldNumber = 1;
     private pb::ByteString nodeRid_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 1 holds the opaque target routing ID first.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString NodeRid {
@@ -1894,6 +5326,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "node_generation" field.</summary>
     public const int NodeGenerationFieldNumber = 2;
     private ulong nodeGeneration_;
+    /// <summary>
+    /// 2 keeps the target generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong NodeGeneration {
@@ -1906,6 +5341,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "owner_id" field.</summary>
     public const int OwnerIdFieldNumber = 3;
     private string ownerId_ = "";
+    /// <summary>
+    /// 3 carries the UTF-8 target owner identity.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string OwnerId {
@@ -1918,6 +5356,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "owner_lease_generation" field.</summary>
     public const int OwnerLeaseGenerationFieldNumber = 4;
     private ulong ownerLeaseGeneration_;
+    /// <summary>
+    /// 4 keeps the target lease generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong OwnerLeaseGeneration {
@@ -2132,21 +5573,22 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class ObjectIdentity : pb::IMessage<ObjectIdentity>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class OwnedObject : pb::IMessage<OwnedObject>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
   {
-    private static readonly pb::MessageParser<ObjectIdentity> _parser = new pb::MessageParser<ObjectIdentity>(() => new ObjectIdentity());
+    private static readonly pb::MessageParser<OwnedObject> _parser = new pb::MessageParser<OwnedObject>(() => new OwnedObject());
     private pb::UnknownFieldSet _unknownFields;
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public static pb::MessageParser<ObjectIdentity> Parser { get { return _parser; } }
+    public static pb::MessageParser<OwnedObject> Parser { get { return _parser; } }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[7]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[16]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2157,7 +5599,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ObjectIdentity() {
+    public OwnedObject() {
       OnConstruction();
     }
 
@@ -2165,33 +5607,328 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ObjectIdentity(ObjectIdentity other) : this() {
-      actorId_ = other.actorId_;
+    public OwnedObject(OwnedObject other) : this() {
+      id_ = other.id_;
       objectGeneration_ = other.objectGeneration_;
+      expectedAuthorityOwnerGeneration_ = other.expectedAuthorityOwnerGeneration_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ObjectIdentity Clone() {
-      return new ObjectIdentity(this);
+    public OwnedObject Clone() {
+      return new OwnedObject(this);
     }
 
-    /// <summary>Field number for the "actor_id" field.</summary>
-    public const int ActorIdFieldNumber = 1;
-    private string actorId_ = "";
+    /// <summary>Field number for the "id" field.</summary>
+    public const int IdFieldNumber = 1;
+    private string id_ = "";
+    /// <summary>
+    /// 1 is the UTF-8 actor or spot ID, within its selected union arm.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public string ActorId {
-      get { return actorId_; }
+    public string Id {
+      get { return id_; }
       set {
-        actorId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+        id_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
       }
     }
 
     /// <summary>Field number for the "object_generation" field.</summary>
     public const int ObjectGenerationFieldNumber = 2;
     private ulong objectGeneration_;
+    /// <summary>
+    /// 2 keeps the object generation's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ObjectGeneration {
+      get { return objectGeneration_; }
+      set {
+        objectGeneration_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "expected_authority_owner_generation" field.</summary>
+    public const int ExpectedAuthorityOwnerGenerationFieldNumber = 3;
+    private ulong expectedAuthorityOwnerGeneration_;
+    /// <summary>
+    /// 3 keeps the owner generation's fixed 64-bit width.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ExpectedAuthorityOwnerGeneration {
+      get { return expectedAuthorityOwnerGeneration_; }
+      set {
+        expectedAuthorityOwnerGeneration_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as OwnedObject);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(OwnedObject other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Id != other.Id) return false;
+      if (ObjectGeneration != other.ObjectGeneration) return false;
+      if (ExpectedAuthorityOwnerGeneration != other.ExpectedAuthorityOwnerGeneration) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Id.Length != 0) hash ^= Id.GetHashCode();
+      if (ObjectGeneration != 0UL) hash ^= ObjectGeneration.GetHashCode();
+      if (ExpectedAuthorityOwnerGeneration != 0UL) hash ^= ExpectedAuthorityOwnerGeneration.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Id.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(Id);
+      }
+      if (ObjectGeneration != 0UL) {
+        output.WriteRawTag(17);
+        output.WriteFixed64(ObjectGeneration);
+      }
+      if (ExpectedAuthorityOwnerGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(ExpectedAuthorityOwnerGeneration);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Id.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(Id);
+      }
+      if (ObjectGeneration != 0UL) {
+        output.WriteRawTag(17);
+        output.WriteFixed64(ObjectGeneration);
+      }
+      if (ExpectedAuthorityOwnerGeneration != 0UL) {
+        output.WriteRawTag(25);
+        output.WriteFixed64(ExpectedAuthorityOwnerGeneration);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Id.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Id);
+      }
+      if (ObjectGeneration != 0UL) {
+        size += 1 + 8;
+      }
+      if (ExpectedAuthorityOwnerGeneration != 0UL) {
+        size += 1 + 8;
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(OwnedObject other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Id.Length != 0) {
+        Id = other.Id;
+      }
+      if (other.ObjectGeneration != 0UL) {
+        ObjectGeneration = other.ObjectGeneration;
+      }
+      if (other.ExpectedAuthorityOwnerGeneration != 0UL) {
+        ExpectedAuthorityOwnerGeneration = other.ExpectedAuthorityOwnerGeneration;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            Id = input.ReadString();
+            break;
+          }
+          case 17: {
+            ObjectGeneration = input.ReadFixed64();
+            break;
+          }
+          case 25: {
+            ExpectedAuthorityOwnerGeneration = input.ReadFixed64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            Id = input.ReadString();
+            break;
+          }
+          case 17: {
+            ObjectGeneration = input.ReadFixed64();
+            break;
+          }
+          case 25: {
+            ExpectedAuthorityOwnerGeneration = input.ReadFixed64();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class InstanceSpot : pb::IMessage<InstanceSpot>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<InstanceSpot> _parser = new pb::MessageParser<InstanceSpot>(() => new InstanceSpot());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<InstanceSpot> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[17]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public InstanceSpot() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public InstanceSpot(InstanceSpot other) : this() {
+      instanceType_ = other.instanceType_;
+      spotId_ = other.spotId_;
+      objectGeneration_ = other.objectGeneration_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public InstanceSpot Clone() {
+      return new InstanceSpot(this);
+    }
+
+    /// <summary>Field number for the "instance_type" field.</summary>
+    public const int InstanceTypeFieldNumber = 1;
+    private string instanceType_ = "";
+    /// <summary>
+    /// 1 is the UTF-8 instance type.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string InstanceType {
+      get { return instanceType_; }
+      set {
+        instanceType_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "spot_id" field.</summary>
+    public const int SpotIdFieldNumber = 2;
+    private string spotId_ = "";
+    /// <summary>
+    /// 2 is the UTF-8 spot ID within that instance type.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string SpotId {
+      get { return spotId_; }
+      set {
+        spotId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "object_generation" field.</summary>
+    public const int ObjectGenerationFieldNumber = 3;
+    private ulong objectGeneration_;
+    /// <summary>
+    /// 3 keeps the object generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong ObjectGeneration {
@@ -2204,19 +5941,20 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
-      return Equals(other as ObjectIdentity);
+      return Equals(other as InstanceSpot);
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public bool Equals(ObjectIdentity other) {
+    public bool Equals(InstanceSpot other) {
       if (ReferenceEquals(other, null)) {
         return false;
       }
       if (ReferenceEquals(other, this)) {
         return true;
       }
-      if (ActorId != other.ActorId) return false;
+      if (InstanceType != other.InstanceType) return false;
+      if (SpotId != other.SpotId) return false;
       if (ObjectGeneration != other.ObjectGeneration) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
@@ -2225,7 +5963,8 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override int GetHashCode() {
       int hash = 1;
-      if (ActorId.Length != 0) hash ^= ActorId.GetHashCode();
+      if (InstanceType.Length != 0) hash ^= InstanceType.GetHashCode();
+      if (SpotId.Length != 0) hash ^= SpotId.GetHashCode();
       if (ObjectGeneration != 0UL) hash ^= ObjectGeneration.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
@@ -2245,12 +5984,16 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       output.WriteRawMessage(this);
     #else
-      if (ActorId.Length != 0) {
+      if (InstanceType.Length != 0) {
         output.WriteRawTag(10);
-        output.WriteString(ActorId);
+        output.WriteString(InstanceType);
+      }
+      if (SpotId.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SpotId);
       }
       if (ObjectGeneration != 0UL) {
-        output.WriteRawTag(17);
+        output.WriteRawTag(25);
         output.WriteFixed64(ObjectGeneration);
       }
       if (_unknownFields != null) {
@@ -2263,12 +6006,16 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-      if (ActorId.Length != 0) {
+      if (InstanceType.Length != 0) {
         output.WriteRawTag(10);
-        output.WriteString(ActorId);
+        output.WriteString(InstanceType);
+      }
+      if (SpotId.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SpotId);
       }
       if (ObjectGeneration != 0UL) {
-        output.WriteRawTag(17);
+        output.WriteRawTag(25);
         output.WriteFixed64(ObjectGeneration);
       }
       if (_unknownFields != null) {
@@ -2281,8 +6028,11 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int CalculateSize() {
       int size = 0;
-      if (ActorId.Length != 0) {
-        size += 1 + pb::CodedOutputStream.ComputeStringSize(ActorId);
+      if (InstanceType.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(InstanceType);
+      }
+      if (SpotId.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SpotId);
       }
       if (ObjectGeneration != 0UL) {
         size += 1 + 8;
@@ -2295,12 +6045,15 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public void MergeFrom(ObjectIdentity other) {
+    public void MergeFrom(InstanceSpot other) {
       if (other == null) {
         return;
       }
-      if (other.ActorId.Length != 0) {
-        ActorId = other.ActorId;
+      if (other.InstanceType.Length != 0) {
+        InstanceType = other.InstanceType;
+      }
+      if (other.SpotId.Length != 0) {
+        SpotId = other.SpotId;
       }
       if (other.ObjectGeneration != 0UL) {
         ObjectGeneration = other.ObjectGeneration;
@@ -2321,10 +6074,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
             break;
           case 10: {
-            ActorId = input.ReadString();
+            InstanceType = input.ReadString();
             break;
           }
-          case 17: {
+          case 18: {
+            SpotId = input.ReadString();
+            break;
+          }
+          case 25: {
             ObjectGeneration = input.ReadFixed64();
             break;
           }
@@ -2344,10 +6101,14 @@ namespace Zlink.Experiments.ServiceWire.V1 {
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
             break;
           case 10: {
-            ActorId = input.ReadString();
+            InstanceType = input.ReadString();
             break;
           }
-          case 17: {
+          case 18: {
+            SpotId = input.ReadString();
+            break;
+          }
+          case 25: {
             ObjectGeneration = input.ReadFixed64();
             break;
           }
@@ -2358,7 +6119,356 @@ namespace Zlink.Experiments.ServiceWire.V1 {
 
   }
 
-  public sealed partial class RelocationPrepare : pb::IMessage<RelocationPrepare>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class ObjectIdentity : pb::IMessage<ObjectIdentity>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<ObjectIdentity> _parser = new pb::MessageParser<ObjectIdentity>(() => new ObjectIdentity());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<ObjectIdentity> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[18]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ObjectIdentity() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ObjectIdentity(ObjectIdentity other) : this() {
+      switch (other.KindCase) {
+        case KindOneofCase.Actor:
+          Actor = other.Actor.Clone();
+          break;
+        case KindOneofCase.UserSpot:
+          UserSpot = other.UserSpot.Clone();
+          break;
+        case KindOneofCase.InstanceSpot:
+          InstanceSpot = other.InstanceSpot.Clone();
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ObjectIdentity Clone() {
+      return new ObjectIdentity(this);
+    }
+
+    /// <summary>Field number for the "actor" field.</summary>
+    public const int ActorFieldNumber = 1;
+    /// <summary>
+    /// 1 maps object kind 1 to the actor identity record.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.OwnedObject Actor {
+      get { return kindCase_ == KindOneofCase.Actor ? (global::Zlink.Experiments.ServiceWire.V1.OwnedObject) kind_ : null; }
+      set {
+        kind_ = value;
+        kindCase_ = value == null ? KindOneofCase.None : KindOneofCase.Actor;
+      }
+    }
+
+    /// <summary>Field number for the "user_spot" field.</summary>
+    public const int UserSpotFieldNumber = 2;
+    /// <summary>
+    /// 2 maps object kind 2 to the user spot identity record.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.OwnedObject UserSpot {
+      get { return kindCase_ == KindOneofCase.UserSpot ? (global::Zlink.Experiments.ServiceWire.V1.OwnedObject) kind_ : null; }
+      set {
+        kind_ = value;
+        kindCase_ = value == null ? KindOneofCase.None : KindOneofCase.UserSpot;
+      }
+    }
+
+    /// <summary>Field number for the "instance_spot" field.</summary>
+    public const int InstanceSpotFieldNumber = 3;
+    /// <summary>
+    /// 3 maps object kind 3 to its distinct identity record.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Zlink.Experiments.ServiceWire.V1.InstanceSpot InstanceSpot {
+      get { return kindCase_ == KindOneofCase.InstanceSpot ? (global::Zlink.Experiments.ServiceWire.V1.InstanceSpot) kind_ : null; }
+      set {
+        kind_ = value;
+        kindCase_ = value == null ? KindOneofCase.None : KindOneofCase.InstanceSpot;
+      }
+    }
+
+    private object kind_;
+    /// <summary>Enum of possible cases for the "kind" oneof.</summary>
+    public enum KindOneofCase {
+      None = 0,
+      Actor = 1,
+      UserSpot = 2,
+      InstanceSpot = 3,
+    }
+    private KindOneofCase kindCase_ = KindOneofCase.None;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public KindOneofCase KindCase {
+      get { return kindCase_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearKind() {
+      kindCase_ = KindOneofCase.None;
+      kind_ = null;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as ObjectIdentity);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(ObjectIdentity other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (!object.Equals(Actor, other.Actor)) return false;
+      if (!object.Equals(UserSpot, other.UserSpot)) return false;
+      if (!object.Equals(InstanceSpot, other.InstanceSpot)) return false;
+      if (KindCase != other.KindCase) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (kindCase_ == KindOneofCase.Actor) hash ^= Actor.GetHashCode();
+      if (kindCase_ == KindOneofCase.UserSpot) hash ^= UserSpot.GetHashCode();
+      if (kindCase_ == KindOneofCase.InstanceSpot) hash ^= InstanceSpot.GetHashCode();
+      hash ^= (int) kindCase_;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (kindCase_ == KindOneofCase.Actor) {
+        output.WriteRawTag(10);
+        output.WriteMessage(Actor);
+      }
+      if (kindCase_ == KindOneofCase.UserSpot) {
+        output.WriteRawTag(18);
+        output.WriteMessage(UserSpot);
+      }
+      if (kindCase_ == KindOneofCase.InstanceSpot) {
+        output.WriteRawTag(26);
+        output.WriteMessage(InstanceSpot);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (kindCase_ == KindOneofCase.Actor) {
+        output.WriteRawTag(10);
+        output.WriteMessage(Actor);
+      }
+      if (kindCase_ == KindOneofCase.UserSpot) {
+        output.WriteRawTag(18);
+        output.WriteMessage(UserSpot);
+      }
+      if (kindCase_ == KindOneofCase.InstanceSpot) {
+        output.WriteRawTag(26);
+        output.WriteMessage(InstanceSpot);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (kindCase_ == KindOneofCase.Actor) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Actor);
+      }
+      if (kindCase_ == KindOneofCase.UserSpot) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(UserSpot);
+      }
+      if (kindCase_ == KindOneofCase.InstanceSpot) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(InstanceSpot);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(ObjectIdentity other) {
+      if (other == null) {
+        return;
+      }
+      switch (other.KindCase) {
+        case KindOneofCase.Actor:
+          if (Actor == null) {
+            Actor = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+          }
+          Actor.MergeFrom(other.Actor);
+          break;
+        case KindOneofCase.UserSpot:
+          if (UserSpot == null) {
+            UserSpot = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+          }
+          UserSpot.MergeFrom(other.UserSpot);
+          break;
+        case KindOneofCase.InstanceSpot:
+          if (InstanceSpot == null) {
+            InstanceSpot = new global::Zlink.Experiments.ServiceWire.V1.InstanceSpot();
+          }
+          InstanceSpot.MergeFrom(other.InstanceSpot);
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.OwnedObject subBuilder = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+            if (kindCase_ == KindOneofCase.Actor) {
+              subBuilder.MergeFrom(Actor);
+            }
+            input.ReadMessage(subBuilder);
+            Actor = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.OwnedObject subBuilder = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+            if (kindCase_ == KindOneofCase.UserSpot) {
+              subBuilder.MergeFrom(UserSpot);
+            }
+            input.ReadMessage(subBuilder);
+            UserSpot = subBuilder;
+            break;
+          }
+          case 26: {
+            global::Zlink.Experiments.ServiceWire.V1.InstanceSpot subBuilder = new global::Zlink.Experiments.ServiceWire.V1.InstanceSpot();
+            if (kindCase_ == KindOneofCase.InstanceSpot) {
+              subBuilder.MergeFrom(InstanceSpot);
+            }
+            input.ReadMessage(subBuilder);
+            InstanceSpot = subBuilder;
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            global::Zlink.Experiments.ServiceWire.V1.OwnedObject subBuilder = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+            if (kindCase_ == KindOneofCase.Actor) {
+              subBuilder.MergeFrom(Actor);
+            }
+            input.ReadMessage(subBuilder);
+            Actor = subBuilder;
+            break;
+          }
+          case 18: {
+            global::Zlink.Experiments.ServiceWire.V1.OwnedObject subBuilder = new global::Zlink.Experiments.ServiceWire.V1.OwnedObject();
+            if (kindCase_ == KindOneofCase.UserSpot) {
+              subBuilder.MergeFrom(UserSpot);
+            }
+            input.ReadMessage(subBuilder);
+            UserSpot = subBuilder;
+            break;
+          }
+          case 26: {
+            global::Zlink.Experiments.ServiceWire.V1.InstanceSpot subBuilder = new global::Zlink.Experiments.ServiceWire.V1.InstanceSpot();
+            if (kindCase_ == KindOneofCase.InstanceSpot) {
+              subBuilder.MergeFrom(InstanceSpot);
+            }
+            input.ReadMessage(subBuilder);
+            InstanceSpot = subBuilder;
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  internal sealed partial class RelocationPrepare : pb::IMessage<RelocationPrepare>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       , pb::IBufferMessage
   #endif
@@ -2372,7 +6482,7 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[8]; }
+      get { return global::Zlink.Experiments.ServiceWire.V1.ServiceCommandsReflection.Descriptor.MessageTypes[19]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2417,6 +6527,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "relocation" field.</summary>
     public const int RelocationFieldNumber = 1;
     private global::Zlink.Experiments.ServiceWire.V1.RelocationId relocation_;
+    /// <summary>
+    /// 1 carries the two-word ID as a nested record.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.RelocationId Relocation {
@@ -2429,6 +6542,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "target_attempt_generation" field.</summary>
     public const int TargetAttemptGenerationFieldNumber = 2;
     private ulong targetAttemptGeneration_;
+    /// <summary>
+    /// 2 keeps the attempt generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong TargetAttemptGeneration {
@@ -2441,6 +6557,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "coordinator" field.</summary>
     public const int CoordinatorFieldNumber = 3;
     private global::Zlink.Experiments.ServiceWire.V1.CoordinatorFence coordinator_;
+    /// <summary>
+    /// 3 groups the coordinator fence.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.CoordinatorFence Coordinator {
@@ -2453,6 +6572,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "target" field.</summary>
     public const int TargetFieldNumber = 4;
     private global::Zlink.Experiments.ServiceWire.V1.TargetFence target_;
+    /// <summary>
+    /// 4 groups the target fence after the coordinator.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.TargetFence Target {
@@ -2465,6 +6587,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "initiator_role" field.</summary>
     public const int InitiatorRoleFieldNumber = 5;
     private uint initiatorRole_;
+    /// <summary>
+    /// 5 preserves the small numeric role enum; prepare requires source.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public uint InitiatorRole {
@@ -2477,6 +6602,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "object" field.</summary>
     public const int ObjectFieldNumber = 6;
     private global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity object_;
+    /// <summary>
+    /// 6 holds the nested object identity union.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Zlink.Experiments.ServiceWire.V1.ObjectIdentity Object {
@@ -2489,6 +6617,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "source_node_rid" field.</summary>
     public const int SourceNodeRidFieldNumber = 7;
     private pb::ByteString sourceNodeRid_ = pb::ByteString.Empty;
+    /// <summary>
+    /// 7 follows object identity; routing IDs are opaque bytes.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString SourceNodeRid {
@@ -2501,6 +6632,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "source_node_generation" field.</summary>
     public const int SourceNodeGenerationFieldNumber = 8;
     private ulong sourceNodeGeneration_;
+    /// <summary>
+    /// 8 keeps the source generation's fixed 64-bit width.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong SourceNodeGeneration {
@@ -2513,6 +6647,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "payload_total_length" field.</summary>
     public const int PayloadTotalLengthFieldNumber = 9;
     private ulong payloadTotalLength_;
+    /// <summary>
+    /// 9 retains the fixed 64-bit length used by the legacy layout.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong PayloadTotalLength {
@@ -2525,6 +6662,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "payload_chunk_count" field.</summary>
     public const int PayloadChunkCountFieldNumber = 10;
     private uint payloadChunkCount_;
+    /// <summary>
+    /// 10 preserves the unsigned count; varint favors small counts.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public uint PayloadChunkCount {
@@ -2537,6 +6677,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "payload_checksum_crc32c" field.</summary>
     public const int PayloadChecksumCrc32CFieldNumber = 11;
     private uint payloadChecksumCrc32C_;
+    /// <summary>
+    /// 11 keeps the CRC's fixed 32 random-looking bits.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public uint PayloadChecksumCrc32C {
@@ -2549,6 +6692,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "application_version" field.</summary>
     public const int ApplicationVersionFieldNumber = 12;
     private ulong applicationVersion_;
+    /// <summary>
+    /// 12 uses varint for often-small nonnegative i64 versions.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong ApplicationVersion {
@@ -2561,6 +6707,9 @@ namespace Zlink.Experiments.ServiceWire.V1 {
     /// <summary>Field number for the "deadline_unix_ms" field.</summary>
     public const int DeadlineUnixMsFieldNumber = 13;
     private ulong deadlineUnixMs_;
+    /// <summary>
+    /// 13 retains the fixed 64-bit deadline used by the legacy layout.
+    /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong DeadlineUnixMs {

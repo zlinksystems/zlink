@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.30.0" />
+    <Compile Include="../generated/dotnet/ServiceCommands.cs" />
+    <Compile Include="../../../framework/runtime/wire/generated/dotnet/ServiceWireCodec.g.cs" />
+    <Compile Include="../../../framework/runtime/wire/generated/dotnet/ServiceWireConstants.g.cs" />
+    <Compile Include="../../../bindings/dotnet/src/Zlink/Contracts/Core/RoutingId.cs" />
+    <Using Include="Systems.Zlink" />
+  </ItemGroup>
+</Project>

@@ -2,13 +2,163 @@ syntax = "proto3";
 package zlink.experiment.service.v1;
 option csharp_namespace = "Zlink.Experiments.ServiceWire.V1";
 
-// Comparable command bodies; the legacy 5-byte header and frame split are documented separately.
-message Hello { uint32 admission = 1; }
-message RouteFence { string id = 1; fixed64 generation = 2; bytes target_node_rid = 3; fixed64 target_node_generation = 4; fixed64 expected_authority_owner_generation = 5; fixed64 expected_owner_lease_generation = 6; }
-message ApplicationPayload { string packet_name = 1; string content_type = 2; bytes payload = 3; }
-message ActorJoin { fixed64 correlation = 1; RouteFence actor = 2; bool entry = 3; RouteFence target_spot = 4; ApplicationPayload payload = 5; }
-message RelocationId { fixed64 high = 1; fixed64 low = 2; }
-message CoordinatorFence { string owner_id = 1; fixed64 lease_generation = 2; bytes node_rid = 3; fixed64 node_generation = 4; string expected_store_version = 5; }
-message TargetFence { bytes node_rid = 1; fixed64 node_generation = 2; string owner_id = 3; fixed64 owner_lease_generation = 4; }
-message ObjectIdentity { string actor_id = 1; fixed64 object_generation = 2; }
-message RelocationPrepare { RelocationId relocation = 1; fixed64 target_attempt_generation = 2; CoordinatorFence coordinator = 3; TargetFence target = 4; uint32 initiator_role = 5; ObjectIdentity object = 6; bytes source_node_rid = 7; fixed64 source_node_generation = 8; fixed64 payload_total_length = 9; uint32 payload_chunk_count = 10; fixed32 payload_checksum_crc32c = 11; uint64 application_version = 12; fixed64 deadline_unix_ms = 13; }
+// Field numbers follow schema order within each message or union. All fit in
+// one-byte tags. oneof tags replace closed-union discriminators and lengths.
+// The harness retains the common five-byte command header for both codecs.
+message Hello {
+  oneof admission {
+    RouteMeshAdmission route_mesh = 1; // 1 maps topology 1 (mesh) to a nested admission.
+    ClientServerAdmission client_server = 2; // 2 maps topology 2 to a nested admission.
+  }
+}
+
+message RouteMeshAdmission {
+  string mesh_name = 1; // 1 is the first admission field; the name is UTF-8 text.
+  string security_identity = 2; // 2 follows the mesh name; identity is UTF-8 text.
+  fixed64 lifecycle_generation = 3; // 3 keeps the lifecycle counter's fixed 64-bit width.
+  fixed64 descriptor_revision = 4; // 4 keeps the revision counter's fixed 64-bit width.
+  string advertised_endpoint = 5; // 5 follows the counters; endpoints are UTF-8 text.
+  repeated ChannelEntry channels = 6; // 6 carries the ordered vector of channel records.
+  DescriptorExtension extension = 7; // 7 carries the final descriptor as a nested message.
+}
+
+message ClientServerAdmission {
+  oneof role {
+    ClientAdmission client = 1; // 1 maps role 1 to the client fields.
+    ServerAdmission server = 2; // 2 maps role 2 to the server fields.
+  }
+}
+
+// Direction is the schema constant clientToServer for both roles.
+message ClientAdmission {
+  string channel_name = 1; // 1 is the first role field; the channel name is UTF-8 text.
+  string security_identity = 2; // 2 follows the channel; identity is UTF-8 text.
+  uint32 normalized_effective_max_message_bytes = 3; // 3 is the cap; uint32 preserves its range.
+}
+
+message ServerAdmission {
+  string channel_name = 1; // 1 is the first role field; the channel name is UTF-8 text.
+  bytes server_rid = 2; // 2 follows the channel; routing IDs are opaque bytes.
+  fixed64 lifecycle_generation = 3; // 3 keeps the lifecycle counter's fixed 64-bit width.
+  fixed64 descriptor_revision = 4; // 4 keeps the revision counter's fixed 64-bit width.
+  uint32 weight = 5; // 5 follows the counters; varint encodes the bounded weight compactly.
+  uint32 runtime_state = 6; // 6 preserves the small numeric runtime-state enum.
+  string security_identity = 7; // 7 follows runtime state; identity is UTF-8 text.
+  uint32 normalized_effective_max_message_bytes = 8; // 8 is the cap; uint32 preserves its range.
+  string advertised_endpoint = 9; // 9 is last; endpoints are UTF-8 text.
+}
+
+message ChannelEntry {
+  string channel_name = 1; // 1 identifies the entry with its UTF-8 name.
+  uint32 weight = 2; // 2 is the bounded weight; varint favors small values.
+}
+
+message TextList {
+  repeated string values = 1; // 1 stores ordered UTF-8 entries inside a presence-bearing wrapper.
+}
+
+message StatefulCapabilityList {
+  repeated StatefulCapability values = 1; // 1 stores ordered records inside a presence-bearing wrapper.
+}
+
+message StatefulCapability {
+  uint32 object_kind = 1; // 1 preserves the small object-kind enum.
+  string type = 2; // 2 follows the kind; the type name is UTF-8 text.
+  uint32 relocation_policy = 3; // 3 preserves the small relocation-policy enum.
+  uint32 active_capacity_limit = 4; // 4 preserves the first unsigned capacity.
+  uint32 pending_capacity_limit = 5; // 5 preserves the second unsigned capacity.
+  bool has_snapshot_adapter = 6; // 6 preserves the schema boolean.
+  fixed64 available = 7; // 7 keeps the availability counter's fixed 64-bit width.
+}
+
+message DescriptorExtension {
+  uint32 runtime_state = 1; // 1 retains TLV ID 1 and its small numeric enum.
+  uint64 application_version = 2; // 2 retains TLV ID 2; nonnegative versions favor varints.
+  TextList spot_types = 3; // 3 retains TLV ID 3 and distinguishes absent from empty.
+  StatefulCapabilityList stateful_capabilities = 4; // 4 retains TLV ID 4 and its presence.
+  optional string maintenance_wave = 5; // 5 retains TLV ID 5 and distinguishes absent from present-empty.
+  repeated string protocol_capabilities = 6; // 6 retains TLV ID 6; names are ordered UTF-8 text.
+  uint32 object_role = 7; // 7 retains TLV ID 7 and its small numeric enum.
+  uint32 placement_weight = 8; // 8 retains TLV ID 8; varint favors small weights.
+  uint32 active_capacity_limit = 9; // 9 retains TLV ID 9 and its unsigned capacity.
+  uint32 pending_capacity_limit = 10; // 10 retains TLV ID 10 and its unsigned capacity.
+  uint32 active_capacity_used = 11; // 11 retains TLV ID 11 and its unsigned count.
+  uint32 pending_capacity_used = 12; // 12 retains TLV ID 12 and its unsigned count.
+}
+
+message RouteFence {
+  string id = 1; // 1 is the route's UTF-8 object identifier.
+  fixed64 generation = 2; // 2 keeps the object generation's fixed 64-bit width.
+  bytes target_node_rid = 3; // 3 follows object generation; routing IDs are opaque bytes.
+  fixed64 target_node_generation = 4; // 4 keeps the target generation's fixed 64-bit width.
+  fixed64 expected_authority_owner_generation = 5; // 5 keeps the owner generation's fixed 64-bit width.
+  fixed64 expected_owner_lease_generation = 6; // 6 keeps the lease generation's fixed 64-bit width.
+}
+
+message ApplicationPayload {
+  string packet_name = 1; // 1 holds the UTF-8 packet name first.
+  string content_type = 2; // 2 holds the UTF-8 content type second.
+  bytes payload = 3; // 3 holds the opaque payload bytes last.
+}
+
+message ActorJoin {
+  fixed64 correlation = 1; // 1 is the first field and retains the fixed-width correlation ID.
+  RouteFence actor = 2; // 2 keeps the actor fence as a nested record.
+  bool entry = 3; // 3 keeps the entry bit as a protobuf boolean.
+  RouteFence target_spot = 4; // 4 keeps the spot fence as a nested record.
+  ApplicationPayload payload = 5; // 5 follows the header fields and preserves optional payload presence.
+}
+
+message RelocationId {
+  fixed64 high = 1; // 1 retains the high 64-bit word of the opaque identifier.
+  fixed64 low = 2; // 2 retains the low 64-bit word of the opaque identifier.
+}
+message CoordinatorFence {
+  string owner_id = 1; // 1 is the UTF-8 coordinator owner identity.
+  fixed64 lease_generation = 2; // 2 keeps the lease generation's fixed 64-bit width.
+  bytes node_rid = 3; // 3 follows the lease; routing IDs are opaque bytes.
+  fixed64 node_generation = 4; // 4 keeps the node generation's fixed 64-bit width.
+  string expected_store_version = 5; // 5 carries the opaque UTF-8 store version last.
+}
+message TargetFence {
+  bytes node_rid = 1; // 1 holds the opaque target routing ID first.
+  fixed64 node_generation = 2; // 2 keeps the target generation's fixed 64-bit width.
+  string owner_id = 3; // 3 carries the UTF-8 target owner identity.
+  fixed64 owner_lease_generation = 4; // 4 keeps the target lease generation's fixed 64-bit width.
+}
+
+message OwnedObject {
+  string id = 1; // 1 is the UTF-8 actor or spot ID, within its selected union arm.
+  fixed64 object_generation = 2; // 2 keeps the object generation's fixed 64-bit width.
+  fixed64 expected_authority_owner_generation = 3; // 3 keeps the owner generation's fixed 64-bit width.
+}
+
+message InstanceSpot {
+  string instance_type = 1; // 1 is the UTF-8 instance type.
+  string spot_id = 2; // 2 is the UTF-8 spot ID within that instance type.
+  fixed64 object_generation = 3; // 3 keeps the object generation's fixed 64-bit width.
+}
+
+message ObjectIdentity {
+  oneof kind {
+    OwnedObject actor = 1; // 1 maps object kind 1 to the actor identity record.
+    OwnedObject user_spot = 2; // 2 maps object kind 2 to the user spot identity record.
+    InstanceSpot instance_spot = 3; // 3 maps object kind 3 to its distinct identity record.
+  }
+}
+
+message RelocationPrepare {
+  RelocationId relocation = 1; // 1 carries the two-word ID as a nested record.
+  fixed64 target_attempt_generation = 2; // 2 keeps the attempt generation's fixed 64-bit width.
+  CoordinatorFence coordinator = 3; // 3 groups the coordinator fence.
+  TargetFence target = 4; // 4 groups the target fence after the coordinator.
+  uint32 initiator_role = 5; // 5 preserves the small numeric role enum; prepare requires source.
+  ObjectIdentity object = 6; // 6 holds the nested object identity union.
+  bytes source_node_rid = 7; // 7 follows object identity; routing IDs are opaque bytes.
+  fixed64 source_node_generation = 8; // 8 keeps the source generation's fixed 64-bit width.
+  fixed64 payload_total_length = 9; // 9 retains the fixed 64-bit length used by the legacy layout.
+  uint32 payload_chunk_count = 10; // 10 preserves the unsigned count; varint favors small counts.
+  fixed32 payload_checksum_crc32c = 11; // 11 keeps the CRC's fixed 32 random-looking bits.
+  uint64 application_version = 12; // 12 uses varint for often-small nonnegative i64 versions.
+  fixed64 deadline_unix_ms = 13; // 13 retains the fixed 64-bit deadline used by the legacy layout.
+}

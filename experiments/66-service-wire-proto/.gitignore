@@ -1,0 +1,5 @@
+.build/
+node/node_modules/
+dotnet/bin/
+dotnet/obj/
+node/.build/

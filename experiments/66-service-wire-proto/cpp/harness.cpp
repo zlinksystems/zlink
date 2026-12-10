@@ -1,0 +1,162 @@
+#include "service_wire_codec_infrastructure.hpp"
+#include "service_commands.pb.h"
+
+#include <google/protobuf/util/message_differencer.h>
+
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <sstream>
+#include <string_view>
+
+namespace wire = zlink::framework::runtime::protocol::generated::detail;
+namespace pb = zlink::experiment::service::v1;
+using Bytes = std::vector<std::uint8_t>;
+using Frames = std::vector<Bytes>;
+
+namespace {
+Bytes from_hex(std::string_view hex)
+{
+    if (hex.size() % 2)
+        throw std::runtime_error("Odd hex length");
+    Bytes bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t pos = 0; pos < hex.size(); pos += 2) {
+        unsigned value{};
+        const char *begin = hex.data() + pos;
+        const auto [end, error] = std::from_chars(begin, begin + 2, value, 16);
+        if (error != std::errc{} || end != begin + 2)
+            throw std::runtime_error("Invalid hex");
+        bytes.push_back(static_cast<std::uint8_t>(value));
+    }
+    return bytes;
+}
+
+template<class T>
+T checked(wire::result_t<T> result, std::string_view label)
+{
+    if (!result)
+        throw std::runtime_error(std::string(label) + " legacy codec error " +
+                                 std::to_string(static_cast<int>(result.error)));
+    return std::move(result.value);
+}
+
+template<class Operation>
+void loop(std::string_view label, bool measure, int iterations, Operation operation)
+{
+    const auto run = [&] {
+        const auto result = operation();
+        // Keep encode/decode results observable in the optimized Linux benchmark.
+        asm volatile("" : : "g"(&result) : "memory");
+    };
+    if (measure)
+        for (int iteration = 0; iteration < 100; ++iteration)
+            run();
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration)
+        run();
+    const auto elapsed = std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now() - start);
+    if (measure)
+        std::cout << label << ' ' << std::fixed << std::setprecision(3)
+                  << elapsed.count() / iterations << '\n';
+}
+
+template<class Proto, class Encode, class Decode>
+void check(const std::string& label, std::uint8_t id, const Frames& legacy,
+           const Bytes& protobuf, bool measure, int iterations, Encode encode, Decode decode)
+{
+    const std::array<std::uint8_t, 5> header{0x5a, 0x4d, 1, id, 0};
+    const auto encode_proto = [&](const Proto& value) {
+        const auto size = value.ByteSizeLong();
+        Bytes frame(header.size() + size);
+        std::copy(header.begin(), header.end(), frame.begin());
+        if (!value.SerializeToArray(frame.data() + header.size(), static_cast<int>(size)))
+            throw std::runtime_error(label + " protobuf encode");
+        return frame;
+    };
+    const auto decode_proto = [&](const Bytes& frame) {
+        Proto value;
+        if (frame.size() < header.size() || !std::equal(header.begin(), header.end(), frame.begin()) ||
+            !value.ParseFromArray(frame.data() + header.size(), static_cast<int>(frame.size() - header.size())))
+            throw std::runtime_error(label + " protobuf decode");
+        return value;
+    };
+
+    const auto legacy_value = checked(decode(legacy), label);
+    const auto legacy_encoded = checked(encode(legacy_value), label);
+    if (legacy_encoded != legacy)
+        throw std::runtime_error(label + " legacy round trip");
+    const auto protobuf_value = decode_proto(protobuf);
+    const auto protobuf_encoded = encode_proto(protobuf_value);
+    if (protobuf_encoded != protobuf ||
+        !google::protobuf::util::MessageDifferencer::Equals(protobuf_value, decode_proto(protobuf_encoded)))
+        throw std::runtime_error(label + " protobuf round trip");
+
+    loop(label + " legacy encode", measure, iterations, [&] { return encode(legacy_value); });
+    loop(label + " legacy decode", measure, iterations, [&] { return decode(legacy_encoded); });
+    loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
+    loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_encoded); });
+}
+}
+
+int main(int argc, char** argv)
+{
+    try {
+        if (argc != 2 && (argc != 4 || std::string_view(argv[2]) != "--measure"))
+            throw std::invalid_argument("usage: wire-compare fixtures.tsv [--measure iterations]");
+        const bool measure = argc == 4;
+        const int iterations = measure ? std::stoi(argv[3]) : 100;
+        if (iterations < 100)
+            throw std::invalid_argument("at least 100 iterations required");
+        std::ifstream fixtures(argv[1]);
+        if (!fixtures)
+            throw std::runtime_error("Cannot open fixtures");
+
+        int count = 0;
+        for (std::string row; std::getline(fixtures, row); ++count) {
+            std::istringstream fields(row);
+            std::string command, set, legacy_hex, protobuf_hex, overhead;
+            if (!std::getline(fields, command, '\t') || !std::getline(fields, set, '\t') ||
+                !std::getline(fields, legacy_hex, '\t') || !std::getline(fields, protobuf_hex, '\t') ||
+                !std::getline(fields, overhead, '\t'))
+                throw std::runtime_error("Malformed fixture row");
+            Frames legacy;
+            std::istringstream legacy_frames(legacy_hex);
+            for (std::string frame; std::getline(legacy_frames, frame, ',');)
+                legacy.push_back(from_hex(frame));
+            const auto protobuf = from_hex(protobuf_hex);
+            const auto label = command + " " + set;
+
+            if (command == "hello") {
+                check<pb::Hello>(label, 1, legacy, protobuf, measure, iterations,
+                                 wire::encode_hello_1_frames, wire::decode_hello_1_frames);
+            } else if (command == "actorJoin") {
+                const wire::codec_context_t context{65536 - std::stoll(overhead), 65536};
+                check<pb::ActorJoin>(label, 28, legacy, protobuf, measure, iterations,
+                    [&](const auto& value) { return wire::encode_actorJoin_28_frames(value, context); },
+                    [&](const auto& frames) { return wire::decode_actorJoin_28_frames(frames, context); });
+            } else if (command == "relocationPrepare") {
+                check<pb::RelocationPrepare>(label, 40, legacy, protobuf, measure, iterations,
+                                             wire::encode_relocationPrepare_40_frames,
+                                             wire::decode_relocationPrepare_40_frames);
+            } else {
+                throw std::runtime_error("Unknown command " + command);
+            }
+            const auto size = std::accumulate(legacy.begin(), legacy.end(), std::size_t{},
+                [](std::size_t sum, const Bytes& frame) { return sum + frame.size(); });
+            std::cout << label << ' ' << size << ' ' << protobuf.size() << '\n';
+        }
+        if (count != 9)
+            throw std::runtime_error("Expected 9 fixtures");
+        std::cout << "C++ OK (" << count << " cases, " << iterations << " iterations per operation)\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
