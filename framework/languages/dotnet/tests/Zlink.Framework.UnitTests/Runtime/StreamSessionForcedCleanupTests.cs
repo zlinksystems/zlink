@@ -130,8 +130,10 @@ public sealed partial class StreamSessionForcedCleanupTests
         await client.Send(new UdpUpdate(2)).Unreliable(255).Async();
 
         Assert.Equal(
-            [(routingId, (byte)0, 1, (ushort)0, (ushort?)null),
-             (routingId, (byte)255, 2, (ushort)0, (ushort?)null)],
+            [
+                (routingId, (byte)0, 1, (ushort)0, (ushort?)null),
+                (routingId, (byte)255, 2, (ushort)0, (ushort?)null),
+            ],
             udp.Submissions
         );
         Assert.Equal([((byte)0, (ushort)0), ((byte)255, (ushort)0)], udp.HeaderFields);
@@ -147,7 +149,11 @@ public sealed partial class StreamSessionForcedCleanupTests
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
         var client = CreateSendContext(
-            runtime, handlers, socket, RoutingId.From("tcp-peer"), TcpLocalAddr
+            runtime,
+            handlers,
+            socket,
+            RoutingId.From("tcp-peer"),
+            TcpLocalAddr
         ).Client;
 
         var error = await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -170,14 +176,19 @@ public sealed partial class StreamSessionForcedCleanupTests
         var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
         var udp = new FakeUdpStream
         {
-            ExpectedKind = localAddr == TcpLocalAddr
-                ? ZlinkStreamMessageKind.Unreliable
-                : ZlinkStreamMessageKind.Send,
+            ExpectedKind =
+                localAddr == TcpLocalAddr
+                    ? ZlinkStreamMessageKind.Unreliable
+                    : ZlinkStreamMessageKind.Send,
         };
         var socket = new TestStreamSocket { Udp = udp };
         await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
         var client = CreateSendContext(
-            runtime, handlers, socket, RoutingId.From("compressed-unreliable"), localAddr
+            runtime,
+            handlers,
+            socket,
+            RoutingId.From("compressed-unreliable"),
+            localAddr
         ).Client;
 
         var error = await Assert.ThrowsAsync<ArgumentException>(() =>

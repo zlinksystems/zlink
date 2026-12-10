@@ -232,7 +232,9 @@ internal static class ZLinkStreamActorFrames
             encoded = ZLinkStreamProtocolDefaults.EncodeHeader(header);
         }
         catch (ZlinkStreamException error)
-            when (unreliable is not null && error.Error.Code == ZlinkStreamErrorCode.ValidationFailed)
+            when (unreliable is not null
+                && error.Error.Code == ZlinkStreamErrorCode.ValidationFailed
+            )
         {
             throw ZLinkManagedStream.InvalidUnreliable(error);
         }

@@ -35,7 +35,11 @@ public sealed partial class StreamConnectorTests
 
         var first = await connection.NextWriteAsync();
         Assert.Equal(ZlinkStreamMessageKind.Send, first.Header.Kind);
-        var written = new[] { await connection.NextWriteAsync(), await connection.NextWriteAsync() };
+        var written = new[]
+        {
+            await connection.NextWriteAsync(),
+            await connection.NextWriteAsync(),
+        };
         Assert.All(
             written,
             write =>
@@ -163,16 +167,17 @@ public sealed partial class StreamConnectorTests
             "tick",
             (message, _) =>
             {
-                received.Writer.TryWrite(
-                    $"{message.ActorId}:{message.Payload.Payload.Span[0]}"
-                );
+                received.Writer.TryWrite($"{message.ActorId}:{message.Payload.Payload.Span[0]}");
                 return ValueTask.CompletedTask;
             }
         );
         await connector.Connect.Async();
 
         connection.DeliverUnreliable(slot: null, generation: 0, value: 1);
-        Assert.Equal(":1", await received.Reader.ReadAsync().AsTask().WaitAsync(UnreliableTestTimeout));
+        Assert.Equal(
+            ":1",
+            await received.Reader.ReadAsync().AsTask().WaitAsync(UnreliableTestTimeout)
+        );
 
         // Unknown slot, slot without an announced generation, and a mismatched generation are
         // dropped and counted; the connection stays open.

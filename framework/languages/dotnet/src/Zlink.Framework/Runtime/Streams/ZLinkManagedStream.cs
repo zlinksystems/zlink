@@ -100,7 +100,10 @@ internal sealed class ZLinkManagedStream : IZLinkStream
             if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _))
                 throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
             // The caller built the header for this route (UnreliableHeader); nothing re-encodes it.
-            if (ZlinkStreamHeaderCodec.IsUnreliableKind(header) != (Route == ZLinkStreamRoute.ByteStream))
+            if (
+                ZlinkStreamHeaderCodec.IsUnreliableKind(header)
+                != (Route == ZLinkStreamRoute.ByteStream)
+            )
                 throw new InvalidOperationException(
                     "Unreliable STREAM frame was not built for this connection's route."
                 );

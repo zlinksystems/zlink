@@ -22,9 +22,9 @@ void validation ()
     std::uint8_t issued_token[ZLINK_UDP_CONNECT_TOKEN_BYTES];
     std::size_t issued_size = 0;
     const auto issue_with_lifetime = [&] (std::uint32_t lifetime) {
-        return zlink_udp_issue_connect_token (
-          protocol_id, client_id, &issuer_address, 1, nullptr, 0, lifetime, issuer_key,
-          sizeof issuer_key, issued_token, sizeof issued_token, &issued_size);
+        return zlink_udp_issue_connect_token (protocol_id, client_id, &issuer_address, 1, nullptr,
+                                              0, lifetime, issuer_key, sizeof issuer_key,
+                                              issued_token, sizeof issued_token, &issued_size);
     };
     require (issue_with_lifetime (max_lifetime) == ZLINK_UDP_ISSUE_OK
                && issued_size == sizeof issued_token,

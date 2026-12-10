@@ -261,7 +261,9 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
 
             if (TryTakeUnreliable(out var unreliable))
             {
-                if (!await WriteUnreliableAsync(unreliable, cancellationToken).ConfigureAwait(false))
+                if (
+                    !await WriteUnreliableAsync(unreliable, cancellationToken).ConfigureAwait(false)
+                )
                     return;
                 continue;
             }
@@ -332,8 +334,7 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
 
             // Once a frame starts writing, connector lifetime owns the write.
             // Caller cancellation must not interrupt a partially written frame.
-            await _sendAsync(item.Connection, item.Frame, cancellationToken)
-                .ConfigureAwait(false);
+            await _sendAsync(item.Connection, item.Frame, cancellationToken).ConfigureAwait(false);
             item.Written.TrySetResult(true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

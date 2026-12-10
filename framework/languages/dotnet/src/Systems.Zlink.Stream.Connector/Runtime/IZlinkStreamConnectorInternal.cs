@@ -11,10 +11,7 @@ internal interface IZlinkStreamConnectorInternal : IZlinkStreamConnector
         ushort? actorSlot
     );
 
-    ValueTask SubmitFrameAsync(
-        ZlinkStreamOutboundFrame frame,
-        CancellationToken cancellationToken
-    );
+    ValueTask SubmitFrameAsync(ZlinkStreamOutboundFrame frame, CancellationToken cancellationToken);
 
     /// <summary>
     ///     Sends a <c>Send</c> unreliably. The route is read once from the current connection and

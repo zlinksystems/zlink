@@ -19,6 +19,7 @@ internal sealed class ZlinkStreamHeaderCodec
     private const int KindOffset = sizeof(byte);
     private const int CodecOffset = KindOffset + sizeof(byte);
     private const int FlagsOffset = CodecOffset + sizeof(byte);
+
     // Unreliable (kind 6) puts channel u8 | binding_generation u16 right after flags (§4.2).
     private const int UnreliableFixedSize = sizeof(byte) + sizeof(ushort);
     private const int MaxMetadataPayloadSize = 1024;
@@ -64,8 +65,7 @@ internal sealed class ZlinkStreamHeaderCodec
     ///     kind byte; a header too short to carry one is left to <see cref="Decode" />.
     /// </summary>
     internal static bool IsUnreliableKind(ReadOnlySpan<byte> header) =>
-        header.Length > KindOffset
-        && header[KindOffset] == (byte)ZlinkStreamMessageKind.Unreliable;
+        header.Length > KindOffset && header[KindOffset] == (byte)ZlinkStreamMessageKind.Unreliable;
 
     /// <summary>
     ///     UDP carries only <c>Send</c> plus the Core unreliable prefix, so an <c>Unreliable</c>

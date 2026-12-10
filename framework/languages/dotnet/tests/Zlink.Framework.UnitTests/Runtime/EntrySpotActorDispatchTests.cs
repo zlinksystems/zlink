@@ -1053,9 +1053,7 @@ public sealed partial class EntrySpotActorDispatchTests
             meshName: ZLinkMeshName.FromBoundary("test", "mesh"),
             ownerLeaseGeneration: 1
         );
-        state.BindNativeActorRef(
-            new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1)
-        );
+        state.BindNativeActorRef(new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1));
         var coordinator = new ZLinkActorBoundSessionCoordinator(
             _ => state,
             () => node,

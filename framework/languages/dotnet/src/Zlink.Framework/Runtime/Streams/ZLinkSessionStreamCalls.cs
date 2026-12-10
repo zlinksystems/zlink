@@ -56,7 +56,11 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
                 (codec, flags, messageName, metadata) =>
                 {
                     var created = CreateHeader(
-                        codec, flags, messageName, metadata, context.CurrentDispatchContext
+                        codec,
+                        flags,
+                        messageName,
+                        metadata,
+                        context.CurrentDispatchContext
                     );
                     return route is null
                         ? created

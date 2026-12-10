@@ -382,7 +382,14 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
         if (connection.HasDatagramUnreliablePath)
         {
             var datagram = BuildUnreliableRouteFrame(
-                ZlinkStreamMessageKind.Send, name, payload, metadata, compress, actorSlot, 0, 0
+                ZlinkStreamMessageKind.Send,
+                name,
+                payload,
+                metadata,
+                compress,
+                actorSlot,
+                0,
+                0
             );
             connection.SubmitDatagramUnreliable(datagram, channel, actor, cancellationToken);
             return;

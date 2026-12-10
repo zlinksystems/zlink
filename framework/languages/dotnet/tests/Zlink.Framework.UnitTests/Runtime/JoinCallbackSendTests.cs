@@ -1,11 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
-using Zlink.Framework.Contracts.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -308,14 +308,19 @@ public sealed class JoinCallbackSendTests
             // The wire receiver uses UTC. Translate the remaining source budget to its clock.
             Command40DeadlineOverride = () =>
                 checked(
-                    (ulong)(
-                        DateTimeOffset.UtcNow + (restoreTimeout - clock.GetElapsedTime(0))
-                    ).ToUnixTimeMilliseconds()
+                    (ulong)
+                        (
+                            DateTimeOffset.UtcNow + (restoreTimeout - clock.GetElapsedTime(0))
+                        ).ToUnixTimeMilliseconds()
                 ),
         };
         transport.ReleasePrepareCall.SetResult();
-        var readAllowed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var missingObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readAllowed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var missingObserved = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var store = new ZLinkInMemoryProviderLocationStore();
         var sourceStore = new RecordingLocationStore(store, trace)
         {
@@ -374,12 +379,15 @@ public sealed class JoinCallbackSendTests
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
         var targetRepository = target.Runtime.Registration.Locations.ResolveStore()!;
         var sessions = source.Runtime._actorSessionManager;
-        var targetGeneration = target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+        var targetGeneration = target
+            .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
             .StartupState!.Descriptor.LifecycleGeneration;
 
         try
         {
-            var sourceNode = source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node;
+            var sourceNode = source
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+                .Node;
             using var routeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var route = sourceNode.ObservePeerRoute(target.LocalNodeRid, targetGeneration);
             while (route.ReadyGeneration == 0)
@@ -390,15 +398,11 @@ public sealed class JoinCallbackSendTests
 
             _ = await source
                 .Services.GetRequiredService<IZLinkActorClient>()
-                .RequestToActor(
-                    actorId,
-                    new BeginBehaviorJoin(spot.Spot.SpotId, restoreTimeout)
-                )
+                .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId, restoreTimeout))
                 .Async<BehaviorAck>();
             var cutoverStarted = transport.CutoverSendStarted.Task;
             var joinCompleted = trace.ObserveAsync("publicJoinCompleted");
-            var first = await Task
-                .WhenAny(cutoverStarted, joinCompleted)
+            var first = await Task.WhenAny(cutoverStarted, joinCompleted)
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(
                 first == cutoverStarted,
@@ -430,7 +434,9 @@ public sealed class JoinCallbackSendTests
                 await trace.WaitAsync("targetLifecycleCompleted");
                 Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
                 await Task.WhenAll(
-                        targetState.Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None),
+                        targetState.Handoff.WaitForTargetReplayCompletionAsync(
+                            CancellationToken.None
+                        ),
                         targetState.Handoff.TargetActivation
                     )
                     .WaitAsync(TimeSpan.FromSeconds(5));
@@ -448,7 +454,7 @@ public sealed class JoinCallbackSendTests
                 var command = await commandSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(
                     command.CurrentAuthorityOwnerGeneration.Value
-                    > original.Snapshot.AuthorityOwnerGeneration
+                        > original.Snapshot.AuthorityOwnerGeneration
                 );
                 if (notice == "late")
                 {
@@ -458,11 +464,15 @@ public sealed class JoinCallbackSendTests
                     await waitingForEvidence.WaitAsync(TimeSpan.FromSeconds(5));
                     clock.AdvanceMonotonic(TimeSpan.FromTicks(1));
                 }
-                var sender = notice == "sender" ? RoutingId.From("unrelated-node") : target.LocalNodeRid;
+                var sender =
+                    notice == "sender" ? RoutingId.From("unrelated-node") : target.LocalNodeRid;
                 var generation = notice == "lifecycle" ? targetGeneration + 1 : targetGeneration;
                 command = notice switch
                 {
-                    "actor" => command with { Actor = command.Actor with { ActorId = new("other") } },
+                    "actor" => command with
+                    {
+                        Actor = command.Actor with { ActorId = new("other") },
+                    },
                     "object" => command with
                     {
                         Actor = command.Actor with
@@ -470,10 +480,15 @@ public sealed class JoinCallbackSendTests
                             ObjectGeneration = new(command.Actor.ObjectGeneration.Value + 1),
                         },
                     },
-                    "membership" => command with { PreviousMembership = new(new(new("other"), new(1))) },
+                    "membership" => command with
+                    {
+                        PreviousMembership = new(new(new("other"), new(1))),
+                    },
                     "owner" => command with
                     {
-                        CurrentAuthorityOwnerGeneration = new(original.Snapshot.AuthorityOwnerGeneration),
+                        CurrentAuthorityOwnerGeneration = new(
+                            original.Snapshot.AuthorityOwnerGeneration
+                        ),
                     },
                     _ => command,
                 };
@@ -517,7 +532,8 @@ public sealed class JoinCallbackSendTests
                 Assert.Equal("target", completion.Node);
                 Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
             }
-            await source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
+            await source
+                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
                 .EntrySpotActivation!.DispatchSubscriptionsAsync(CancellationToken.None)
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
