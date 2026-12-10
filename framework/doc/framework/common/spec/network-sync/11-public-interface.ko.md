@@ -101,7 +101,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
 - `OnClosingAsync(context, ct)`: Spot이 닫힐 때 불린다. 서버는 이 callback 전에 모든 수신자를 정리한다.
 - `MissingInput(actorId)`: 어떤 플레이어의 입력이 없고 유지할 직전 입력도 없을 때 그 틱의 입력으로 쓸 값을 돌려준다. 구현하지 않아도 되며, 구현하지 않으면 `default(TInput)`을 돌려준다. 플레이어마다 다른 값(AI 대리 입력 등)이 필요할 때만 재정의한다. 규칙은 [입력과 스냅샷 §3](05-input-and-snapshot.ko.md#3-틱에-쓰는-입력-정하기)이 소유한다.
 - `Step(in step)`: 시뮬레이션 틱 하나를 실행한다. 동기 호출이며 안에서 기다리지 않는다([틱 루프 §4](04-tick-loop.ko.md#4-시뮬레이션-호출)). `step`은 이 호출 안에서만 유효하며 다른 곳에 저장하지 않는다(§4).
-- `CaptureObjects(writer)`: 스냅샷 기회마다 수신자가 하나 이상이면 권위 상태에서 한 번 불린다. 그 시점에 존재하는 객체를 모두 `Put`한다. 앞선 기회에 `Put`한 ID가 없으면 그 객체는 삭제된다. `Put`한 값은 플러그인이 보관하는 동안 바뀌지 않는 불변 값이어야 한다. 같은 기회에 같은 ID를 두 번 `Put`하거나, 삭제 송신이 끝나기 전에 같은 ID를 다시 쓰거나, 값 인코딩이 60 KiB를 넘으면 `ArgumentException`이다. 한 기회에 `Put`이 `MaxObjects`(16,384)를 넘으면 `InvalidOperationException`이다. 규칙은 [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)가 소유한다. 0.36.0의 `TState Capture()`와 그 구성 단계 검사는 없다(§12).
+- `CaptureObjects(writer)`: 스냅샷 기회마다 수신자가 하나 이상이면 권위 상태에서 한 번 불린다. 그 시점에 존재하는 객체를 모두 `Put`한다. 앞선 기회에 `Put`한 ID가 없으면 그 객체는 삭제된다. `Put`한 값은 플러그인이 보관하는 동안 바뀌지 않는 불변 값이어야 한다. 같은 기회에 같은 ID를 두 번 `Put`하거나, 삭제 송신이 끝나기 전에 같은 ID를 다시 쓰거나, 값 인코딩이 60 KiB를 넘으면 `ArgumentException`이다. 한 기회에 `Put`이 `MaxObjects`(16,384)를 넘으면 `InvalidOperationException`, priority가 0보다 큰 유한 값이 아니면 `ArgumentOutOfRangeException`이다. 규칙은 [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)가 소유한다. 0.36.0의 `TState Capture()`와 그 구성 단계 검사는 없다(§12).
 - 오류: `Step`, `CaptureObjects`, `Select`(§8) 같은 틱 처리 중 처리되지 않은 예외가 나면 서버는 Spot 닫기를 요청하고 예외를 다시 던진다. 닫기가 끝나기를 기다리지 않는다([틱 루프 §1](04-tick-loop.ko.md#1-틱-번호의-소유)).
 
 ## 3. 서버: 매치 옵션
@@ -422,7 +422,7 @@ public readonly ref struct NetworkSyncInterestWriter
 }
 ```
 
-- `Select(actorId, objects, interest)`: 이번 기회에 `CaptureObjects`로 받은 객체(`objects`)에서 그 수신자에게 보이는 객체를 `interest.Show`로 고른다. `objects`와 `interest`는 이 호출 안에서만 유효하다. 같은 ID를 두 번 `Show`하면 뒤의 배율을 쓴다. `objects`에 없는 ID를 `Show`하면 `ArgumentException`이다(틱 처리 오류, §2.1).
+- `Select(actorId, objects, interest)`: 이번 기회에 `CaptureObjects`로 받은 객체(`objects`)에서 그 수신자에게 보이는 객체를 `interest.Show`로 고른다. `objects`와 `interest`는 이 호출 안에서만 유효하다. 같은 ID를 두 번 `Show`하면 뒤의 배율을 쓴다. weight가 0보다 큰 유한 값이 아니면 `ArgumentOutOfRangeException`이다. `objects`에 없는 ID를 `Show`하면 `ArgumentException`이다(틱 처리 오류, §2.1).
 - 셀 격자 후보 검색 보조는 선택 사항이며 [관심 영역](13-area-of-interest.ko.md)이 정한다.
 - 0.36.0의 `CaptureFor(recipientActorId)`, `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`는 없다(호환 없음, §12).
 
