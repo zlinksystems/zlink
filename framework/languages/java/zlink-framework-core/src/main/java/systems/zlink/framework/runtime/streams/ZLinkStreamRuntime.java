@@ -2308,8 +2308,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     : ZLinkCompletionBridge.await(creation.pending());
         }
         try {
-            var result = finishSessionCreation(
-                    streamNode, stream, routingId, initiatingPacket, admission);
+            var result =
+                    finishSessionCreation(
+                            streamNode, stream, routingId, initiatingPacket, admission);
             admission.result.complete(result);
             return result;
         } catch (RuntimeException | Error failure) {
@@ -2345,15 +2346,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         () -> {
                             var ledger = sessionAdmissions.get(streamNode.name());
                             if (!ledger.finish(routingId, admission) || draining) return null;
-                            sessions.computeIfAbsent(
-                                            streamNode.name(), ignored -> new HashMap<>())
+                            sessions.computeIfAbsent(streamNode.name(), ignored -> new HashMap<>())
                                     .put(routingId, state);
                             ZLinkRuntimeMetrics.add(
-                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_ACTIVE.metricName(),
+                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_ACTIVE
+                                            .metricName(),
                                     1,
                                     state.metricTags);
                             ZLinkRuntimeMetrics.increment(
-                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_OPENED.metricName(),
+                                    ZLinkRuntimeMetrics.Metric.STREAM_CONNECTIONS_OPENED
+                                            .metricName(),
                                     state.metricTags);
                             dispatchConnected(state);
                             scheduleSessionLiveness(state, nanoTime.getAsLong());

@@ -767,7 +767,8 @@ final class ZLinkStreamRuntimeIngressTest {
                     @Override
                     public void publish(LogRecord record) {
                         if (record.getLevel() == Level.SEVERE
-                                && record.getMessage().startsWith("STREAM session creation failed")) {
+                                && record.getMessage()
+                                        .startsWith("STREAM session creation failed")) {
                             failures.add(record.getThrown());
                         }
                     }
@@ -821,7 +822,9 @@ final class ZLinkStreamRuntimeIngressTest {
                 runtime,
                 stream,
                 false,
-                () -> stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, 0, "closed"));
+                () ->
+                        stream.errorHandler.handle(
+                                PEER_A, MonitorEventType.DISCONNECTED, 0, "closed"));
         assertUnpublishedSession(runtime);
     }
 
@@ -871,8 +874,10 @@ final class ZLinkStreamRuntimeIngressTest {
                 };
         var ready =
                 new FutureTask<Void>(
-                        () -> stream.errorHandler.handle(
-                                PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready"), null);
+                        () ->
+                                stream.errorHandler.handle(
+                                        PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready"),
+                        null);
         var packet =
                 new FutureTask<Void>(
                         () -> {
@@ -884,7 +889,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                             Optional.of(17L),
                                             "initial",
                                             Map.of());
-                            try (var payload = Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
+                            try (var payload =
+                                    Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
                                 runtime.dispatchToSession(
                                                 lastRegistration.streamNodes().getFirst(),
                                                 PEER_A,
@@ -923,7 +929,10 @@ final class ZLinkStreamRuntimeIngressTest {
         return stack.stream()
                         .anyMatch(frame -> frame.getMethodName().equals("getOrCreateSessionState"))
                 && stack.stream()
-                        .noneMatch(frame -> frame.getClassName().equals(ZLinkStateLane.class.getName()));
+                        .noneMatch(
+                                frame ->
+                                        frame.getClassName()
+                                                .equals(ZLinkStateLane.class.getName()));
     }
 
     @Test
