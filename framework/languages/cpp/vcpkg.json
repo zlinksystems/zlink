@@ -38,6 +38,10 @@
         "grpc"
       ]
     },
+    "postgresql": {
+      "description": "libpq for the PostgreSQL location and relocation store extension",
+      "dependencies": ["libpq"]
+    },
     "bench": {
       "description": "gRPC for the with-grpc bench (framework/bench/grpc/cpp)",
       "dependencies": [

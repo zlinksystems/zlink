@@ -251,6 +251,19 @@ TEST (CppFrameworkOpaqueLocationStore, RepositoryReconcilesLostCommitReply)
       reopened.read_owner_lease ("owner-a").result ().value ()));
 }
 
+TEST (CppFrameworkOpaqueLocationStore, ScanRejectsInvalidCursorArguments)
+{
+    in_memory_location_store_t provider;
+    const auto limit = location_store_limits::scan_cursor_bytes;
+    EXPECT_TRUE (std::holds_alternative<store_scan_expired_t> (
+      provider.scan ({.cursor = store_scan_cursor_t{std::string (limit, 'x')}})
+        .result ()
+        .value ()));
+    for (const auto &cursor : {std::string{}, std::string (limit + 1, 'x'), std::string ("\xff")})
+        EXPECT_THROW ((void) provider.scan ({.cursor = store_scan_cursor_t{cursor}}),
+                      std::invalid_argument);
+}
+
 TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsLeaseAndDescriptorThroughProvider)
 {
     in_memory_location_store_t provider;

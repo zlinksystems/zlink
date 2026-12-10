@@ -3,6 +3,7 @@
 
 #include "runtime/operations/call_id.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
@@ -45,7 +46,6 @@ namespace zlink::framework
 // Framework-private domain repository contracts. Store providers implement
 // only the opaque location_store_t and relocation_store_t public SPI.
 
-inline constexpr std::size_t location_page_item_limit = 1000;
 inline constexpr auto creation_terminal_retention = std::chrono::minutes (5);
 inline constexpr std::size_t location_record_payload_limit = 1024u * 1024u;
 
@@ -155,14 +155,14 @@ class authority_scan_cursor_t final
   public:
     explicit authority_scan_cursor_t (std::string encoded) : _encoded (std::move (encoded))
     {
-        if (_encoded.empty () || _encoded.size () > maximum_encoded_bytes)
-            throw std::invalid_argument ("authority scan cursor must contain 1..4096 bytes");
+        if (_encoded.empty ()
+            || _encoded.size () > runtime::location_store_limits::scan_cursor_bytes)
+            throw std::invalid_argument ("Invalid authority scan cursor size.");
     }
 
     std::string_view encoded () const noexcept { return _encoded; }
 
   private:
-    static constexpr std::size_t maximum_encoded_bytes = 4096;
     std::string _encoded;
 };
 
@@ -804,7 +804,7 @@ class location_repository_t
             std::optional<authority_scan_cursor_t> cursor;
             do {
                 const auto scanned = co_await list_authorities (
-                  "zla1:a:", cursor, location_page_item_limit, cancellation);
+                  "zla1:a:", cursor, runtime::location_store_limits::scan_page_items, cancellation);
                 const auto *page = std::get_if<authority_page_t> (&scanned);
                 if (!page)
                     co_return false;

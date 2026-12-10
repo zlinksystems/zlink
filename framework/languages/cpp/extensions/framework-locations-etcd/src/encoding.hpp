@@ -6,16 +6,12 @@
 
 namespace zlink::framework::etcd::detail
 {
-inline constexpr std::uint64_t max_time = 9223372036854ULL;
-inline constexpr std::size_t max_payload = 1048576;
-inline constexpr std::size_t max_page_bytes = 4 * 1024 * 1024;
 inline constexpr char store_failure_message[] =
   "The Location Store operation failed; its write outcome may be unknown.";
 
 [[noreturn]] void store_failure ();
 using zlink::framework::detail::is_valid_utf8;
-void validate_key (std::string_view value, bool prefix = false);
-void validate_write (const store_write_request_t &request);
+std::chrono::milliseconds validate_write (const store_write_request_t &request);
 std::string physical_key (std::string_view ns, char kind, std::string_view key = {});
 std::string prefix_end (std::string value);
 std::string encode_clock (std::uint64_t value);

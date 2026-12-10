@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "encoding.hpp"
 #include "fake_etcd.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 
 #include <google/protobuf/unknown_field_set.h>
 #include <gtest/gtest.h>
@@ -212,38 +213,6 @@ TEST (EtcdGolden, EveryCorruptRecordFailsThroughPublicRead)
                               : 2);
         EXPECT_THROW (await (store.read ({"k"})), framework_exception_t);
     }
-}
-
-TEST (EtcdProvider, PublicContractAndStoreClockConditions)
-{
-    static_assert (std::is_base_of_v<location_store_t, etcd_location_store_t>);
-    static_assert (!std::is_default_constructible_v<etcd_location_store_t>);
-    fake_etcd_t backend;
-    etcd_location_store_t store (backend.options ());
-    const auto missing = std::get<store_missing_t> (await (store.read ({"k"})));
-    EXPECT_EQ (missing.store_now, std::chrono::system_clock::time_point (1000ms));
-    const std::string data{"\0\xff", 2};
-    const auto written = std::get<store_write_applied_t> (
-      await (store.write (put ("k", data, 1ms, {store_missing_condition_t{{"k"}}}))));
-    const auto value = found (store).value;
-    EXPECT_EQ (value.bytes, bytes (data));
-    EXPECT_EQ (value.store_now, missing.store_now);
-    EXPECT_EQ (value.expires_at, std::chrono::system_clock::time_point (1001ms));
-    ASSERT_EQ (written.put_versions.size (), 1U);
-    EXPECT_EQ (written.put_versions[0].version.value, value.version.value);
-    for (const auto &expected : {std::string ("xx"), std::string ("x")}) {
-        EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (await (store.write (
-          put ("other", {}, {}, {store_value_condition_t{{"k"}, bytes (expected)}})))));
-    }
-    EXPECT_TRUE (std::holds_alternative<store_missing_t> (await (store.read ({"other"}))));
-    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
-      await (store.write (put ("other", {}, {}, {store_value_condition_t{{"k"}, value.bytes}})))));
-    backend.clock (1001);
-    EXPECT_TRUE (std::holds_alternative<store_missing_t> (await (store.read ({"k"}))));
-    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (
-      await (store.write (put ("k", {}, {}, {store_version_condition_t{{"k"}, value.version}})))));
-    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
-      await (store.write (put ("k", {}, {}, {store_missing_condition_t{{"k"}}})))));
 }
 
 TEST (EtcdProvider, MaximumSendLimitUsesStoreFailureBeforeServerDispatch)
@@ -597,26 +566,6 @@ TEST (EtcdProvider, ScanPageBytesAndCursorScope)
       await (store.scan ({.prefix = "p/", .cursor = first.next_cursor, .limit = 1000}))));
 }
 
-TEST (EtcdProvider, MaximumPrefixAndKeyKeepCursorWithin4096Bytes)
-{
-    fake_etcd_t backend;
-    auto options = backend.options ();
-    options.key_namespace = std::string (64, 'n');
-    backend.clock (1000, options.key_namespace);
-    const std::string prefix (1023, 'p');
-    backend.record (prefix + "a", {}, {}, options.key_namespace);
-    backend.record (prefix + "b", {}, {}, options.key_namespace);
-    etcd_location_store_t store (options);
-    const auto first =
-      std::get<store_scan_page_t> (await (store.scan ({.prefix = prefix, .limit = 1})));
-    ASSERT_TRUE (first.next_cursor);
-    EXPECT_LE (first.next_cursor->value.size (), 4096U);
-    EXPECT_EQ (std::get<store_scan_page_t> (
-                 await (store.scan ({.prefix = prefix, .cursor = first.next_cursor, .limit = 1})))
-                 .items.size (),
-               1U);
-}
-
 TEST (EtcdProvider, InvalidInputSendsNoRpc)
 {
     fake_etcd_t backend;
@@ -704,7 +653,7 @@ TEST (EtcdProvider, OptionsFailBeforeChannelIo)
 TEST (EtcdProvider, MissingClockAndOverflowAreFailuresWithoutMutation)
 {
     fake_etcd_t backend;
-    backend.clock (encoding::max_time);
+    backend.clock (zlink::framework::runtime::location_store_limits::max_time);
     etcd_location_store_t store (backend.options ());
     EXPECT_THROW (await (store.write (put ("k", {}, 1ms))), std::invalid_argument);
     EXPECT_FALSE (backend.get (key ("test", 'm', "k")));

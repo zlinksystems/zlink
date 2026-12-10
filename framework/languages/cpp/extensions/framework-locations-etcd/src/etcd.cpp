@@ -13,6 +13,7 @@ namespace
 namespace wire = etcdserverpb;
 using kv_t = mvccpb::KeyValue;
 using namespace detail;
+using namespace runtime::location_store_limits;
 
 wire::RequestOp read_key (const std::string &key, std::int64_t revision = 0)
 {
@@ -319,8 +320,6 @@ struct etcd_location_store_t::impl_t
         const auto append_put = [&] (const store_put_t &put) {
             const auto retention =
               put.retention ? static_cast<std::uint64_t> (put.retention->count ()) : 0;
-            if (retention > max_time - decision.now)
-                throw std::invalid_argument ("Store expiry exceeds its bound.");
             auto *metadata = apply.add_success ()->mutable_request_put ();
             metadata->set_key (metadata_key (put.key.value));
             metadata->set_value (encode_metadata (
@@ -365,7 +364,9 @@ struct etcd_location_store_t::impl_t
         return result;
     }
 
-    task_t<store_write_result_t> write (store_write_request_t request, operation_t operation)
+    task_t<store_write_result_t> write (store_write_request_t request,
+                                        std::chrono::milliseconds longest_retention,
+                                        operation_t operation)
     {
         const auto input = std::make_shared<const store_write_request_t> (std::move (request));
         for (;;) {
@@ -383,6 +384,7 @@ struct etcd_location_store_t::impl_t
             if (compacted)
                 continue;
             const auto now = from_ms (decision->now);
+            (void) retention_expiry (static_cast<std::int64_t> (decision->now), longest_retention);
             const auto evaluation = evaluate (*input, *decision);
             if (evaluation == runtime::location_sum_result_t::exceeds)
                 co_return store_write_conflict_t{now};
@@ -423,7 +425,7 @@ struct etcd_location_store_t::impl_t
             query.set_key (start);
             query.set_range_end (prefix_end (physical_prefix));
             query.set_revision (snapshot.revision);
-            query.set_limit (1000);
+            query.set_limit (scan_page_items);
             query.set_sort_order (wire::RangeRequest::ASCEND);
             query.set_sort_target (wire::RangeRequest::KEY);
             const auto range = co_await client.range (std::move (query), operation);
@@ -438,17 +440,15 @@ struct etcd_location_store_t::impl_t
                     store_failure ();
                 previous = metadata.key ();
                 const auto key = metadata.key ().substr (metadata_key ({}).size ());
-                if (key.empty () || key.size () > 1024 || !is_valid_utf8 (key))
+                if (!is_valid_key (key))
                     store_failure ();
                 const auto info = decode_metadata (metadata.value ());
                 if (info.expired (snapshot.now)) {
                     snapshot.last = key;
                     continue;
                 }
-                const auto item_size =
-                  key.size () + info.payload_length
-                  + encode_version (snapshot.cluster, metadata.mod_revision ()).size () + 128;
-                if (selected.size () == request.limit || item_size > max_page_bytes - size) {
+                const auto item_size = encoded_scan_item_bytes (key.size (), info.payload_length);
+                if (selected.size () == request.limit || item_size > scan_page_bytes - size) {
                     more = true;
                     break;
                 }
@@ -533,27 +533,21 @@ etcd_location_store_t::~etcd_location_store_t ()
 
 task_t<store_read_result_t> etcd_location_store_t::read (store_key_t key)
 {
-    detail::validate_key (key.value);
+    validate_key (key.value);
     return impl_t::run<store_read_result_t> (_impl, [&] (detail::operation_t operation) {
         return _impl->read (std::move (key), operation);
     });
 }
 task_t<store_write_result_t> etcd_location_store_t::write (store_write_request_t request)
 {
-    detail::validate_write (request);
+    const auto longest_retention = detail::validate_write (request);
     return impl_t::run<store_write_result_t> (_impl, [&] (detail::operation_t operation) {
-        return _impl->write (std::move (request), operation);
+        return _impl->write (std::move (request), longest_retention, operation);
     });
 }
 task_t<store_scan_result_t> etcd_location_store_t::scan (store_scan_request_t request)
 {
-    detail::validate_key (request.prefix, true);
-    if (request.limit == 0 || request.limit > 1000)
-        throw std::invalid_argument ("Store scan limit must be 1..1000.");
-    if (request.cursor
-        && (request.cursor->value.empty () || request.cursor->value.size () > 4096
-            || !detail::is_valid_utf8 (request.cursor->value)))
-        throw std::invalid_argument ("Invalid Store cursor length.");
+    validate_scan_request (request);
     return impl_t::run<store_scan_result_t> (_impl, [&] (detail::operation_t operation) {
         return _impl->scan (std::move (request), operation);
     });

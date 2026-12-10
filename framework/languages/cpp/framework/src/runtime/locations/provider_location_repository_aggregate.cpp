@@ -486,7 +486,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
     std::vector<store_version_condition_t> records;
     std::optional<store_scan_cursor_t> cursor;
     do {
-        auto result = co_await _store.scan ({prefix, cursor, location_page_item_limit});
+        auto result =
+          co_await _store.scan ({prefix, cursor, location_store_limits::scan_page_items});
         auto *page = std::get_if<store_scan_page_t> (&result);
         if (!page)
             co_return false;

@@ -241,7 +241,8 @@ task_t<location_page_t<client_server_server_descriptor_t>>
 in_memory_location_repository_t::list_client_servers (std::string channel_name,
                                                       location_page_request_t page)
 {
-    if (channel_name.empty () || page.page_size < 1 || page.page_size > location_page_item_limit)
+    if (channel_name.empty () || page.page_size < 1
+        || page.page_size > location_store_limits::scan_page_items)
         throw std::invalid_argument ("ClientServer list arguments are invalid");
     return _lane
       .run ([&] {
@@ -348,7 +349,8 @@ task_t<location_page_t<fanout_publisher_descriptor_t>>
 in_memory_location_repository_t::list_fanout_publishers (std::string channel_name,
                                                          location_page_request_t page)
 {
-    if (channel_name.empty () || page.page_size < 1 || page.page_size > location_page_item_limit)
+    if (channel_name.empty () || page.page_size < 1
+        || page.page_size > location_store_limits::scan_page_items)
         throw std::invalid_argument ("fanout publisher list arguments are invalid");
     return _lane
       .run ([&] {
@@ -670,7 +672,7 @@ in_memory_location_repository_t::list_authorities (std::string prefix,
 {
     if (cancellation.stop_requested ())
         return cancelled<authority_scan_result_t> ();
-    if (limit == 0 || limit > location_page_item_limit)
+    if (limit == 0 || limit > location_store_limits::scan_page_items)
         throw std::invalid_argument ("authority scan limit must be between 1 and 1000");
     return _lane.run_task ([this, prefix = std::move (prefix), cursor = std::move (cursor), limit] {
         const auto now = clock_t::now ();

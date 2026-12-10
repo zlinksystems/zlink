@@ -6,21 +6,16 @@
 
 namespace zlink::framework::etcd::detail
 {
+using runtime::location_store_limits::max_time;
+
 [[noreturn]] void store_failure ()
 {
     throw framework_exception_t (framework_error_kind_t::internal_failure, store_failure_message);
 }
 
-void validate_key (std::string_view value, bool prefix)
+std::chrono::milliseconds validate_write (const store_write_request_t &request)
 {
-    if ((!prefix && value.empty ()) || value.size () > 1024 || !is_valid_utf8 (value))
-        throw std::invalid_argument ("Invalid Store key.");
-}
-
-void validate_write (const store_write_request_t &request)
-{
-    runtime::validate_location_write (
-      request, [] (std::string_view key) { validate_key (key); }, is_valid_utf8, max_time);
+    return runtime::validate_location_write (request, is_valid_utf8, max_time);
 }
 
 std::string physical_key (std::string_view ns, char kind, std::string_view key)
@@ -72,7 +67,8 @@ std::uint64_t decode_clock (std::string_view value)
 
 std::string encode_metadata (metadata_t value)
 {
-    if ((!value.has_expiry && value.expires_at != 0) || value.payload_length > max_payload)
+    if ((!value.has_expiry && value.expires_at != 0)
+        || value.payload_length > runtime::location_store_limits::value_bytes)
         throw std::invalid_argument ("Invalid Store metadata.");
     std::string bytes;
     bytes += '\1';
@@ -90,7 +86,8 @@ metadata_t decode_metadata (std::string_view value)
     metadata_t result{value[1] == 1, decode_clock (value.substr (2, 8)), 0};
     for (unsigned char byte : value.substr (10))
         result.payload_length = (result.payload_length << 8) | byte;
-    if ((!result.has_expiry && result.expires_at != 0) || result.payload_length > max_payload)
+    if ((!result.has_expiry && result.expires_at != 0)
+        || result.payload_length > runtime::location_store_limits::value_bytes)
         store_failure ();
     return result;
 }

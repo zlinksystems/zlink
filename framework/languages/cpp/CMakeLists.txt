@@ -34,6 +34,7 @@ find_package(Threads REQUIRED)
 option(ZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE "Build bindings/cpp from the workspace (explicit opt-in)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_TESTS "Build C++ framework tests" ON)
 option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
+option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
 option(ZLINK_FRAMEWORK_CPP_BUILD_SAMPLES "Build C++ framework samples (opt-in; samples/sample-build-common.sh enables it for each samples/<Sample>/run_sample.sh)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE "Build the C++ cross-language e2e host" ON)
@@ -852,7 +853,7 @@ if(_zlink_framework_redis_target)
 endif()
 
 
-set(ZLINK_FRAMEWORK_ETCD_EXPORT_DEPENDENCIES "")
+set(ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS "")
 if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
   # The extension and its parent-directory test target share the transport targets.
   find_package(gRPC CONFIG REQUIRED)
@@ -862,10 +863,27 @@ if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     tests/location-store-provider-adapter/main.cpp)
   target_link_libraries(zlink_location_store_provider_adapter PRIVATE
     zlink::framework_locations_etcd nlohmann_json::nlohmann_json)
-  string(CONCAT ZLINK_FRAMEWORK_ETCD_EXPORT_DEPENDENCIES
+  string(CONCAT ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
     "if(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
     "  find_dependency(gRPC CONFIG)\n"
     "  include(\"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsEtcdTargets.cmake\")\n"
+    "endif()")
+endif()
+
+if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+  find_package(PostgreSQL 17 CONFIG QUIET)
+  if(NOT TARGET PostgreSQL::PostgreSQL)
+    find_package(PostgreSQL 17 REQUIRED MODULE)
+  endif()
+  add_subdirectory(extensions/framework-locations-postgresql)
+  string(APPEND ZLINK_FRAMEWORK_OPTIONAL_LOCATION_EXPORTS
+    "\nif(EXISTS \"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsPostgresqlTargets.cmake\")\n"
+    "  find_package(PostgreSQL 17 CONFIG QUIET)\n"
+    "  if(NOT TARGET PostgreSQL::PostgreSQL)\n"
+    "    find_dependency(PostgreSQL 17 MODULE)\n"
+    "  endif()\n"
+    "  find_dependency(OpenSSL)\n"
+    "  include(\"\${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsPostgresqlTargets.cmake\")\n"
     "endif()")
 endif()
 
@@ -904,6 +922,12 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
       EXPORT zlink_framework_cppLocationsEtcdTargets
       COMPONENT Framework)
   endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    install(TARGETS
+      zlink_framework_locations_postgresql
+      EXPORT zlink_framework_cppLocationsPostgresqlTargets
+      COMPONENT Framework)
+  endif()
   install(TARGETS
     zlink_http_client
     EXPORT zlink_http_client_cppTargets
@@ -916,6 +940,10 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     zlink_framework_cpp_restrict_installed_static_archive(
       zlink_framework_locations_etcd Framework)
+  endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    zlink_framework_cpp_restrict_installed_static_archive(
+      zlink_framework_locations_postgresql Framework)
   endif()
   zlink_framework_cpp_restrict_installed_static_archive(zlink_http_client HttpClient)
 endif()
@@ -1048,6 +1076,12 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
       COMPONENT Framework
       FILES_MATCHING PATTERN "*.hpp")
   endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    install(DIRECTORY extensions/framework-locations-postgresql/include/
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+      COMPONENT Framework
+      FILES_MATCHING PATTERN "*.hpp")
+  endif()
   install(EXPORT zlink_framework_cppTargets
     NAMESPACE zlink::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
@@ -1066,6 +1100,13 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
     install(EXPORT zlink_framework_cppLocationsEtcdTargets
       NAMESPACE zlink::
       FILE zlink_framework_cppLocationsEtcdTargets.cmake
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
+      COMPONENT Framework)
+  endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    install(EXPORT zlink_framework_cppLocationsPostgresqlTargets
+      NAMESPACE zlink::
+      FILE zlink_framework_cppLocationsPostgresqlTargets.cmake
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_framework_cpp
       COMPONENT Framework)
   endif()
@@ -4625,6 +4666,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   if(TARGET redis++::redis++ OR TARGET redis++::redis++_static)
     add_executable(test_cpp_framework_locations_redis
       tests/Zlink.Framework.UnitTests/test_cpp_framework_locations_redis.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_provider_spi_redis.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_aggregate_inventory_matrix.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_entry_spot_store_parity.cpp)
     zlink_enable_coverage(test_cpp_framework_locations_redis)
@@ -4637,6 +4679,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     zlink_framework_cpp_add_boost_headers(test_cpp_framework_locations_redis)
+    zlink_framework_cpp_add_asio_system_libraries(test_cpp_framework_locations_redis)
     if(TARGET redis++::redis++)
       target_link_libraries(test_cpp_framework_locations_redis PRIVATE redis++::redis++)
     else()
@@ -4652,15 +4695,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   if(ZLINK_FRAMEWORK_CPP_WITH_ETCD)
     add_executable(test_cpp_framework_locations_etcd
       extensions/framework-locations-etcd/tests/test_etcd.cpp
+      extensions/framework-locations-etcd/tests/test_etcd_spi.cpp
       extensions/framework-locations-etcd/tests/test_etcd_counters.cpp
       ${ZLINK_ETCD_GENERATED_HEADERS})
+    zlink_framework_cpp_add_boost_headers(test_cpp_framework_locations_etcd)
+    zlink_framework_cpp_add_asio_system_libraries(test_cpp_framework_locations_etcd)
     zlink_enable_coverage(test_cpp_framework_locations_etcd)
     target_use_zlink_gtest_main(test_cpp_framework_locations_etcd)
     target_link_libraries(test_cpp_framework_locations_etcd PRIVATE
       zlink::framework_locations_etcd gRPC::grpc++ protobuf::libprotobuf nlohmann_json::nlohmann_json)
     target_include_directories(test_cpp_framework_locations_etcd PRIVATE
       "${ZLINK_ETCD_GENERATED_DIR}"
-      "${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-etcd/src")
+      "${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-etcd/src"
+      "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
     target_compile_definitions(test_cpp_framework_locations_etcd PRIVATE
       ZLINK_ETCD_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/location-store-etcd-v1.json"
       ZLINK_ETCD_TLS_DIR="${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-etcd/tests/tls")
@@ -4676,6 +4723,42 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER integration
       TIMEOUT 120)
   endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    add_executable(test_cpp_framework_locations_postgresql
+      extensions/framework-locations-postgresql/tests/test_postgresql.cpp
+      extensions/framework-locations-postgresql/tests/test_postgresql_failover.cpp)
+    target_include_directories(test_cpp_framework_locations_postgresql PRIVATE
+      extensions/framework-locations-postgresql/src framework/src)
+    zlink_framework_cpp_add_boost_headers(test_cpp_framework_locations_postgresql)
+    zlink_framework_cpp_add_asio_system_libraries(test_cpp_framework_locations_postgresql)
+    if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+      target_compile_definitions(zlink_framework_locations_postgresql PRIVATE ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+      target_compile_definitions(test_cpp_framework_locations_postgresql PRIVATE ZLINK_FRAMEWORK_CPP_TEST_PROBES)
+    endif()
+    zlink_enable_coverage(test_cpp_framework_locations_postgresql)
+    target_use_zlink_gtest_main(test_cpp_framework_locations_postgresql)
+    target_link_libraries(test_cpp_framework_locations_postgresql PRIVATE
+      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_locations_postgresql
+      COMMAND test_cpp_framework_locations_postgresql
+      LABELS "framework-extension;framework-location"
+      TIER integration
+      TIMEOUT 120)
+  endif()
+  add_executable(test_cpp_provider_spi_in_memory
+    tests/Zlink.Framework.UnitTests/test_cpp_provider_spi_in_memory.cpp)
+  target_use_zlink_gtest_main(test_cpp_provider_spi_in_memory)
+  target_link_libraries(test_cpp_provider_spi_in_memory PRIVATE zlink::framework)
+  target_include_directories(test_cpp_provider_spi_in_memory PRIVATE framework/src)
+  zlink_framework_cpp_add_boost_headers(test_cpp_provider_spi_in_memory)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_provider_spi_in_memory
+    COMMAND test_cpp_provider_spi_in_memory
+    LABELS "framework-unit;framework-contract;framework-location"
+    TIER unit
+    TIMEOUT 30)
+
   add_executable(test_cpp_framework_location_store_counters
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_counters.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_location_store_counters)
@@ -4689,7 +4772,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIMEOUT 30)
   if(_zlink_framework_redis_target)
     target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
-      zlink::framework_locations_redis)
+      zlink::framework_locations_redis ${_zlink_framework_redis_target})
     target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
       ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT=1)
     zlink_framework_cpp_add_test(
@@ -4707,6 +4790,20 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_location_store_counters_etcd
       COMMAND test_cpp_framework_location_store_counters --gtest_filter=Etcd/*
+      LABELS "framework-extension;framework-location"
+      TIER integration
+      TIMEOUT 60)
+  endif()
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
+      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
+    target_include_directories(test_cpp_framework_location_store_counters PRIVATE
+      extensions/framework-locations-postgresql/tests)
+    target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
+      ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_location_store_counters_postgresql
+      COMMAND test_cpp_framework_location_store_counters --gtest_filter=PostgreSQL/*
       LABELS "framework-extension;framework-location"
       TIER integration
       TIMEOUT 60)

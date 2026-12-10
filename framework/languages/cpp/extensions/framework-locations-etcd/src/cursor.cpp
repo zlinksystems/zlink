@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "cursor.hpp"
+#include "runtime/locations/location_store_limits.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -131,15 +132,13 @@ cursor_t::encode (const snapshot_t &snapshot, std::string_view ns, std::string_v
     text (body, snapshot.last);
     body += sign (body);
     auto result = base64 (body);
-    if (result.size () > 4096)
+    if (result.size () > runtime::location_store_limits::scan_cursor_bytes)
         store_failure ();
     return result;
 }
 std::optional<snapshot_t>
 cursor_t::decode (std::string_view value, std::string_view ns, std::string_view prefix) const
 {
-    if (value.size () > 4096)
-        return std::nullopt;
     const auto decoded = unbase64 (value);
     if (!decoded || decoded->size () < 32)
         return std::nullopt;
@@ -157,9 +156,9 @@ cursor_t::decode (std::string_view value, std::string_view ns, std::string_view 
     if (!cluster || !revision || !now || !started || !last || !reader.bytes.empty ()
         || *revision == 0
         || *revision > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())
-        || *now > max_time
+        || *now > runtime::location_store_limits::max_time
         || *started > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())
-        || last->size () > 1024 || !last->starts_with (prefix))
+        || last->size () > runtime::location_store_limits::key_bytes || !last->starts_with (prefix))
         return std::nullopt;
     snapshot_t result{*cluster, static_cast<std::int64_t> (*revision), *now,
                       static_cast<std::int64_t> (*started), *last};
