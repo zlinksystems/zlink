@@ -3,10 +3,8 @@ import {
   createInternalFrameworkException,
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
-import {
-  ZLinkFrameworkException,
-  ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason
-} from '../../contracts';
+import { ZLinkFrameworkException } from '../../contracts';
+import { ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { RequestResult, SubmitResult } from '../backend/runtime-values';
 export enum ZLinkSubmitStatus {
   Submitted = 'submitted',

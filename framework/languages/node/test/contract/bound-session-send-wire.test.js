@@ -36,6 +36,7 @@ const { ZLinkStreamSessionRuntime } = require('../../packages/framework/dist/run
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const { DefaultZLinkSessionActor } = require('../../packages/framework/dist/runtime/streams/session-context');
 const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 const { ZLinkRemoteActorPacketTargetStore } = require('../../packages/framework/dist/runtime/host/remote-actor-packet-target-store');
 const { resolveActorIngress } = require('../../packages/framework/dist/runtime/spots/spot-actor-ingress-admission');
@@ -203,8 +204,13 @@ async function boundReceiver(t, socket, session = receiver(t)) {
   const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };
   registerServiceSessionBindingIngressPort(service, actorSessionBindingRuntimeOwner(bindingRuntime));
   await stream.bindActor(actorRef, 1000);
-  await bindingRuntime.routes.bind(context, { actorId: actor.actorId, ref: actorRef }, 'token',
-    undefined, 'session');
+  const sessionActor = new DefaultZLinkSessionActor(bindingRuntime, {
+    ...actorRef,
+    bindingGeneration: expectedBindingGeneration,
+    ownershipGeneration: 3n,
+    ownerLeaseGeneration: 4n
+  }, 'token');
+  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, 'session');
   return { context, bindingRuntime };
 }
 
