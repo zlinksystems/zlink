@@ -44,6 +44,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -400,15 +402,37 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     /**
-     * Reads Core's monitor events. The route of a connection is set here, as soon as its
-     * ConnectionReady is read, while the handler calls run one after another on their own thread:
-     * a handler that blocks (Session construction, user code) never delays another connection's
-     * route. The method returns after every handler call has finished.
+     * Reads Core's monitor events. The reader sets a connection's route as soon as its
+     * ConnectionReady is read and hands every event to one handler thread through a bounded queue
+     * (a full queue stops the reader, so a slow handler still pushes back on the monitor socket).
+     * The handler thread runs everything else about an event in order, including the clean-up of
+     * a DISCONNECTED connection, so it never overtakes the handling of that connection's earlier
+     * ConnectionReady. A handler that blocks (Session construction runs user code there) therefore
+     * delays other connections' handlers but not their routes. The method returns after every
+     * queued event has been handled.
      */
     void receiveMonitorEvents(
             ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
-        CompletableFuture<Void> delivered = CompletableFuture.completedFuture(null);
+        final Object stop = new Object();
+        BlockingQueue<Object> queue = new ArrayBlockingQueue<>(MONITOR_EVENT_QUEUE_CAPACITY);
+        Thread deliverer =
+                Thread.ofPlatform()
+                        .name("zlink-stream-monitor-handler")
+                        .daemon()
+                        .start(
+                                () -> {
+                                    try {
+                                        while (true) {
+                                            Object next = queue.take();
+                                            if (next == stop) {
+                                                return;
+                                            }
+                                            ((Runnable) next).run();
+                                        }
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                });
         try {
             while (!closed.get() && !eventMonitor.isClosed()) {
                 ZLinkBackendSocketMonitorEvent event;
@@ -442,32 +466,38 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     continue;
                 }
                 RoutingId routingId = event.routingId().get();
-                if (eventType == MonitorEventType.DISCONNECTED) {
-                    retireBindingEgressLanes(routingId);
-                    routes.remove(routingId);
-                }
                 RuntimeException routeFailure =
                         eventType == MonitorEventType.CONNECTION_READY
                                 ? setRoute(routingId, event.localAddress())
                                 : null;
                 ZLinkBackendSocketMonitorEvent delivering = event;
                 MonitorEventType deliveringType = eventType;
-                delivered =
-                        delivered.thenRunAsync(
-                                () ->
-                                        deliverMonitorEvent(
-                                                handler,
-                                                routingId,
-                                                deliveringType,
-                                                delivering,
-                                                routeFailure),
-                                executor);
+                try {
+                    queue.put(
+                            (Runnable)
+                                    () ->
+                                            deliverMonitorEvent(
+                                                    handler,
+                                                    routingId,
+                                                    deliveringType,
+                                                    delivering,
+                                                    routeFailure));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
         } finally {
-            delivered.join();
-            executor.close();
+            try {
+                queue.put(stop);
+                deliverer.join();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
+
+    private static final int MONITOR_EVENT_QUEUE_CAPACITY = 1024;
 
     private void deliverMonitorEvent(
             ZLinkBackendStreamErrorHandler handler,
@@ -476,13 +506,18 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkBackendSocketMonitorEvent event,
             RuntimeException routeFailure) {
         try {
+            if (eventType == MonitorEventType.DISCONNECTED) {
+                retireBindingEgressLanes(routingId);
+                routes.remove(routingId);
+            }
             handler.handle(routingId, eventType, (int) event.value(), event.event());
             // The session exists now; an unusable route closes it as a transport error through
             // the disconnect below.
             if (routeFailure != null) {
                 throw routeFailure;
             }
-        } catch (RuntimeException failure) {
+        } catch (Throwable failure) {
+            // Whatever a handler throws, the next event is still delivered.
             ZLinkTelemetryOwner.log(
                     telemetryHost,
                     LOGGER,
@@ -491,7 +526,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     failure);
             try {
                 disconnectPeer(routingId);
-            } catch (RuntimeException disconnectFailure) {
+            } catch (Throwable disconnectFailure) {
                 if (!closed.get()) {
                     ZLinkTelemetryOwner.log(
                             telemetryHost,

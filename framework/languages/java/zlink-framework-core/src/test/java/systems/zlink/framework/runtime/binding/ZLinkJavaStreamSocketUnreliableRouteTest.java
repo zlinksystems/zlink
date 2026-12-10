@@ -229,6 +229,87 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
         }
     }
 
+    private static ZLinkBackendSocketMonitor monitorOf(List<ZLinkBackendSocketMonitorEvent> list) {
+        var events = new ArrayDeque<>(list);
+        var monitorType = ZLinkBackendSocketMonitor.class;
+        return (ZLinkBackendSocketMonitor) Proxy.newProxyInstance(
+                monitorType.getClassLoader(), new Class<?>[] {monitorType},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "isClosed" -> events.isEmpty();
+                    case "waitForReadable" -> true;
+                    case "recvDontWait" -> events.remove();
+                    default -> throw new AssertionError(method.getName());
+                });
+    }
+
+    private static ZLinkBackendSocketMonitorEvent event(MonitorEventType type, RoutingId rid) {
+        return new ZLinkBackendSocketMonitorEvent(
+                type.name(), Optional.of(rid), "tcp://127.0.0.1:1", "",
+                type == MonitorEventType.CONNECTION_READY
+                        ? MonitorEventFlags.CONNECTION_READY_EDGE.mask() : 0);
+    }
+
+    @Test
+    void disconnectCleanupFollowsTheEarlierReadyHandlerOfTheSameConnection() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(
+                        context.createStreamSocket(), new ZLinkStateLane(), new Admission())) {
+            var entered = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var order = new java.util.concurrent.CopyOnWriteArrayList<MonitorEventType>();
+            ZLinkBackendStreamErrorHandler handler = (peer, type, code, message) -> {
+                if (type == MonitorEventType.CONNECTION_READY) {
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        throw new IllegalStateException(interrupted);
+                    }
+                }
+                order.add(type);
+            };
+            var monitor = monitorOf(List.of(
+                    event(MonitorEventType.CONNECTION_READY, PEER),
+                    event(MonitorEventType.DISCONNECTED, PEER)));
+            var reader = new Thread(() -> stream.receiveMonitorEvents(monitor, handler));
+            reader.start();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            // DISCONNECTED has been read, but its clean-up waits behind the READY handler.
+            Thread.sleep(200);
+            assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(PEER),
+                    "the route was dropped before the earlier READY handler finished");
+            release.countDown();
+            reader.join(5000);
+            assertEquals(List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.DISCONNECTED),
+                    order);
+            assertTrue(stream.route(PEER).isEmpty(), "the route outlived its connection");
+        }
+    }
+
+    @Test
+    void anErrorFromOneHandlerDoesNotStopLaterEvents() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream = new ZLinkJavaStreamSocket(
+                        context.createStreamSocket(), new ZLinkStateLane(), new Admission())) {
+            var order = new java.util.concurrent.CopyOnWriteArrayList<MonitorEventType>();
+            var other = RoutingId.from("other");
+            ZLinkBackendStreamErrorHandler handler = (peer, type, code, message) -> {
+                order.add(type);
+                if (peer.equals(PEER)) {
+                    throw new AssertionError("handler failed with an Error");
+                }
+            };
+            stream.receiveMonitorEvents(
+                    monitorOf(List.of(
+                            event(MonitorEventType.CONNECTION_READY, PEER),
+                            event(MonitorEventType.CONNECTION_READY, other))),
+                    handler);
+            assertEquals(List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.CONNECTION_READY),
+                    order);
+            assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(other));
+        }
+    }
+
     @Test
     void boundActorFrameTakesTheSessionsRouteInOneEncode() throws Exception {
         for (boolean byteStream : List.of(true, false)) {
