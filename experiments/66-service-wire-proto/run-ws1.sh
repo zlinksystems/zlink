@@ -5,9 +5,11 @@ iterations=${1:-100000}
 : "${PROTOBUF_CPP_CMAKE_DIR:?set to the locked Conan generators directory containing protobuf-config.cmake}"
 : "${PROTOBUF_JAVA_JAR:?set to the protobuf-java-4.30.2.jar path}"
 
-"$HOME/bin/ws1-runner-idle.sh"
+# Take the lock first: ws1-measure-gate stops the CI runner only while a measurement lock is held,
+# and ws1-runner-idle.sh waits for that stop (its header: call it after creating the lock).
 exec flock /tmp/zlink-measure-p66.lock bash -euo pipefail -c '
   iterations=$1
+  "$HOME/bin/ws1-runner-idle.sh"
   cmake -S cpp -B .build/cpp -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$PROTOBUF_CPP_CMAKE_DIR" -Dprotobuf_DIR="$PROTOBUF_CPP_CMAKE_DIR"
   cmake --build .build/cpp --parallel
