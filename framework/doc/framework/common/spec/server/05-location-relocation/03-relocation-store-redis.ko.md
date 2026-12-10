@@ -204,7 +204,8 @@ reference와 같은 bytes로 `Put`을 다시 실행하여 저장 여부를 재�
 `Delete`는 다시 실행해도 같은 상태가 되며, `Renew`도 payload를 변경하지 않는다.
 
 Reference 길이, payload 크기와 retention 등 입력 계약을 위반하면 언어별 argument validation
-error를 반환한다. `Missing`, `AlreadyStored`와 `Conflict`는 provider 장애가 아니라 호출자가
+error를 반환한다. `Put`·`Renew`에서 provider 현재 시각에 retention을 더한 만료 시각이
+9,223,372,036,854를 넘는 것도 입력 계약 위반이다([Location Store §3](02-location-store-redis.ko.md)의 Retention 행과 같은 상한). `Missing`, `AlreadyStored`와 `Conflict`는 provider 장애가 아니라 호출자가
 처리할 수 있는 정상 결과다. 그 밖의 provider-specific failure는 Framework가 Store failure로
 분류할 수 있어야 한다. Redis command, key 배치와 script 정보는 application public API에
 노출하지 않는다.
