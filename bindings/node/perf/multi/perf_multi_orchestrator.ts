@@ -14,7 +14,9 @@ const {
   resolveMultiStreamClientCount
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
-const { PUBSUB_DRAIN_LIMIT_SECONDS } = require('./perf_multi_pubsub_measurement');
+const {
+  MULTI_DRAIN_LIMIT_NS, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_NS, pacedLatencySeconds
+} = require('./perf_multi_measurement');
 const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 
 type ManagedProcess = ChildProcessWithoutNullStreams;
@@ -144,17 +146,24 @@ function isControlLine(line) {
     || line.startsWith('PHASE_');
 }
 
+const PHASE_SOURCE = {
+  PHASE_DRAINED: { PUBSUB: 'client', DEALER_DEALER: 'server' },
+  PHASE_COMPLETE: { PUBSUB: 'client', DEALER_DEALER: 'server' },
+  PHASE_DONE: { PUBSUB: 'server' },
+  PHASE_CATCHUP: { PUBSUB: 'client' }
+};
+
 function forwardMultiPhase(line, source, args, server, client) {
-  if (args.pattern !== 'PUBSUB') return false;
   const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE|PHASE_CATCHUP),([0-9]+)(?:,([0-9]+))?$/.exec(line);
   if (!match || Number(match[2]) !== args.msgSize) return false;
   const [, token, , count] = match;
+  if (PHASE_SOURCE[token][args.pattern] !== source) return false;
   if ((token === 'PHASE_DRAINED' || token === 'PHASE_COMPLETE') && count === undefined) return false;
   if (token === 'PHASE_DRAINED' && Number(count) === 0) return false;
   if (token === 'PHASE_CATCHUP' && count !== undefined) return false;
-  if (token === 'PHASE_DONE' && count !== '1' && count !== '3') return false;
-  if (token === 'PHASE_DONE' && source !== 'server') return false;
-  if (token !== 'PHASE_DONE' && source !== 'client') return false;
+  if (token === 'PHASE_DONE' && count !== String(PHASE_ACTIVE) && count !== String(PHASE_LATENCY)) {
+    return false;
+  }
   const target = source === 'server' ? client : server;
   if (!target?.stdin || target.stdin.destroyed) return false;
   const forwarded = token === 'PHASE_DRAINED' ? 'PHASE_PACED' : token;
@@ -638,13 +647,15 @@ function resolveMultiTimeoutSeconds(args) {
   const msgSize = Math.max(Number(args.msgSize) || 0, 64);
   if (args.pattern === 'STREAM' || args.pattern === 'PUBSUB') {
     const latencyDuration = Number(args.latencyDuration ?? duration);
-    const drainBudget = args.pattern === 'PUBSUB' ? 2 * PUBSUB_DRAIN_LIMIT_SECONDS : 0;
+    const drainBudget = args.pattern === 'PUBSUB' ? 2 * Number(MULTI_DRAIN_LIMIT_NS) / 1e9 : 0;
     return Math.max(45, Math.floor(duration * 3) + 2 * latencyDuration + 20) + drainBudget;
   }
+  const pacedBudget = Number(SETTLE_NS) / 1e9
+    + pacedLatencySeconds(duration, args.latencyDuration) + Number(MULTI_DRAIN_LIMIT_NS) / 1e9;
   if ((args.transport === 'tls' || args.transport === 'wss') && msgSize >= 131072) {
-    return Math.max(90, Math.floor(duration * 6) + 30);
+    return Math.max(90, Math.floor(duration * 6) + 30) + pacedBudget;
   }
-  return Math.max(45, Math.floor(duration * 3) + 20);
+  return Math.max(45, Math.floor(duration * 3) + 20) + pacedBudget;
 }
 
 function resolveClientReadyTimeoutMs(args) {

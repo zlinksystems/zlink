@@ -7,8 +7,7 @@ const zlink = require('@zlink-systems/zlink');
 const {
   createMetricCollector,
   createRunId,
-  decodeMetricHeader,
-  summarizeMetrics
+  decodeMetricHeader
 } = require('../common/perf_metrics');
 const {
   CatchUpTracker,
@@ -16,10 +15,12 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  PUBSUB_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_NS,
+  pacedLatencySeconds,
   scheduledCount,
+  summarizePacedMetrics,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 const { configureTlsClient } = require('../common/perf_tls');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {
@@ -32,7 +33,6 @@ const {
   measurementPayload,
   waitForConnectionReady
 } = require('./perf_multi_runtime');
-const DRAIN_LIMIT_NS = BigInt(PUBSUB_DRAIN_LIMIT_SECONDS) * 1_000_000_000n;
 const monotonicNs = () => process.hrtime.bigint();
 
 function yieldToEventLoop() {
@@ -118,7 +118,7 @@ async function main() {
         const activeCounts = new Array(subs.length).fill(0);
         const stopped = new Set();
         let lastPayloadNs = activeStartNs;
-        const drainDeadlineNs = activeStopNs + DRAIN_LIMIT_NS;
+        const drainDeadlineNs = activeStopNs + MULTI_DRAIN_LIMIT_NS;
         while (true) {
           // Synchronous socket polls need an event-loop turn for stdin control.
           await yieldToEventLoop();
@@ -171,8 +171,7 @@ async function main() {
         if (activeReceived <= 0) throw new Error('PUBSUB active receiver count is zero');
         console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
 
-        const latencySeconds = Math.max(1,
-          Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+        const latencySeconds = pacedLatencySeconds(options.duration);
         const target = targetRate(activeReceived, options.duration);
         const tracker = new CatchUpTracker(target);
         const pacedCounts = new Array(subs.length).fill(0);
@@ -182,10 +181,10 @@ async function main() {
         const pacedStartNs = monotonicNs();
         const phaseDeadlineNs = pacedStartNs + 2n * latencyDurationNs;
         let pacedEpochNs = 0n;
-        const pacedDrainDeadlineNs = phaseDeadlineNs + DRAIN_LIMIT_NS;
+        const pacedDrainDeadlineNs = phaseDeadlineNs + MULTI_DRAIN_LIMIT_NS;
         let catchUpNs = 0n;
         const pacedStopped = new Set();
-        let invalidReason = null;
+        let drained = true;
         lastPayloadNs = pacedStartNs;
         while (true) {
           await yieldToEventLoop();
@@ -196,7 +195,7 @@ async function main() {
                 || (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
                   + 50_000_000n <= (nowNs < pacedDrainDeadlineNs ? nowNs : pacedDrainDeadlineNs))) break;
           if (nowNs >= pacedDrainDeadlineNs) {
-            invalidReason = 'paced_drain_timeout';
+            drained = false;
             break;
           }
           const waitNs = nowNs < phaseDeadlineNs ? phaseDeadlineNs - nowNs : pacedDrainDeadlineNs - nowNs;
@@ -247,21 +246,11 @@ async function main() {
         const activeTotal = activeCounts.reduce((sum, count) => sum + count, 0);
         const latencyResult = await latency.finish();
         if (inputClosed) return;
-        if (invalidReason === null && tracker.caughtUp && latencyResult.accepted > 0) {
-          for (const resultLine of summarizeMetrics(
-            'PUBSUB', options.transport, options.msgSize, latencyResult.latenciesNs, options.duration,
-            'current', activeTotal, latencyResult.latencyMeanNs, 'multi'
-          )) console.log(resultLine);
-        } else {
-          invalidReason ??= 'receiver_not_caught_up_by_deadline';
-          const throughput = activeTotal / options.duration;
-          const bandwidth = throughput * options.msgSize / 1_000_000;
-          console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},throughput,${throughput.toFixed(3)}`);
-          console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},bandwidth,${bandwidth.toFixed(3)}`);
-          for (const metric of ['latency', 'latency_p95', 'latency_p99']) {
-            console.log(`RESULT,current,PUBSUB,${options.transport},${options.msgSize},${metric},invalid:${invalidReason}`);
-          }
-        }
+        const invalidReason = drained && (!tracker.caughtUp || latencyResult.accepted === 0)
+          ? 'receiver_not_caught_up_by_deadline' : undefined;
+        for (const line of summarizePacedMetrics(
+          'PUBSUB', options, latencyResult, activeTotal, drained, invalidReason
+        )) console.log(line);
         break;
       }
     }

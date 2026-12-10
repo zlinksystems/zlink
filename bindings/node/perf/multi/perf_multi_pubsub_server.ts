@@ -25,9 +25,12 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  PUBSUB_DRAIN_LIMIT_SECONDS,
+  MULTI_DRAIN_LIMIT_NS,
+  SharedSchedule,
+  pacedLatencySeconds,
+  printDiagnostic,
   targetRate
-} = require('./perf_multi_pubsub_measurement');
+} = require('./perf_multi_measurement');
 const TOPIC = 'bench';
 const monotonicNs = () => process.hrtime.bigint();
 
@@ -95,7 +98,7 @@ async function main() {
         clearTimeout(timer);
       }
     };
-    const drainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
+    const drainWaitMs = Number(MULTI_DRAIN_LIMIT_NS) / 1e6 + resolveMultiConnectReadyTimeoutMs();
     while (true) {
       const line = await nextCommand();
       if (line === null) break;
@@ -116,6 +119,7 @@ async function main() {
         }
         seq += 1n;
       }
+      const activeSends = Number(seq - 1n);
       const activeMarker = createPayload(HEADER_SIZE);
       stampPayload(activeMarker, {
         phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
@@ -130,26 +134,25 @@ async function main() {
       });
       if (activeReceived === null) return;
 
-      const latencySeconds = Math.max(1,
-        Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+      const latencySeconds = pacedLatencySeconds(options.duration);
       const rate = targetRate(activeReceived, options.duration);
       if (rate <= 0) throw new Error('PUBSUB active receiver count is zero');
-      const epochNs = monotonicNs();
+      const schedule = new SharedSchedule(monotonicNs(), rate);
+      const epochNs = schedule.epochNs;
       const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
       const catchUpDeadlineNs = epochNs + latencyDurationNs;
       const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
-      let accepted = 0;
       let pacedSeq = 1n;
+      let caughtUp = false;
       while (monotonicNs() < phaseDeadlineNs) {
         const nowNs = monotonicNs();
-        const caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
+        caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
         const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
         if (nowNs >= endNs) break;
-        const nextNs = epochNs + BigInt(Math.floor(accepted * 1_000_000_000 / rate));
-        if (nowNs < nextNs) {
-          const waitMs = Math.floor(Number(nextNs - nowNs) / 1_000_000);
+        if (!schedule.due(nowNs)) {
+          const waitMs = schedule.waitMs(nowNs, endNs);
           if (waitMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, Math.min(50, waitMs)));
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
           } else {
             await sleepImmediate();
           }
@@ -163,7 +166,7 @@ async function main() {
         });
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
         pacedSeq += 1n;
-        accepted += 1;
+        schedule.accepted(monotonicNs());
       }
       const latencyMarker = createPayload(HEADER_SIZE);
       stampPayload(latencyMarker, {
@@ -171,10 +174,17 @@ async function main() {
       });
       while (!trySocketPublish(pub, TOPIC, measurementParts(latencyMarker))) await sleepImmediate();
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
-      const completion = `PHASE_COMPLETE,${options.msgSize}`;
-      if (await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
-        (command) => command === completion || command.startsWith(`${completion},`) ? true : null
-      ) === null) return;
+      const pacedReceived = await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
+        (command) => {
+          const match = /^PHASE_COMPLETE,([0-9]+),([0-9]+)$/.exec(command);
+          return match && Number(match[1]) === options.msgSize ? Number(match[2]) : null;
+        }
+      );
+      if (pacedReceived === null) return;
+      printDiagnostic({
+        pattern: 'PUBSUB', options, activeSends, activeReceived, schedule, pacedReceived,
+        latencySeconds, catchUpSeconds: caughtUp ? Number(catchUpReceiptNs - epochNs) / 1e9 : -1
+      });
       activeDone = true;
     }
   } finally {

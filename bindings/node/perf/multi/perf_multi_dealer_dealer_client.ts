@@ -7,6 +7,7 @@ const zlink = require('@zlink-systems/zlink');
 const {
   currentEpochNs,
   createPayload,
+  createRunId,
   sleepImmediate,
   stampPayload,
 } = require('../common/perf_metrics');
@@ -24,6 +25,17 @@ const {
   waitPollerOne
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
+const {
+  MULTI_DRAIN_LIMIT_NS,
+  MAX_PACED_WAIT_MS,
+  PacedSenders,
+  PHASE_ACTIVE,
+  SETTLE_NS,
+  SharedSchedule,
+  pacedLatencySeconds,
+  printDiagnostic,
+  targetRate
+} = require('./perf_multi_measurement');
 
 // DEALER_DEALER client == SENDER (one DEALER socket per client).
 //
@@ -46,7 +58,7 @@ async function runDealerDealerSendRounds({
   payloads,
   msgSize,
   activeStopNs,
-  runId = 1,
+  runId = createRunId(),
   maxTurns = Number.POSITIVE_INFINITY,
   submit = sendRouted,
   drainCompletions = null,
@@ -91,7 +103,7 @@ async function runDealerDealerSendRounds({
       const currentSeq = seq;
       seq += 1n;
       stampPayload(payloads[index], {
-        phase: 1, runId, msgSize, seq: currentSeq
+        phase: PHASE_ACTIVE, runId, msgSize, seq: currentSeq
       });
       // Immediate admission keeps this socket runnable. Only a backpressured
       // socket leaves the round-robin set until its admission stage resolves.
@@ -158,39 +170,115 @@ async function main() {
 
     console.log(`CLIENT_READY,${options.msgSize}`);
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (line === `START,${options.msgSize}`) {
-        break;
+    const commands = [];
+    let inputClosed = false;
+    let pendingCommand = null;
+    rl.on('line', (line) => {
+      if (pendingCommand) {
+        pendingCommand.resolve(line);
+        pendingCommand = null;
+      } else {
+        commands.push(line);
       }
-      if (line === 'STOP' || line === 'QUIT') {
-        return;
-      }
+    });
+    const closedError = () => new Error('runner closed stdin before DEALER_DEALER finished');
+    rl.on('close', () => {
+      inputClosed = true;
+      pendingCommand?.reject(closedError());
+      pendingCommand = null;
+    });
+    const nextCommand = async () => {
+      if (commands.length > 0) return commands.shift();
+      if (inputClosed) throw closedError();
+      return new Promise((resolve, reject) => { pendingCommand = { resolve, reject }; });
+    };
+    while (true) {
+      const line = await nextCommand();
+      if (line === `START,${options.msgSize}`) break;
+      if (line === 'STOP' || line === 'QUIT') return;
     }
 
+    const runId = createRunId();
     const payloads = dealers.map(() => createPayload(options.msgSize));
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1_000_000_000));
-    await runDealerDealerSendRounds({
+    const activeSendResult = await runDealerDealerSendRounds({
       dealers,
       payloads,
       msgSize: options.msgSize,
       activeStopNs,
+      runId,
       drainCompletions: (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs)
     });
-    const stopAdmissions = dealers.map((dealer) => sendRouted(dealer, [STOP_TOKEN_BYTES]))
-      .filter((submission) => submission.result === zlink.SubmitResult.Backpressured)
-      .map((submission) => submission.admitted);
-    let pendingStops = stopAdmissions.length;
-    let stopFailure = null;
-    const stopDrain = Promise.all(stopAdmissions.map((admission) => admission.then(
-      () => { pendingStops -= 1; },
-      (error) => { stopFailure ??= error; pendingStops -= 1; }
-    )));
-    while (pendingStops > 0 && !stopFailure) {
-      waitPollerOne(poller, pollEventsBuffer, 50);
+    const sendStops = async (deadlineNs = null) => {
+      let pendingStops = 0;
+      let stopFailure = null;
+      for (const dealer of dealers) {
+        const submission = sendRouted(dealer, [STOP_TOKEN_BYTES]);
+        if (submission.result === zlink.SubmitResult.Ok) continue;
+        if (submission.result !== zlink.SubmitResult.Backpressured) {
+          throw new Error(`DEALER_DEALER stop send rejected: ${submission.result}`);
+        }
+        pendingStops += 1;
+        submission.admitted.then(
+          () => { pendingStops -= 1; },
+          (error) => { stopFailure ??= error; pendingStops -= 1; }
+        );
+      }
+      while (pendingStops > 0 && !stopFailure
+             && (deadlineNs === null || currentEpochNs() < deadlineNs)) {
+        waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
+        await sleepImmediate();
+      }
+      if (stopFailure) throw stopFailure;
+    };
+    const readPhaseCount = async (token) => {
+      const line = await nextCommand();
+      const [command, size, count, extra] = line.split(',');
+      if (command !== token || size !== String(options.msgSize)
+          || !/^[0-9]+$/.test(count) || extra !== undefined) {
+        throw new Error(`unexpected ${token} control: ${line}`);
+      }
+      return Number(count);
+    };
+
+    await sendStops();
+    const activeReceived = await readPhaseCount('PHASE_PACED');
+    const rate = targetRate(activeReceived, options.duration);
+    if (!(rate > 0)) throw new Error('DEALER_DEALER active receiver count is zero');
+    const latencySeconds = pacedLatencySeconds(options.duration);
+    const schedule = new SharedSchedule(currentEpochNs(), rate);
+    const pacedStopNs = schedule.epochNs + SETTLE_NS
+      + BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    const drainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
+    const senders = new PacedSenders(schedule, pacedStopNs, dealers.length, currentEpochNs);
+    const records = payloads.map((payload) => measurementParts(payload));
+    let pacedSeq = activeSendResult.sent + 1n;
+    const submitPaced = (index, phase, sentTsNs) => {
+      stampPayload(payloads[index], {
+        phase, runId, msgSize: options.msgSize, seq: pacedSeq, sentTsNs
+      });
+      pacedSeq += 1n;
+      return sendRouted(dealers[index], records[index]);
+    };
+    while (currentEpochNs() < pacedStopNs) {
+      const submitted = senders.submitDue(submitPaced);
+      const waitMs = senders.waitMs(submitted);
+      waitPollerOne(poller, pollEventsBuffer, waitMs);
       await sleepImmediate();
     }
-    if (!stopFailure) await stopDrain;
-    if (stopFailure) throw stopFailure;
+    while (senders.blockedCount > 0 && currentEpochNs() < drainStopNs) {
+      senders.checkFailure();
+      waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
+      await sleepImmediate();
+    }
+    senders.checkFailure();
+    if (senders.blockedCount === 0) await sendStops(drainStopNs);
+
+    const pacedReceived = await readPhaseCount('PHASE_COMPLETE');
+    printDiagnostic({
+      pattern: 'DEALER_DEALER', options, activeSends: Number(activeSendResult.sent),
+      activeReceived, schedule, pacedReceived, latencySeconds
+    });
     console.log(`CLIENT_DONE,${options.msgSize}`);
   } finally {
     rl?.close();
