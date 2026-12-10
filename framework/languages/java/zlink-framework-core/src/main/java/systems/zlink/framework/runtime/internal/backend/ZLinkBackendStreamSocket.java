@@ -6,9 +6,11 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamRoute;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
@@ -28,14 +30,20 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         throw new UnsupportedOperationException("Backend does not support UDP STREAM");
     }
 
-    /** Completes after the physical submit, lowering non-UDP sends to the normal Send path. */
+    /**
+     * Completes after Core accepted the unreliable submit on this connection's route. A backend
+     * without an unreliable path fails the send; there is no reliable fallback.
+     */
     default CompletionStage<Void> sendUnreliableAsync(
-            RoutingId rid,
-            ZLinkStreamHeader header,
-            List<Message> parts,
-            int channel,
-            int bindingGeneration) {
-        return sendAsync(rid, header, parts);
+            RoutingId rid, ZLinkStreamHeader header, List<Message> parts,
+            int channel, int bindingGeneration) {
+        return CompletableFuture.failedFuture(
+                new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+    }
+
+    /** The connection's unreliable route once Core reported it; empty before that. */
+    default Optional<ZLinkStreamRoute> route(RoutingId rid) {
+        return Optional.empty();
     }
 
     /** Waits for a complete record or an explicit notification to the reader. */

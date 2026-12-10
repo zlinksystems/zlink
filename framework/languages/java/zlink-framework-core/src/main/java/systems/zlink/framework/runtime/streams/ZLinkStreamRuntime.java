@@ -1616,8 +1616,21 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkStreamHeader header =
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
+                boolean corePrefix = info != null && info.unreliable();
+                // A kind 6 packet on a UDP connection is a decode error: with the Core prefix it
+                // came over UDP, without it when the connection's route is a datagram route.
+                if (corePrefix
+                        || stream.route(routingId).orElse(null) == ZLinkStreamRoute.DATAGRAM) {
+                    ZLinkStreamHeaderCodec.rejectUnreliableOnDatagram(header);
+                }
+                // Binding generation of an unreliable packet: the Core prefix on UDP, the kind 6
+                // header elsewhere. Both are judged the same way when the session dispatches.
                 int udpGeneration =
-                        info != null && info.unreliable() ? info.bindingGeneration() : -1;
+                        corePrefix
+                                ? info.bindingGeneration()
+                                : header.unreliable()
+                                        .map(ZLinkStreamHeader.Unreliable::bindingGeneration)
+                                        .orElse(-1);
                 if (udpGeneration >= 0
                         && (header.kind() != ZLinkStreamMessageKind.SEND
                                 || ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET.equals(

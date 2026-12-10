@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamRoute;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 
@@ -58,6 +59,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private final ZLinkJavaRawMeshNode meshNode;
     private final BoundSessionSink boundSessionSink;
     private volatile boolean udpEnabled;
+    // The route of each connection, set once from the local endpoint Core reports in
+    // ConnectionReady and dropped when the connection ends.
+    private final Map<RoutingId, ZLinkStreamRoute> routes = new ConcurrentHashMap<>();
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
     // Core admission waits belong to the affected Session/Actor binding, not this socket owner.
@@ -346,6 +350,31 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 });
     }
 
+    /**
+     * Sets the connection's route from the local endpoint of its ConnectionReady event. Returns the
+     * error for an endpoint with no known transport or a route that differs from the one already
+     * set.
+     */
+    private RuntimeException setRoute(RoutingId routingId, String localEndpoint) {
+        try {
+            ZLinkStreamRoute route = ZLinkStreamRoute.fromLocalEndpoint(localEndpoint);
+            ZLinkStreamRoute previous = routes.putIfAbsent(routingId, route);
+            if (previous != null && previous != route) {
+                return new IllegalStateException(
+                        "STREAM connection " + routingId + " reported a different transport in '"
+                                + localEndpoint + "'.");
+            }
+            return null;
+        } catch (IllegalStateException unknownTransport) {
+            return unknownTransport;
+        }
+    }
+
+    @Override
+    public Optional<ZLinkStreamRoute> route(RoutingId routingId) {
+        return Optional.ofNullable(routes.get(routingId));
+    }
+
     void receiveMonitorEvents(
             ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
         while (!closed.get() && !eventMonitor.isClosed()) {
@@ -380,13 +409,23 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             routingId -> {
                                 if (eventType == MonitorEventType.DISCONNECTED) {
                                     retireBindingEgressLanes(routingId);
+                                    routes.remove(routingId);
                                 }
                                 try {
+                                    RuntimeException routeFailure =
+                                            eventType == MonitorEventType.CONNECTION_READY
+                                                    ? setRoute(routingId, event.localAddress())
+                                                    : null;
                                     handler.handle(
                                             routingId,
                                             eventType,
                                             (int) event.value(),
                                             event.event());
+                                    // The session exists now; an unusable route closes it as a
+                                    // transport error through the disconnect below.
+                                    if (routeFailure != null) {
+                                        throw routeFailure;
+                                    }
                                 } catch (RuntimeException failure) {
                                     ZLinkTelemetryOwner.log(
                                             telemetryHost,
@@ -497,15 +536,23 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     CompletionStage<Void> sendBoundSessionPushAsync(
             RoutingId rid, int actorSlot, List<Message> parts, int channel, int udpGeneration) {
-        if (channel < 0 || !udpEnabled) {
+        if (channel < 0) {
             return sendBoundSessionPushAsync(rid, actorSlot, parts);
         }
-        return submitUnreliable(
-                rid,
-                actorSlot,
-                channel,
-                udpGeneration,
-                ZLinkJavaStreamFraming.withActorSlot(parts, actorSlot));
+        Message frame;
+        try {
+            // The frame is the bound Actor's Send frame; it takes this session's slot and, on a
+            // byte-stream connection, the kind 6 header in the same pass.
+            frame = ZLinkJavaStreamFraming.withActorSlot(
+                    parts,
+                    actorSlot,
+                    onByteStream(rid)
+                            ? new ZLinkStreamHeader.Unreliable(channel, udpGeneration)
+                            : null);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        return submitUnreliable(rid, channel, udpGeneration, frame);
     }
 
     @Override
@@ -532,26 +579,39 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public CompletionStage<Void> sendUnreliableAsync(
-            RoutingId routingId,
-            ZLinkStreamHeader header,
-            List<Message> parts,
-            int channel,
-            int bindingGeneration) {
-        if (!udpEnabled) {
-            return sendAsync(routingId, header, parts);
-        }
+            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts,
+            int channel, int bindingGeneration) {
         Message frame;
         try {
-            frame = ZLinkJavaStreamFraming.frame(header, parts);
+            // The header is built once for this connection's route and encoded once.
+            frame = ZLinkJavaStreamFraming.frame(
+                    onByteStream(routingId)
+                            ? header.asUnreliable(channel, bindingGeneration)
+                            : header,
+                    parts);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
-        return submitUnreliable(
-                routingId, header.actorSlot().orElse(0), channel, bindingGeneration, frame);
+        return submitUnreliable(routingId, channel, bindingGeneration, frame);
+    }
+
+    /**
+     * True when this connection carries unreliable sends as a kind 6 header (TCP, TLS, WS, WSS,
+     * IPC, inproc); false on a datagram route (UDP, QUIC), where the Core prefix carries channel
+     * and generation. A send before Core reported the connection is a bug: its route is not known.
+     */
+    private boolean onByteStream(RoutingId rid) {
+        return route(rid)
+                        .orElseThrow(
+                                () ->
+                                        new IllegalStateException(
+                                                "STREAM unreliable send before Core reported the"
+                                                        + " connection; its route is not known."))
+                == ZLinkStreamRoute.BYTE_STREAM;
     }
 
     private CompletionStage<Void> submitUnreliable(
-            RoutingId rid, int actorSlot, int channel, int generation, Message frame) {
+            RoutingId rid, int channel, int generation, Message frame) {
         try {
             if (closed.get()) {
                 throw new ZlinkSubmitException(SubmitResult.TERMINATED);
@@ -572,7 +632,10 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             if (failure instanceof Error error) throw error;
             return CompletableFuture.failedFuture(failure);
         }
-        return submitOwnedStreamFrameAsync(rid, actorSlot, frame);
+        // Core accepts unreliable sends on every STREAM route it can queue for; there is no
+        // reliable fallback. A refusal is the caller's failure.
+        frame.close();
+        return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
     }
 
     @Override

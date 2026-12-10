@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
-    void unreliableOnMixedListenerLowersOnlyUnsupportedTransport() throws Exception {
+    void unreliableOnAByteStreamRouteNeverLowersToReliable() throws Exception {
         var unreliableSubmissions = new AtomicInteger();
         var reliableSubmissions = new AtomicInteger();
         var result = new AtomicReference<SubmitResult>(SubmitResult.NOT_SUPPORTED);
@@ -116,20 +116,15 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         }
                     };
             try (var stream = new ZLinkJavaStreamSocket(socket, new ZLinkStateLane(), admission)) {
-                stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
-                var header =
-                        new ZLinkStreamHeader(
-                                        ZLinkStreamMessageKind.SEND,
-                                        ZLinkStreamCodec.RAW,
-                                        null,
-                                        Optional.empty(),
-                                        "Push",
-                                        Map.of())
-                                .withActorSlot(7);
-                stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
-                        .toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS);
-                assertEquals(1, reliableSubmissions.get());
+                ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, routingId, "tcp://127.0.0.1:1");
+                var header = new ZLinkStreamHeader(ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.RAW,
+                        null, Optional.empty(), "Push", Map.of()).withActorSlot(7);
+                var refused = stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1);
+                var refusal = assertThrows(ExecutionException.class,
+                        () -> refused.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(SubmitResult.NOT_SUPPORTED, ((ZlinkSubmitException) refusal.getCause())
+                        .getResult());
+                assertEquals(0, reliableSubmissions.get());
                 result.set(SubmitResult.OK);
                 stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
                         .toCompletableFuture()
@@ -145,7 +140,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                         SubmitResult.NOT_CONNECTED,
                         ((ZlinkSubmitException) failure.getCause()).getResult());
                 assertEquals(3, unreliableSubmissions.get());
-                assertEquals(1, reliableSubmissions.get());
+                assertEquals(0, reliableSubmissions.get());
             }
         }
     }
@@ -260,6 +255,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 });
                 var payload = Message.from("payload")) {
             stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+            ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             var header = streamHeader(ZLinkStreamMessageKind.SEND, "push").withActorSlot(7);
             var reliable = stream.sendAsync(rid, header, List.of(payload));
             try {
@@ -279,7 +275,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void unreliableBoundPushUsesTheSlottedFrameForBothTransports(boolean udpAccepted)
+    void unreliableBoundPushUsesTheSlottedFrameOnADatagramRoute(boolean udpAccepted)
             throws Exception {
         var rid = RoutingId.from("peer");
         var header =
@@ -345,15 +341,22 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 new ZLinkStateLane(),
                                 admission)) {
             stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+            ZLinkJavaStreamSocketUnreliableRouteTest.ready(stream, rid, "udp://127.0.0.1:1");
             for (var input : List.of(header, header.withActorSlot(7))) {
                 try (var frame = Message.from(ZLinkStreamFrameCodec.encode(input, payload))) {
-                    stream.sendBoundSessionPushAsync(rid, 513, List.of(frame), 255, 1)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS);
+                    var submitted = stream.sendBoundSessionPushAsync(rid, 513, List.of(frame), 255, 1);
+                    if (udpAccepted) {
+                        submitted.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    } else {
+                        var refusal = assertThrows(ExecutionException.class,
+                                () -> submitted.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                        assertEquals(SubmitResult.NOT_SUPPORTED,
+                                ((ZlinkSubmitException) refusal.getCause()).getResult());
+                    }
                 }
             }
             assertEquals(2, udpSubmissions.get());
-            assertEquals(udpAccepted ? 0 : 2, reliableSubmissions.get());
+            assertEquals(0, reliableSubmissions.get());
         }
     }
 

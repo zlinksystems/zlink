@@ -80,10 +80,16 @@ final class ZLinkJavaStreamFraming {
     }
 
     static Message withActorSlot(List<Message> parts, int actorSlot) {
+        return withActorSlot(parts, actorSlot, null);
+    }
+
+    static Message withActorSlot(
+            List<Message> parts, int actorSlot, ZLinkStreamHeader.Unreliable unreliable) {
         if (parts == null || parts.size() != 1) {
             throw new IllegalArgumentException("bound Actor push requires one STREAM frame");
         }
-        return ZLinkStreamFrameCodec.withActorSlot(parts.getFirst().dataBuffer(), actorSlot);
+        return ZLinkStreamFrameCodec.withActorSlot(
+                parts.getFirst().dataBuffer(), actorSlot, unreliable);
     }
 
     private static StreamPayload streamPayload(String packetName, List<Message> parts) {
