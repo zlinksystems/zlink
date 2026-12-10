@@ -128,7 +128,7 @@ The size bound of reliable packets is the 64 KiB physical limit (UDP reliable me
 
 The client records, for each object, the last (tick, value) or (removal tick). A received record or removal whose tick is at or below that object's recorded tick is dropped, and only that entry. Fragments do not wait for each other and are applied independently. So a late unreliable value cannot revive a removed object, and an object that becomes visible again is applied with an absolute value of a larger tick.
 
-The client drops, regardless of object, records in unreliable fragments whose tick is below (latest received anchor tick − interpolation retention ticks). The interpolation retention ticks are the internal maximum interpolation delay ([Public interface §3](11-public-interface.en.md#3-server-match-options)) rounded up to ticks; older samples are never drawn. So a removal record is deleted once its removal tick is older than that bound — an older unreliable value is dropped first and cannot revive the object. Packets with the `reliable` mark (initial state, removal, leaving, objects over the limit) are exempt from this rule, and the records are all cleared on an epoch change or reconnect.
+The client drops, regardless of object, records in unreliable fragments whose tick is below the retention bound. The retention bound is (latest received anchor tick − the client's current interpolation delay rounded up to ticks) and never decreases — when the interpolation delay grows, the bound does not move below a bound already set. Samples older than the bound are never drawn. The client's interpolation delay is the only owner of this value; it is not matched to the server's internal `MaxInterpolationDelay`. So a removal record is deleted once its removal tick is older than that bound — an older unreliable value is dropped first and cannot revive the object. Packets with the `reliable` mark (initial state, removal, leaving, objects over the limit) are exempt from this rule, and the records are all cleared on an epoch change or reconnect.
 
 ## 6. Transport channels
 
@@ -184,6 +184,7 @@ This section is verified with only wire packets and the public surface of the se
 - Fragments are applied independently (losing one fragment still updates the objects in the others).
 - A late unreliable value arriving after removal does not revive the removed object.
 - Only reliable packets carry the `reliable` mark. A late `reliable` initial state that arrives after the latest anchor has moved past the retention window is applied, while an unreliable fragment record with the same tick is dropped.
+- After a removal record is cleared, growing the interpolation delay does not lower the retention bound, and a late unreliable value at or below that removal tick does not revive the object.
 - An object over the unreliable limit goes in a reliable packet and `zlink.network_sync.objects.too_large` increases by 1.
 - `Put`ting an object whose value encoding exceeds 60 KiB is an `ArgumentException` and closes the Spot.
 - `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, and `input_feedback` appear only on the first fragment (`index` 0).
