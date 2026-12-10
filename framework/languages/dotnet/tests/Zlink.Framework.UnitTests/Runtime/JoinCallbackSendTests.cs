@@ -294,7 +294,7 @@ public sealed class JoinCallbackSendTests
         var actorId = $"join-missing-target-{Guid.NewGuid():N}";
         var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var storeKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authorityKey);
-        var trace = new RelocationBehaviorTrace { ActorId = actorId, ExpectedJoinAccepted = null };
+        var trace = new RelocationBehaviorTrace { ActorId = actorId };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
@@ -434,12 +434,13 @@ public sealed class JoinCallbackSendTests
                         targetState.Handoff.TargetActivation
                     )
                     .WaitAsync(TimeSpan.FromSeconds(5));
-                await target.Runtime.JoinActorEntrySpotAsync(
+                var cleanupJoin = await target.Runtime.JoinActorEntrySpotAsync(
                     target.LocalNodeRid,
                     Assert.IsType<BehaviorActor>(targetState.Actor),
                     ZLinkMessage.Empty,
                     CancellationToken.None
                 );
+                Assert.IsType<ZLinkActorJoinResult.Accepted>(cleanupJoin);
                 var manager = target.Services.GetRequiredService<IZLinkActorManager>();
                 var current = Assert.NotNull(await manager.FindAsync(actorId));
                 Assert.True(await manager.DestroyAsync(current));
@@ -503,7 +504,14 @@ public sealed class JoinCallbackSendTests
                 trace.JoinCompletions,
                 completion => completion.Completion is ZLinkActorJoinCompletion.Failed
             );
-            if (notice != "uncommitted")
+            if (notice == "uncommitted")
+            {
+                // 04-relocation-flow.ko.md:266 requires cutover before target commit.
+                // Cutover is still held at source settlement. After relay-ready acceptance,
+                // any public completion belongs to the target (05-spot-actor-membership.ko.md:320-324).
+                Assert.Empty(trace.JoinCompletions);
+            }
+            else
             {
                 var completion = Assert.Single(trace.JoinCompletions);
                 Assert.Equal("target", completion.Node);
