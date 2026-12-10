@@ -111,7 +111,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkBackendActorRef targetActor,
             ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             Duration timeout) {
-        return stream.bindActor(sessionRid, targetActor, actorSlot.number(), actorSlot.udpGeneration())
+        return stream.bindActor(
+                        sessionRid, targetActor, actorSlot.number(), actorSlot.udpGeneration())
                 .submit(timeout);
     }
 
@@ -219,8 +220,15 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         @Override
         public ZLinkBoundSessionSendCall unreliable(int channel) {
             return new SendCall(
-                    stream, sessionRid, actorId, actorRuntime, payload,
-                    options.withUnreliableChannel(channel), actorSlot, metadataPolicy, submitGate);
+                    stream,
+                    sessionRid,
+                    actorId,
+                    actorRuntime,
+                    payload,
+                    options.withUnreliableChannel(channel),
+                    actorSlot,
+                    metadataPolicy,
+                    submitGate);
         }
 
         @Override
@@ -244,10 +252,15 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 CompletionStage<Void> submission;
                 try {
                     int channel = options.unreliableChannel();
-                    submission = channel < 0
-                            ? stream.sendAsync(sessionRid, header, List.of(payloadPart))
-                            : stream.sendUnreliableAsync(sessionRid, header, List.of(payloadPart),
-                                    channel, actorSlot.udpGeneration());
+                    submission =
+                            channel < 0
+                                    ? stream.sendAsync(sessionRid, header, List.of(payloadPart))
+                                    : stream.sendUnreliableAsync(
+                                            sessionRid,
+                                            header,
+                                            List.of(payloadPart),
+                                            channel,
+                                            actorSlot.udpGeneration());
                 } catch (RuntimeException failure) {
                     payloadPart.close();
                     return CompletableFuture.failedFuture(failure);

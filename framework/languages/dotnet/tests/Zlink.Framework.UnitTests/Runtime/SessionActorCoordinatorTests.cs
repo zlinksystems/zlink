@@ -683,7 +683,12 @@ public sealed partial class SessionActorCoordinatorTests
         var secondActor = Assert.IsType<ZLinkSessionActor>(second);
         Assert.NotEqual(firstActor.Slot, secondActor.Slot);
         Assert.Equal(
-            ["$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.bound", "$zlink.actor.generation"],
+            [
+                "$zlink.actor.bound",
+                "$zlink.actor.generation",
+                "$zlink.actor.bound",
+                "$zlink.actor.generation",
+            ],
             stream.Headers.Select(header => header.Name)
         );
         AssertGenerationControl(stream.ControlWrites[1].Payload, firstActor.Slot);

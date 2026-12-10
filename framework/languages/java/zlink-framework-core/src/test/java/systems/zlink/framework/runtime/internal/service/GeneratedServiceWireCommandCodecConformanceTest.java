@@ -36,24 +36,30 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         var golden = fixture("canonical-wire-regressions-v1.json");
         var target = golden.path("A");
         byte[] bytes = HexFormat.of().parseHex(target.path("hex").asText());
-        var decoded = (ServiceWireCodec.RelocationPrepareCommand)
-                ServiceWireCodec.decodeCommand(List.of(bytes), CONTEXT);
+        var decoded =
+                (ServiceWireCodec.RelocationPrepareCommand)
+                        ServiceWireCodec.decodeCommand(List.of(bytes), CONTEXT);
         assertEquals(8L, decoded.applicationVersion().value());
         assertArrayEquals(bytes, ServiceWireCodec.encodeCommand(decoded, CONTEXT));
 
         var records = golden.path("B").path("records");
         assertEquals(2, records.size());
         for (int index = 0; index < records.size(); index++) {
-            byte[] payload = HexFormat.of().parseHex(records.get(index).path("payloadHex").asText());
-            var state = (ServiceWireCodec.AuthorityRelocationStateTrue)
-                    ServiceWireCodec.decodeAuthorityRelocationState(payload, CONTEXT);
+            byte[] payload =
+                    HexFormat.of().parseHex(records.get(index).path("payloadHex").asText());
+            var state =
+                    (ServiceWireCodec.AuthorityRelocationStateTrue)
+                            ServiceWireCodec.decodeAuthorityRelocationState(payload, CONTEXT);
             assertEquals(
-                    index == 0 ? ServiceWireCodec.RelocationPhase.PREPARING
+                    index == 0
+                            ? ServiceWireCodec.RelocationPhase.PREPARING
                             : ServiceWireCodec.RelocationPhase.CAPTURED,
                     state.phase());
-            assertEquals(golden.path("B").path("expected").path("relocationChecksumCrc32c").asLong(),
+            assertEquals(
+                    golden.path("B").path("expected").path("relocationChecksumCrc32c").asLong(),
                     Integer.toUnsignedLong(state.relocationChecksumCrc32c().value()));
-            assertArrayEquals(payload, ServiceWireCodec.encodeAuthorityRelocationState(state, CONTEXT));
+            assertArrayEquals(
+                    payload, ServiceWireCodec.encodeAuthorityRelocationState(state, CONTEXT));
         }
 
         var boundary = golden.path("H");
@@ -62,11 +68,13 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             input.writeBytes(HexFormat.of().parseHex(record.asText()));
         byte[] frozen = input.toByteArray();
         assertEquals(boundary.path("checksumInputHex").asText(), HexFormat.of().formatHex(frozen));
-        assertEquals(boundary.path("expected").path("boundaryRecordCount").asInt(),
+        assertEquals(
+                boundary.path("expected").path("boundaryRecordCount").asInt(),
                 boundary.path("frozenRecordHex").size());
         var crc = new java.util.zip.CRC32C();
         crc.update(frozen);
-        assertEquals(boundary.path("expected").path("boundaryChecksumCrc32c").asLong(), crc.getValue());
+        assertEquals(
+                boundary.path("expected").path("boundaryChecksumCrc32c").asLong(), crc.getValue());
     }
 
     @Test

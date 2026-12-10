@@ -4,8 +4,7 @@ using Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
-internal sealed class WebSocketConnection(ClientWebSocket webSocket)
-    : ZlinkByteStreamConnection
+internal sealed class WebSocketConnection(ClientWebSocket webSocket) : ZlinkByteStreamConnection
 {
     private const int ReceiveBufferSize = 8192;
     private readonly byte[] _receiveBuffer = new byte[ReceiveBufferSize];

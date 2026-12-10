@@ -67,8 +67,10 @@ class udp_relay_t
             while (!stop.stop_requested ()) {
                 udp::endpoint sender;
                 boost::system::error_code error;
-                const auto received = _socket.receive_from (boost::asio::buffer (bytes), sender, 0, error);
-                if (error == boost::asio::error::would_block || error == boost::asio::error::try_again) {
+                const auto received =
+                  _socket.receive_from (boost::asio::buffer (bytes), sender, 0, error);
+                if (error == boost::asio::error::would_block
+                    || error == boost::asio::error::try_again) {
                     std::this_thread::sleep_for (1ms);
                     continue;
                 }
@@ -100,7 +102,8 @@ class session_t final : public packet_stream_session_t
     task_t<void> on_disconnected (stream_t &) override { co_return; }
     task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
 
-    task_t<void> on_packet (stream_t &stream, const session_message_context_t &context,
+    task_t<void> on_packet (stream_t &stream,
+                            const session_message_context_t &context,
                             const message_t &message) override
     {
         if (context.packet_name == auth_packet) {
@@ -108,18 +111,24 @@ class session_t final : public packet_stream_session_t
             if (!stream.connect_tokens ().try_verify (token, client_id))
                 throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                              "Authentication failed.");
-            const auto actor = actor_ref_access_t::make (
-              node_rid_t::from_string ("node"), "player", "token-actor", 1);
+            const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
+                                                         "token-actor", 1);
             co_await stream.actors ().bind (actor).async ();
         }
         const bool bound = context.packet_name == "BoundOversize";
         if (context.packet_name == "Oversize" || bound) {
             const auto payload = message_t::from (std::string (2048, 'x'));
-            auto submission =
-              bound ? stream.actors ().find ("token-actor").value ().bound_session ()
-                        .send (payload).unreliable (3).async ()
-                    : stream.write_packet (payload).packet_name ("OversizePush")
-                        .unreliable (3).async ();
+            auto submission = bound ? stream.actors ()
+                                        .find ("token-actor")
+                                        .value ()
+                                        .bound_session ()
+                                        .send (payload)
+                                        .unreliable (3)
+                                        .async ()
+                                    : stream.write_packet (payload)
+                                        .packet_name ("OversizePush")
+                                        .unreliable (3)
+                                        .async ();
             try {
                 co_await submission;
             }
@@ -151,7 +160,8 @@ token_t issue (const connect_token_verification_options_t &options)
     std::size_t size = 0;
     require (zlink_udp_issue_connect_token (
                protocol_id, client_id, &spot, 1, user_data.data (), user_data.size (), 30,
-               options.key.data (), options.key.size (), token.data (), token.size (), &size) == 0
+               options.key.data (), options.key.size (), token.data (), token.size (), &size)
+                 == 0
                && size == token.size (),
              "issue connect token");
     return token;
@@ -176,8 +186,11 @@ void receive_udp (zlink_udp_client &client, Visit visit, const char *description
     throw std::runtime_error (description);
 }
 
-stream_message_kind_t udp_request (zlink_udp_client &client, const stream_runtime_t &runtime,
-                                   const char *name, std::uint64_t seq, const std::string &json)
+stream_message_kind_t udp_request (zlink_udp_client &client,
+                                   const stream_runtime_t &runtime,
+                                   const char *name,
+                                   std::uint64_t seq,
+                                   const std::string &json)
 {
     const stream_header_t request (stream_message_kind_t::request, stream_codec_t::json,
                                    stream_header_flags_t::has_request_seq, seq, name);
@@ -213,7 +226,8 @@ std::string upper_scheme (std::string endpoint)
 {
     const auto end = endpoint.find ("://");
     for (std::size_t index = 0; index < end; ++index)
-        endpoint[index] = static_cast<char> (std::toupper (static_cast<unsigned char> (endpoint[index])));
+        endpoint[index] =
+          static_cast<char> (std::toupper (static_cast<unsigned char> (endpoint[index])));
     return endpoint;
 }
 
@@ -241,7 +255,8 @@ auto reliable_request (connector::connector_t &client, const char *name, const s
     return client.request (std::move (packet)).timeout (2s).submit<std::string> ();
 }
 
-void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime,
+void verify_udp_drops (zlink_udp_client &client,
+                       const stream_runtime_t &runtime,
                        metric_test::provider_t &metrics)
 {
     const auto submit = [&] (const stream_header_t &header, std::uint8_t channel,
@@ -255,14 +270,16 @@ void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime
                  "submit UDP drop probe");
     };
     submit (stream_header_t (stream_message_kind_t::request, stream_codec_t::json,
-                            stream_header_flags_t::has_request_seq, 4, "InvalidKind"), 4, 0);
+                             stream_header_flags_t::has_request_seq, 4, "InvalidKind"),
+            4, 0);
     stream_header_t stale (stream_message_kind_t::send, stream_codec_t::json,
                            stream_header_flags_t::none, std::nullopt, "StaleBinding");
     stale.with_actor_slot (1);
     submit (stale, 5, 2);
     // The host consumes these names itself, so an untrusted unreliable Send must not reach them.
     submit (stream_header_t (stream_message_kind_t::send, stream_codec_t::json,
-                             stream_header_flags_t::none, std::nullopt, auth_packet), 6, 0);
+                             stream_header_flags_t::none, std::nullopt, auth_packet),
+            6, 0);
 
     const auto deadline = std::chrono::steady_clock::now () + 3s;
     while (std::chrono::steady_clock::now () < deadline) {
@@ -274,8 +291,8 @@ void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime
                 continue;
             metric_test::validate_metric_contract ({metric});
             for (const auto &point : metric.point_data_attr_) {
-                const auto &sum = opentelemetry::nostd::get<metric_test::sdk::SumPointData> (
-                  point.point_data);
+                const auto &sum =
+                  opentelemetry::nostd::get<metric_test::sdk::SumPointData> (point.point_data);
                 reasons[opentelemetry::nostd::get<std::string> (point.attributes.at ("reason"))] =
                   opentelemetry::nostd::get<double> (sum.value_);
             }
@@ -340,10 +357,10 @@ try {
     } guard;
     auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
     zlink::framework::runtime::stream_host_service_t host (
-      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
-      runtime, runtime.snapshots (),
-      {{"game", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      1s, nullptr, {}, statuses);
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), runtime,
+      runtime.snapshots (),
+      {{"game", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}}, 1s,
+      nullptr, {}, statuses);
     host.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
     const auto actual = statuses->find (listener_kind_t::stream, "game").value ().endpoint;
@@ -360,8 +377,9 @@ try {
       zlink_udp_client_create (protocol_id, client_id), &zlink_udp_client_destroy);
     require (udp && zlink_udp_client_connect (udp.get (), token.data (), token.size ()) == 0,
              "submit UDP connect");
-    receive_udp (*udp, [] (const auto &event) { return event.type == ZLINK_UDP_CONNECTED; },
-                 "establish UDP transport");
+    receive_udp (
+      *udp, [] (const auto &event) { return event.type == ZLINK_UDP_CONNECTED; },
+      "establish UDP transport");
 
     connector::connector_options_t options;
     options.endpoint =
@@ -377,9 +395,11 @@ try {
     if (udp_first) {
         if (close_loser)
             reliable.close ();
-        require (udp_request (*udp, runtime, auth_packet, 1, json) == stream_message_kind_t::response,
+        require (udp_request (*udp, runtime, auth_packet, 1, json)
+                   == stream_message_kind_t::response,
                  "UDP authentication must accept an unspent token");
-        require (udp_request (*udp, runtime, "Oversize", 3, "{}") == stream_message_kind_t::response,
+        require (udp_request (*udp, runtime, "Oversize", 3, "{}")
+                   == stream_message_kind_t::response,
                  "oversize UDP session submission must leave the session open");
         require (udp_request (*udp, runtime, "BoundOversize", 5, "{}")
                    == stream_message_kind_t::response,
@@ -393,7 +413,8 @@ try {
                      "UDP authentication handler completed");
             const auto replay = reliable_request (reliable, auth_packet, json);
             require (!replay && replay.error ()->code == connector::error_code_t::remote_error
-                       && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
+                       && replay.error ()->message.find ("Authentication failed.")
+                            != std::string::npos,
                      "reliable authentication must reject the token committed by UDP");
         }
     } else {
@@ -405,8 +426,9 @@ try {
         if (!close_loser) {
             require (static_cast<bool> (reliable_request (reliable, "Barrier", "{}")),
                      "reliable authentication handler completed");
-            require (udp_request (*udp, runtime, auth_packet, 1, json) == stream_message_kind_t::error,
-                     "UDP authentication must reject the token committed by the reliable transport");
+            require (
+              udp_request (*udp, runtime, auth_packet, 1, json) == stream_message_kind_t::error,
+              "UDP authentication must reject the token committed by the reliable transport");
         }
     }
     reliable.close ();

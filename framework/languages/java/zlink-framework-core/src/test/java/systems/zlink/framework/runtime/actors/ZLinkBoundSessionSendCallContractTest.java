@@ -452,40 +452,68 @@ final class ZLinkBoundSessionSendCallContractTest {
         var relayed = new java.util.ArrayList<byte[]>();
         var delegate = spotNode(new AtomicInteger(), true);
         Class<ZLinkInternalSpotNode> type = ZLinkInternalSpotNode.class;
-        var remote = type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
-                (proxy, method, arguments) -> {
-                    switch (method.getName()) {
-                        case "hasRemoteActorBoundSessionRoute" -> {
-                            return true;
-                        }
-                        case "sendRemoteActorBoundSession" -> {
-                            var parts = (java.util.List<?>) arguments[1];
-                            relayed.add(((Message) parts.getFirst()).toByteArray());
-                            return CompletableFuture.completedFuture(null);
-                        }
-                        case "sendLocalActorBoundSessionAsync" ->
-                                throw new AssertionError("A remote route cannot submit locally");
-                        default -> {
-                            try {
-                                return method.invoke(delegate, arguments);
-                            } catch (java.lang.reflect.InvocationTargetException failure) {
-                                throw failure.getCause();
-                            }
-                        }
-                    }
-                }));
-        var actors = new ZLinkActorRuntime(remote, Map.of("probe", ProbeFactory.class), Map.of(),
-                Duration.ofSeconds(1), Duration.ofSeconds(1), new ZLinkJsonMessageSerializer(),
-                ZLinkHandlerActivator.reflection(), ZLinkStreamCodec.RAW, unusedAdmission());
-        var actor = actors.getOrCreateLocalActor("remote-push", ZLinkActor.class)
-                .toCompletableFuture().join().orElseThrow();
-        actors.bindNativeSession(actor, remote, actors.currentRef(actor),
-                RoutingId.from("session-node"), RoutingId.from("session-1"))
-                .toCompletableFuture().join();
+        var remote =
+                type.cast(
+                        Proxy.newProxyInstance(
+                                type.getClassLoader(),
+                                new Class<?>[] {type},
+                                (proxy, method, arguments) -> {
+                                    switch (method.getName()) {
+                                        case "hasRemoteActorBoundSessionRoute" -> {
+                                            return true;
+                                        }
+                                        case "sendRemoteActorBoundSession" -> {
+                                            var parts = (java.util.List<?>) arguments[1];
+                                            relayed.add(((Message) parts.getFirst()).toByteArray());
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                        case "sendLocalActorBoundSessionAsync" ->
+                                                throw new AssertionError(
+                                                        "A remote route cannot submit locally");
+                                        default -> {
+                                            try {
+                                                return method.invoke(delegate, arguments);
+                                            } catch (
+                                                    java.lang.reflect.InvocationTargetException
+                                                            failure) {
+                                                throw failure.getCause();
+                                            }
+                                        }
+                                    }
+                                }));
+        var actors =
+                new ZLinkActorRuntime(
+                        remote,
+                        Map.of("probe", ProbeFactory.class),
+                        Map.of(),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection(),
+                        ZLinkStreamCodec.RAW,
+                        unusedAdmission());
+        var actor =
+                actors.getOrCreateLocalActor("remote-push", ZLinkActor.class)
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        actors.bindNativeSession(
+                        actor,
+                        remote,
+                        actors.currentRef(actor),
+                        RoutingId.from("session-node"),
+                        RoutingId.from("session-1"))
+                .toCompletableFuture()
+                .join();
 
         actor.context().boundSession().send("payload").submit().toCompletableFuture().join();
-        actor.context().boundSession().send("payload").unreliable(255)
-                .submit().toCompletableFuture().join();
+        actor.context()
+                .boundSession()
+                .send("payload")
+                .unreliable(255)
+                .submit()
+                .toCompletableFuture()
+                .join();
 
         assertEquals(2, relayed.size());
         org.junit.jupiter.api.Assertions.assertArrayEquals(relayed.get(0), relayed.get(1));

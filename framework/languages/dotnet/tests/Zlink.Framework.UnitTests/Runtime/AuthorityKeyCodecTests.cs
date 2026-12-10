@@ -13,7 +13,9 @@ public sealed class AuthorityKeyCodecTests
     [Fact]
     public void AuthorityKeyCodec_matches_the_shared_golden_fixture()
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/authority-key-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/authority-key-v1.json"
+        );
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
         foreach (var item in fixture.RootElement.GetProperty("cases").EnumerateArray())

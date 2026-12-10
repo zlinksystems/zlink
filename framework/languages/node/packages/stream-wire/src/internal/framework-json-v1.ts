@@ -296,9 +296,7 @@ export function parseFrameworkJsonV1(
   }
   new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
-  return schema === undefined
-    ? parsed
-    : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+  return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
 }
 
 //  Sticky pattern shared across scans; matching happens synchronously so the
@@ -370,9 +368,7 @@ function visitJsonWireValue(
   decodeBytes?: (value: string) => Uint8Array
 ): unknown {
   if (schema.type === 'nullable') {
-    return value === null
-      ? null
-      : visitJsonWireValue(value, schema.value, path, decodeBytes);
+    return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
   }
   const validated = validateJsonWireValue(value, schema, path);
   switch (schema.type) {

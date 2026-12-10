@@ -8378,8 +8378,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception)
-                when (
-                    releasePreparation is not null
+                when (releasePreparation is not null
                     && exception.CancellationToken == deadline.Token
                     && !stop.IsCancellationRequested
                 )
@@ -9311,9 +9310,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 stateful.AuthorityOwnerGeneration,
                 stateful.OwnerLeaseGeneration
             );
-            var instanceOwnerId = stateful.MessageFollowHopCount == 0
-                ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
-                : null;
+            var instanceOwnerId =
+                stateful.MessageFollowHopCount == 0
+                    ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
+                    : null;
             var accepted = TryAcceptDirectSpot(
                 stateful.TargetSpotId,
                 stateful.TargetSpotGeneration,

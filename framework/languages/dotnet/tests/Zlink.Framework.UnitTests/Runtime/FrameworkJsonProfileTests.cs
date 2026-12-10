@@ -233,7 +233,9 @@ public sealed class FrameworkJsonProfileTests
     [Fact]
     public void Application_Dto_Required_Presence_Matches_Shared_Vectors()
     {
-        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-json-required-presence.txt");
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/framework-json-required-presence.txt"
+        );
 
         foreach (var line in File.ReadLines(path))
         {

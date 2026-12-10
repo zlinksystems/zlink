@@ -381,9 +381,9 @@ int verify_wait_observations (zlink::context_t &context,
     }
     if (const int failure = verify_request_terminal_races (); failure != 0)
         return failure;
-    return verify_typed_send_and_request (
-      context, endpoint, compressed_send_seen, uncompressed_send_seen,
-      server_thread, options, connector, runtime);
+    return verify_typed_send_and_request (context, endpoint, compressed_send_seen,
+                                          uncompressed_send_seen, server_thread, options, connector,
+                                          runtime);
 }
 
 int verify_manual_receive (

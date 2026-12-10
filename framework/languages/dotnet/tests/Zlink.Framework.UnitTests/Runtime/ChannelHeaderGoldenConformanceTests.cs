@@ -4,8 +4,9 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ChannelHeaderGoldenConformanceTests
 {
-    private static readonly string GoldenPath =
-        Common.FrameworkTestEnvironment.GetWirePath("golden/channel-header-v1.json");
+    private static readonly string GoldenPath = Common.FrameworkTestEnvironment.GetWirePath(
+        "golden/channel-header-v1.json"
+    );
 
     [Fact]
     public void Valid_golden_headers_decode_and_encode_exact_bytes()

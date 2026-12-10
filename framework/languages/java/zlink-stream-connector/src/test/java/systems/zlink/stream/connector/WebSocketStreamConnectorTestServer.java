@@ -69,9 +69,7 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                 () -> {
                     try {
                         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
-                        byte[] frame =
-                                ZLinkStreamWireProtocol.encodeFrame(
-                                        encodedHeader, payload);
+                        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
                         writeBinaryMessage(socket().getOutputStream(), frame);
                     } catch (Exception ex) {
                         throw new RuntimeException(ex);

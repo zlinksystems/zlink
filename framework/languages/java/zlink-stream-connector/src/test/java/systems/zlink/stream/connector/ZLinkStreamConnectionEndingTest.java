@@ -29,14 +29,12 @@ final class ZLinkStreamConnectionEndingTest {
     private static final long WAIT_SECONDS = 5;
 
     /**
-     * Spec 32 9, 12: a frame or header decode failure ends the connection with ProtocolError, and a transport read failure with TransportError. The pending
-     * request fails with Disconnected whatever ended the connection.
+     * Spec 32 9, 12: a frame or header decode failure ends the connection with ProtocolError, and a
+     * transport read failure with TransportError. The pending request fails with Disconnected
+     * whatever ended the connection.
      */
     @ParameterizedTest
-    @CsvSource({
-        "decode, PROTOCOL_ERROR",
-        "readFailure, TRANSPORT_ERROR"
-    })
+    @CsvSource({"decode, PROTOCOL_ERROR", "readFailure, TRANSPORT_ERROR"})
     void aReceiveFailureEndsTheConnectionWithTheReasonDecidedWhereItOccurs(
             String failure, ZLinkStreamCloseReason expected) throws Exception {
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
@@ -185,7 +183,11 @@ final class ZLinkStreamConnectionEndingTest {
                     body[index] = (byte) index;
                 }
                 var send = new ZLinkStreamEncodedPayload("Large", Message.from(body), Map.of());
-                connector.send(send).submit().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                connector
+                        .send(send)
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
                 var sent = server.readApplicationFrameAsync().get(WAIT_SECONDS, TimeUnit.SECONDS);
                 assertEquals("Large", sent.header().name());
                 assertArrayEquals(body, sent.payload());

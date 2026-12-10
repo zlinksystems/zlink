@@ -80,8 +80,12 @@ final class ZLinkSessionActorReplacementControlOrderTest {
                 stream.controlNames());
         assertEquals(
                 List.of(1, 1, 1, 2, 2),
-                List.of(stream.controlSlot(0), stream.controlSlot(1), stream.controlSlot(2),
-                        stream.controlSlot(3), stream.controlSlot(4)));
+                List.of(
+                        stream.controlSlot(0),
+                        stream.controlSlot(1),
+                        stream.controlSlot(2),
+                        stream.controlSlot(3),
+                        stream.controlSlot(4)));
     }
 
     private static void await(BooleanSupplier condition, String message) {

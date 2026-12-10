@@ -160,7 +160,9 @@ public sealed partial class StatefulServiceRuntimeTests
     [Fact]
     public void FrameworkMultipartGoldenFixtureMatchesTheManagedCodec()
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-multipart-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/framework-multipart-v1.json"
+        );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
         var valid = document.RootElement.GetProperty("valid")[0];

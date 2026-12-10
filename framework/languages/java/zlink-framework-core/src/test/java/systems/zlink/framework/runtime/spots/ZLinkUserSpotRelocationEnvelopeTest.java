@@ -149,12 +149,12 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
 
     /**
      * Golden A (canonical-wire-regressions-v1): the PREPARE (command 40) Java sends carries the
-     * target application version the source put into the User Spot envelope. The send path is
-     * the production envelope encoder, the envelope decoder the source state machine reads, and
-     * the hand-written command 40 encoder. The PREPARE fields mirror the state machine's
-     * projection (ZLinkCanonicalRelocationStateMachine source prepare): object fence from the
-     * primary participant and the envelope, application version from the envelope. The manifest
-     * describes the golden payload, because golden A's manifest is not that of an envelope.
+     * target application version the source put into the User Spot envelope. The send path is the
+     * production envelope encoder, the envelope decoder the source state machine reads, and the
+     * hand-written command 40 encoder. The PREPARE fields mirror the state machine's projection
+     * (ZLinkCanonicalRelocationStateMachine source prepare): object fence from the primary
+     * participant and the envelope, application version from the envelope. The manifest describes
+     * the golden payload, because golden A's manifest is not that of an envelope.
      */
     @Test
     void prepareSendPathMatchesCanonicalWireRegressionTargetVersion() throws Exception {

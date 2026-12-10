@@ -170,8 +170,8 @@ class stream_runtime_t
     static std::vector<std::uint8_t> encode_actor_bound_payload (std::uint16_t actor_slot,
                                                                  std::string_view actor_id);
     static std::vector<std::uint8_t> encode_actor_unbound_payload (std::uint16_t actor_slot);
-    static std::vector<std::uint8_t> encode_actor_generation_payload (
-      std::uint16_t actor_slot, std::uint16_t generation);
+    static std::vector<std::uint8_t> encode_actor_generation_payload (std::uint16_t actor_slot,
+                                                                      std::uint16_t generation);
     task_t<void> write_admission_packet (stream_t stream,
                                          const char *packet_name,
                                          const nlohmann::json &payload,
@@ -183,7 +183,7 @@ class stream_runtime_t
     static void propagate_flow (stream_header_t &header);
     static result_t<void> validate_header (const stream_header_t &header);
     static result_t<message_t> decode_compressed_packet (const zlink::message_t &payload,
-                                                           const stream_state_t &state);
+                                                         const stream_state_t &state);
 
     stream_t open_session (std::string stream_name,
                            std::stop_token shutdown_cancellation = {},

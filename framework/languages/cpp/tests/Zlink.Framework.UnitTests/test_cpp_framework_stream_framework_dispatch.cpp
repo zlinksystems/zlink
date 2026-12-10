@@ -755,14 +755,14 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     const auto bound_control_deadline =
       std::chrono::steady_clock::now () + std::chrono::seconds (2);
     auto bound_headers = runtime.written_headers (actor_stream);
-    while (bound_headers.size () < 2 && std::chrono::steady_clock::now () < bound_control_deadline) {
+    while (bound_headers.size () < 2
+           && std::chrono::steady_clock::now () < bound_control_deadline) {
         std::this_thread::yield ();
         bound_headers = runtime.written_headers (actor_stream);
     }
     if (!first_bind || !repeated_bind || bound_headers.size () != 2
         || bound_headers[0].kind () != stream_message_kind_t::control
-        || bound_headers[0].packet_name () != "$zlink.actor.bound"
-        || bound_headers[0].actor_slot ()
+        || bound_headers[0].packet_name () != "$zlink.actor.bound" || bound_headers[0].actor_slot ()
         || bound_headers[1].kind () != stream_message_kind_t::control
         || bound_headers[1].packet_name () != "$zlink.actor.generation"
         || bound_headers[1].actor_slot ()) {

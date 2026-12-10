@@ -9,6 +9,8 @@ import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.streams.ZLinkConnectTokenClaims;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -17,8 +19,6 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,13 +69,14 @@ final class ZLinkUdpConnectTokenOpener {
         nativeKey.copyFrom(MemorySegment.ofArray(key));
         try {
             return (int)
-                            Native.open().invokeExact(
-                                    protocolId,
-                                    input,
-                                    input.byteSize(),
-                                    nativeKey,
-                                    nativeKey.byteSize(),
-                                    output)
+                            Native.open()
+                                    .invokeExact(
+                                            protocolId,
+                                            input,
+                                            input.byteSize(),
+                                            nativeKey,
+                                            nativeKey.byteSize(),
+                                            output)
                     == 0;
         } catch (RuntimeException | Error failure) {
             throw failure;

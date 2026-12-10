@@ -227,11 +227,19 @@ final class StreamSessionTest {
                             Map.of());
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(ping), new byte[0]));
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(bound), boundBody));
-            var generation = new ZLinkStreamHeader(ZLinkStreamMessageKind.CONTROL,
-                    ZLinkStreamCodec.RAW, EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                    Optional.empty(), "$zlink.actor.generation", Map.of());
-            peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(generation),
-                    new byte[] {1, 0, 1, 0, 1}));
+            var generation =
+                    new ZLinkStreamHeader(
+                            ZLinkStreamMessageKind.CONTROL,
+                            ZLinkStreamCodec.RAW,
+                            EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                            Optional.empty(),
+                            "$zlink.actor.generation",
+                            Map.of());
+            peer.getOutputStream()
+                    .write(
+                            frame(
+                                    ZLinkStreamHeaderCodec.encode(generation),
+                                    new byte[] {1, 0, 1, 0, 1}));
             peer.getOutputStream().flush();
 
             assertBoundControl(client, "player-1");
@@ -1292,8 +1300,11 @@ final class StreamSessionTest {
         assertEquals(ZLinkStreamMessageKind.CONTROL, generation.header().kind());
         assertEquals("$zlink.actor.generation", generation.header().packetName());
         org.junit.jupiter.api.Assertions.assertArrayEquals(
-                ByteBuffer.allocate(5).put((byte) 1).putShort((short) slot)
-                        .putShort((short) 1).array(),
+                ByteBuffer.allocate(5)
+                        .put((byte) 1)
+                        .putShort((short) slot)
+                        .putShort((short) 1)
+                        .array(),
                 generation.body());
     }
 

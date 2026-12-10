@@ -88,8 +88,8 @@ void exercise_preparation_expiry (expiry_case_t scenario)
         const auto native = target_spots.native_node ();
         ASSERT_TRUE (native);
         host_access_t::observe_actor_join_prepare (
-          *native, actor_id, queued || late ? join_prepare_stage_t::received
-                                            : join_prepare_stage_t::accepted,
+          *native, actor_id,
+          queued || late ? join_prepare_stage_t::received : join_prepare_stage_t::accepted,
           [prepare_paused, release_prepare] (clock_t::time_point received_at) {
               // PREPARE keeps the batch claim until validation returns. Suspend
               // the callback so State stays queued while other lanes can run.
@@ -155,8 +155,8 @@ void exercise_preparation_expiry (expiry_case_t scenario)
                                              [&] { return !evidence->completions.empty (); }));
     ASSERT_EQ (evidence->completions.size (), 1u);
     if (!sweep_first && !late && !source_deadline) {
-        EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (
-          evidence->completions.front ()));
+        EXPECT_TRUE (
+          std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.front ()));
         EXPECT_EQ (evidence->completion_owners.front (), second_rid);
         EXPECT_EQ (restore->calls.load (), 1);
         return;
@@ -165,7 +165,7 @@ void exercise_preparation_expiry (expiry_case_t scenario)
     const auto *failure = std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
     ASSERT_NE (failure, nullptr);
     EXPECT_EQ (failure->error_kind, source_deadline ? fw::framework_error_kind_t::deadline_exceeded
-                                                   : fw::framework_error_kind_t::unavailable);
+                                                    : fw::framework_error_kind_t::unavailable);
     EXPECT_EQ (evidence->completion_owners.front (), first_rid);
 }
 } // namespace

@@ -22,14 +22,17 @@ record ZLinkBoundSessionSendOptions(
         ZLinkStreamCodec codec,
         int unreliableChannel) {
     ZLinkBoundSessionSendOptions(
-            String defaultPacketName, Map<String, String> metadata,
-            Optional<String> packetName, ZLinkStreamCodec codec) {
+            String defaultPacketName,
+            Map<String, String> metadata,
+            Optional<String> packetName,
+            ZLinkStreamCodec codec) {
         this(defaultPacketName, metadata, packetName, codec, -1);
     }
 
     ZLinkBoundSessionSendOptions withUnreliableChannel(int channel) {
         ZLinkOneWayCalls.validateUnreliableChannel(channel);
-        return new ZLinkBoundSessionSendOptions(defaultPacketName, metadata, packetName, codec, channel);
+        return new ZLinkBoundSessionSendOptions(
+                defaultPacketName, metadata, packetName, codec, channel);
     }
 
     static ZLinkBoundSessionSendOptions create(String defaultPacketName, ZLinkStreamCodec codec) {

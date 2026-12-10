@@ -32,15 +32,21 @@ class host_fixture_t
                              std::string bind_endpoint = {},
                              std::string fallback_endpoint = {},
                              bool websocket_peer = false) :
-        runtime (make_runtime (std::move (verification), authentication_name, tls,
-                               std::move (bind_endpoint), std::move (fallback_endpoint), websocket_peer)),
+        runtime (make_runtime (std::move (verification),
+                               authentication_name,
+                               tls,
+                               std::move (bind_endpoint),
+                               std::move (fallback_endpoint),
+                               websocket_peer)),
         host (std::make_shared<runtime::runtime_failure_collector_t> (),
               runtime,
               runtime.snapshots (),
               {{"token-session",
                 [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
                {websocket_session_name,
-                [this] (service_provider_t &) -> packet_stream_session_t & { return websocket_session; }}},
+                [this] (service_provider_t &) -> packet_stream_session_t & {
+                    return websocket_session;
+                }}},
               1s,
               nullptr,
               {},
@@ -208,8 +214,8 @@ void shared_record ()
     const auto token = issue ();
     auto tls = connect (fixture, node_name, true);
     auto websocket = connect (fixture, websocket_node_name, true);
-    auto first = std::async (std::launch::async,
-                             [&] { return authenticate (tls, auth_packet, token); });
+    auto first =
+      std::async (std::launch::async, [&] { return authenticate (tls, auth_packet, token); });
     const auto entered = reserved.task ().result_for (3s);
     if (!entered || !*entered) {
         release.complete (result_t<void>::success ());
@@ -256,11 +262,14 @@ void shared_record_committed ()
     const auto token = issue ();
     auto tls = connect (fixture, node_name, true);
     const auto accepted = authenticate (tls, auth_packet, token);
-    require (accepted && accepted.value () == "ok", "TLS node verified the token and bound the Actor");
+    require (accepted && accepted.value () == "ok",
+             "TLS node verified the token and bound the Actor");
     // A reply can reach the client before authentication finishes. The next handler on
     // the same session runs after the authentication handler completes and commits.
     const auto completed = tls.request (std::vector<std::uint8_t>{})
-                             .packet_name (other_packet).timeout (3s).submit<std::string> ();
+                             .packet_name (other_packet)
+                             .timeout (3s)
+                             .submit<std::string> ();
     require (completed && completed.value () == "ok", "TLS authentication handler completed");
     tls.close ();
 
@@ -283,11 +292,10 @@ void shared_record_committed ()
 
 void configuration ()
 {
-    const auto reject_udp = [] (connect_token_verification_options_t verification,
-                                std::string bind, std::string fallback,
-                                std::string_view expected) {
-        host_fixture_t fixture (std::move (verification), true, false,
-                                std::move (bind), std::move (fallback));
+    const auto reject_udp = [] (connect_token_verification_options_t verification, std::string bind,
+                                std::string fallback, std::string_view expected) {
+        host_fixture_t fixture (std::move (verification), true, false, std::move (bind),
+                                std::move (fallback));
         try {
             fixture.start ();
         }
@@ -308,14 +316,12 @@ void configuration ()
     udp.enabled = false;
     reject_udp (udp, "udp://127.0.0.1:0", "tls://127.0.0.1:0",
                 "requires connect token verification");
-    reject_udp (options (), "udp://127.0.0.1:0", "tcp://127.0.0.1:0",
-                "TLS or WSS");
+    reject_udp (options (), "udp://127.0.0.1:0", "tcp://127.0.0.1:0", "TLS or WSS");
     reject_udp (options (), "udp://127.0.0.1:0", {}, "TLS or WSS");
     // Schemes are case-insensitive, so the same rules apply to the uppercase forms.
     reject_udp (options (), "UDP://127.0.0.1:0", "TCP://127.0.0.1:0", "TLS or WSS");
     reject_udp (options (), "TCP://127.0.0.1:0", "TLS://127.0.0.1:0", "requires a UDP bind");
-    reject_udp (options (), "tcp://127.0.0.1:0", "tls://127.0.0.1:0",
-                "requires a UDP bind");
+    reject_udp (options (), "tcp://127.0.0.1:0", "tls://127.0.0.1:0", "requires a UDP bind");
     auto invalid = options ();
     invalid.key.clear ();
     reject (std::move (invalid), "startup rejected a missing current key");

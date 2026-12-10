@@ -371,9 +371,9 @@ int main ()
     gate.require (stream_host_core.find ("stream_session_error_t::transport_error")
                     != std::string::npos,
                   "IMP-CP-08", "STREAM host does not classify a session transport failure");
-    gate.require (
-      stream_host_core.find ("_runtime.dispatch_error_async (") != std::string::npos,
-      "IMP-CP-08", "STREAM host does not dispatch a session transport failure callback");
+    gate.require (stream_host_core.find ("_runtime.dispatch_error_async (") != std::string::npos,
+                  "IMP-CP-08",
+                  "STREAM host does not dispatch a session transport failure callback");
 
     /* IMP-CP-05 — automatic RouteMesh discovery uses MeshNode descriptors. */
     gate.require (

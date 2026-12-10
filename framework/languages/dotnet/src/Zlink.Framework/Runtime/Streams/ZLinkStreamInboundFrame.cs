@@ -2,7 +2,10 @@ using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Streams;
 
-internal readonly record struct ZLinkStreamUnreliableMetadata(byte Channel, ushort BindingGeneration);
+internal readonly record struct ZLinkStreamUnreliableMetadata(
+    byte Channel,
+    ushort BindingGeneration
+);
 
 internal sealed class ZLinkStreamInboundFrame(
     Message header,

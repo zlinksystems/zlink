@@ -532,17 +532,14 @@ encode_actor_packet (const runtime::messaging::envelope_header_t &header, zlink:
     stream_header_view_t wire{
       {header.kind == message_kind_t::command ? stream_message_kind_t::send
                                               : stream_message_kind_t::request,
-       stream_codec_from_content_type (header.content_type),
-       stream_header_flags_t::none,
+       stream_codec_from_content_type (header.content_type), stream_header_flags_t::none,
        header.kind == message_kind_t::command ? std::nullopt
                                               : std::make_optional (actor_wire_request_sequence),
        header.message_name,
        header.correlation_id.empty ()
          ? std::nullopt
          : std::make_optional (std::string_view (header.correlation_id)),
-       std::nullopt,
-       std::nullopt,
-       std::nullopt},
+       std::nullopt, std::nullopt, std::nullopt},
       header.metadata.values ()};
     // Match the owning header's empty-id and incomplete-pair semantics.
     if (header.flow_id && header.flow_origin) {
@@ -575,8 +572,8 @@ result_t<runtime::messaging::envelope_header_t> decode_actor_packet_header (
         return result_t<envelope_header_t>::failure (
           framework_error_kind_t::protocol_error,
           "Actor STREAM kind does not match its service command");
-    header.kind = wire.kind == stream_message_kind_t::send ? message_kind_t::command
-                                                           : message_kind_t::request;
+    header.kind =
+      wire.kind == stream_message_kind_t::send ? message_kind_t::command : message_kind_t::request;
     header.channel_name = header_text_t::view (actor_message_channel_name);
     header.content_type = header_text_t::view (stream_content_type (wire.codec));
     header.message_name = wire.packet_name;

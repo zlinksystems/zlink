@@ -48,7 +48,9 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, send.Error.Code);
         ZlinkStreamFrameCodec.ValidateSendFrame(
             ushort.MaxValue,
-            ZlinkStreamFrameCodec.MaxFrameLength - ZlinkStreamFrameCodec.PrefixSize - ushort.MaxValue
+            ZlinkStreamFrameCodec.MaxFrameLength
+                - ZlinkStreamFrameCodec.PrefixSize
+                - ushort.MaxValue
         );
 
         var connection = new ScriptedConnection();

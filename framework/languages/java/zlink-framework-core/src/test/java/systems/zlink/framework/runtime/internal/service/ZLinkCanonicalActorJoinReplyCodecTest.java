@@ -11,15 +11,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 /**
  * Golden-vector conformance for {@link ZLinkCanonicalActorJoinReplyCodec} against the shared
- * actor-join-reply-tail fixture (framework/runtime/wire/golden/actor-join-reply-v1.json), which
- * is consumed identically by node's decodeStatefulReply.
+ * actor-join-reply-tail fixture (framework/runtime/wire/golden/actor-join-reply-v1.json), which is
+ * consumed identically by node's decodeStatefulReply.
  */
 final class ZLinkCanonicalActorJoinReplyCodecTest {
     @Test

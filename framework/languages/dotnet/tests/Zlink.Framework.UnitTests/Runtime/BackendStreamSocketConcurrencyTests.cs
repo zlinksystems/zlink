@@ -14,7 +14,10 @@ public sealed class BackendStreamSocketConcurrencyTests
         await using var context = Systems.Zlink.Zlink.CreateContext();
         var socket = context.CreateStreamSocket();
         await using var backend = new ZLinkBackendStreamSocketWrapper(
-            socket, null!, new ZLinkMeshCompletionTable(), ownsNode: false
+            socket,
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
         );
 
         backend.Bind("tcp://127.0.0.1:0");

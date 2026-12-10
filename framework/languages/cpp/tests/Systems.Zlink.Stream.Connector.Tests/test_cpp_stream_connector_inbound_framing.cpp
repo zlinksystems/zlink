@@ -389,8 +389,8 @@ int verify_protocol_close ()
 }
 
 static int verify_large_payload_round_trip_for (zlink::stream_connector::transport_t transport,
-                                               std::string_view scheme,
-                                               std::string_view path = {})
+                                                std::string_view scheme,
+                                                std::string_view path = {})
 {
     namespace asio = boost::asio;
     namespace beast = boost::beast;
@@ -399,8 +399,8 @@ static int verify_large_payload_round_trip_for (zlink::stream_connector::transpo
 
     asio::io_context io;
     tcp::acceptor acceptor (io, {asio::ip::address_v4::loopback (), 0});
-    const auto endpoint = std::string (scheme) + "://127.0.0.1:"
-                          + std::to_string (acceptor.local_endpoint ().port ())
+    const auto endpoint = std::string (scheme)
+                          + "://127.0.0.1:" + std::to_string (acceptor.local_endpoint ().port ())
                           + std::string (path);
     callback_latch_t release_server;
     joining_thread_t server ([&] {
@@ -427,8 +427,7 @@ static int verify_large_payload_round_trip_for (zlink::stream_connector::transpo
         if (transport == sc::transport_t::tls) {
             asio::ssl::context context (asio::ssl::context::tls_server);
             context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
-            context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY,
-                                          asio::ssl::context::pem);
+            context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY, asio::ssl::context::pem);
             asio::ssl::stream<tcp::socket> stream (std::move (socket), context);
             stream.handshake (asio::ssl::stream_base::server, error);
             echo_stream (stream);
@@ -487,8 +486,9 @@ static int verify_large_payload_round_trip_for (zlink::stream_connector::transpo
 int verify_large_payload_round_trip ()
 {
     using zlink::stream_connector::transport_t;
-    if (const int failure = verify_large_payload_round_trip_for (
-          transport_t::websocket, "ws", "/stream"); failure != 0)
+    if (const int failure =
+          verify_large_payload_round_trip_for (transport_t::websocket, "ws", "/stream");
+        failure != 0)
         return failure;
     if (const int failure = verify_large_payload_round_trip_for (transport_t::tcp, "tcp");
         failure != 0)

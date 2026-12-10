@@ -26,7 +26,13 @@ public sealed class AggregateInventoryGoldenConformanceTests
         );
         var store = new ZLinkInMemoryProviderLocationStore();
         var fence = new ZLinkAggregateFence(Guid.Parse("01234567-89ab-cdef-0123-456789abcdef"), 1);
-        var digest = await ZLinkAggregateInventory.SealAsync(store, "golden:", fence, [participant], default);
+        var digest = await ZLinkAggregateInventory.SealAsync(
+            store,
+            "golden:",
+            fence,
+            [participant],
+            default
+        );
         Assert.Equal(expected.GetProperty("digestSha256").GetString(), digest);
         Assert.Equal(expected.GetProperty("sourceInventorySha256").GetString(), digest);
         var rootKey = ZLinkAggregateInventory.RootKey("golden:", fence);
@@ -36,6 +42,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
         var found = Assert.Single(records.Value.Items, item => item.Key == rootKey);
         Assert.Equal(Hex(expected, "rootJcsHex"), found.Value.Bytes.ToArray());
     }
+
     [Fact]
     public void StandaloneActorCommitMatchesGolden()
     {

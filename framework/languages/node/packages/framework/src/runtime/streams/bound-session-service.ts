@@ -84,7 +84,12 @@ export class ZLinkBoundSessionService {
     throwIfAborted(signal);
     if (unreliableChannel !== undefined) {
       const result = await this.submitLocalBoundSession(
-        actorId, message, packetName, metadata, signal, unreliableChannel
+        actorId,
+        message,
+        packetName,
+        metadata,
+        signal,
+        unreliableChannel
       );
       if (result.status !== ZLinkSubmitStatus.TargetNotFound) return result;
     }
@@ -139,10 +144,16 @@ export class ZLinkBoundSessionService {
       return (
         (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
           throwIfAborted(signal);
-          const generation = unreliableChannel === undefined
-            ? undefined
-            : current.context.udpBindingGenerationForSlot(current.actorSlot);
-          return captureBoundSessionSubmission(current.context, actorId, unreliableChannel, generation)(frame);
+          const generation =
+            unreliableChannel === undefined
+              ? undefined
+              : current.context.udpBindingGenerationForSlot(current.actorSlot);
+          return captureBoundSessionSubmission(
+            current.context,
+            actorId,
+            unreliableChannel,
+            generation
+          )(frame);
         })) ?? { status: ZLinkSubmitStatus.TargetNotFound }
       );
     } finally {

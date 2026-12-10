@@ -25,7 +25,6 @@ import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -260,8 +259,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
 
     private static byte[] command(int command) throws Exception {
         var file = ZLinkWireFiles.golden("relocation-control-v1.json");
-        for (var entry :
-                new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
+        for (var entry : new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
             if (entry.path("command").asInt() == command)
                 return HexFormat.of().parseHex(entry.path("hex").asText());
         }

@@ -145,7 +145,8 @@ public sealed class ContractSurfaceCoverage
             SemanticBindingContext.MetadataReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
         );
-        var errors = compilation.GetDiagnostics()
+        var errors = compilation
+            .GetDiagnostics()
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .ToArray();
         Assert.Collection(

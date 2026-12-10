@@ -456,7 +456,9 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public void GeneratedLivenessFixtures_DecodeWithExactErrors()
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/service-decoder-fixtures-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/service-decoder-fixtures-v1.json"
+        );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
         foreach (var fixture in document.RootElement.GetProperty("canonical").EnumerateArray())

@@ -823,8 +823,13 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         if (binding == null || !binding.actor().equals(actor)) {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
-        return binding.stream().sendBoundSessionPushAsync(
-                binding.sessionRid(), binding.actorSlot(), parts, channel, binding.udpGeneration());
+        return binding.stream()
+                .sendBoundSessionPushAsync(
+                        binding.sessionRid(),
+                        binding.actorSlot(),
+                        parts,
+                        channel,
+                        binding.udpGeneration());
     }
 
     @Override

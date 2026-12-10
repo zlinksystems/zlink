@@ -129,7 +129,8 @@ throw_core_submit_failure (const zlink::submit_error_t &error, bool udp, bool ad
           detail::boundary_error_t::message_size, "STREAM unreliable body exceeds the UDP limit"));
     }
     throw runtime::messaging::map_submit_result_exception (
-      admitted ? runtime::messaging::map_submit_completion_result (error.result ()) : error.result (),
+      admitted ? runtime::messaging::map_submit_completion_result (error.result ())
+               : error.result (),
       error.what ());
 }
 
@@ -173,10 +174,11 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
             }
             if (udp) {
                 using codec = detail::stream_runtime_t;
-                if (_core_socket->send_unreliable (
-                      rid, header.unreliable->channel, header.unreliable->binding_generation,
-                      codec::frame_header_length (encoded_frame),
-                      std::span<const std::uint8_t> (encoded_frame).subspan (codec::frame_prefix_size)))
+                if (_core_socket->send_unreliable (rid, header.unreliable->channel,
+                                                   header.unreliable->binding_generation,
+                                                   codec::frame_header_length (encoded_frame),
+                                                   std::span<const std::uint8_t> (encoded_frame)
+                                                     .subspan (codec::frame_prefix_size)))
                     co_return;
             }
             auto frame = zlink::message_t::from (std::move (encoded_frame));
@@ -278,16 +280,18 @@ void stream_host_service_t::listener_t::reject_core_session (const zlink::routin
 
 // graceful-drain-handoff §5: a draining node answers a brand-new connection with
 // session-closing(server_drain) and closes it, as the Asio listener does.
-void stream_host_service_t::listener_t::reject_core_session_for_drain (const zlink::routing_id_t &rid)
+void stream_host_service_t::listener_t::reject_core_session_for_drain (
+  const zlink::routing_id_t &rid)
 {
     stream_t transport;
     _runtime.attach_transport_writer (
       transport, [this, rid] (const stream_header_t &header, const zlink::message_t &payload) {
           return send_core_frame (rid, header, payload);
       });
-    _runtime.send_session_closing (
-      transport, stream_close_reason_t::server_drain, "node is draining",
-      [self = shared_from_this (), rid] { self->request_core_peer_disconnect (rid, "server_drain"); });
+    _runtime.send_session_closing (transport, stream_close_reason_t::server_drain,
+                                   "node is draining", [self = shared_from_this (), rid] {
+                                       self->request_core_peer_disconnect (rid, "server_drain");
+                                   });
 }
 
 void stream_host_service_t::listener_t::run_core_stream ()
@@ -300,9 +304,11 @@ void stream_host_service_t::listener_t::run_core_stream ()
         _core_socket->options ().recv_mode (zlink::stream_recv_mode_t::packet);
         if (stream_host_detail::stream_uses_tls (_endpoint)) {
             if (_stream.tls_certificate_file.empty () || _stream.tls_private_key_file.empty ())
-                throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                             "STREAM TLS endpoint requires certificate and private key");
-            _core_socket->set_tls_server (_stream.tls_certificate_file, _stream.tls_private_key_file,
+                throw framework_exception_t (
+                  framework_error_kind_t::protocol_error,
+                  "STREAM TLS endpoint requires certificate and private key");
+            _core_socket->set_tls_server (_stream.tls_certificate_file,
+                                          _stream.tls_private_key_file,
                                           _stream.tls_require_client_certificate);
         }
         if (stream_host_detail::stream_uses_udp (_endpoint)) {
@@ -412,7 +418,7 @@ void stream_host_service_t::listener_t::run_core_stream ()
                     if (batch.exhausted ())
                         break;
                 }
-                permits.reset ();   // unused permits return to the queue
+                permits.reset ();    // unused permits return to the queue
                 wake_scope.reset (); // dispatch pending work once for the batch
                 if ((revents & pollerr) != 0 && (revents & pollin) == 0)
                     break;
@@ -482,8 +488,9 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
         reject_core_session_for_drain (*monitor_event.routing_id);
     } else if (stream_host_connection_ready (monitor_event)) {
         try {
-            get_or_create_core_session (*monitor_event.routing_id, session_liveness_t::clock_t::now (),
-                                        nullptr, monitor_event.local_addr, monitor_event.remote_addr);
+            get_or_create_core_session (*monitor_event.routing_id,
+                                        session_liveness_t::clock_t::now (), nullptr,
+                                        monitor_event.local_addr, monitor_event.remote_addr);
         }
         catch (const std::exception &) {
             report_control_failure ([] { return std::current_exception (); });
@@ -532,8 +539,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
         return {};
     }
     auto &actors = scope.provider ().get_required<session_actor_manager_t> ();
-    auto stream = _runtime.open_session (
-      _stream.name, _shutdown_cancellation, _connect_token_verification);
+    auto stream =
+      _runtime.open_session (_stream.name, _shutdown_cancellation, _connect_token_verification);
     if (stream_host_detail::stream_uses_udp (_endpoint)) {
         _runtime.attach_udp_transport (stream, [listener = weak_from_this ()] {
             if (const auto owner = listener.lock ())
@@ -543,7 +550,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     _runtime.mark_connection_open (stream);
     _runtime.set_session_identity (
       stream, rid,
-      local_address.empty () ? std::nullopt : std::optional<std::string> (std::move (local_address)),
+      local_address.empty () ? std::nullopt
+                             : std::optional<std::string> (std::move (local_address)),
       remote_address.empty () ? std::nullopt
                               : std::optional<std::string> (std::move (remote_address)));
     detail::session_actor_manager_access_t::attach (actors, stream);
@@ -579,14 +587,16 @@ stream_host_service_t::listener_t::get_or_create_core_session (
               co_return;
           });
         auto replacement = register_replacement_session (
-          rid, created->stream, [this, rid] { request_core_peer_disconnect (rid, "transport_error"); },
+          rid, created->stream,
+          [this, rid] { request_core_peer_disconnect (rid, "transport_error"); },
           [weak = std::weak_ptr<core_session_t> (created)] (stream_t &dispatch_stream,
                                                             std::string actor_id) {
               const auto owner = weak.lock ();
               if (!owner || owner->session == nullptr) {
                   return task_t<void> (result_t<void>::success ());
               }
-              return owner->session->on_actor_binding_replaced (dispatch_stream, std::move (actor_id));
+              return owner->session->on_actor_binding_replaced (dispatch_stream,
+                                                                std::move (actor_id));
           });
         created->replacement = replacement;
         detail::session_actor_manager_access_t::bind_native (
@@ -716,32 +726,33 @@ void stream_host_service_t::listener_t::begin_core_session_close (
 
         const auto session_rid = current->stream.routing_id ().value_or (
           zlink::routing_id_t::from (current->stream.session_id ()));
-        auto after_retirement = [this, retirement_id, current, dispatch_disconnected, disconnect_reason] {
-              auto finalize = [this, retirement_id, current] (const result_t<void> &) {
-                  finalize_core_session (retirement_id, current);
-              };
-              if (dispatch_disconnected) {
-                  auto disconnected = [this, current, finalize] (const result_t<void> &) {
-                      auto submitted = _runtime.dispatch_disconnected_async (
-                        *current->session, current->stream, finalize);
-                      if (!submitted)
-                          finalize (submitted);
-                  };
-                  if (disconnect_reason) {
-                      stream_error_t error (stream_session_error_t::transport_error,
-                                            "STREAM disconnected");
-                      error._disconnect_reason = disconnect_reason;
-                      auto submitted = _runtime.dispatch_error_async (
-                        *current->session, current->stream, error, disconnected);
-                      if (!submitted)
-                          disconnected (submitted);
-                  } else {
-                      disconnected (result_t<void>::success ());
-                  }
-              } else {
-                  finalize (result_t<void>::success ());
-              }
-          };
+        auto after_retirement = [this, retirement_id, current, dispatch_disconnected,
+                                 disconnect_reason] {
+            auto finalize = [this, retirement_id, current] (const result_t<void> &) {
+                finalize_core_session (retirement_id, current);
+            };
+            if (dispatch_disconnected) {
+                auto disconnected = [this, current, finalize] (const result_t<void> &) {
+                    auto submitted = _runtime.dispatch_disconnected_async (
+                      *current->session, current->stream, finalize);
+                    if (!submitted)
+                        finalize (submitted);
+                };
+                if (disconnect_reason) {
+                    stream_error_t error (stream_session_error_t::transport_error,
+                                          "STREAM disconnected");
+                    error._disconnect_reason = disconnect_reason;
+                    auto submitted = _runtime.dispatch_error_async (
+                      *current->session, current->stream, error, disconnected);
+                    if (!submitted)
+                        disconnected (submitted);
+                } else {
+                    disconnected (result_t<void>::success ());
+                }
+            } else {
+                finalize (result_t<void>::success ());
+            }
+        };
         if (current->transport_connection)
             retire_actor_session_bindings_async (*current->transport_connection, session_rid,
                                                  *current->actors, std::move (after_retirement));
@@ -1005,8 +1016,8 @@ bool stream_host_service_t::listener_t::process_core_packet (
     const auto rid = *packet.routing_id ();
     auto header_bytes = packet.header ().to_bytes ();
     auto decoded = _runtime.decode_header (header_bytes);
-    const auto udp = stream_host_detail::stream_uses_udp (_endpoint)
-      ? packet.udp_message_info () : std::nullopt;
+    const auto udp =
+      stream_host_detail::stream_uses_udp (_endpoint) ? packet.udp_message_info () : std::nullopt;
     if (!decoded) {
         if (!udp)
             disconnect_core_peer (rid, "protocol_error");
@@ -1020,8 +1031,8 @@ bool stream_host_service_t::listener_t::process_core_packet (
             record_unreliable_drop ("invalid_kind");
             return false;
         }
-        decoded.value ().unreliable = detail::stream_unreliable_t{
-          udp->channel, udp->binding_generation};
+        decoded.value ().unreliable =
+          detail::stream_unreliable_t{udp->channel, udp->binding_generation};
     }
 
     return dispatch_core_packet (rid, std::move (packet.body ()), std::move (decoded.value ()),

@@ -50,7 +50,8 @@ bool stream_trace_enabled ()
     // connector runtime does, instead of on every received packet.
     static const bool enabled = [] {
         const char *value = std::getenv ("ZLINK_CPP_STREAM_TRACE");
-        return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+        return value != nullptr && std::string_view (value) != "0"
+               && std::string_view (value) != "";
     }();
     return enabled;
 }
@@ -103,8 +104,8 @@ namespace zlink::framework::runtime
 
 using stream_host_detail::stream_uses_tls;
 using stream_host_detail::stream_uses_udp;
-using stream_host_detail::stream_uses_wss;
 using stream_host_detail::stream_uses_websocket;
+using stream_host_detail::stream_uses_wss;
 
 namespace
 {
@@ -179,8 +180,7 @@ void validate_stream_listener_identity (const stream_snapshot_t &stream,
         if (!stream_uses_tls (stream.fallback_endpoint))
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "STREAM UDP requires a TLS or WSS fallback endpoint");
-    }
-    else if (!stream.fallback_endpoint.empty ())
+    } else if (!stream.fallback_endpoint.empty ())
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM fallback requires a UDP bind");
 
@@ -248,11 +248,11 @@ stream_host_service_t::listener_t::listener_t (
     _stream (*_registration),
     _endpoint (fallback ? _stream.fallback_endpoint : _stream.bind_endpoint),
     _connect_token_verification (std::move (connect_token_verification)),
-    _metric_transport (stream_uses_udp (_endpoint)             ? "udp"
-                       : stream_uses_wss (_endpoint)           ? "wss"
-                       : stream_uses_websocket (_endpoint)     ? "ws"
-                       : stream_uses_tls (_endpoint)           ? "tls"
-                                                             : "tcp"),
+    _metric_transport (stream_uses_udp (_endpoint)         ? "udp"
+                       : stream_uses_wss (_endpoint)       ? "wss"
+                       : stream_uses_websocket (_endpoint) ? "ws"
+                       : stream_uses_tls (_endpoint)       ? "tls"
+                                                           : "tcp"),
     _advertise_host (std::move (advertise_host)),
     _session_factory (std::move (session_factory)),
     _services (&services),
@@ -379,8 +379,7 @@ void stream_host_service_t::listener_t::mark_start_failed (std::string message)
     _ready_cv.notify_all ();
 }
 
-std::string
-stream_host_service_test_access_t::fallback_endpoint (stream_host_service_t &service)
+std::string stream_host_service_test_access_t::fallback_endpoint (stream_host_service_t &service)
 {
     return service.listener_snapshot ().at (1)->listener_endpoint ();
 }
@@ -513,7 +512,8 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         });
         if (_monitoring)
             _ingress->connect_metrics (_monitoring->metric_provider);
-        std::vector<std::shared_ptr<detail::connect_token_verification_t>> connect_token_verifications;
+        std::vector<std::shared_ptr<detail::connect_token_verification_t>>
+          connect_token_verifications;
         for (const auto &stream : *_streams) {
             auto factory = _session_factories.find (stream.packet_session_name);
             if (factory == _session_factories.end ()) {
@@ -531,10 +531,9 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
             const auto start_listener = [&] (bool fallback) {
                 auto listener = std::make_shared<listener_t> (
-                  _runtime, registration, fallback, verification, advertise_host,
-                  factory->second, services,
-                  *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
-                  _mesh_node, _core_context, _application_jobs, *_ingress,
+                  _runtime, registration, fallback, verification, advertise_host, factory->second,
+                  services, *this, _drain_flag, _shutdown_cancellation, _monitoring,
+                  _runtime_failures, _mesh_node, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);
                 with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE

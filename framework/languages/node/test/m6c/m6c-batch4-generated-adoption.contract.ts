@@ -47,15 +47,11 @@ interface ZljrGolden {
 }
 
 function commandGolden(name: string): CommandGolden {
-  return JSON.parse(
-    readFileSync(goldenPath(`${name}.json`), 'utf8')
-  ) as CommandGolden;
+  return JSON.parse(readFileSync(goldenPath(`${name}.json`), 'utf8')) as CommandGolden;
 }
 
 function zljrGolden(): ZljrGolden {
-  return JSON.parse(
-    readFileSync(goldenPath('zljr-v1.json'), 'utf8')
-  ) as ZljrGolden;
+  return JSON.parse(readFileSync(goldenPath('zljr-v1.json'), 'utf8')) as ZljrGolden;
 }
 
 function handCommandRoundTrip(encoded: Uint8Array): Buffer {

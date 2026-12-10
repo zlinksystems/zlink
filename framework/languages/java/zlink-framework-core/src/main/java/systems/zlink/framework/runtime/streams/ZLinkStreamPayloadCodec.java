@@ -25,9 +25,7 @@ final class ZLinkStreamPayloadCodec {
     }
 
     static byte[] decode(
-            ZLinkStreamHeader header,
-            byte[] bytes,
-            ZLinkStreamCompressionCodec compressionCodec) {
+            ZLinkStreamHeader header, byte[] bytes, ZLinkStreamCompressionCodec compressionCodec) {
         if (!header.hasFlag(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED)) {
             return bytes;
         }

@@ -125,7 +125,9 @@ final class ZLinkStreamWireProtocolTest {
                 ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
                 assertThrows(
                                 ZLinkStreamException.class,
-                                () -> ZLinkStreamWireProtocol.checkedBodyLength(1, Integer.MAX_VALUE))
+                                () ->
+                                        ZLinkStreamWireProtocol.checkedBodyLength(
+                                                1, Integer.MAX_VALUE))
                         .errorCode());
     }
 

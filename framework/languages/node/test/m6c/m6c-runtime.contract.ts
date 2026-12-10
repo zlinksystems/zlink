@@ -458,9 +458,9 @@ test('canonical frozen-record closed union validates all 14 bodies and bound-ses
 });
 
 test('canonical command 33 and 46 match the shared reply-relay byte fixture', () => {
-  const fixture = JSON.parse(
-    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
-  ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
+  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')) as {
+    readonly canonical: readonly { readonly name: string; readonly hex: string }[];
+  };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
     'hex'
@@ -552,9 +552,9 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
 });
 
 test('batch-3 reply-relay hand/generated codecs are byte-equal and reject the same malformed bytes', () => {
-  const fixture = JSON.parse(
-    readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')
-  ) as { readonly canonical: readonly { readonly name: string; readonly hex: string }[] };
+  const fixture = JSON.parse(readFileSync(goldenPath('reply-relay-v1.json'), 'utf8')) as {
+    readonly canonical: readonly { readonly name: string; readonly hex: string }[];
+  };
   const command33 = Buffer.from(
     fixture.canonical.find((value) => value.name === 'maintenanceReplyRelay')!.hex,
     'hex'

@@ -256,7 +256,12 @@ export class ZLinkActorSessionBindingRegistry<
     // Each new binding receives a slot that has never been used in this session.
     const generation = 1;
     commitActor?.();
-    context.bindLocal(actor, bindingToken, actorSlot, actorSlot === undefined ? undefined : generation);
+    context.bindLocal(
+      actor,
+      bindingToken,
+      actorSlot,
+      actorSlot === undefined ? undefined : generation
+    );
     let slotAnnouncement = sameBinding ? previous.slotAnnouncement : undefined;
 
     try {
@@ -278,18 +283,18 @@ export class ZLinkActorSessionBindingRegistry<
         // not awaited inside the state lane (execution gate).
         slotAnnouncement = controls!.enqueueBound(actorSlot, actor.actorId, generation);
         void slotAnnouncement.catch(async (error) => {
-            this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);
-            await this.unbind(
-              actor.actorId,
-              context,
-              bindingToken,
-              error instanceof ZLinkActorGenerationCleanupError
-                ? ZLinkActorSessionBindingTermination.BindingEnd
-                : ZLinkActorSessionBindingTermination.PhysicalDisconnect
-            ).catch((unbindError) =>
-              this.errorSink?.()?.reportRuntimeTaskException('session actor bound', unbindError)
-            );
-          });
+          this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);
+          await this.unbind(
+            actor.actorId,
+            context,
+            bindingToken,
+            error instanceof ZLinkActorGenerationCleanupError
+              ? ZLinkActorSessionBindingTermination.BindingEnd
+              : ZLinkActorSessionBindingTermination.PhysicalDisconnect
+          ).catch((unbindError) =>
+            this.errorSink?.()?.reportRuntimeTaskException('session actor bound', unbindError)
+          );
+        });
       }
     } catch (error) {
       context.unbindLocal(actor.actorId, bindingToken);

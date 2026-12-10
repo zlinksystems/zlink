@@ -321,8 +321,10 @@ public sealed class StreamPermitLivenessTests
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token) =>
             stream.ReadAsync(buffer, token);
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token) =>
-            stream.WriteAsync(buffer, token);
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken token
+        ) => stream.WriteAsync(buffer, token);
 
         public override ValueTask CloseAsync(CancellationToken token) => stream.DisposeAsync();
     }

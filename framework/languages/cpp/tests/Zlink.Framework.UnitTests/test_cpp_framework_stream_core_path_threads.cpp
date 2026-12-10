@@ -66,8 +66,9 @@ class session_t final : public fw::packet_stream_session_t
     }
     fw::task_t<void> on_disconnected (fw::stream_t &) override { co_return; }
     fw::task_t<void> on_error (fw::stream_t &, const fw::stream_error_t &) override { co_return; }
-    fw::task_t<void>
-    on_packet (fw::stream_t &, const fw::session_message_context_t &, const fw::message_t &) override
+    fw::task_t<void> on_packet (fw::stream_t &,
+                                const fw::session_message_context_t &,
+                                const fw::message_t &) override
     {
         co_return;
     }
@@ -98,7 +99,9 @@ int main ()
     try {
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
-        options.add_stream_node ("clients").bind ("tcp://127.0.0.1:0").register_session<session_t> ();
+        options.add_stream_node ("clients")
+          .bind ("tcp://127.0.0.1:0")
+          .register_session<session_t> ();
         auto service = std::make_unique<observer_t> ();
         auto *observer = service.get ();
         auto started = observer->started.get_future ();
@@ -124,7 +127,8 @@ int main ()
         fw::test::wait_for_serving (*observer->services);
         const auto endpoint =
           observer->runtime->listener_status (fw::listener_kind_t::stream, "clients").endpoint;
-        const auto port = static_cast<unsigned short> (std::stoul (endpoint.substr (endpoint.rfind (':') + 1)));
+        const auto port =
+          static_cast<unsigned short> (std::stoul (endpoint.substr (endpoint.rfind (':') + 1)));
 
         const int idle_threads = process_thread_count ();
         boost::asio::io_context io;
@@ -137,13 +141,15 @@ int main ()
         const auto deadline = std::chrono::steady_clock::now () + 20s;
         while (connected_sessions.load () < connection_count) {
             if (std::chrono::steady_clock::now () > deadline)
-                throw std::runtime_error ("sessions connected: " + std::to_string (connected_sessions.load ()));
+                throw std::runtime_error ("sessions connected: "
+                                          + std::to_string (connected_sessions.load ()));
             std::this_thread::sleep_for (10ms);
         }
         std::this_thread::sleep_for (500ms);
         const int threads = process_thread_count ();
         std::cout << "connections=" << connection_count << " process_threads=" << threads
-                  << " idle_threads=" << idle_threads << " growth_limit=" << growth_limit << std::endl;
+                  << " idle_threads=" << idle_threads << " growth_limit=" << growth_limit
+                  << std::endl;
         print_thread_names ();
         if (threads - idle_threads >= growth_limit) {
             std::cerr << "FAIL: thread count grows with connections\n";

@@ -1,10 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
-import java.time.Instant;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -113,7 +113,9 @@ final class ZLinkCanonicalRelocationTransitionOwner
         default CompletionStage<byte[]> claimPrepare(
                 RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
             return apply(
-                    source, requestSequence, ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                    source,
+                    requestSequence,
+                    ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
                     encoded);
         }
     }

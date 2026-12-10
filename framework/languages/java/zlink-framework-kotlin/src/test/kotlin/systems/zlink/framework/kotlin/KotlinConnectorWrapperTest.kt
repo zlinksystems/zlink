@@ -152,7 +152,10 @@ final class KotlinConnectorWrapperTest {
 
         //  Java spec 03 12: 옵션을 복사하는 확장은 지금 정의된 옵션을 모두 보존한다.
         assertEquals(ofSeconds(2), connectorOptions.withoutStreamCompression().maxAdmissionWait())
-        assertEquals(ofSeconds(2), connectorOptions.withDefaultStreamCompression().maxAdmissionWait())
+        assertEquals(
+            ofSeconds(2),
+            connectorOptions.withDefaultStreamCompression().maxAdmissionWait(),
+        )
         assertEquals(ZLinkStreamCompression.LZ4, connectorOptions.compression())
         assertNotNull(connectorOptions.compressionCodec())
     }

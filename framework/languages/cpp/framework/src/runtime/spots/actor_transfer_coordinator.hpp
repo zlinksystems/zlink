@@ -240,10 +240,11 @@ class actor_transfer_coordinator_t
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
     admission_async (std::string transfer_id) const;
-    task_t<result_t<void>> take_join_preparation_async (
-      std::string transfer_id, std::string reservation_token,
-      std::chrono::steady_clock::time_point received_at,
-      std::chrono::steady_clock::time_point deadline);
+    task_t<result_t<void>>
+    take_join_preparation_async (std::string transfer_id,
+                                 std::string reservation_token,
+                                 std::chrono::steady_clock::time_point received_at,
+                                 std::chrono::steady_clock::time_point deadline);
     task_t<bool> begin_commit_async (std::string transfer_id,
                                      actor_ref_t source_actor,
                                      spot_id_t target_spot_id,
@@ -555,14 +556,12 @@ class actor_transfer_coordinator_t
       const runtime::protocol::actor_route_fence_t &source_fence,
       std::chrono::steady_clock::time_point now) const;
     actor_transfer_cleanup_snapshot_t
-    cleanup_expired_on_lane (
-      std::chrono::steady_clock::time_point now,
-      const std::vector<std::string> &blocked_candidates,
-      const pending_restore_t &has_pending_restore);
+    cleanup_expired_on_lane (std::chrono::steady_clock::time_point now,
+                             const std::vector<std::string> &blocked_candidates,
+                             const pending_restore_t &has_pending_restore);
     std::vector<discarded_actor_admission_t>
-    take_unclaimed_admissions_on_lane (
-      std::optional<std::chrono::steady_clock::time_point> now,
-      const pending_restore_t &has_pending_restore = {});
+    take_unclaimed_admissions_on_lane (std::optional<std::chrono::steady_clock::time_point> now,
+                                       const pending_restore_t &has_pending_restore = {});
     actor_transfer_dispatch_state_snapshot_t
     project_dispatch_state_unlocked (const std::string &actor_key,
                                      const runtime::protocol::actor_route_fence_t *source_fence,

@@ -22,7 +22,10 @@ public final class ZLinkBackendStreamReceived implements AutoCloseable {
     }
 
     public ZLinkBackendStreamReceived(
-            Optional<RoutingId> routingId, Message header, Message body, Runnable closeAction,
+            Optional<RoutingId> routingId,
+            Message header,
+            Message body,
+            Runnable closeAction,
             StreamSocket.UdpMessageInfo udpMessageInfo) {
         this.udpMessageInfo = udpMessageInfo;
         this.routingId = routingId == null ? Optional.empty() : routingId;

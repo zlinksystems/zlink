@@ -822,23 +822,29 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     void sourceDeadlineFailsAssemblyAfterPrepareTakeover() {
         var deadlines = new java.util.ArrayList<Runnable>();
         var accepted = new CompletableFuture<CompletionStage<Void>>();
-        CountingEndpoint endpoint = new CountingEndpoint() {
-            @Override
-            public CompletionStage<Boolean> beginPrepare(
-                    UUID id, Instant arrivedAt, CompletionStage<Void> terminal, Runnable superseded) {
-                accepted.complete(terminal);
-                return CompletableFuture.completedFuture(true);
-            }
-        };
+        CountingEndpoint endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Boolean> beginPrepare(
+                            UUID id,
+                            Instant arrivedAt,
+                            CompletionStage<Void> terminal,
+                            Runnable superseded) {
+                        accepted.complete(terminal);
+                        return CompletableFuture.completedFuture(true);
+                    }
+                };
         Fixture f = fixture(endpoint, false, null, deadlines);
         var request = f.request(new byte[] {1});
         var prepare = prepare(f, request);
-        var reply = f.target.apply(
-                        f.sourceRid,
-                        1L,
-                        ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                        ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
-                .toCompletableFuture();
+        var reply =
+                f.target
+                        .apply(
+                                f.sourceRid,
+                                1L,
+                                ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                        .toCompletableFuture();
         var attempt = targetAttempt(f.target, request.fence());
         var assembly = attempt.assembler().assembled().toCompletableFuture();
         assertSame(attempt.terminal(), accepted.getNow(null));
@@ -848,9 +854,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
         List.copyOf(deadlines).forEach(Runnable::run);
 
-        assertTrue(assembly.isCompletedExceptionally(),
-                () -> "assembly still pending after advancing the source deadline; scheduled tasks: "
-                        + deadlines.size());
+        assertTrue(
+                assembly.isCompletedExceptionally(),
+                () ->
+                        "assembly still pending after advancing the source deadline; scheduled tasks: "
+                                + deadlines.size());
         var failure = assertThrows(java.util.concurrent.CompletionException.class, assembly::join);
         var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
@@ -1496,9 +1504,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
 
     /**
      * Golden H (canonical-wire-regressions-v1) through the production relay path: the source's
-     * CUTOVER (command 34) carries the relayed record count and the CRC-32C over the relayed
-     * frozen record bytes in relay order, and the target accepts that boundary as the whole
-     * relayed batch (spec 28 §4.4).
+     * CUTOVER (command 34) carries the relayed record count and the CRC-32C over the relayed frozen
+     * record bytes in relay order, and the target accepts that boundary as the whole relayed batch
+     * (spec 28 §4.4).
      */
     @Test
     void cutoverBoundaryChecksumMatchesCanonicalWireRegression() throws Exception {
@@ -1512,7 +1520,10 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var expected = boundary.path("expected");
         var frozenRecords = new java.util.ArrayList<byte[]>();
         boundary.path("frozenRecordHex")
-                .forEach(value -> frozenRecords.add(java.util.HexFormat.of().parseHex(value.asText())));
+                .forEach(
+                        value ->
+                                frozenRecords.add(
+                                        java.util.HexFormat.of().parseHex(value.asText())));
         var staged = new CopyOnWriteArrayList<byte[]>();
         CountingEndpoint endpoint =
                 new CountingEndpoint() {
@@ -1574,11 +1585,9 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         .toList();
         assertEquals(1, cutovers.size());
         var cutover = ZLinkCanonicalRelocationProtocol.decodeCutover(cutovers.getFirst());
+        assertEquals(expected.path("boundaryRecordCount").asLong(), cutover.boundaryRecordCount());
         assertEquals(
-                expected.path("boundaryRecordCount").asLong(), cutover.boundaryRecordCount());
-        assertEquals(
-                expected.path("boundaryChecksumCrc32c").asLong(),
-                cutover.boundaryChecksumCrc32c());
+                expected.path("boundaryChecksumCrc32c").asLong(), cutover.boundaryChecksumCrc32c());
         published.join();
         assertEquals(1, fixture.endpoint.published.get());
         assertEquals(frozenRecords.size(), staged.size());

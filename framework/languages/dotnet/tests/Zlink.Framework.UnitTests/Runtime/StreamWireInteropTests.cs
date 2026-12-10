@@ -180,9 +180,16 @@ public sealed class StreamWireInteropTests
 
         if (bound)
         {
-            var firstWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstWrite = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             capture.FirstWriteCompletion = firstWrite.Task;
-            var sending = ZLinkStreamControlFrames.SendActorBoundAsync(stream, 0x1234, "actor-한", 0xabcd);
+            var sending = ZLinkStreamControlFrames.SendActorBoundAsync(
+                stream,
+                0x1234,
+                "actor-한",
+                0xabcd
+            );
             try
             {
                 Assert.Equal(2, capture.Frames.Count);

@@ -180,8 +180,8 @@ void check_liveness (std::string_view transport,
         }
     }
     if (pressure_peer)
-        require (pressure_peer->observation ().pongs > 0
-                   && !pressure_peer->observation ().closing && !pressure_peer->observation ().closed,
+        require (pressure_peer->observation ().pongs > 0 && !pressure_peer->observation ().closing
+                   && !pressure_peer->observation ().closed,
                  "The connection that supplied complete packets did not remain responsive");
 
     if (peer.closed) {

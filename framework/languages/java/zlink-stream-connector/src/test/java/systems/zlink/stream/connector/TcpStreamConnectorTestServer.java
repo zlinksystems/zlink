@@ -122,8 +122,7 @@ final class TcpStreamConnectorTestServer implements Closeable {
         return CompletableFuture.runAsync(
                 () -> {
                     try {
-                        byte[] frame =
-                                ZLinkStreamWireProtocol.encodeFrame(header, payload);
+                        byte[] frame = ZLinkStreamWireProtocol.encodeFrame(header, payload);
                         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
                         output.write(frame);
                         output.flush();

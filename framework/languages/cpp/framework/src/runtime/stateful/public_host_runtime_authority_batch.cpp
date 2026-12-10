@@ -493,9 +493,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   messaging::request_deadline_from_unix_ms (prepare->deadline_unix_ms);
                 const auto [prepare_state, prior_ready, other_attempt] =
                   co_await _relocation_session_terminal_lane.run_task ([&] {
-                      using state_t = std::tuple<prepare_state_t,
-                                                 std::shared_ptr<task_completion_source_t<void>>,
-                                                 bool>;
+                      using state_t =
+                        std::tuple<prepare_state_t, std::shared_ptr<task_completion_source_t<void>>,
+                                   bool>;
                       const auto attempt = _relocation_target_attempts.find (key);
                       if (attempt != _relocation_target_attempts.end ())
                           return attempt->second.prepare == *prepare && attempt->second.pending
@@ -506,8 +506,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       if (assembly != _relocation_assemblies.end ()) {
                           if (assembly->second.prepare != *prepare)
                               return state_t{prepare_state_t::conflict, nullptr, false};
-                          return state_t{prepare_state_t::duplicate, assembly->second.ready,
-                                         false};
+                          return state_t{prepare_state_t::duplicate, assembly->second.ready, false};
                       }
                       if (prepare->payload_total_length == 0
                           || prepare->payload_total_length > protocol::relocationLogicalBytes
@@ -527,8 +526,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           return std::get<0> (candidate) == prepare->relocation.high
                                  && std::get<1> (candidate) == prepare->relocation.low;
                       };
-                      const auto assembly_for_transfer =
-                        _relocation_assemblies.lower_bound (first);
+                      const auto assembly_for_transfer = _relocation_assemblies.lower_bound (first);
                       const auto attempt_for_transfer =
                         _relocation_target_attempts.lower_bound (first);
                       const bool other_attempt =
@@ -572,9 +570,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           if (_options.mesh.shutdown_admission_seal->load (
                                 std::memory_order_acquire))
                               return false;
-                          const auto expires_at =
-                            join_prepare ? deadline : std::chrono::steady_clock::now ()
-                                                        + relocation_assembly_retention;
+                          const auto expires_at = join_prepare ? deadline
+                                                               : std::chrono::steady_clock::now ()
+                                                                   + relocation_assembly_retention;
                           _relocation_assemblies.emplace (
                             key, pending_relocation_assembly_t{
                                    *prepare, std::move (*request),
@@ -1487,8 +1485,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   *ready_input->reply, dispatch_failure->first, dispatch_failure->second,
                   std::nullopt);
             } else {
-                auto failed_prepare = retained_prepare ? _transport->mailbox ().take (slot)
-                                                       : std::nullopt;
+                auto failed_prepare =
+                  retained_prepare ? _transport->mailbox ().take (slot) : std::nullopt;
                 const auto &failed = failed_prepare ? *failed_prepare : *original;
                 if (failed.reply_token () && failed.correlation)
                     (void) _transport->reply_failure (failed, dispatch_failure->first,

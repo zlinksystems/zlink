@@ -180,9 +180,13 @@ export function parseEndpointHostPort(
   if (schemeMatch === null) return undefined;
   if (schemeMatch[1].toLowerCase() !== expectedScheme) return undefined;
   const { host, port, userInfo, suffix } = splitEndpointAuthority(schemeMatch[2]);
-  if (suffixPolicy !== undefined &&
-      (userInfo !== '' || !/^(?:\[[^\]]+\]|[^:/@?#\s]+)$/.test(host) || !/^\d+$/.test(port) ||
-       (suffix !== '' && (suffixPolicy === 'none' || !/^\/[^?#\s]*$/.test(suffix))))) {
+  if (
+    suffixPolicy !== undefined &&
+    (userInfo !== '' ||
+      !/^(?:\[[^\]]+\]|[^:/@?#\s]+)$/.test(host) ||
+      !/^\d+$/.test(port) ||
+      (suffix !== '' && (suffixPolicy === 'none' || !/^\/[^?#\s]*$/.test(suffix))))
+  ) {
     return undefined;
   }
   const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;

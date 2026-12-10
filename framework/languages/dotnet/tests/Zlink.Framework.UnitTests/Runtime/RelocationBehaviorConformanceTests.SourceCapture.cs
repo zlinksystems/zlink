@@ -120,15 +120,22 @@ public sealed partial class RelocationBehaviorConformanceTests
             var progress = Assert.IsType<ZLinkAuthorityRelocation>(sourceAuthority.Relocation);
             fence = new ZLinkAggregateFence(transport.RelocationId, 1);
             Assert.Equal(fence.AggregateId, progress.RelocationId);
-            var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/canonical-wire-regressions-v1.json");
+            var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+                "golden/canonical-wire-regressions-v1.json"
+            );
             using var fixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
             var capturedBytes = Convert.FromHexString(
-                fixture.RootElement.GetProperty("B").GetProperty("records")[1]
-                    .GetProperty("payloadHex").GetString()!
+                fixture
+                    .RootElement.GetProperty("B")
+                    .GetProperty("records")[1]
+                    .GetProperty("payloadHex")
+                    .GetString()!
             );
             var captured = Assert.IsType<ServiceWireCodec.AuthorityRelocationStateCase1>(
-                ServiceWireCodec.DecodeAuthorityRelocationState(capturedBytes,
-                    new ServiceWireCodec.DecodeContext(null, null, null, 4294966774L, uint.MaxValue))
+                ServiceWireCodec.DecodeAuthorityRelocationState(
+                    capturedBytes,
+                    new ServiceWireCodec.DecodeContext(null, null, null, 4294966774L, uint.MaxValue)
+                )
             );
             Assert.Equal(ServiceWireCodec.RelocationPhase.Captured, captured.Phase);
             Assert.Equal(captured.Phase, progress.Phase);

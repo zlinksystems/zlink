@@ -563,12 +563,13 @@ task_t<void> dispatch_packet_session (
 {
     auto &header = packet->header;
     auto &context = packet->context;
-    const auto generation = header.unreliable
-      ? std::optional (header.unreliable->binding_generation) : std::nullopt;
+    const auto generation =
+      header.unreliable ? std::optional (header.unreliable->binding_generation) : std::nullopt;
     const auto actor_slot = header.actor_slot ();
-    auto actor = actor_slot && actors
-      ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot, generation)
-      : std::nullopt;
+    auto actor =
+      actor_slot && actors
+        ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot, generation)
+        : std::nullopt;
     if (generation && (actor_slot ? !actor : *generation != 0)) {
         if (state.count_stale_unreliable)
             state.count_stale_unreliable ();
@@ -1153,8 +1154,8 @@ stream_builder_t &stream_builder_t::set_bind_host (std::string host)
     const auto port =
       separator == std::string::npos ? std::string ("0") : endpoint.substr (separator + 1);
     const auto scheme_end = endpoint.find ("://");
-    const auto scheme =
-      scheme_end == std::string::npos ? std::string ("tcp://") : endpoint.substr (0, scheme_end + 3);
+    const auto scheme = scheme_end == std::string::npos ? std::string ("tcp://")
+                                                        : endpoint.substr (0, scheme_end + 3);
     return bind (scheme + std::move (host) + ":" + port);
 }
 
@@ -1282,9 +1283,9 @@ bool has_flag (stream_header_flags_t flags, stream_header_flags_t flag)
 
 constexpr std::size_t max_stream_decompressed_payload_size = 64 * 1024;
 
-result_t<zlink::message_t> decompress_stream_payload (
-  const zlink::message_t &payload,
-  const std::shared_ptr<const stream_compression_codec_t> &codec)
+result_t<zlink::message_t>
+decompress_stream_payload (const zlink::message_t &payload,
+                           const std::shared_ptr<const stream_compression_codec_t> &codec)
 {
     if (!codec)
         return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
@@ -1363,15 +1364,9 @@ std::uint64_t read_u64 (std::span<const std::uint8_t> bytes, std::size_t &offset
 
 stream_header_view_t borrow_header (const stream_header_t &header)
 {
-    return {{header.kind (),
-             header.codec (),
-             header.flags (),
-             header.request_seq (),
-             header.packet_name (),
-             header.correlation_id (),
-             header.flow_id (),
-             header.flow_origin (),
-             header.actor_slot ()},
+    return {{header.kind (), header.codec (), header.flags (), header.request_seq (),
+             header.packet_name (), header.correlation_id (), header.flow_id (),
+             header.flow_origin (), header.actor_slot ()},
             header.metadata ().values ()};
 }
 // Stream writes propagate the ambient pair only while tracing is enabled;
@@ -1774,8 +1769,7 @@ result_t<stream_header_fields_t> decode_stream_header_view (
     }
     std::size_t offset = 0;
     auto read_text = [&] (std::size_t size) {
-        const std::string_view text (
-          reinterpret_cast<const char *> (bytes.data () + offset), size);
+        const std::string_view text (reinterpret_cast<const char *> (bytes.data () + offset), size);
         offset += size;
         return text;
     };
@@ -1893,8 +1887,8 @@ result_t<stream_header_fields_t> decode_stream_header_view (
                                          "STREAM header has trailing bytes");
     }
 
-    stream_header_fields_t header{kind, codec, flags, request_seq, name, correlation,
-                                  flow_id, flow_origin, actor_slot};
+    stream_header_fields_t header{kind,        codec,   flags,       request_seq, name,
+                                  correlation, flow_id, flow_origin, actor_slot};
     if (auto valid = validate_stream_header (header, has_metadata); !valid) {
         return result_access_t::failure<stream_header_fields_t> (valid.exception ());
     }
@@ -1908,8 +1902,8 @@ result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std
     auto add_metadata = [&] (std::string_view key, std::string_view value) {
         metadata.with (std::string (key), std::string (value));
     };
-    const auto decoded = decode_stream_header_view (std::as_bytes (std::span (bytes)),
-                                                     capture_flow, std::ref (add_metadata));
+    const auto decoded = decode_stream_header_view (std::as_bytes (std::span (bytes)), capture_flow,
+                                                    std::ref (add_metadata));
     if (!decoded)
         return result_access_t::failure<stream_header_t> (decoded.exception ());
     const auto &wire = decoded.value ();
@@ -1969,8 +1963,9 @@ std::vector<std::uint8_t> stream_runtime_t::encode_actor_unbound_payload (std::u
     return bytes;
 }
 
-std::vector<std::uint8_t> stream_runtime_t::encode_actor_generation_payload (
-  std::uint16_t actor_slot, std::uint16_t generation)
+std::vector<std::uint8_t>
+stream_runtime_t::encode_actor_generation_payload (std::uint16_t actor_slot,
+                                                   std::uint16_t generation)
 {
     if (generation == 0) {
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
@@ -2221,8 +2216,8 @@ result_t<void> stream_runtime_t::dispatch_connected_async (
       std::move (completion));
 }
 
-result_t<message_t> stream_runtime_t::decode_compressed_packet (
-  const zlink::message_t &payload, const stream_state_t &state)
+result_t<message_t> stream_runtime_t::decode_compressed_packet (const zlink::message_t &payload,
+                                                                const stream_state_t &state)
 {
     auto decoded = decompress_stream_payload (payload, state.compression_codec);
     if (!decoded)
@@ -2379,8 +2374,7 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
           }
           const auto state = dispatch_stream._state;
           return dispatch_packet_session (session, std::move (dispatch_stream), std::move (packet),
-                                          actors, flow_tracer, *state,
-                                          std::move (verification));
+                                          actors, flow_tracer, *state, std::move (verification));
       },
       std::move (completion), std::move (started), std::move (cancelled));
 }

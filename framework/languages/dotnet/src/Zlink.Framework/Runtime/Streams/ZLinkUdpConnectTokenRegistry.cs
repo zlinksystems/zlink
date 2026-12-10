@@ -14,8 +14,9 @@ internal enum ZLinkUdpTokenValidation
 internal sealed class ZLinkUdpConnectTokenRegistry
 {
     private static readonly TimeSpan StartupClockAllowance = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan DefaultMaximumLifetime =
-        TimeSpan.FromSeconds(ZLinkUdpConnectTokenIssuer.MaximumLifetimeSeconds);
+    private static readonly TimeSpan DefaultMaximumLifetime = TimeSpan.FromSeconds(
+        ZLinkUdpConnectTokenIssuer.MaximumLifetimeSeconds
+    );
 
     // The issuer and netcode each truncate their own clock to seconds.
     private static readonly TimeSpan IssuerClockDifference = TimeSpan.FromSeconds(1);

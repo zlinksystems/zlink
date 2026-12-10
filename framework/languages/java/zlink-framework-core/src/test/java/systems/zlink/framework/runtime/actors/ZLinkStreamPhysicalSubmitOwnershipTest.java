@@ -14,8 +14,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
-import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.actors.ActorRef;
@@ -35,7 +35,6 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
-
 import systems.zlink.internal.NativeErrorCodes;
 
 import java.lang.reflect.Method;
@@ -564,7 +563,9 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
     static Stream<Arguments> unreliableSubmitFailures() {
         return Stream.of(
                 Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
-                Arguments.of(SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE,
+                Arguments.of(
+                        SubmitResult.INVALID_ARGUMENT,
+                        NativeErrorCodes.EMSGSIZE,
                         ZLinkFrameworkErrorKind.INVALID_OPERATION));
     }
 
@@ -575,20 +576,34 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         int udpGeneration = 1;
         var coreFailure = new ZlinkSubmitException(result, nativeErrno);
         var submissions = new AtomicInteger();
-        var stream = streamProxy((method, args) -> {
-            submissions.incrementAndGet();
-            assertEquals("sendUnreliableAsync", method.getName());
-            var header = (ZLinkStreamHeader) args[1];
-            assertEquals(7, header.actorSlot().orElseThrow());
-            assertEquals(200, args[3]);
-            assertEquals(udpGeneration, args[4]);
-            return CompletableFuture.failedFuture(coreFailure);
-        });
-        var runtime = new ZLinkBoundSessionRuntime(stream, null, SESSION, "actor-1",
-                new RawSerializer(), null, null, new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
-                ZLinkStreamCodec.JSON, ZLinkRelayMetadataPolicy.EMPTY);
+        var stream =
+                streamProxy(
+                        (method, args) -> {
+                            submissions.incrementAndGet();
+                            assertEquals("sendUnreliableAsync", method.getName());
+                            var header = (ZLinkStreamHeader) args[1];
+                            assertEquals(7, header.actorSlot().orElseThrow());
+                            assertEquals(200, args[3]);
+                            assertEquals(udpGeneration, args[4]);
+                            return CompletableFuture.failedFuture(coreFailure);
+                        });
+        var runtime =
+                new ZLinkBoundSessionRuntime(
+                        stream,
+                        null,
+                        SESSION,
+                        "actor-1",
+                        new RawSerializer(),
+                        null,
+                        null,
+                        new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
+                        ZLinkStreamCodec.JSON,
+                        ZLinkRelayMetadataPolicy.EMPTY);
         var call = runtime.send("payload").unreliable(200);
-        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> call.submit().toCompletableFuture().join());
         var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(expectedKind, framework.kind());
         assertSame(coreFailure, framework.getCause());

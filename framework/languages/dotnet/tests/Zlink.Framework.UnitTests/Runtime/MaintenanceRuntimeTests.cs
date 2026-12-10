@@ -551,11 +551,17 @@ public sealed class MaintenanceRuntimeTests
         long expectedVersion
     )
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/canonical-wire-regressions-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/canonical-wire-regressions-v1.json"
+        );
         using var wireFixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
         var target = wireFixture.RootElement.GetProperty("A");
-        var fixtureSourceVersion = long.Parse(target.GetProperty("sourceApplicationVersion").GetString()!);
-        var fixtureTargetVersion = long.Parse(target.GetProperty("targetApplicationVersion").GetString()!);
+        var fixtureSourceVersion = long.Parse(
+            target.GetProperty("sourceApplicationVersion").GetString()!
+        );
+        var fixtureTargetVersion = long.Parse(
+            target.GetProperty("targetApplicationVersion").GetString()!
+        );
         ZLinkFrameworkRelocationMode? observedMode = null;
         long? observedVersion = null;
         using var fixture = Create(

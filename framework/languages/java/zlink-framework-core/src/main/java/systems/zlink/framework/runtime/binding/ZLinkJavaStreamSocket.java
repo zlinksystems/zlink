@@ -204,7 +204,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
-    public void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
+    public void configureUdp(
+            byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
         inStateLane(
                 () -> {
                     socket.configureUdp(key, previousKey, protocolId, publicAddress);
@@ -499,7 +500,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         if (channel < 0 || !udpEnabled) {
             return sendBoundSessionPushAsync(rid, actorSlot, parts);
         }
-        return submitUnreliable(rid, actorSlot, channel, udpGeneration,
+        return submitUnreliable(
+                rid,
+                actorSlot,
+                channel,
+                udpGeneration,
                 ZLinkJavaStreamFraming.withActorSlot(parts, actorSlot));
     }
 
@@ -527,8 +532,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public CompletionStage<Void> sendUnreliableAsync(
-            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts,
-            int channel, int bindingGeneration) {
+            RoutingId routingId,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            int channel,
+            int bindingGeneration) {
         if (!udpEnabled) {
             return sendAsync(routingId, header, parts);
         }
@@ -538,8 +546,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
-        return submitUnreliable(routingId, header.actorSlot().orElse(0), channel,
-                bindingGeneration, frame);
+        return submitUnreliable(
+                routingId, header.actorSlot().orElse(0), channel, bindingGeneration, frame);
     }
 
     private CompletionStage<Void> submitUnreliable(
@@ -549,7 +557,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 throw new ZlinkSubmitException(SubmitResult.TERMINATED);
             }
             ByteBuffer bytes = frame.dataBuffer();
-            if (streamAdmission.sendUnreliable(socket, rid, channel, generation,
+            if (streamAdmission.sendUnreliable(
+                    socket,
+                    rid,
+                    channel,
+                    generation,
                     ZLinkStreamFrameCodec.requireHeaderLength(bytes),
                     ZLinkStreamFrameCodec.packetBody(bytes))) {
                 frame.close();
@@ -565,8 +577,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public CompletionStage<Void> admitActorBound(
-            RoutingId rid, ZLinkStreamHeader bound, Message boundPayload,
-            ZLinkStreamHeader generation, Message generationPayload) {
+            RoutingId rid,
+            ZLinkStreamHeader bound,
+            Message boundPayload,
+            ZLinkStreamHeader generation,
+            Message generationPayload) {
         BindingEgressKey key = boundEgressKey(rid, boundPayload.dataBuffer());
         Message boundFrame = ZLinkJavaStreamFraming.frame(bound, List.of(boundPayload));
         Message generationFrame;
@@ -577,27 +592,35 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             throw failure;
         }
         try {
-            return inStateLane(() -> {
-                ZLinkStateLane previous = previousBindingEgressLane(key);
-                ZLinkStateLane actorLane =
-                        bindingEgressLanes.computeIfAbsent(key, ignored -> newBindingEgressLane());
-                CompletionStage<Void> drained = previous == null
-                        ? CompletableFuture.completedFuture(null) : previous.closeAsync();
-                CompletionStage<Void> controls = drained
-                        .thenCompose(ignored -> admitControlFrame(rid, boundFrame))
-                        .thenCompose(ignored -> admitControlFrame(rid, generationFrame));
-                // Both egress lanes wait for the same control admission under backpressure.
-                if (!controls.toCompletableFuture().isDone()) {
-                    ZLinkStateLane sessionLane = bindingEgressLanes.computeIfAbsent(
-                            new BindingEgressKey(rid, 0), ignored -> newBindingEgressLane());
-                    enqueueBindingEgress(sessionLane, () -> controls, () -> {});
-                    enqueueBindingEgress(actorLane, () -> controls, () -> {});
-                }
-                return controls.whenComplete((ignored, failure) -> {
-                    boundFrame.close();
-                    generationFrame.close();
-                });
-            });
+            return inStateLane(
+                    () -> {
+                        ZLinkStateLane previous = previousBindingEgressLane(key);
+                        ZLinkStateLane actorLane =
+                                bindingEgressLanes.computeIfAbsent(
+                                        key, ignored -> newBindingEgressLane());
+                        CompletionStage<Void> drained =
+                                previous == null
+                                        ? CompletableFuture.completedFuture(null)
+                                        : previous.closeAsync();
+                        CompletionStage<Void> controls =
+                                drained.thenCompose(ignored -> admitControlFrame(rid, boundFrame))
+                                        .thenCompose(
+                                                ignored -> admitControlFrame(rid, generationFrame));
+                        // Both egress lanes wait for the same control admission under backpressure.
+                        if (!controls.toCompletableFuture().isDone()) {
+                            ZLinkStateLane sessionLane =
+                                    bindingEgressLanes.computeIfAbsent(
+                                            new BindingEgressKey(rid, 0),
+                                            ignored -> newBindingEgressLane());
+                            enqueueBindingEgress(sessionLane, () -> controls, () -> {});
+                            enqueueBindingEgress(actorLane, () -> controls, () -> {});
+                        }
+                        return controls.whenComplete(
+                                (ignored, failure) -> {
+                                    boundFrame.close();
+                                    generationFrame.close();
+                                });
+                    });
         } catch (RuntimeException | Error failure) {
             boundFrame.close();
             generationFrame.close();
@@ -608,7 +631,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private CompletionStage<Void> admitControlFrame(RoutingId rid, Message frame) {
         return stateLane.isOnLane()
                 ? sendOnSocket(rid, frame)
-                : stateLane.runAsync(() -> sendOnSocket(rid, frame))
+                : stateLane
+                        .runAsync(() -> sendOnSocket(rid, frame))
                         .thenCompose(submission -> submission);
     }
 
@@ -813,7 +837,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             BindingKey key = new BindingKey(sessionRid, actor.actorId());
             long generation = rawSpotNode().allocateStreamBindingGeneration();
             CompletionStage<SessionBinding> bound =
-                    bindExactSessionRoute(sessionRid, actor, generation, actorSlot, udpGeneration, timeout);
+                    bindExactSessionRoute(
+                            sessionRid, actor, generation, actorSlot, udpGeneration, timeout);
             return bound.thenAccept(
                     candidate ->
                             bindings.compute(
@@ -1142,8 +1167,12 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         // Relocation preserves the binding identity (spec 20 section 8.2). The source
         // may already have retired; only the target route needs preparation.
         return bindExactSessionRoute(
-                        sessionRid, targetActor, bindingGeneration, source.actorSlot(),
-                        source.udpGeneration(), timeout)
+                        sessionRid,
+                        targetActor,
+                        bindingGeneration,
+                        source.actorSlot(),
+                        source.udpGeneration(),
+                        timeout)
                 .thenCompose(
                         accepted -> {
                             if (!bindings.replace(key, source, accepted)) {

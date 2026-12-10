@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import java.time.Instant;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
@@ -13,6 +12,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -73,49 +73,55 @@ public final class ZLinkActorIngressProbe {
                                 var handler =
                                         (ZLinkInternalMeshNode.CanonicalRelocationControlHandler)
                                                 args[0];
-                                args = new Object[] {
-                                    new ZLinkInternalMeshNode.CanonicalRelocationControlHandler() {
-                                        @Override
-                                        public <T> T receiveCanonicalRecord(
-                                                Supplier<T> receive) {
-                                            return handler.receiveCanonicalRecord(receive);
-                                        }
+                                args =
+                                        new Object[] {
+                                            new ZLinkInternalMeshNode
+                                                    .CanonicalRelocationControlHandler() {
+                                                @Override
+                                                public <T> T receiveCanonicalRecord(
+                                                        Supplier<T> receive) {
+                                                    return handler.receiveCanonicalRecord(receive);
+                                                }
 
-                                        @Override
-                                        public Instant prepareArrivalTime() {
-                                            return handler.prepareArrivalTime();
-                                        }
+                                                @Override
+                                                public Instant prepareArrivalTime() {
+                                                    return handler.prepareArrivalTime();
+                                                }
 
-                                        @Override
-                                        public CompletionStage<byte[]> claimPrepare(
+                                                @Override
+                                                public CompletionStage<byte[]> claimPrepare(
                                                         RoutingId source,
                                                         Long sequence,
                                                         byte[] command,
                                                         Instant arrivedAt) {
-                                            return handler.claimPrepare(
-                                                    source, sequence, command, arrivedAt);
-                                        }
+                                                    return handler.claimPrepare(
+                                                            source, sequence, command, arrivedAt);
+                                                }
 
-                                        @Override
-                                        public CompletionStage<byte[]> handle(
-                                                RoutingId source,
-                                                Long sequence,
-                                                byte[] command) {
-                                            return handler.handle(source, sequence, command)
-                                                    .whenComplete(
-                                                            (reply, failure) -> {
-                                                                // CUTOVER completion includes
-                                                                // publication and stage release.
-                                                                if (failure == null
-                                                                        && command[COMMAND_OFFSET]
-                                                                                == ServiceWireConstants
-                                                                                        .COMMAND_RELOCATION_CUTOVER) {
-                                                                    published.complete(null);
-                                                                }
-                                                            });
-                                        }
-                                    }
-                                };
+                                                @Override
+                                                public CompletionStage<byte[]> handle(
+                                                        RoutingId source,
+                                                        Long sequence,
+                                                        byte[] command) {
+                                                    return handler.handle(source, sequence, command)
+                                                            .whenComplete(
+                                                                    (reply, failure) -> {
+                                                                        // CUTOVER completion
+                                                                        // includes
+                                                                        // publication and stage
+                                                                        // release.
+                                                                        if (failure == null
+                                                                                && command[
+                                                                                                COMMAND_OFFSET]
+                                                                                        == ServiceWireConstants
+                                                                                                .COMMAND_RELOCATION_CUTOVER) {
+                                                                            published.complete(
+                                                                                    null);
+                                                                        }
+                                                                    });
+                                                }
+                                            }
+                                        };
                             }
                             return invoke(method, mesh, args);
                         });

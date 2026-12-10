@@ -219,7 +219,9 @@ final class ZLinkActorJoinPrewarmRegistry {
             CompletionStage<Void> terminal,
             Runnable superseded) {
         Supplier<Boolean> takeover =
-                () -> beginOnLane(relocationId, arrivedAt, preparationDeadline, terminal, superseded);
+                () ->
+                        beginOnLane(
+                                relocationId, arrivedAt, preparationDeadline, terminal, superseded);
         return stateLane.isOnLane()
                 ? CompletableFuture.completedFuture(takeover.get())
                 : stateLane.runAsync(takeover);
@@ -348,7 +350,9 @@ final class ZLinkActorJoinPrewarmRegistry {
                                 // Supersession can remove the queue before its owner ends.
                                 return List.<ParkedMessage>of();
                             }
-                            return current.terminal == terminal ? releaseOnLane(relocationId) : null;
+                            return current.terminal == terminal
+                                    ? releaseOnLane(relocationId)
+                                    : null;
                         })
                 .thenAccept(
                         parked -> {

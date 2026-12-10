@@ -45,10 +45,7 @@ export class ZLinkAuthenticationAdmission {
   }
 
   isAuthentication(header: ZLinkStreamFrameHeader): boolean {
-    return (
-      header.kind === ZLinkStreamMessageKind.Request &&
-      this.matchesPacketName(header.name)
-    );
+    return header.kind === ZLinkStreamMessageKind.Request && this.matchesPacketName(header.name);
   }
 
   matchesPacketName(name: string): boolean {

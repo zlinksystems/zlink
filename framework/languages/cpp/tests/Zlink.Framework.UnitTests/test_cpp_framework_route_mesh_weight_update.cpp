@@ -147,8 +147,8 @@ TEST (CppFrameworkTopologyNotifications, RawPublicationCanReadCommittedMonitorin
 
 TEST (CppFrameworkTopologyNotifications, MonitoringViewRetainsOnePublication)
 {
-    mesh::service_node_descriptor_t descriptor{
-      "monitoring-view", {'s'}, 1, 1, "inproc://monitoring-view", {{"X", 100}}};
+    mesh::service_node_descriptor_t descriptor{"monitoring-view",          {'s'},       1, 1,
+                                               "inproc://monitoring-view", {{"X", 100}}};
     zlink::framework::runtime::state_lane_t lane;
     mesh::service_topology_registry_t topology (lane, descriptor);
     const auto before = topology.monitoring_snapshot ();

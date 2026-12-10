@@ -271,7 +271,8 @@ internal static class ZLinkSessionOutboundSubmission
         byte? unreliableChannel,
         ushort bindingGeneration
     ) =>
-        await context.SubmitOutboundAsync(Message.From(frame), unreliableChannel, bindingGeneration)
+        await context
+            .SubmitOutboundAsync(Message.From(frame), unreliableChannel, bindingGeneration)
             .ConfigureAwait(false)
             ? ZLinkSessionOutboundDelivery.Delivered
             : ZLinkSessionOutboundDelivery.Backpressured;
@@ -757,7 +758,8 @@ internal sealed class ZLinkSessionActorBindingTable
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish =
+            null
     )
     {
         if (string.IsNullOrWhiteSpace(sessionOwnerId) || sessionOwnerLeaseGeneration == 0)

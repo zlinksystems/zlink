@@ -957,7 +957,9 @@ public sealed partial class EntrySpotActorDispatchTests
     [Theory]
     [InlineData(null)]
     [InlineData((byte)17)]
-    public async Task BoundSessionAsyncSend_UsesCommittedRelocationRouteBeforeAck(byte? unreliableChannel)
+    public async Task BoundSessionAsyncSend_UsesCommittedRelocationRouteBeforeAck(
+        byte? unreliableChannel
+    )
     {
         var localNode = new CapturingSpotNode();
         localNode.SetRoutingId(RoutingId.From("target-node"));

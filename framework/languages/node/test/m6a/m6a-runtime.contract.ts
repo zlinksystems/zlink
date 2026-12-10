@@ -893,7 +893,10 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
     ),
     'staleDescriptor'
   );
-  assert.equal(topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision, remoteClient.descriptorRevision);
+  assert.equal(
+    topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision,
+    remoteClient.descriptorRevision
+  );
   assert.equal(topology.admit(weightZeroServerMembership, 'weight-zero-server'), 'admitted');
   assert.equal(topology.notRequiredPeerDescriptor('remote-client'), undefined);
   assert.equal(topology.peer('remote-client')?.connectionId, 'weight-zero-server');

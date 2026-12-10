@@ -75,7 +75,8 @@ final class ZLinkJavaStreamFraming {
             if (header == ZLinkStreamHeader.HEARTBEAT_PONG)
                 return Message.from(HEARTBEAT_PONG_FRAME);
         }
-        return ZLinkStreamFrameCodec.encode(ZLinkStreamHeaderCodec.encode(header), body.dataBuffer());
+        return ZLinkStreamFrameCodec.encode(
+                ZLinkStreamHeaderCodec.encode(header), body.dataBuffer());
     }
 
     static Message withActorSlot(List<Message> parts, int actorSlot) {

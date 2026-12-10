@@ -80,7 +80,9 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Common.FrameworkTestEnvironment.CreateTestLogDirectory("late-prepare"),
                 $"{actorId}.flow"
             );
-        using var flowListener = flowPath is null ? null : new TestHostMessageFlowListener(flowPath);
+        using var flowListener = flowPath is null
+            ? null
+            : new TestHostMessageFlowListener(flowPath);
         var clock = new ControllableTimeProvider();
         var releaseCapture = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously

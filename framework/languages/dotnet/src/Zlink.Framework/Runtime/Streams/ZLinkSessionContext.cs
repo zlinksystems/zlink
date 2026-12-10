@@ -10,8 +10,10 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
-    private ImmutableDictionary<ushort, ZLinkSessionBindingEntry> _actorSlots =
-        ImmutableDictionary<ushort, ZLinkSessionBindingEntry>.Empty;
+    private ImmutableDictionary<ushort, ZLinkSessionBindingEntry> _actorSlots = ImmutableDictionary<
+        ushort,
+        ZLinkSessionBindingEntry
+    >.Empty;
     private ZLinkSessionDispatchContext? _currentDispatch;
     private ZLinkSessionStreamTransport? _transport;
 
@@ -155,9 +157,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         if (header.ActorSlot is { } slot)
         {
             var binding = FindActor(slot);
-            if (binding is null
-                || (unreliable is { } packet
-                    && packet.BindingGeneration != binding.WireBindingGeneration))
+            if (
+                binding is null
+                || (
+                    unreliable is { } packet
+                    && packet.BindingGeneration != binding.WireBindingGeneration
+                )
+            )
                 return null;
             actor = binding.ActorRef;
         }
@@ -211,14 +217,19 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     internal ValueTask SendActorBoundAsync(ZLinkSessionBindingEntry binding) =>
         ZLinkStreamControlFrames.SendActorBoundAsync(
-            _stream, binding.ActorRef.Slot, binding.ActorRef.ActorId, binding.WireBindingGeneration
+            _stream,
+            binding.ActorRef.Slot,
+            binding.ActorRef.ActorId,
+            binding.WireBindingGeneration
         );
 
     internal ValueTask SendActorUnboundAsync(ushort slot) =>
         ZLinkStreamControlFrames.SendActorUnboundAsync(_stream, slot, CancellationToken.None);
 
     internal async ValueTask<bool> SubmitOutboundAsync(
-        Message payload, byte? unreliableChannel, ushort bindingGeneration
+        Message payload,
+        byte? unreliableChannel,
+        ushort bindingGeneration
     )
     {
         // External streams expose boolean admission; native streams can retain a pending submission.
@@ -238,8 +249,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     {
         try
         {
-            await Transport.SubmitAsync(
-                    header, payload, CancellationToken.None, unreliableChannel, bindingGeneration
+            await Transport
+                .SubmitAsync(
+                    header,
+                    payload,
+                    CancellationToken.None,
+                    unreliableChannel,
+                    bindingGeneration
                 )
                 .ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);

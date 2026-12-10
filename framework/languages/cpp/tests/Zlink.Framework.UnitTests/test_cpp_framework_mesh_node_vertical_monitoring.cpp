@@ -51,8 +51,8 @@ namespace zlink::framework::runtime
 // Reaches the two steps of one status query so a test can order two queries between them.
 struct route_mesh_runtime_service_test_access_t
 {
-    static route_mesh_snapshot_projection_t query_projection (const route_mesh_runtime_service_t &runtime,
-                                                  const std::string &mesh_name)
+    static route_mesh_snapshot_projection_t
+    query_projection (const route_mesh_runtime_service_t &runtime, const std::string &mesh_name)
     {
         return runtime.query_projection (mesh_name);
     }
@@ -213,14 +213,14 @@ void verify_unchanged_snapshot_allocations ()
         auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
         node->start ().result ().value ();
         monitoring_mesh_store_t store;
-        fw::runtime::route_mesh_runtime_service_t runtime (
-          {node}, nullptr, location_only_count ? &store : nullptr);
+        fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr,
+                                                           location_only_count ? &store : nullptr);
         auto &topology = node->native_node ().transport ().topology ();
         auto peer = topology.local_descriptor ();
         std::vector<fw::mesh_node_descriptor_t> locations;
         for (int i = 0; i < peer_count; ++i) {
-            peer.node_routing_id = zlink::routing_id_t::from (
-              "allocation-peer-" + std::to_string (i)).to_bytes ();
+            peer.node_routing_id =
+              zlink::routing_id_t::from ("allocation-peer-" + std::to_string (i)).to_bytes ();
             peer.advertised_endpoint = "tcp://127.0.0.1:" + std::to_string (10000 + i);
             assert (topology.admit (peer, peer.node_routing_id)
                     == mesh::peer_admission_result_t::admitted);
@@ -249,8 +249,9 @@ void verify_unchanged_snapshot_allocations ()
         }
         const auto query = [&] {
             access::inspect_projection (runtime, mesh_name, [&] (const auto &value) {
-                assert (value.peers.size ()
-                        == static_cast<std::size_t> (peer_count + location_only_count.value_or (0)));
+                assert (
+                  value.peers.size ()
+                  == static_cast<std::size_t> (peer_count + location_only_count.value_or (0)));
                 assert (value.ready_peer_count == static_cast<std::uint32_t> (peer_count));
                 assert (value.channels.size () == static_cast<std::size_t> (channel_count));
                 if (location_only_count) {
@@ -265,25 +266,28 @@ void verify_unchanged_snapshot_allocations ()
         const auto published = runtime.snapshot (mesh_name);
         query ();
         const auto projection = measure_allocations ([&] {
-            for (std::size_t i = 0; i < queries; ++i)
-                query ();
-        }).bytes / queries;
+                                    for (std::size_t i = 0; i < queries; ++i)
+                                        query ();
+                                }).bytes
+                                / queries;
         // The query boundary also reads the existing local activation inventory.
         // Measure that owner separately so the absolute cap covers mesh projection,
         // while the growth assertions below still use the full query boundary.
         const auto activation_inventory = measure_allocations ([&] {
-            for (std::size_t i = 0; i < queries; ++i) {
-                assert (node->active_actor_count () == 0);
-                assert (node->active_spot_count () == 0);
-            }
-        }).bytes / queries;
+                                              for (std::size_t i = 0; i < queries; ++i) {
+                                                  assert (node->active_actor_count () == 0);
+                                                  assert (node->active_spot_count () == 0);
+                                              }
+                                          }).bytes
+                                          / queries;
         const auto public_query = measure_allocations ([&] {
-            for (std::size_t i = 0; i < queries; ++i) {
-                const auto value = runtime.snapshot (mesh_name);
-                assert (value->sequence == published->sequence);
-                assert (value->observed_at == published->observed_at);
-            }
-        }).bytes / queries;
+                                      for (std::size_t i = 0; i < queries; ++i) {
+                                          const auto value = runtime.snapshot (mesh_name);
+                                          assert (value->sequence == published->sequence);
+                                          assert (value->observed_at == published->observed_at);
+                                      }
+                                  }).bytes
+                                  / queries;
         assert (projection >= activation_inventory);
         const auto projection_bytes = projection - activation_inventory;
         if (location_only_count)
@@ -292,8 +296,8 @@ void verify_unchanged_snapshot_allocations ()
         std::fprintf (stderr,
                       "%d peers, %d channels: query_projection=%zu activation_inventory=%zu "
                       "projection=%zu public=%zu B/call\n",
-                      peer_count, channel_count, projection, activation_inventory,
-                      projection_bytes, public_query);
+                      peer_count, channel_count, projection, activation_inventory, projection_bytes,
+                      public_query);
         if (!location_only_count)
             std::fprintf (stderr, "First projection before publication=%zu B/call\n", cold);
         runtime.stop ();
@@ -311,8 +315,9 @@ void verify_unchanged_snapshot_allocations ()
     assert (large_with_channels <= small_with_channels + growth_limit);
     assert (large_with_channels <= large + growth_limit);
     assert (std::max ({small_projection, small_channels_projection, large_projection,
-                      large_channels_projection, seventeen_channels_projection,
-                      sixty_four_channels_projection}) <= allocation_limit);
+                       large_channels_projection, seventeen_channels_projection,
+                       sixty_four_channels_projection})
+            <= allocation_limit);
 
     const auto [small_with_locations, small_location_projection] = measure (4, 4, 64);
     const auto [large_with_locations, large_location_projection] = measure (64, 4, 64);
@@ -364,12 +369,20 @@ void verify_snapshot_location_order ()
     monitoring_mesh_store_t store;
     const auto publish_locations = [&] {
         store.set_remotes ({
-          stopped_first, draining, disconnected, serving_after_stopped, local, optional,
+          stopped_first,
+          draining,
+          disconnected,
+          serving_after_stopped,
+          local,
+          optional,
           location ("m-draining-first", state::serving),
           location ("a-serving-first", state::draining),
-          location ("b-optional", state::serving), admitted,
-          location ("location-admitted", state::stopped), location ("hidden", state::relocated),
-          local_duplicate, local_relocated,
+          location ("b-optional", state::serving),
+          admitted,
+          location ("location-admitted", state::stopped),
+          location ("hidden", state::relocated),
+          local_duplicate,
+          local_relocated,
         });
     };
     publish_locations ();
@@ -377,9 +390,8 @@ void verify_snapshot_location_order ()
     runtime.start ();
 
     const auto check = [&] (const fw::mesh_node_snapshot_t &snapshot, bool first_is_draining) {
-        assert (std::ranges::none_of (snapshot.peers, [&] (const auto &peer) {
-            return peer.node_rid == local.rid;
-        }));
+        assert (std::ranges::none_of (
+          snapshot.peers, [&] (const auto &peer) { return peer.node_rid == local.rid; }));
         assert (snapshot.state == fw::topology_state_t::degraded);
         assert (snapshot.ready_peer_count == 1 && snapshot.channels.empty ());
         const std::vector<fw::mesh_peer_snapshot_t> expected{
@@ -410,7 +422,8 @@ void verify_snapshot_location_order ()
       [&] {
           changed = runtime.snapshot (mesh_name);
           return changed->sequence != first->sequence;
-      }, 2s));
+      },
+      2s));
     check (*changed, false);
     assert (changed->sequence == first->sequence + 1);
     const auto repeated = runtime.snapshot (mesh_name);
@@ -437,8 +450,8 @@ void verify_snapshot_peer_changes ()
     node->start ().result ().value ();
     auto host_state = fw::framework_runtime_state_t::serving;
     // Drive publication with queries so both edits in the replacement are read together.
-    fw::runtime::route_mesh_runtime_service_t runtime (
-      {node}, nullptr, nullptr, nullptr, [&] { return host_state; });
+    fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr, nullptr, nullptr,
+                                                       [&] { return host_state; });
     auto &topology = node->native_node ().transport ().topology ();
     auto peer = topology.local_descriptor ();
     peer.node_routing_id = zlink::routing_id_t::from ("projection-original").to_bytes ();
@@ -492,7 +505,8 @@ void verify_snapshot_peer_changes ()
             && positive->channels.front ().ready_target_count == 1);
     const auto same = set_weight (2);
     assert (same->sequence == positive->sequence && same->observed_at == positive->observed_at);
-    std::fprintf (stderr, "Remote channel weight boundaries and equivalent positive weight passed\n");
+    std::fprintf (stderr,
+                  "Remote channel weight boundaries and equivalent positive weight passed\n");
 
     host_state = fw::framework_runtime_state_t::stopped;
     const auto terminal = runtime.snapshot (mesh_name);
@@ -592,7 +606,8 @@ void verify_snapshot_activation_counts ()
     for (const auto *value : {with_actor.get (), with_spot.get ()}) {
         assert (value->peers.empty () && value->channels.size () == 1);
         assert (value->channels.front ().channel_name == initial->channels.front ().channel_name);
-        assert (value->channels.front ().is_ready && value->channels.front ().ready_target_count == 1);
+        assert (value->channels.front ().is_ready
+                && value->channels.front ().ready_target_count == 1);
     }
 
     app.stop ();
@@ -1084,44 +1099,51 @@ void verify_active_actor_inventory_filter ()
     auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
     node->start ().result ().value ();
     auto state = registration->spot_state;
-    state->lane.run ([state] {
-        const auto local_rid = fw::detail::effective_spot_node_rid (state->snapshot);
-        const auto actor = [&] (std::string id, std::string node_id,
-                                stateful::object_state_t status) {
-            return stateful::object_inventory_t{
-              .owner = {.kind = stateful::object_kind_t::actor,
-                        .key = std::move (id),
-                        .node_id = std::move (node_id)},
-              .stable_type = "vertical.actor", .state = status};
-        };
-        state->actor_instances.emplace ("vertical.actor:ready", std::make_shared<int> (1));
-        state->actor_instances.emplace ("vertical.actor:moving", std::make_shared<int> (1));
-        state->actor_instances.emplace ("vertical.actor:other-node", std::make_shared<int> (1));
-        state->actor_instances.emplace ("vertical.actor:creating", std::make_shared<int> (1));
-        state->actor_instances.emplace ("vertical.actor:recovering", std::make_shared<int> (1));
-        state->actor_instances.emplace ("vertical.actor:null-instance", std::shared_ptr<void>{});
-        std::vector<stateful::object_inventory_t> inventory;
-        inventory.push_back (actor ("ready", local_rid, stateful::object_state_t::ready));
-        inventory.push_back (actor ("moving", local_rid, stateful::object_state_t::moving));
-        inventory.push_back (actor ("other-node", "different-rid", stateful::object_state_t::ready));
-        inventory.push_back (actor ("creating", local_rid, stateful::object_state_t::creating));
-        inventory.push_back (actor ("recovering", local_rid, stateful::object_state_t::recovering));
-        inventory.push_back (actor ("missing", local_rid, stateful::object_state_t::ready));
-        inventory.push_back (actor ("null-instance", local_rid, stateful::object_state_t::ready));
-        fw::detail::spot_node_runtime_test_access_t::filter (*state, inventory);
-        assert (inventory.size () == 2);
-        assert (inventory[0].owner.key == "ready");
-        assert (inventory[1].owner.key == "moving");
-    }).get ();
+    state->lane
+      .run ([state] {
+          const auto local_rid = fw::detail::effective_spot_node_rid (state->snapshot);
+          const auto actor = [&] (std::string id, std::string node_id,
+                                  stateful::object_state_t status) {
+              return stateful::object_inventory_t{.owner = {.kind = stateful::object_kind_t::actor,
+                                                            .key = std::move (id),
+                                                            .node_id = std::move (node_id)},
+                                                  .stable_type = "vertical.actor",
+                                                  .state = status};
+          };
+          state->actor_instances.emplace ("vertical.actor:ready", std::make_shared<int> (1));
+          state->actor_instances.emplace ("vertical.actor:moving", std::make_shared<int> (1));
+          state->actor_instances.emplace ("vertical.actor:other-node", std::make_shared<int> (1));
+          state->actor_instances.emplace ("vertical.actor:creating", std::make_shared<int> (1));
+          state->actor_instances.emplace ("vertical.actor:recovering", std::make_shared<int> (1));
+          state->actor_instances.emplace ("vertical.actor:null-instance", std::shared_ptr<void>{});
+          std::vector<stateful::object_inventory_t> inventory;
+          inventory.push_back (actor ("ready", local_rid, stateful::object_state_t::ready));
+          inventory.push_back (actor ("moving", local_rid, stateful::object_state_t::moving));
+          inventory.push_back (
+            actor ("other-node", "different-rid", stateful::object_state_t::ready));
+          inventory.push_back (actor ("creating", local_rid, stateful::object_state_t::creating));
+          inventory.push_back (
+            actor ("recovering", local_rid, stateful::object_state_t::recovering));
+          inventory.push_back (actor ("missing", local_rid, stateful::object_state_t::ready));
+          inventory.push_back (actor ("null-instance", local_rid, stateful::object_state_t::ready));
+          fw::detail::spot_node_runtime_test_access_t::filter (*state, inventory);
+          assert (inventory.size () == 2);
+          assert (inventory[0].owner.key == "ready");
+          assert (inventory[1].owner.key == "moving");
+      })
+      .get ();
     assert (node->active_actor_count () == 0);
     const auto created =
       node->create_application_actor ("vertical.actor", "transition", std::nullopt, 5s);
     assert (created);
-    state->lane.run ([state] {
-        state->actor_instances.emplace ("vertical.actor:transition", std::make_shared<int> (1));
-    }).get ();
+    state->lane
+      .run ([state] {
+          state->actor_instances.emplace ("vertical.actor:transition", std::make_shared<int> (1));
+      })
+      .get ();
     assert (node->active_actor_count () == 1);
-    state->lane.run ([state] { state->actor_instances.erase ("vertical.actor:transition"); }).get ();
+    state->lane.run ([state] { state->actor_instances.erase ("vertical.actor:transition"); })
+      .get ();
     assert (node->active_actor_count () == 0);
     node->stop ();
 }

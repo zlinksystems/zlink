@@ -196,8 +196,10 @@ struct service_mailbox_record_t
     // Read once by the publication owner before the mailbox accepts the record.
     std::optional<request_source_t> source_original = std::nullopt;
     // Application receive metadata is UTC. Infrastructure admission compares monotonic times.
-    std::variant<std::monostate, std::chrono::system_clock::time_point,
-                 std::chrono::steady_clock::time_point> received_at;
+    std::variant<std::monostate,
+                 std::chrono::system_clock::time_point,
+                 std::chrono::steady_clock::time_point>
+      received_at;
 
     // UTC receive time for application handlers; now() when the record has none.
     [[nodiscard]] std::chrono::system_clock::time_point application_received_at () const

@@ -818,9 +818,14 @@ export class ZLinkStreamSessionRuntime {
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
-      if (unreliable !== undefined &&
-          this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !== unreliable.bindingGeneration) {
-        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' });
+      if (
+        unreliable !== undefined &&
+        this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !==
+          unreliable.bindingGeneration
+      ) {
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, {
+          reason: 'stale_binding'
+        });
         return;
       }
       dispatchPayload = this.context.payloadForHeader(
@@ -929,7 +934,10 @@ export class ZLinkStreamSessionRuntime {
               this.context.routingId === undefined ? undefined : String(this.context.routingId)
           });
           if (session.onDispatch !== undefined) {
-            const sessionDispatchContext = createSessionDispatchContext(inboundHeader, dispatchActor);
+            const sessionDispatchContext = createSessionDispatchContext(
+              inboundHeader,
+              dispatchActor
+            );
             const frameworkPayload = wrapFrameworkPayloadMessage(
               dispatchPayload,
               this.options.messageSerializers,
@@ -1729,7 +1737,9 @@ export class ZLinkStreamSessionNodeRuntime {
           decodedHeader.name === enqueuePacketName ||
           admission?.matchesPacketName(decodedHeader.name) === true)
       ) {
-        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'invalid_kind' });
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, {
+          reason: 'invalid_kind'
+        });
         return bytes;
       }
       const queue = this.options.admissionQueue;

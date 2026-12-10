@@ -184,7 +184,8 @@ public sealed class BoundSessionCloseOrderTests
         });
         using var app = builder.Build();
         await app.StartAsync();
-        var opened = new List<Systems.Zlink.Stream.Connector.Runtime.Transport.IZlinkStreamConnection>();
+        var opened =
+            new List<Systems.Zlink.Stream.Connector.Runtime.Transport.IZlinkStreamConnection>();
         try
         {
             var actors = app.Services.GetRequiredService<IZLinkActorManager>();

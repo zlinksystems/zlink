@@ -11,7 +11,6 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
-import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -20,11 +19,11 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.streams.ZLinkConnectTokens;
 import systems.zlink.framework.streams.ZLinkSession;
-import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkSessionActors;
 import systems.zlink.framework.streams.ZLinkSessionClient;
@@ -36,7 +35,6 @@ import systems.zlink.framework.streams.ZLinkStreamCompressionCodec;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -290,9 +288,11 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendAsync(ZLinkStreamHeader header, List<Message> parts, int channel) {
-        return submitTransport(() -> channel < 0
-                ? stream.sendAsync(routingId, header, parts)
-                : stream.sendUnreliableAsync(routingId, header, parts, channel, 0));
+        return submitTransport(
+                () ->
+                        channel < 0
+                                ? stream.sendAsync(routingId, header, parts)
+                                : stream.sendUnreliableAsync(routingId, header, parts, channel, 0));
     }
 
     CompletionStage<Void> replyAsync(ZLinkStreamHeader header, List<Message> parts) {
@@ -326,7 +326,8 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
             int udpGeneration) {
         Optional<ZLinkSessionActor> boundActor =
                 actors instanceof ZLinkSessionActorsRuntime runtime
-                        ? header.actorSlot().flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
+                        ? header.actorSlot()
+                                .flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
                         : Optional.empty();
         if (udpGeneration >= 0
                 && (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0)) {

@@ -190,8 +190,8 @@ int failed_binding_notification_ends_the_binding ()
         runtime.attach_transport_writer (
           writer_stream, [&] (const stream_header_t &header, const zlink::message_t &) {
               if (header.packet_name () == failing)
-                  return task_t<void> (result_t<void>::failure (
-                    framework_error_kind_t::unavailable, "notification write failed"));
+                  return task_t<void> (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                                "notification write failed"));
               if (header.packet_name () == "$zlink.actor.unbound")
                   ++unbound_controls;
               return task_t<void> (result_t<void>::success ());
@@ -215,7 +215,8 @@ int failed_binding_notification_ends_the_binding ()
         // The bound Actor's owner learns of the ended binding exactly once, through the same
         // disconnect dispatch a closed Session uses.
         if (disconnect_dispatches.load () != 1) {
-            std::cerr << "failed " << failing << " write must dispatch the Actor disconnect once, got "
+            std::cerr << "failed " << failing
+                      << " write must dispatch the Actor disconnect once, got "
                       << disconnect_dispatches.load () << "\n";
             return 2;
         }
@@ -258,7 +259,7 @@ int bind_or_get_reuses_same_physical_session_generation ()
     std::atomic_int old_bound_controls{0};
     std::atomic_int old_generation_controls{0};
     old_runtime.attach_transport_writer (
-      old_stream_copy, [&](const stream_header_t &header, const zlink::message_t &) {
+      old_stream_copy, [&] (const stream_header_t &header, const zlink::message_t &) {
           if (header.packet_name () == "$zlink.actor.bound")
               ++old_bound_controls;
           else if (header.packet_name () == "$zlink.actor.generation")
@@ -293,7 +294,7 @@ int bind_or_get_reuses_same_physical_session_generation ()
     std::atomic_int new_bound_controls{0};
     std::atomic_int new_generation_controls{0};
     new_runtime.attach_transport_writer (
-      new_stream_copy, [&](const stream_header_t &header, const zlink::message_t &) {
+      new_stream_copy, [&] (const stream_header_t &header, const zlink::message_t &) {
           if (header.packet_name () == "$zlink.actor.bound")
               ++new_bound_controls;
           else if (header.packet_name () == "$zlink.actor.generation")

@@ -105,9 +105,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         }
     }
 
-    public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(
-        CancellationToken cancellationToken
-    )
+    public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(CancellationToken cancellationToken)
     {
         while (true)
         {

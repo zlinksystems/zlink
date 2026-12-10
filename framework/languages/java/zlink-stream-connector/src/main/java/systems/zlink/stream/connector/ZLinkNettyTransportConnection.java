@@ -98,8 +98,7 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
                                                                     port,
                                                                     skipServerCertificateValidation));
                                         }
-                                        channel.pipeline()
-                                                .addLast(new FrameDecoder());
+                                        channel.pipeline().addLast(new FrameDecoder());
                                         channel.pipeline().addLast(new InboundHandler(connection));
                                     }
                                 });
@@ -260,8 +259,7 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
             input.markReaderIndex();
             int headerLength = input.readUnsignedShort();
             int payloadLength = input.readInt();
-            int bodyLength =
-                    ZLinkStreamWireProtocol.checkedBodyLength(headerLength, payloadLength);
+            int bodyLength = ZLinkStreamWireProtocol.checkedBodyLength(headerLength, payloadLength);
             if (input.readableBytes() < bodyLength) {
                 input.resetReaderIndex();
                 return;

@@ -9,10 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
-
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -125,7 +124,9 @@ final class ZLinkActorJoinPrewarmRegistryTest {
             var terminal = new java.util.concurrent.CompletableFuture<Void>();
             registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
             registry.begin(
-                            id, Instant.EPOCH, () -> Instant.MAX,
+                            id,
+                            Instant.EPOCH,
+                            () -> Instant.MAX,
                             terminal,
                             () -> {
                                 aborts.incrementAndGet();
@@ -206,12 +207,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         var stageAbort = new java.util.concurrent.atomic.AtomicInteger();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(
-                        old,
-                        Instant.EPOCH,
-                        () -> Instant.MAX,
-                        terminal,
-                        ownerAbort::incrementAndGet)
+        registry.begin(old, Instant.EPOCH, () -> Instant.MAX, terminal, ownerAbort::incrementAndGet)
                 .toCompletableFuture()
                 .join();
         registry.completeMigration(old, ignored -> {}, () -> {}, stageAbort::incrementAndGet);
@@ -231,8 +227,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(
-                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+        registry.begin(old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         resources.put(old, old);
@@ -311,8 +306,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID id = UUID.randomUUID();
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(
-                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+        registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.expire(id).toCompletableFuture().join();
@@ -331,8 +325,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID id = UUID.randomUUID();
         registry.register(id, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(
-                        id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+        registry.begin(id, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.releaseAsync(id, terminal).toCompletableFuture().join();
@@ -350,8 +343,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         UUID replacement = UUID.randomUUID();
         registry.register(old, ACTOR_ID, OBJECT_GENERATION, ignored -> {});
         var terminal = new java.util.concurrent.CompletableFuture<Void>();
-        registry.begin(
-                        old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
+        registry.begin(old, Instant.EPOCH, () -> Instant.MAX, terminal, () -> {})
                 .toCompletableFuture()
                 .join();
         registry.register(replacement, ACTOR_ID, OBJECT_GENERATION, ignored -> {});

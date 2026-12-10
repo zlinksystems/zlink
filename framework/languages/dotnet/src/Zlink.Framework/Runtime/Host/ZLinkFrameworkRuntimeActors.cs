@@ -3934,7 +3934,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish =
+            null
     )
     {
         return _actorBoundSessionCoordinator.BindSessionActor(
@@ -4093,7 +4094,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
 
     internal ValueTask UnbindSessionActorAsync(
-        string actorId, ZLinkSessionContext context, string bindingToken
+        string actorId,
+        ZLinkSessionContext context,
+        string bindingToken
     ) => _actorBoundSessionCoordinator.UnbindSessionActorAsync(actorId, context, bindingToken);
 
     internal void UnbindSessionActor(

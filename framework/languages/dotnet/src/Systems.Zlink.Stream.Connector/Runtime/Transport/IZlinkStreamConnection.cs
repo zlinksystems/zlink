@@ -2,9 +2,7 @@ namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal interface IZlinkStreamConnection
 {
-    ValueTask<ZlinkStreamFrame> ReadFrameAsync(
-        CancellationToken cancellationToken
-    );
+    ValueTask<ZlinkStreamFrame> ReadFrameAsync(CancellationToken cancellationToken);
 
     bool TrySubmitUnreliable(
         ZlinkStreamOutboundFrame frame,
@@ -27,9 +25,8 @@ internal abstract class ZlinkByteStreamConnection : IZlinkStreamConnection
         CancellationToken cancellationToken
     );
 
-    public ValueTask<ZlinkStreamFrame> ReadFrameAsync(
-        CancellationToken cancellationToken
-    ) => ZlinkStreamFrameCodec.ReadAsync(this, cancellationToken);
+    public ValueTask<ZlinkStreamFrame> ReadFrameAsync(CancellationToken cancellationToken) =>
+        ZlinkStreamFrameCodec.ReadAsync(this, cancellationToken);
 
     public bool TrySubmitUnreliable(
         ZlinkStreamOutboundFrame frame,

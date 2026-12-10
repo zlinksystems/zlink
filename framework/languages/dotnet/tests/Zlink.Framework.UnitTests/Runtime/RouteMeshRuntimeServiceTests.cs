@@ -101,11 +101,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             Zlink.Framework.Runtime.Backend.Contracts.IZLinkBackendStreamSocket,
             LifecycleStreamSocket
         >();
-        var stream = new ZLinkManagedStream(
-            socket,
-            sessionRid,
-            runtime.Registration.Codecs
-        );
+        var stream = new ZLinkManagedStream(socket, sessionRid, runtime.Registration.Codecs);
         var context = new ZLinkSessionContext(
             runtime,
             stream,

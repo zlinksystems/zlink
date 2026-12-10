@@ -452,8 +452,8 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
     int prepares = 0;
     target->configure_actor_join_relocation (
-      [&] (const protocol::relocation_prepare_t &, auto, auto, auto)
-        -> zlink::framework::task_t<std::optional<zlink::framework::result_t<void>>> {
+      [&] (const protocol::relocation_prepare_t &, auto, auto,
+           auto) -> zlink::framework::task_t<std::optional<zlink::framework::result_t<void>>> {
           ++prepares;
           co_return std::nullopt;
       },

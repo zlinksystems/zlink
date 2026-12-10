@@ -120,9 +120,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                     monitor: null,
                     streamNodeRegistration.HeaderSessionType,
                     state.TaskRunner,
-                    streamNodeRegistration.BindsUdp
-                        ? "udp"
-                        : streamNodeRegistration.TlsServer is null ? "tcp" : "tls",
+                    streamNodeRegistration.BindsUdp ? "udp"
+                        : streamNodeRegistration.TlsServer is null ? "tcp"
+                        : "tls",
                     timeProvider: registration.TimeProvider,
                     actorDispatchEnabled: streamNodeRegistration.ActorDispatchEnabled,
                     maxMessageSize: streamNodeRegistration.SocketConfig.MaxMessageSize,
@@ -157,7 +157,9 @@ internal sealed class ZLinkStreamRuntimeManager(
 
             socket.ApplySocketConfig(streamNodeRegistration.SocketConfig);
             var boundEndpoint = BindEndpoints(
-                socket, streamNodeRegistration, registration.NetworkOptions
+                socket,
+                streamNodeRegistration,
+                registration.NetworkOptions
             );
             runtime.SetEndpoints(
                 boundEndpoint,
@@ -200,12 +202,14 @@ internal sealed class ZLinkStreamRuntimeManager(
         ZLinkNetworkOptionsModel networkOptions
     )
     {
-        var bindEndpoint = streamNode.BindEndpoint ?? ZLinkNetworkEndpointResolver.Bind(
-            explicitEndpoint: null,
-            streamNode.ListenPort,
-            streamNode.BindHost,
-            networkOptions
-        );
+        var bindEndpoint =
+            streamNode.BindEndpoint
+            ?? ZLinkNetworkEndpointResolver.Bind(
+                explicitEndpoint: null,
+                streamNode.ListenPort,
+                streamNode.BindHost,
+                networkOptions
+            );
         if (streamNode.BindsUdp)
             socket.ConfigureUdp(streamNode.ConnectTokenVerification);
         socket.Bind(bindEndpoint);

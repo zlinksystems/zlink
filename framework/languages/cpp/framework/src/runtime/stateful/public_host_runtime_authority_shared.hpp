@@ -50,9 +50,9 @@ struct activation_terminal_t
     }
 };
 
-std::vector<std::byte> ready_user_spot_authority_payload (
-  const stateful::object_ref_t &object, const std::string &stable_type,
-  const object_creation_target_t &target);
+std::vector<std::byte> ready_user_spot_authority_payload (const stateful::object_ref_t &object,
+                                                          const std::string &stable_type,
+                                                          const object_creation_target_t &target);
 
 task_t<bool>
 release_authority_async (std::shared_ptr<zlink::framework::location_repository_t> store,

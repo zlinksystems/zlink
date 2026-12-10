@@ -423,9 +423,8 @@ bool same_owner_probe_requires_multiple_workers ()
 
 void report_same_owner_probe_skipped ()
 {
-    std::fprintf (stdout,
-                  "SKIP same-owner regression: available_processor_count() < 2; "
-                  "the probe requires multiple application workers.\n");
+    std::fprintf (stdout, "SKIP same-owner regression: available_processor_count() < 2; "
+                          "the probe requires multiple application workers.\n");
     std::fflush (stdout);
 }
 
@@ -2903,9 +2902,8 @@ int main (int argc, char **argv)
         const bool skip_same_owner_probe = same_owner_probe_requires_multiple_workers ();
         if (skip_same_owner_probe)
             report_same_owner_probe_skipped ();
-        const bool independent = skip_same_owner_probe
-                                   ? true
-                                   : verify_same_owner_blocking_public_api_repro ();
+        const bool independent =
+          skip_same_owner_probe ? true : verify_same_owner_blocking_public_api_repro ();
         if (!verify_gated_owner_control ())
             return 1;
         const bool controls = zlink::framework::test::same_owner_claim_controls ();

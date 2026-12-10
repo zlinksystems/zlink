@@ -90,10 +90,13 @@ public sealed class StreamFrameWriteTests
             return new ValueTask(completion.WaitAsync(cancellationToken));
         }
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
 
-        public override ValueTask CloseAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask CloseAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
 
         private static TaskCompletionSource NewCompletion() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -63,8 +63,8 @@ inline std::optional<server_frame_t> try_read_server_frame (std::string &buffer)
        & static_cast<std::uint8_t> (zlink::stream_connector::header_flags_t::payload_compressed))
       != 0;
     if (compressed) {
-        payload = as_string (zlink::stream_connector::lz4_compression_codec ()->decompress (
-          as_bytes (payload)));
+        payload = as_string (
+          zlink::stream_connector::lz4_compression_codec ()->decompress (as_bytes (payload)));
     }
     return server_frame_t{decoded.value (), std::move (payload), compressed};
 }
@@ -100,8 +100,8 @@ inline zlink::message_t make_server_frame (zlink::stream_connector::message_kind
           zlink::stream_connector::lz4_compression_codec ()->compress (as_bytes (payload)));
     }
     std::vector<std::uint8_t> payload_bytes (payload.begin (), payload.end ());
-    auto frame = zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (),
-                                                                         payload_bytes);
+    auto frame =
+      zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (), payload_bytes);
     return zlink::message_t::from (std::string (frame.value ().begin (), frame.value ().end ()));
 }
 } // namespace stream_connector_fixture

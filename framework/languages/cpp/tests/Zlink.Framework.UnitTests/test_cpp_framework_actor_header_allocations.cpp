@@ -101,9 +101,8 @@ TEST (ActorHeaderAllocations, RequestDecodeDoesNotAllocateAHeaderBuffer)
     fw::tests::allocation_measurement_t allocations;
     {
         auto parts = detail::encode_actor_packet (expected, zlink::message_t{}).take_items ();
-        allocations = fw::tests::measure_allocations ([&] {
-            result.emplace (fw::runtime::decode_mesh_record_header (record, parts, true));
-        });
+        allocations = fw::tests::measure_allocations (
+          [&] { result.emplace (fw::runtime::decode_mesh_record_header (record, parts, true)); });
     }
     std::cout << "actor_request_decode_new=" << allocations.count
               << " largest_new=" << allocations.largest << " header_bytes=" << header_size << '\n';

@@ -17,9 +17,8 @@ auto find_service_channel_in (Channels &channels, const std::string &channel_nam
                         [] (const service_channel_descriptor_t &channel, const std::string &name) {
                             return channel.name < name;
                         });
-    return found != channels.end () && found->name == channel_name
-             ? std::addressof (*found)
-             : nullptr;
+    return found != channels.end () && found->name == channel_name ? std::addressof (*found)
+                                                                   : nullptr;
 }
 
 template <typename Descriptor>

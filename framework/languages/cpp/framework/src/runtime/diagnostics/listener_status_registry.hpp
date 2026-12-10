@@ -29,9 +29,10 @@ class listener_status_registry_t final
     using client_server_descriptor_ptr_t =
       std::shared_ptr<const protocol::client_server_server_admission_t>;
 
-    void update (
-      listener_kind_t kind, std::string name, std::string endpoint,
-      client_server_descriptor_ptr_t client_server_descriptor = {})
+    void update (listener_kind_t kind,
+                 std::string name,
+                 std::string endpoint,
+                 client_server_descriptor_ptr_t client_server_descriptor = {})
     {
         if (name.empty () || endpoint.empty ())
             return;
@@ -40,13 +41,14 @@ class listener_status_registry_t final
               listener_status_t status{kind, name, std::move (endpoint),
                                        std::chrono::system_clock::now ()};
               _listeners[kind].insert_or_assign (
-                std::move (name), entry_t{std::move (status), std::move (client_server_descriptor)});
+                std::move (name),
+                entry_t{std::move (status), std::move (client_server_descriptor)});
           })
           .get ();
     }
 
-    void update_client_server_descriptor (
-      const std::string &name, client_server_descriptor_ptr_t descriptor)
+    void update_client_server_descriptor (const std::string &name,
+                                          client_server_descriptor_ptr_t descriptor)
     {
         _lane
           .run ([&] {

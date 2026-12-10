@@ -449,8 +449,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             throw failure;
         }
         spots.scheduleActorJoinPreparationExpiry(
-                admission.preparationDeadline(),
-                () -> prewarm.expire(admission.relocationId()));
+                admission.preparationDeadline(), () -> prewarm.expire(admission.relocationId()));
     }
 
     private static void requireTargetExecution(Object targetSpot) {

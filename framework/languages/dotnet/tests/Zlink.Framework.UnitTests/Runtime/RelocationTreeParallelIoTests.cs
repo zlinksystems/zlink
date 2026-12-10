@@ -420,7 +420,9 @@ public sealed class RelocationTreeParallelIoTests
 
     private static byte[] ReadCanonicalRelocationGolden()
     {
-        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/relocation-envelope-v1.json");
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/relocation-envelope-v1.json"
+        );
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         return Convert.FromHexString(document.RootElement.GetProperty("logicalHex").GetString()!);
     }
