@@ -942,16 +942,20 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             }
             if (record.kind == service::record_kind_t::actor_request
                 && (record.operation_id.high != 0 || record.operation_id.low != 0)) {
-                relay_metadata.values[std::string (detail::actor_handoff_source_node_key)] =
-                  record.source_node_rid.to_hex ();
-                relay_metadata.values[std::string (detail::actor_handoff_parking_node_key)] =
-                  zlink::routing_id_t::from (relay_parking_node_rid).to_hex ();
-                relay_metadata.values[std::string (detail::actor_handoff_operation_high_key)] =
-                  std::to_string (record.operation_id.high);
-                relay_metadata.values[std::string (detail::actor_handoff_operation_low_key)] =
-                  std::to_string (record.operation_id.low);
-                relay_metadata.values[std::string (detail::actor_handoff_reply_route_key)] =
-                  std::to_string (record.reply_route_id);
+                const auto stamp = [&] (std::string_view key, std::string value) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                    detail::actor_handoff_metadata_writes.fetch_add (1, std::memory_order_relaxed);
+#endif
+                    relay_metadata.values.insert_or_assign (std::string (key), std::move (value));
+                };
+                stamp (detail::actor_handoff_source_node_key, record.source_node_rid.to_hex ());
+                stamp (detail::actor_handoff_parking_node_key,
+                       zlink::routing_id_t::from (relay_parking_node_rid).to_hex ());
+                stamp (detail::actor_handoff_operation_high_key,
+                       std::to_string (record.operation_id.high));
+                stamp (detail::actor_handoff_operation_low_key,
+                       std::to_string (record.operation_id.low));
+                stamp (detail::actor_handoff_reply_route_key, std::to_string (record.reply_route_id));
             }
             if (record.actor_route) {
                 stamp_handoff_actor_route (relay_metadata.values, *record.actor_route,

@@ -118,9 +118,11 @@ int actor_terminal_sdk_controlled_counter_projection ();
 int actor_native_terminal_cause (std::string_view cause,
                                  zlink::framework::message_flow_log_mode_t mode,
                                  bool meter);
+int stable_actor_request_skips_handoff_metadata_writes ();
 int local_relay_failure_returns_without_waiting_for_handoff_deadline ();
 int local_relay_preserves_handoff_request_route (bool has_original_operation,
-                                                 bool expire_native = false);
+                                                 bool expire_native = false,
+                                                 bool log_codec_bytes = false);
 int parked_request_reply_case (const std::string &requester_rid,
                                parked_request_case_t test_case = parked_request_case_t::replay);
 int parked_request_without_route_fence_receives_reply_after_replay ();

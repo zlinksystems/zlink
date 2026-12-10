@@ -25,6 +25,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <future>
+#include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -376,11 +378,22 @@ TEST (FrameworkSessionSealRelay, public_request_timeout_includes_seal_retention)
 }
 
 
-TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_flow)
+void verify_native_fallback_header (bool forwarded)
 {
     namespace host = zlink::framework::runtime::host;
     namespace mesh = zlink::framework::runtime::mesh;
     namespace messaging = zlink::framework::runtime::messaging;
+    const auto original_source = zlink::routing_id_t::from ("original-requester");
+    const auto original_parking = zlink::routing_id_t::from ("original-parking");
+    constexpr auto original_high = std::numeric_limits<std::uint64_t>::max ();
+    constexpr std::uint64_t original_low = 0;
+    constexpr auto original_reply_route = std::numeric_limits<std::uint64_t>::max ();
+    const std::map<std::string, std::string> original_metadata{
+      {"__zlink.actorHandoffSourceNode", original_source.to_hex ()},
+      {"__zlink.actorHandoffParkingNode", original_parking.to_hex ()},
+      {"__zlink.actorHandoffOperationHigh", std::to_string (original_high)},
+      {"__zlink.actorHandoffOperationLow", std::to_string (original_low)},
+      {"__zlink.actorHandoffReplyRoute", std::to_string (original_reply_route)}};
     const auto target_rid = zlink::routing_id_t::from ("seal-wire-target");
     auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       mesh::raw_mesh_node_options_t{
@@ -465,6 +478,19 @@ TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_f
           EXPECT_EQ (header.value ().correlation_id, "seal-wire-correlation");
           EXPECT_EQ (header.value ().flow_id, "0199a500-0000-7000-8000-000000000001");
           EXPECT_EQ (header.value ().flow_origin, flow_origin_t::inbound);
+          if (forwarded) {
+              EXPECT_EQ (record.source_node_rid.to_bytes (), source_state->routing_id->to_bytes ());
+              EXPECT_NE (record.source_node_rid.to_bytes (), original_source.to_bytes ());
+              EXPECT_NE (record.operation_id, (host::call_id_t{original_high, original_low}));
+              EXPECT_NE (record.operation_id, host::call_id_t{});
+              EXPECT_NE (record.reply_route_id, original_reply_route);
+              EXPECT_NE (record.reply_route_id, 0u);
+              for (const auto &[key, value] : original_metadata) {
+                  const auto field = header.value ().metadata.find (key);
+                  ASSERT_NE (field, header.value ().metadata.end ());
+                  EXPECT_EQ (field->second, value);
+              }
+          }
           auto response = header.value ();
           response.kind = messaging::message_kind_t::response;
           auto reply = encode_actor_reply (response, zlink::message_t::from ("reply"));
@@ -492,9 +518,11 @@ TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_f
     auto result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (result);
     auto bound = result.value ();
-    auto request = std::async (std::launch::async, [bound] () mutable {
+    auto request = std::async (std::launch::async, [bound, forwarded, original_metadata] () mutable {
         stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
-                                stream_header_flags_t::none, 23, "SealWireRequest");
+                                stream_header_flags_t::none, 23, "SealWireRequest",
+                                stream_metadata_t (forwarded ? original_metadata
+                                                             : std::map<std::string, std::string>{}));
         header.with_flow ("0199a500-0000-7000-8000-000000000001", flow_origin_t::inbound);
         header.with_correlation_id ("seal-wire-correlation");
         const stream_relay_dispatch_scope_t scope (header);
@@ -510,6 +538,16 @@ TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_f
     EXPECT_TRUE (terminal) << (terminal.error () ? terminal.error ()->what () : "");
 }
 
+
+TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_flow)
+{
+    verify_native_fallback_header (false);
+}
+
+TEST (FrameworkSessionSealRelay, native_fallback_keeps_transport_and_original_identity_separate)
+{
+    verify_native_fallback_header (true);
+}
 
 TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_same_correlation)
 {

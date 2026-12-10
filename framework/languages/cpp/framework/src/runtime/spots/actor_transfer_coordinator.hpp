@@ -156,6 +156,10 @@ struct handoff_packet_t
  * public context projection filters the __zlink namespace. */
 inline constexpr char actor_request_id_key[] = "__zlink.actorRequestId";
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+inline std::atomic_uint actor_handoff_metadata_writes{0};
+#endif
+
 inline constexpr std::string_view actor_handoff_source_node_key = "__zlink.actorHandoffSourceNode";
 /* The node that parked the request and holds its pending handoff entry (the
  * original reply token). The handoff terminal must return HERE — the source
