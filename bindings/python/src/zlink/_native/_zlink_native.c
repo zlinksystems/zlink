@@ -1612,6 +1612,7 @@ static PyMethodDef zlink_native_methods[] = {
   {"start_send", (PyCFunction) (void (*)(void)) py_start_send, METH_FASTCALL, "Materialize, submit and register one managed send."},
   {"start_request", py_start_request, METH_VARARGS, "Materialize, register and submit one managed request."},
   {"completion_messages", py_completion_messages, METH_VARARGS, "Clone completion payload into independent Messages."},
+  {"bind_completion_io", py_bind_completion_io, METH_VARARGS, "Verify direct Core completion symbols."},
   {"install_owner_methods", py_install_owner_methods, METH_O, "Install the native completion drain loop."},
   {"install_request_op", py_install_request_op, METH_O, "Install the native request builder submit."},
   {"timeout_to_ms", py_timeout_to_ms, METH_O, "Convert a request timeout in seconds to milliseconds."},

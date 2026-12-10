@@ -120,6 +120,7 @@
     X(succeed_send) \
     X(target) \
     X(timeout_ms) \
+    X(_direct_completion_io) \
     X(zlink_completion_close) \
     X(zlink_completion_recv) \
     X(zlink_errno)
@@ -2715,15 +2716,18 @@ static uintptr_t ffi_function_address (PyObject *ctypes, PyObject *function)
     return address;
 }
 
-/* The one decision whether the FFI callables are the libzlink functions this
- * extension is linked to: only then may a record be received and closed by
- * calling libzlink directly. A patched seam, a CFUNCTYPE wrapper of a Python
- * callable or a function of another library takes the ctypes path. Computed
- * on every drain call, never cached, because the seam can be patched. */
-static int ffi_is_direct (PyObject *ctypes, PyObject *receive, PyObject *close)
+/* Resolve the linked Core ABI once for each loaded FFI library. Keep the
+ * original callables so replacement of either one still uses the FFI path. */
+static PyObject *py_bind_completion_io (PyObject *self, PyObject *args)
 {
-    return ffi_function_address (ctypes, receive) == (uintptr_t) &zlink_completion_recv
-      && ffi_function_address (ctypes, close) == (uintptr_t) &zlink_completion_close;
+    PyObject *ctypes, *receive, *close;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "OOO", &ctypes, &receive, &close))
+        return NULL;
+    if (ffi_function_address (ctypes, receive) == (uintptr_t) &zlink_completion_recv
+        && ffi_function_address (ctypes, close) == (uintptr_t) &zlink_completion_close)
+        return PyTuple_Pack (2, receive, close);
+    Py_RETURN_NONE;
 }
 
 static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
@@ -2734,11 +2738,9 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         return NULL;
     PyObject *module = PyImport_ImportModule ("zlink._runtime.messaging.routed_async");
     PyObject *native = module ? PyObject_CallMethodNoArgs (module, hp_lib) : NULL;
-    PyObject *completion_type = module ? PyObject_GetAttr (module, hp_ZlinkCompletion) : NULL;
-    PyObject *ctypes = module ? PyObject_GetAttr (module, hp_ctypes) : NULL;
     PyObject *receive = native ? PyObject_GetAttr (native, hp_zlink_completion_recv) : NULL;
     PyObject *close = native ? PyObject_GetAttr (native, hp_zlink_completion_close) : NULL;
-    PyObject *byref = ctypes ? PyObject_GetAttr (ctypes, hp_byref) : NULL;
+    PyObject *completion_type = NULL, *ctypes = NULL, *byref = NULL;
     PyObject *send_type = module ? PyObject_GetAttr (module, hp__SendEntry) : NULL;
     PyObject *request_type = module ? PyObject_GetAttr (module, hp__RequestEntry) : NULL;
     PyObject *retries = PyList_New (0);
@@ -2749,15 +2751,26 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
     Py_ssize_t processed = 0;
     zlink_completion_t record;
     int direct = 0, direct_errno = 0;
-    if (!native || !completion_type || !receive || !close || !byref
-        || !send_type || !request_type || !retries)
+    if (!native || !receive || !close || !send_type || !request_type || !retries)
         goto done;
-    /* When the FFI callables are the real ctypes functions the drain calls
-     * the same libzlink symbols itself; anything else (a patched seam) takes
-     * the ctypes path below. */
-    direct = ffi_is_direct (ctypes, receive, close);
-    if (!direct && !(flags = PyLong_FromLong (ZLINK_DONTWAIT)))
+    PyObject *bound = PyObject_GetAttr (native, hp__direct_completion_io);
+    if (bound) {
+        direct = PyTuple_CheckExact (bound) && PyTuple_GET_SIZE (bound) == 2
+          && PyTuple_GET_ITEM (bound, 0) == receive && PyTuple_GET_ITEM (bound, 1) == close;
+        Py_DECREF (bound);
+    } else if (PyErr_ExceptionMatches (PyExc_AttributeError)) {
+        PyErr_Clear ();
+    } else {
         goto done;
+    }
+    if (!direct) {
+        completion_type = PyObject_GetAttr (module, hp_ZlinkCompletion);
+        ctypes = PyObject_GetAttr (module, hp_ctypes);
+        byref = ctypes ? PyObject_GetAttr (ctypes, hp_byref) : NULL;
+        flags = PyLong_FromLong (ZLINK_DONTWAIT);
+        if (!completion_type || !byref || !flags)
+            goto done;
+    }
     while (1) {
         /* `_public_owner` and the `entries` lookup below are read without the owner lock: each is a
          * single attribute or dict operation under a GIL-enabled CPython (the module declares no

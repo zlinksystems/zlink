@@ -19,12 +19,7 @@ from ...contracts.errors.errors import (
     ZlinkError,
     _TypedZlinkError,
 )
-from ..._native.ffi import ZlinkMsg, ZlinkRoutingId, lib
-
-try:
-    from ..._native import _zlink_native as _native_extension
-except ImportError:  # Extension-free installations retain the ctypes path.
-    _native_extension = None
+from ..._native.ffi import ZlinkMsg, ZlinkRoutingId, _native_extension, lib
 
 
 def _internal_errno():

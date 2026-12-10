@@ -6,6 +6,11 @@ from enum import IntEnum
 
 from ._native_loader import load_native_library
 
+try:
+    from . import _zlink_native as _native_extension
+except ImportError:  # Extension-free installations retain the ctypes path.
+    _native_extension = None
+
 
 class ContextOption(IntEnum):
     """Raw native context option codes used by the runtime."""
@@ -234,6 +239,10 @@ class _Lib:
     def _bind_loaded(self, loaded):
         self.lib = loaded
         self._bind()
+        if _native_extension is not None:
+            loaded._direct_completion_io = _native_extension.bind_completion_io(
+                ctypes, loaded.zlink_completion_recv, loaded.zlink_completion_close
+            )
 
     def _require(self, name, argtypes, restype):
         function = getattr(self.lib, name)

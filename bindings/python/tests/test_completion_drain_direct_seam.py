@@ -127,3 +127,29 @@ def test_drain_closes_record_if_capture_lookup_fails():
             assert closed == [71]
         finally:
             owner._unregister(entry)
+
+
+def test_live_drains_reuse_the_bound_symbols_after_a_receive_patch(monkeypatch):
+    casts = []
+    original_cast = ctypes.cast
+
+    def cast(*args):
+        casts.append(args[0])
+        return original_cast(*args)
+
+    with _owner_with_null_socket() as owner:
+        native = lib()
+        receive = native.zlink_completion_recv
+        calls = []
+
+        def seam(*args):
+            calls.append(args[0])
+            return receive(*args)
+
+        monkeypatch.setattr(ctypes, "cast", cast)
+        assert _drain_error(owner) == errno.EFAULT
+        with _patched("zlink_completion_recv", seam):
+            assert _drain_error(owner) == errno.EFAULT
+        assert calls == [None]
+        assert _drain_error(owner) == errno.EFAULT
+        assert casts == []
