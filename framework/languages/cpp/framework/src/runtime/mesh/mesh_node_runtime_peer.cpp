@@ -134,7 +134,7 @@ void mesh_node_runtime_t::configure_stateful_dispatch (
 void mesh_node_runtime_t::configure_bound_session_operations (
   host::bound_session_operations_t operations)
 {
-    if (!operations.bind || !operations.send || !operations.replaced)
+    if (!operations.bind || !operations.replaced)
         throw configuration_error ("Bound Session operations must all be configured");
     if (_node)
         throw configuration_error (

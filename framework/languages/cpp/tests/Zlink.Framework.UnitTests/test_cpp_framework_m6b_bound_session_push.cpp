@@ -101,9 +101,14 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                      const stateful::stream_binding_t &) { return false; },
       .prepare_relocation_target_route = [] (const protocol::session_relocation_route_t &,
                                              std::uint64_t) { return true; },
-      .capture_send = [gateway, jobs] (const protocol::bound_session_send_t &send) mutable
+      .capture_send = [gateway, jobs, sessions = &session_owner->sessions ()] (
+                        const protocol::bound_session_send_t &send) mutable
       -> std::optional<host::bound_session_operations_t::delivery_capability_t> {
           assert (jobs->snapshot ().permits_in_use == 0);
+          // Capture may enter the Actor gateway lane. The Session registry must
+          // have yielded its turn before calling here, even when both lanes are idle.
+          const auto current = sessions->current_binding (send.actor.actor_id);
+          assert (current && current->binding_generation == send.expected_binding_generation);
           const auto actor = actor_ref_access_t::make (
             node_rid_t::from_string (
               zlink::routing_id_t::from (send.actor.target_node_routing_id).to_string ()),
@@ -178,11 +183,19 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor, "fw06-actor", 7, 11, "m6b-mesh", actor_node.to_string ()};
     const auto connection = session_owner->sessions ().open ("fw06-session");
-    const auto [bind_error, binding] =
-      session_owner->sessions ().bind_remote (connection, actor, 13, 17);
+    std::atomic_int deliveries{0};
+    auto push_to_session = std::make_shared<const stateful::stream_bound_push_t> (
+      [&deliveries] (std::vector<zlink::message_t> parts) {
+          assert (parts.size () == 1);
+          deliveries.fetch_add (1, std::memory_order_acq_rel);
+          return zlink::framework::task_t<stateful::stateful_error_t> (
+            zlink::framework::result_t<stateful::stateful_error_t>::success (
+              stateful::stateful_error_t::none));
+      });
+    const auto [bind_error, binding] = session_owner->sessions ().bind_remote (
+      connection, actor, 13, 17, {}, 0, std::move (push_to_session));
     assert (bind_error == stateful::stateful_error_t::none);
 
-    std::atomic_int deliveries{0};
     session_owner->configure_bound_session_operations (host::bound_session_operations_t{
       .bind =
         [] (const protocol::bound_session_bind_t &bind, const zlink::routing_id_t &, std::uint64_t,
@@ -198,11 +211,6 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
             using bind_result_t = host::bound_session_bind_operation_result_t;
             return zlink::framework::task_t<bind_result_t> (
               zlink::framework::result_t<bind_result_t>::success (bind_result_t{}));
-        },
-      .send =
-        [&deliveries] (const protocol::bound_session_send_t &, std::vector<zlink::message_t>) {
-            deliveries.fetch_add (1, std::memory_order_acq_rel);
-            return stateful::stateful_error_t::none;
         },
       .replaced = [] (const protocol::bound_session_replaced_t &) {},
       .commit_relocation_route = [] (const protocol::session_relocation_route_t &,

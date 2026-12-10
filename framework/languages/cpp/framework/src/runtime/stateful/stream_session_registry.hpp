@@ -19,6 +19,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace zlink::framework::runtime::stateful
@@ -34,6 +35,9 @@ struct stream_connection_t
     friend bool operator== (const stream_connection_t &, const stream_connection_t &) = default;
 };
 
+using stream_bound_push_t =
+  std::function<task_t<stateful_error_t> (std::vector<zlink::message_t>)>;
+
 struct stream_binding_t
 {
     stream_connection_t connection;
@@ -42,7 +46,15 @@ struct stream_binding_t
     std::uint64_t target_node_generation = 0;
     std::uint64_t owner_lease_generation = 0;
 
-    friend bool operator== (const stream_binding_t &, const stream_binding_t &) = default;
+    std::shared_ptr<const stream_bound_push_t> push;
+
+    friend bool operator== (const stream_binding_t &lhs, const stream_binding_t &rhs)
+    {
+        return std::tie (lhs.connection, lhs.binding_generation, lhs.actor,
+                         lhs.target_node_generation, lhs.owner_lease_generation)
+               == std::tie (rhs.connection, rhs.binding_generation, rhs.actor,
+                            rhs.target_node_generation, rhs.owner_lease_generation);
+    }
 };
 
 struct stream_ingress_drain_t
@@ -133,7 +145,8 @@ class stream_session_registry_t
                  std::uint64_t target_node_generation,
                  std::uint64_t owner_lease_generation,
                  binding_publish_t publish = {},
-                 std::uint64_t binding_generation = 0);
+                 std::uint64_t binding_generation = 0,
+                 std::shared_ptr<const stream_bound_push_t> push = {});
     std::pair<stateful_error_t, std::optional<stream_binding_t>>
     unbind (const stream_binding_t &binding);
     /* Restores a binding that was displaced by a later bind operation. This
@@ -166,7 +179,7 @@ class stream_session_registry_t
     stateful_error_t capture_outbound (const std::string &actor_id,
                                        std::uint64_t object_generation,
                                        std::uint64_t binding_generation,
-                                       std::function<bool ()> capture);
+                                       std::function<bool (const stream_binding_t &)> capture);
     void drop_held_relays (message_flow_reason_t reason);
     /* Internal projection hook. commit_remote_route runs it after the
      * aggregate commits but before the state lane publishes that aggregate to
@@ -225,7 +238,8 @@ class stream_session_registry_t
                    std::uint64_t target_node_generation,
                    std::uint64_t owner_lease_generation,
                    binding_publish_t publish = {},
-                   std::uint64_t binding_generation = 0);
+                   std::uint64_t binding_generation = 0,
+                   std::shared_ptr<const stream_bound_push_t> push = {});
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
     const session_binding_aggregate_t *
     current_aggregate_unlocked (const std::string &actor_id) const;

@@ -242,7 +242,8 @@ stream_session_registry_t::bind_remote (const stream_connection_t &connection,
                                         std::uint64_t target_node_generation,
                                         std::uint64_t owner_lease_generation,
                                         binding_publish_t publish,
-                                        std::uint64_t binding_generation)
+                                        std::uint64_t binding_generation,
+                                        std::shared_ptr<const stream_bound_push_t> push)
 {
     if (verified_actor.kind != object_kind_t::actor || verified_actor.key.empty ()
         || verified_actor.object_generation == 0 || verified_actor.authority_owner_generation == 0
@@ -251,7 +252,8 @@ stream_session_registry_t::bind_remote (const stream_connection_t &connection,
         return {stateful_error_t::invalid, {}};
     }
     return bind_verified (connection, verified_actor, target_node_generation,
-                          owner_lease_generation, std::move (publish), binding_generation);
+                          owner_lease_generation, std::move (publish), binding_generation,
+                          std::move (push));
 }
 
 std::pair<stateful_error_t, stream_binding_t>
@@ -260,11 +262,12 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
                                           std::uint64_t target_node_generation,
                                           std::uint64_t owner_lease_generation,
                                           binding_publish_t publish,
-                                          std::uint64_t binding_generation)
+                                          std::uint64_t binding_generation,
+                                          std::shared_ptr<const stream_bound_push_t> push)
 {
     auto [result, displaced] =
       _lane.run_sync ([this, &connection, &actor, target_node_generation, owner_lease_generation,
-                       publish = std::move (publish), binding_generation] {
+                       publish = std::move (publish), binding_generation, push = std::move (push)] {
           std::vector<stream_held_relay_t> displaced;
           if (_all_sealed)
               return std::make_pair (std::pair{stateful_error_t::moving, stream_binding_t{}},
@@ -303,7 +306,7 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
           if (_next_binding_generation <= issued_generation)
               _next_binding_generation = issued_generation + 1;
           stream_binding_t binding{connection, issued_generation, actor, target_node_generation,
-                                   owner_lease_generation};
+                                   owner_lease_generation, push};
           // Spec 20 section 7 makes route replacement, held submission, and release
           // one serial span. The drain therefore belongs to that span, not to one
           // binding generation: an admitted frame retains its exact completion fence
@@ -752,7 +755,7 @@ bool stream_session_registry_t::remote_route_sealed (const std::string &actor_id
 stateful_error_t stream_session_registry_t::capture_outbound (const std::string &actor_id,
                                                               std::uint64_t object_generation,
                                                               std::uint64_t binding_generation,
-                                                              std::function<bool ()> capture)
+                                                              std::function<bool (const stream_binding_t &)> capture)
 {
     return _lane.run_sync ([this, &actor_id, object_generation, binding_generation, &capture] {
         const auto *aggregate = current_aggregate_unlocked (actor_id);
@@ -760,7 +763,7 @@ stateful_error_t stream_session_registry_t::capture_outbound (const std::string 
             || aggregate->binding.binding_generation != binding_generation
             || aggregate->binding.actor.object_generation != object_generation)
             return stateful_error_t::conflict;
-        return capture () ? stateful_error_t::none : stateful_error_t::conflict;
+        return capture (aggregate->binding) ? stateful_error_t::none : stateful_error_t::conflict;
     });
 }
 

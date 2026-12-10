@@ -561,7 +561,7 @@ void public_host_runtime_t::configure_stateful_dispatch (
 void public_host_runtime_t::configure_bound_session_operations (
   bound_session_operations_t operations)
 {
-    if (!operations.bind || !operations.send || !operations.replaced
+    if (!operations.bind || !operations.replaced
         || !operations.commit_relocation_route || !operations.prepare_relocation_target_route)
         throw std::invalid_argument ("bound Session operations must all be configured");
     _lifecycle_configuration_lane.run_sync ([&] {
@@ -793,30 +793,23 @@ task_t<bool> public_host_runtime_t::dispatch_bound_session_send (
         co_return false;
     bound_session_operations_t operations;
     _lifecycle_configuration_lane.run_sync ([&] { operations = _bound_session_operations; });
-    if (!operations.capture_send && !operations.send)
-        co_return false;
     const auto application = protocol::decode_application_payload (
       protocol::message_bytes (mailbox_record.parts ().back ()), capture_flow ());
     auto parts = protocol::decode_application_parts (application);
-    bound_session_operations_t::delivery_capability_t delivery;
+    // External adapters may consult another owner while capturing a capability.
+    auto delivery = operations.capture_send ? operations.capture_send (record) : std::nullopt;
     std::optional<task_t<stateful::stateful_error_t>> submitted;
     const auto admitted = _sessions.capture_outbound (
       record.actor.actor_id, record.actor.object_generation, record.expected_binding_generation,
-      [&] {
-          if (operations.capture_send) {
-              auto capability = operations.capture_send (record);
-              if (!capability)
-                  return false;
-              delivery = std::move (*capability);
-          } else {
-              delivery = [operations, record] (std::vector<zlink::message_t> payload) {
-                  return task_t<stateful::stateful_error_t> (
-                    result_t<stateful::stateful_error_t>::success (
-                      operations.send (record, std::move (payload))));
-              };
-          }
-          submitted.emplace (delivery (std::move (parts)));
-          return true;
+      [&] (const stateful::stream_binding_t &binding) {
+          if (binding.push)
+              submitted.emplace ((*binding.push) (std::move (parts)));
+          else if (delivery)
+              submitted.emplace ((*delivery) (std::move (parts)));
+          else if (!operations.capture_send && operations.send)
+              submitted.emplace (result_t<stateful::stateful_error_t>::success (
+                operations.send (record, std::move (parts))));
+          return submitted.has_value ();
       });
     if (admitted != stateful::stateful_error_t::none)
         co_return false;

@@ -949,35 +949,7 @@ void configure_app_actor_gateway (
             bind, session_owner, session_owner_generation, session_owner_token,
             std::move (submit_terminal_reply), *delays, callback_timeout);
       },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
-       stream_runtime] (const runtime::protocol::bound_session_send_t &send,
-                        std::vector<zlink::message_t> parts) mutable {
-          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          try {
-              if (actor_gateway_runtime.trace_bound_session_send_stage_enabled ()) {
-                  actor_gateway_runtime.trace_bound_session_send_stage (
-                    send.actor.actor_id, "session_node_receive",
-                    [&] {
-                        return "binding_generation="
-                               + std::to_string (send.expected_binding_generation);
-                    },
-                    nullptr);
-              }
-              const auto actor = detail::actor_ref_access_t::make (
-                node_rid_t::from_string (
-                  zlink::routing_id_t::from (send.actor.target_node_routing_id).to_string ()),
-                {}, send.actor.actor_id, send.actor.object_generation);
-              auto [header, payload] = stream_runtime.decode_frame (parts);
-              const auto dispatched = actor_gateway_runtime.dispatch_bound_session_send (
-                actor, std::string (header.packet_name ()), header.codec (), payload);
-              return dispatched ? runtime::stateful::stateful_error_t::none
-                                : runtime::stateful::stateful_error_t::conflict;
-          }
-          catch (...) {
-              return runtime::stateful::stateful_error_t::invalid;
-          }
-      },
+      {},
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
         const runtime::protocol::bound_session_replaced_t &replacement) mutable {
           auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
@@ -999,48 +971,6 @@ void configure_app_actor_gateway (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           return actor_gateway_runtime.prepare_session_relocation_target_route (
             route, target_owner_lease_generation);
-      },
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
-       stream_runtime] (const runtime::protocol::bound_session_send_t &send) mutable
-      -> std::optional<runtime::host::bound_session_operations_t::delivery_capability_t> {
-          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
-            detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          if (actor_gateway_runtime.trace_bound_session_send_stage_enabled ()) {
-              actor_gateway_runtime.trace_bound_session_send_stage (
-                send.actor.actor_id, "session_node_receive",
-                [&] {
-                    return "binding_generation="
-                           + std::to_string (send.expected_binding_generation);
-                },
-                nullptr);
-          }
-          const auto actor = detail::actor_ref_access_t::make (
-            node_rid_t::from_string (
-              zlink::routing_id_t::from (send.actor.target_node_routing_id).to_string ()),
-            {}, send.actor.actor_id, send.actor.object_generation);
-          auto admitted = actor_gateway_runtime.admit_bound_session_delivery (
-            actor, send.expected_binding_generation);
-          if (!admitted)
-              return std::nullopt;
-          return [admitted = std::move (*admitted),
-                  stream_runtime] (std::vector<zlink::message_t> parts) mutable {
-              try {
-                  auto [header, payload] = stream_runtime.decode_frame (parts);
-                  auto dispatched =
-                    admitted (std::string (header.packet_name ()), header.codec (), payload);
-                  return detail::project_task_terminal<runtime::stateful::stateful_error_t> (
-                    dispatched, [] (const result_t<void> &terminal) {
-                        return result_t<runtime::stateful::stateful_error_t>::success (
-                          terminal ? runtime::stateful::stateful_error_t::none
-                                   : runtime::stateful::stateful_error_t::conflict);
-                    });
-              }
-              catch (...) {
-                  return task_t<runtime::stateful::stateful_error_t> (
-                    result_t<runtime::stateful::stateful_error_t>::success (
-                      runtime::stateful::stateful_error_t::invalid));
-              }
-          };
       }});
     application_mesh->configure_late_session_route_update (
       [dispatch = options.dispatch_options ()] (

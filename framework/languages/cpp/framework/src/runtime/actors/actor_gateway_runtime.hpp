@@ -550,6 +550,9 @@ class actor_gateway_runtime_t
         trace_detached_bound_session_send_stage (
           _state, actor_id, stage, std::forward<BuildResult> (build_result), session_rid, nullptr);
     }
+    std::function<void (const result_t<void> &)>
+    bound_session_terminal_observer (const std::string &actor_id,
+                                     const zlink::routing_id_t *session_rid) const;
     void bind_serializers (serializer_registry_t &serializers);
     void set_dispatch (dispatch_options_t options);
 

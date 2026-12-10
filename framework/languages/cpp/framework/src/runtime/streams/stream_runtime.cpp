@@ -1972,6 +1972,22 @@ std::vector<std::uint8_t> stream_runtime_t::encode_actor_generation_payload (
     return bytes;
 }
 
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  stream_t &stream,
+  std::uint16_t actor_slot,
+  std::string packet_name,
+  stream_codec_t codec,
+  zlink::message_t payload,
+  std::optional<stream_unreliable_t> unreliable)
+{
+    stream_header_t header (stream_message_kind_t::send, codec, stream_header_flags_t::none,
+                            std::nullopt, std::move (packet_name));
+    if (actor_slot != 0)
+        header.with_actor_slot (actor_slot);
+    header.unreliable = unreliable;
+    return stream.write_packet_with_header (std::move (header), std::move (payload)).async ();
+}
+
 task_t<void> stream_runtime_t::write_admission_packet (stream_t stream,
                                                        const char *packet_name,
                                                        const nlohmann::json &payload,

@@ -148,6 +148,13 @@ class stream_runtime_t
     decode_frame (const std::vector<zlink::message_t> &parts) const;
     static std::pair<stream_header_t, zlink::message_t>
     decode_frame (const std::vector<zlink::message_t> &parts, bool capture_flow);
+    static task_t<void> submit_bound_session_push (
+      stream_t &stream,
+      std::uint16_t actor_slot,
+      std::string packet_name,
+      stream_codec_t codec,
+      zlink::message_t payload,
+      std::optional<stream_unreliable_t> unreliable = std::nullopt);
     static result_t<void> validate_frame_representation (std::size_t header_size,
                                                          std::uint64_t payload_size);
     /* The frame prefix is u16 header length and u32 payload length in network order. Only the

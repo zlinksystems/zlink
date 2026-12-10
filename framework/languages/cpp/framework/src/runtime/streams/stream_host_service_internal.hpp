@@ -413,6 +413,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                         actor_ref_t actor,
                         std::shared_ptr<replacement_session_state_t> replacement,
                         std::uint64_t binding_generation,
+                        std::uint16_t actor_slot,
                         std::function<void ()> publish_client_binding);
 
     task_t<void> retire_actor_session_bindings (runtime::stateful::stream_connection_t connection,

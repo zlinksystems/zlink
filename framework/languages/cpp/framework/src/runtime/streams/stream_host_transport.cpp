@@ -1183,10 +1183,10 @@ void stream_host_service_t::listener_t::handle_stream_connection (
         detail::session_actor_manager_access_t::bind_native (
           session_actors,
           [this, connection = *connection_state->transport_connection, session_rid,
-           replacement] (actor_ref_t actor, std::uint64_t binding_generation, std::uint16_t,
+           replacement] (actor_ref_t actor, std::uint64_t binding_generation, std::uint16_t actor_slot,
                          std::function<void ()> publish) -> request_task_t<void> {
               return bind_actor_session (connection, session_rid, actor, replacement,
-                                         binding_generation, std::move (publish));
+                                         binding_generation, actor_slot, std::move (publish));
           });
     }
     if (connection_state->transport_connection)

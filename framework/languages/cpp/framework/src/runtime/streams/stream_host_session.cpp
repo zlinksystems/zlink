@@ -565,6 +565,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
   actor_ref_t actor,
   std::shared_ptr<replacement_session_state_t> replacement,
   std::uint64_t binding_generation,
+  std::uint16_t actor_slot,
   std::function<void ()> publish_client_binding)
 {
     const auto _mesh_node = this->_mesh_node;
@@ -690,6 +691,50 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
         binding.actor.authority_owner_generation = accepted_binding.authority_owner_generation;
     }
     if (recorded) {
+        std::shared_ptr<const stateful::stream_bound_push_t> push;
+        if (replacement) {
+            push = std::make_shared<const stateful::stream_bound_push_t> (
+              [stream = replacement->stream, runtime = _runtime, actor_slot,
+               gateway = replacement->actor_gateway, actor_id = binding.actor.key, session_rid,
+               generation = binding.binding_generation] (std::vector<zlink::message_t> parts) mutable {
+                  using error_t = stateful::stateful_error_t;
+                  try {
+                      if (gateway.trace_bound_session_send_stage_enabled ()) {
+                          gateway.trace_bound_session_send_stage (
+                            actor_id, "session_node_receive",
+                            [&] { return "binding_generation=" + std::to_string (generation); },
+                            &session_rid);
+                          gateway.trace_bound_session_send_stage (
+                            actor_id, "session_node_binding_resolve",
+                            [&] {
+                                return "owner_admitted=true expected_binding_generation="
+                                       + std::to_string (generation) + " sink_present=true";
+                            },
+                            &session_rid);
+                      }
+                      auto [header, payload] = runtime.decode_frame (parts);
+                      if (gateway.trace_bound_session_send_stage_enabled ()) {
+                          gateway.trace_bound_session_send_stage (
+                            actor_id, "session_node_stream_write_submit", [] { return "begin"; },
+                            &session_rid);
+                      }
+                      auto submitted = detail::stream_runtime_t::submit_bound_session_push (
+                        stream, actor_slot, std::string (header.packet_name ()), header.codec (),
+                        std::move (payload));
+                      auto observe = gateway.bound_session_terminal_observer (actor_id, &session_rid);
+                      return detail::project_task_terminal<error_t> (
+                        submitted, [observe = std::move (observe)] (const result_t<void> &terminal) {
+                            if (observe)
+                                observe (terminal);
+                            return result_t<error_t>::success (
+                              terminal ? error_t::none : error_t::conflict);
+                        });
+                  }
+                  catch (...) {
+                      return task_t<error_t> (result_t<error_t>::success (error_t::invalid));
+                  }
+              });
+        }
         std::tie (error, binding) = _mesh_node->native_node ().sessions ().bind_remote (
           transport_connection, binding.actor, binding.target_node_generation,
           binding.owner_lease_generation,
@@ -699,7 +744,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
               return recorded ? runtime::stateful::stateful_error_t::none
                               : runtime::stateful::stateful_error_t::conflict;
           },
-          binding.binding_generation);
+          binding.binding_generation, std::move (push));
         if (error != runtime::stateful::stateful_error_t::none)
             recorded =
               result_t<void>::failure (framework_error_kind_t::invalid_operation,

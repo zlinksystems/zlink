@@ -3205,17 +3205,14 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
       [stream = std::move (stream), actor_slot] (
         std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
         std::optional<std::uint8_t> channel) mutable {
-          stream_header_t header (stream_message_kind_t::send, payload_codec,
-                                  stream_header_flags_t::none, std::nullopt,
-                                  std::move (packet_name));
-          if (actor_slot != 0)
-              header.with_actor_slot (actor_slot);
+          std::optional<stream_unreliable_t> unreliable;
           if (channel) {
               const std::uint16_t generation =
                 actor_slot != 0 ? actor_binding_generation : detail::no_actor_binding_generation;
-              header.unreliable = stream_unreliable_t{*channel, generation};
+              unreliable.emplace (*channel, generation);
           }
-          return stream.write_packet_with_header (std::move (header), payload).async ();
+          return detail::stream_runtime_t::submit_bound_session_push (
+            stream, actor_slot, std::move (packet_name), payload_codec, payload, unreliable);
       });
 
     return previous;
@@ -3895,32 +3892,8 @@ actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_
             return task_t<void> (admitted);
         if (!submitted)
             submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
-        std::function<void (const result_t<void> &)> observe;
-        if (detail::message_flow_tracer_t (state->dispatch).capture_enabled ()) {
-            observe = [actor_gateway, state, actor_id,
-                       admitted_session_rid] (const result_t<void> &terminal) {
-                const auto *session_rid = admitted_session_rid ? &*admitted_session_rid : nullptr;
-                if (actor_gateway.trace_bound_session_send_stage_enabled ()) {
-                    actor_gateway.trace_bound_session_send_stage (
-                      actor_id, "session_node_stream_write_terminal",
-                      [&] () -> std::string {
-                          //  The error kind alone does not name a site: `unavailable` is returned from several
-                          //  places in the STREAM host. Carry the message so a trace identifies which one.
-                          if (terminal)
-                              return "ok";
-                          return "failed error_kind="
-                                 + std::to_string (static_cast<int> (terminal.error_kind ()))
-                                 + " error="
-                                 + (terminal.error () ? terminal.error ()->what () : "none");
-                      },
-                      session_rid);
-                }
-                if (!terminal)
-                    trace_detached_bound_session_send_failure (
-                      state, actor_id, "session_node_stream_write_terminal failed",
-                      message_flow_reason_t::target_closed, session_rid, nullptr);
-            };
-        }
+        auto observe = actor_gateway.bound_session_terminal_observer (
+          actor_id, admitted_session_rid ? &*admitted_session_rid : nullptr);
         // The task owns the invoked callable until its admission terminal.
         return detail::project_task_terminal<void> (
           *submitted, [sink, observe = std::move (observe)] (const result_t<void> &terminal) {
@@ -4098,6 +4071,38 @@ void actor_gateway_runtime_t::bind_serializers (serializer_registry_t &serialize
 bool actor_gateway_runtime_t::trace_bound_session_send_stage_enabled () const
 {
     return message_flow_tracer_t (_state->dispatch).enabled (message_flow_log_mode_t::detailed);
+}
+
+std::function<void (const result_t<void> &)>
+actor_gateway_runtime_t::bound_session_terminal_observer (
+  const std::string &actor_id, const zlink::routing_id_t *session_rid) const
+{
+    if (!detail::message_flow_tracer_t (_state->dispatch).capture_enabled ())
+        return {};
+    return [actor_gateway = *this, state = _state, actor_id,
+            admitted_session_rid = session_rid ? std::make_optional (*session_rid) : std::nullopt] (
+             const result_t<void> &terminal) {
+        const auto *session_rid = admitted_session_rid ? &*admitted_session_rid : nullptr;
+        if (actor_gateway.trace_bound_session_send_stage_enabled ()) {
+            actor_gateway.trace_bound_session_send_stage (
+              actor_id, "session_node_stream_write_terminal",
+              [&] () -> std::string {
+                  //  The error kind alone does not name a site: `unavailable` is returned from several
+                  //  places in the STREAM host. Carry the message so a trace identifies which one.
+                  if (terminal)
+                      return "ok";
+                  return "failed error_kind="
+                         + std::to_string (static_cast<int> (terminal.error_kind ()))
+                         + " error="
+                         + (terminal.error () ? terminal.error ()->what () : "none");
+              },
+              session_rid);
+        }
+        if (!terminal)
+            trace_detached_bound_session_send_failure (
+              state, actor_id, "session_node_stream_write_terminal failed",
+              message_flow_reason_t::target_closed, session_rid, nullptr);
+    };
 }
 
 void actor_gateway_runtime_t::set_dispatch (dispatch_options_t options)
