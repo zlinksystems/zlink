@@ -640,6 +640,8 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
     const head = Buffer.from(oldHead);
     head.writeBigUInt64BE(bindingGeneration, 49);
     head[head.length - 1] = 11;
+    // Drain the preceding rebind's stale-record drop before measuring this push.
+    await observation.observed();
     const firstDrop = events().length;
     assert.equal(await actorNode.sendApplication('session-owner', [head, payload]), true);
     assert.equal(await receivePush(), 'dropped');
