@@ -105,7 +105,11 @@ def check_binary():
     failures = 0
     for vector in vectors:
         body = encode_fields(definition['fields'], vector['fields'], definition)
-        passed = body == bytes.fromhex(vector['hex'])
+        packet = vector['fields']
+        flags = packet['flags']
+        valid_flags = not flags & ~63 and (packet['index'] == 0 or not flags & 30)
+        valid_reliable = bool(flags & 32) == packet['reliable']
+        passed = body == bytes.fromhex(vector['hex']) and valid_flags and valid_reliable
         print(f'{"PASS" if passed else "FAIL"} {vector["name"]}: binary envelope')
         failures += not passed
     print(f'{len(vectors) - failures}/{len(vectors)} binary fixtures passed')

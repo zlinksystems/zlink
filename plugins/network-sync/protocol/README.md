@@ -3,7 +3,16 @@
 
 Deploy the server and client with wire 2 together. The input, action values, Ping and Pong use typed STREAM JSON. Snapshots use the STREAM Raw packet `NetworkSyncObjectsV2`.
 
-The snapshot anchor, fragment index, object records, reliable removals and first-fragment feedback follow [Input and snapshot §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.en.md#4-snapshot). Every fragment identifies the codec for its object values. Each value carries the bytes produced by that codec. The byte order, field widths, lengths and presence bits are defined in [wire-v2.json](wire-v2.json). The server encoder and Unity decoder use the same [golden fixtures](fixtures-v2.json).
+The snapshot anchor, fragment index, object records, reliable removals and first-fragment feedback follow [Input and snapshot §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.en.md#4-snapshot). Every fragment identifies the codec for its object values. Each value carries the bytes produced by that codec. Envelope flags bit 5 is the value-less `reliable` mark, set only on reliable packets. The byte order, field widths, lengths and presence bits are defined in [wire-v2.json](wire-v2.json). The server encoder and Unity decoder use the same [golden fixtures](fixtures-v2.json).
+
+| Envelope flags bit | Meaning |
+|---:|---|
+| 0 | `snapshot_us` field present |
+| 1 | `last_action_id` field present |
+| 2 | `last_applied_input_tick` field present |
+| 3 | `used_fallback_input` |
+| 4 | `input_feedback` field present |
+| 5 | `reliable` packet mark |
 
 [wire-json.json](wire-json.json) defines the typed JSON fields. A type ending in `?` admits explicit null. Fields listed in `optional` can be omitted. Duplicate fields are rejected and unknown fields are ignored. Names and enum values are case-sensitive. The game DTO owns the shape and nullability of its values.
 

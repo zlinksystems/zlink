@@ -23,6 +23,7 @@ namespace Zlink.NetworkSync.Wire
         public ulong SinceTickUs;
         public ulong? SnapshotUs;
         public ushort Index;
+        public bool Reliable;
         public string ContentType = ObjectWire.Json;
         public ObjectFeedback? Feedback;
         public ArraySegment<SnapshotRecord> Records = Array.Empty<SnapshotRecord>();
@@ -65,6 +66,7 @@ namespace Zlink.NetworkSync.Wire
             LastInput = 4,
             Fallback = 8,
             InputTiming = 16,
+            Reliable = 32,
         }
 
         public static int HeaderBytes(string matchId, bool snapshotUs, ObjectFeedback? feedback) =>
@@ -94,7 +96,8 @@ namespace Zlink.NetworkSync.Wire
             writer.Write(packet.Index);
             writer.Write(CodecId(packet.ContentType));
             var feedback = packet.Feedback;
-            var fields = (packet.SnapshotUs.HasValue ? Fields.SnapshotUs : 0)
+            var fields = (packet.Reliable ? Fields.Reliable : 0)
+                | (packet.SnapshotUs.HasValue ? Fields.SnapshotUs : 0)
                 | (feedback?.LastActionId.HasValue == true ? Fields.LastAction : 0)
                 | (feedback?.LastAppliedInputTick.HasValue == true ? Fields.LastInput : 0)
                 | (feedback?.UsedFallbackInput == true ? Fields.Fallback : 0)
@@ -144,7 +147,8 @@ namespace Zlink.NetworkSync.Wire
                 ContentType = ContentType(reader.ReadByte()),
             };
             var fields = (Fields)reader.ReadByte();
-            if (((byte)fields & ~31) != 0 || (packet.Index != 0 && (fields & ~Fields.SnapshotUs) != 0)
+            packet.Reliable = (fields & Fields.Reliable) != 0;
+            if (((byte)fields & ~63) != 0 || (packet.Index != 0 && (fields & ~(Fields.SnapshotUs | Fields.Reliable)) != 0)
                 || packet.TickUs == 0)
                 throw new InvalidDataException("Invalid object snapshot header.");
             if ((fields & Fields.SnapshotUs) != 0)

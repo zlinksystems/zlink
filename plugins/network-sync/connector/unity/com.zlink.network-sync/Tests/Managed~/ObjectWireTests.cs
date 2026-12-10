@@ -24,6 +24,7 @@ public sealed class ObjectWireTests
             Assert.Equal(fields.GetProperty("since_tick_us").GetUInt64(), packet.SinceTickUs);
             Assert.Equal(fields.GetProperty("index").GetUInt16(), packet.Index);
             Assert.Equal(fields.GetProperty("codec").GetString(), packet.ContentType);
+            Assert.Equal(fields.GetProperty("reliable").GetBoolean(), packet.Reliable);
             Assert.Equal(OptionalInteger(fields, "snapshot_us"), packet.SnapshotUs);
             Assert.Equal(fields.GetProperty("removed").EnumerateArray().Select(value => value.GetUInt32()),
                 packet.Removed.AsEnumerable());
@@ -99,11 +100,42 @@ public sealed class ObjectWireTests
         Assert.Equal(new uint[] { 7 }, removed);
     }
 
-    private static ObjectPacket Packet(ulong tick, ushort index, SnapshotRecord[] records, uint[]? removed = null) =>
+    [Fact]
+    public async Task LateReliableInitialStateSurvivesRetentionWindowButUnreliableValueDoesNot()
+    {
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, int>();
+        client.Attach(connector, "match");
+
+        await transport.ReceiveObjects(Packet(10, 0, []));
+        await transport.ReceiveObjects(Packet(7, 1, [new SnapshotRecord(1, "7"u8.ToArray())]));
+        await transport.ReceiveObjects(Packet(7, 1, [new SnapshotRecord(2, "8"u8.ToArray())], reliable: true));
+
+        Assert.False(client.Objects.TryGet(new NetworkSyncObjectId(1), out _));
+        Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(2), out var lateReliable));
+        Assert.Equal(8, lateReliable.To);
+    }
+
+    [Fact]
+    public async Task RemovedObjectHistoryStaysWithinInterpolationWindow()
+    {
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, int>();
+        client.Attach(connector, "match");
+        var ids = Enumerable.Range(0, 1000).Select(id => (uint)id).ToArray();
+        await transport.ReceiveObjects(Packet(1, 0, [], ids, reliable: true));
+        Assert.Equal(1000, client.Objects.RemovedCount);
+
+        await transport.ReceiveObjects(Packet(10, 0, []));
+        Assert.True(client.Objects.RemovedCount <= 3);
+    }
+
+    private static ObjectPacket Packet(ulong tick, ushort index, SnapshotRecord[] records, uint[]? removed = null,
+        bool reliable = false) =>
         new()
         {
             MatchId = "match", Epoch = 1, Tick = tick, TickUs = 50_000, Index = index,
-            Records = records, Removed = removed ?? Array.Empty<uint>(),
+            Reliable = reliable, Records = records, Removed = removed ?? Array.Empty<uint>(),
         };
 
     private static ulong? OptionalInteger(JsonElement fields, string name) =>

@@ -287,6 +287,7 @@ internal sealed class SnapshotFragmenter(
             SinceTickUs = anchor.SinceTickUs,
             SnapshotUs = anchor.SnapshotUs,
             Index = index,
+            Reliable = !channel.HasValue,
             ContentType = opportunity.Codec,
             Feedback = firstFeedback,
             Records = records,

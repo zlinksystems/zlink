@@ -3,7 +3,16 @@
 
 서버와 client는 wire 2를 함께 배포한다. 유지 입력, 행동 값, Ping과 Pong은 STREAM typed JSON을 쓴다. 스냅샷은 STREAM Raw 패킷 `NetworkSyncObjectsV2`를 쓴다.
 
-앵커, 조각 번호, 객체 레코드, 신뢰 패킷의 삭제 목록, 첫 조각의 입력 피드백은 [입력과 스냅샷 §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.ko.md#4-스냅샷)를 따른다. 조각마다 객체 값의 코덱을 적고, 값은 인코딩된 바이트 그대로 담는다. 바이트 순서, 필드 폭, 길이 및 생략 표시는 [wire-v2.json](wire-v2.json)이 정한다. 서버 encoder와 Unity decoder는 같은 [golden fixture](fixtures-v2.json)를 쓴다.
+앵커, 조각 번호, 객체 레코드, 신뢰 패킷의 삭제 목록, 첫 조각의 입력 피드백은 [입력과 스냅샷 §4](../../../framework/doc/framework/common/spec/network-sync/05-input-and-snapshot.ko.md#4-스냅샷)를 따른다. 조각마다 객체 값의 코덱을 적고, 값은 인코딩된 바이트 그대로 담는다. 봉투 flags의 bit 5는 값 필드 없이 신뢰 패킷에만 세우는 `reliable` 표시다. 바이트 순서, 필드 폭, 길이 및 생략 표시는 [wire-v2.json](wire-v2.json)이 정한다. 서버 encoder와 Unity decoder는 같은 [golden fixture](fixtures-v2.json)를 쓴다.
+
+| 봉투 flags bit | 의미 |
+|---:|---|
+| 0 | `snapshot_us` 필드 있음 |
+| 1 | `last_action_id` 필드 있음 |
+| 2 | `last_applied_input_tick` 필드 있음 |
+| 3 | `used_fallback_input` |
+| 4 | `input_feedback` 필드 있음 |
+| 5 | `reliable` 패킷 표시 |
 
 [wire-json.json](wire-json.json)은 typed JSON 필드를 정한다. `?`로 끝나는 타입은 명시적 null을 허용한다. `optional`에 나열한 필드는 생략할 수 있다. 중복 필드는 거부하며 모르는 필드는 무시한다. 필드 이름과 열거형 값은 대소문자를 구분한다. 게임 값의 구조와 null 허용 여부는 게임 DTO가 정한다.
 
