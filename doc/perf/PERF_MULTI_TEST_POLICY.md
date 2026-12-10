@@ -254,7 +254,7 @@ active loop에 일반화하지 않는다.
 | request/reply **requester** | `POLLCOMPLETION` **단독** | reply는 데이터가 아니라 맡긴 요청의 결과로 온다. `ZLINK_POLLIN`에 나타나지 않는다([Socket — DEALER](../../core/doc/spec/core/socket/06-dealer.ko.md#5-result와-readiness)) |
 | request/reply **replier** | `POLLIN` | 상대의 요청을 데이터로 받아 `recv`로 꺼낸다 |
 | one-way **receiver** | `POLLIN` | DATA를 `recv`로 꺼낸다 |
-| 모든 역할 | `POLLOUT`을 **걸지 않는다** | 아래 참조 |
+| 모든 역할 | `POLLOUT`을 **걸지 않는다**. 예외: replier는 보존한 reply가 있는 동안만 건다 | 아래 참조 |
 
 **`POLLOUT`을 걸지 않는 이유.** "보낼 수 있다"는 상태는 거의 항상 참이다. 등록해 두면
 `poller wait`가 기다리지 않고 매번 즉시 돌아오고, 기다리려고 부른 함수가 기다리지 않으므로
@@ -262,6 +262,11 @@ active loop에 일반화하지 않는다.
 신호(`ZLINK_COMPLETION_WRITABLE`)가 `POLLCOMPLETION`으로 오기 때문이다. C 기준 러너도 첫
 `NO_DATA` pull 뒤 `POLLOUT`을 관심 집합에서 뺀다
 (`bindings/c/perf/multi/src/perf_multi_dealer_dealer_client.cpp`의 `pollout_suppressed`).
+
+**replier 예외.** `zlink_reply()`의 제출에는 wait token이 없어 막힌 reply가 재개 가능해져도
+`ZLINK_COMPLETION_WRITABLE`이 오지 않는다. 그래서 replier는 위 replier backpressure 정책대로 보존한
+reply가 있는 동안에만 `POLLOUT`을 걸고, 보존한 reply가 모두 나가면 다시 뺀다. 보존한 reply가 없을 때
+`POLLOUT`을 걸지 않는 규칙은 다른 역할과 같다.
 
 #### submit loop는 reply를 기다리지 않는다
 
@@ -740,8 +745,10 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
   catch-up 판정 뒤 latency 표본을 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
-- paced 단계의 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
-  latency만 `invalid:paced_drain_timeout`으로 기록한다. case 전체 `fail`은 active 단계 상한뿐이다.
+- PUBSUB의 paced 단계 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
+  latency만 `invalid:paced_drain_timeout`으로 기록한다. PUBSUB에서 case 전체 `fail`은 active 단계 상한뿐이다.
+  이 예외는 PUBSUB에만 적용한다. 그 밖의 패턴(SENDSEND·REQREP 등)은 C 기준 러너처럼 paced drain 상한에 도달하면
+  그 칸 전체가 실패다.
 - 현재 C++ PUBSUB subscriber는 latency `PHASE_DONE` 대기 없이, catch-up 여부에 따라 계산한 종료 시각에 도달하면 종료 marker 또는 수신 유휴 시간으로 paced drain 완료를 판정한다. [C++ 수신 루프](../../bindings/cpp/perf/multi/src/perf_pubsub_client.cpp#L345)
 - 러너가 exit code 0으로 종료해도 `RESULT` 줄이 없으면 baseline campaign이 해당 case를 `failed`로 분류할 수 있다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
