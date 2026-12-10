@@ -21,6 +21,16 @@ import systems.zlink.contracts.sockets.SubmitResult;
 
 class PerfMultiRoutedSendCoordinatorTest {
     @Test
+    void pacedReceiveTurnChecksTheScheduleAfterEvery64Replies() {
+        AtomicInteger checks = new AtomicInteger();
+        var turn = new PerfMultiRoutedSendCoordinator.PacedReplyTurn(checks::incrementAndGet);
+        for (int reply = 1; reply <= 128; reply++) {
+            turn.run();
+            assertEquals(reply / 64, checks.get(), "reply " + reply);
+        }
+    }
+
+    @Test
     void okImmediatelyKeepsSocketAvailableWithoutReadingAdmissionStage() {
         List<Integer> order = new ArrayList<>();
         AtomicReferenceArray<CompletableFuture<Void>> pending =

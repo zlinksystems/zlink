@@ -1300,15 +1300,18 @@ run_socket_case() {
       wait_for_pid_or_kill "${client_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "client" || true
     fi
   else
-    wait_for_pid_or_kill "${client_pid}" "$(( (DURATION + 20) * 1000 ))" "client" || client_exit=$?
+    local client_wait_seconds=$(( DURATION + 20 ))
+    local routed_echo=0
+    case "${bare_pattern}" in
+      DEALER_ROUTER|DEALER_ROUTER_SENDSEND|ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND)
+        routed_echo=1
+        client_wait_seconds=$(( client_wait_seconds + 10#${LATENCY_DURATION} ))
+        ;;
+    esac
+    wait_for_pid_or_kill "${client_pid}" "$(( client_wait_seconds * 1000 ))" "client" || client_exit=$?
     # C's comparison runner sends STOP to a routed relay after the client
-    # reports completion. Raw one-way servers end on their own wire-level
-    # stop tokens, so this control transition applies only to the relay
-    # patterns.
-    if [[ "${bare_pattern}" == "DEALER_ROUTER" \
-       || "${bare_pattern}" == "DEALER_ROUTER_SENDSEND" \
-       || "${bare_pattern}" == "ROUTER_ROUTER" \
-       || "${bare_pattern}" == "ROUTER_ROUTER_SENDSEND" ]]; then
+    # reports completion. Raw one-way servers end on their wire stop tokens.
+    if (( routed_echo )); then
       printf 'STOP\n' >&${server_fd} 2>/dev/null || true
     fi
     exec {client_fd}>&-

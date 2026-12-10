@@ -38,7 +38,6 @@ final class PerfMultiPubSub {
     private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
     private static final int RECEIVE_POLL_MS = 10;
-    private static final int MAX_BURST_PER_SUBSCRIBER = 64;
     private static final long CATCH_UP_WINDOW_NS = 500 * NS_PER_MS;
     private static final long RECEIVE_QUANTUM = 1;
 
@@ -373,7 +372,7 @@ final class PerfMultiPubSub {
                 SubSocket sub = subscribers.get(index);
                 TopicMessage message = slots.get(index);
                 for (int received = 0;
-                        received < MAX_BURST_PER_SUBSCRIBER
+                        received < PerfMultiPacing.MAX_BURST_PER_SENDER
                                 && sub.subscribe(message, RecvFlags.DONT_WAIT);
                         received++) {
                     long receivedAt = PerfUtil.nowNs();

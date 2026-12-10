@@ -28,7 +28,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -324,17 +323,16 @@ final class PerfMultiSocketReqRep {
             }
             long epoch = System.nanoTime();
             long pacedEnd = completions.startPaced(epoch);
-            double rate = PerfMultiPacing.targetRate(completedActive, config.durationSeconds());
+            var schedule = new PerfMultiPacing.Schedule(epoch,
+                PerfMultiPacing.targetRate(completedActive, config.durationSeconds()));
             PacedAdmissions pacedAdmissions = new PacedAdmissions();
             int nextSender = 0;
             long pacedSubmitted = 0;
             while (System.nanoTime() < pacedEnd && failure.get() == null) {
                 long now = System.nanoTime();
-                long sendDue = epoch + (long) (pacedSubmitted
-                    * NS_PER_SECOND / rate);
+                long sendDue = schedule.dueAt(pacedSubmitted);
                 if (now < sendDue) {
-                    completionPoller.poll((int) Math.min(PerfMultiPacing.MAX_WAIT_MS,
-                        (sendDue - now) / NS_PER_MS));
+                    completionPoller.poll(PerfMultiPacing.waitMillis(now, sendDue));
                     continue;
                 }
                 int selected = -1;
@@ -393,16 +391,9 @@ final class PerfMultiSocketReqRep {
                 throw new IllegalStateException("multi socket reqrep paced phase failed",
                     failure.get());
             }
-            double activeSeconds = config.durationSeconds();
-            double pacedReceivedRate = latencySeconds > 0
-                ? completions.pacedReceived.get() / (double) latencySeconds : 0.0;
-            System.out.printf(Locale.ROOT,
-                "BENCH_DIAG,%s,%d,active_sender_rate,%.12g,target_sender_rate,%.12g"
-                    + ",latency_sends,%d,late_sends_gt_1ms,%d,received_rate,%.12g"
-                    + ",paced_received_rate,%.12g,caught_up,no,catch_up_seconds,-1%n",
-                config.pattern(), config.size(), activeAccepted.get() / activeSeconds,
-                rate, pacedAdmissions.accepted.get(), pacedAdmissions.late.get(),
-                completedActive / activeSeconds, pacedReceivedRate);
+            PerfMultiPacing.printDiagnostics(config, activeAccepted.get(), schedule.rate(),
+                pacedAdmissions.accepted.get(), pacedAdmissions.late.get(), completedActive,
+                completions.pacedReceived.get(), latencySeconds);
         }
         // Diagnostic only: the aggregate never sees this line. A timed-out
         // request is dropped from the measurement, so the count states how
@@ -411,15 +402,11 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
-        if (metrics.latencySampleCount() == 0) {
-            throw new NoLatencySamples();
-        }
+        PerfMultiPacing.requireSamples(metrics);
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.
     }
-
-    static final class NoLatencySamples extends RuntimeException {}
 
     static final class CompletionMetrics {
         private final PerfUtil.Metrics metrics;

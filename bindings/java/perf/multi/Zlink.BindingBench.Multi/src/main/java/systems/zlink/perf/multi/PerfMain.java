@@ -25,7 +25,7 @@ public final class PerfMain {
         PerfUtil.Result result;
         try {
             result = PerfPatternRegistry.run(config, serverRole);
-        } catch (PerfMultiSocketReqRep.NoLatencySamples failure) {
+        } catch (PerfMultiPacing.NoLatencySamples failure) {
             System.exit(2);
             return;
         } catch (Throwable failure) {
