@@ -23,7 +23,9 @@ export interface ZLinkBoundSessionResponseTarget {
 
 export interface ZLinkBoundSessionResponseContext {
   readonly stream: {
-    captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
+    captureBoundSessionSubmission?(
+      actorId: string
+    ): (payload: Message) => Promise<ZLinkSubmitResult>;
     submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
   };
 }

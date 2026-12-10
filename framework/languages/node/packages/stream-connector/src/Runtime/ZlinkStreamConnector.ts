@@ -280,7 +280,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
             message.payload,
             messageType ?? (typeof nameOrType === 'function' ? nameOrType : undefined)
           ),
-          actorId: message.actorId,
+          actorId: message.actorId
         },
         signal
       );
@@ -336,7 +336,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
             message.payload,
             messageType ?? (typeof nameOrType === 'function' ? nameOrType : undefined)
           ),
-          actorId: message.actorId,
+          actorId: message.actorId
         },
         signal
       );
@@ -445,7 +445,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
               name: message.name,
               metadata: message.metadata,
               payload: this.decodeWaitPayload<TPayload>(message.payload),
-              actorId: message.actorId,
+              actorId: message.actorId
             };
             if (!predicate(decoded)) {
               return false;

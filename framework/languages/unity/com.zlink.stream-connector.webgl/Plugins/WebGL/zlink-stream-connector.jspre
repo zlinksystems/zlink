@@ -596,7 +596,9 @@ var ZlinkStreamConnectorBundle = (() => {
       throw new Error("Unreliable binding generation must be a 16-bit integer.");
     }
     if (hasActorSlot !== (bindingGeneration !== 0)) {
-      throw new Error("Unreliable binding generation must be nonzero exactly when an Actor slot is present.");
+      throw new Error(
+        "Unreliable binding generation must be nonzero exactly when an Actor slot is present."
+      );
     }
   }
   function validateFlowId(flowId) {

@@ -850,7 +850,7 @@ export class ZLinkStreamSessionRuntime {
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
-      if (unreliable?.fromUnreliableKind === true && !await this.acceptUnreliableKind()) return;
+      if (unreliable?.fromUnreliableKind === true && !(await this.acceptUnreliableKind())) return;
       if (
         unreliable !== undefined &&
         this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !==

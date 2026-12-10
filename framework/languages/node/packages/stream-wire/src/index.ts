@@ -641,11 +641,17 @@ function validateUnreliableFields(
   if (!Number.isInteger(channel) || channel < 0 || channel > UINT8_MAX) {
     throw new Error('Unreliable channel must be an integer from 0 to 255.');
   }
-  if (!Number.isInteger(bindingGeneration) || bindingGeneration < 0 || bindingGeneration > UINT16_MAX) {
+  if (
+    !Number.isInteger(bindingGeneration) ||
+    bindingGeneration < 0 ||
+    bindingGeneration > UINT16_MAX
+  ) {
     throw new Error('Unreliable binding generation must be a 16-bit integer.');
   }
   if (hasActorSlot !== (bindingGeneration !== 0)) {
-    throw new Error('Unreliable binding generation must be nonzero exactly when an Actor slot is present.');
+    throw new Error(
+      'Unreliable binding generation must be nonzero exactly when an Actor slot is present.'
+    );
   }
 }
 
