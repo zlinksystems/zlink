@@ -331,7 +331,8 @@ boundaries respectively. The submitted frame carries the binding's Actor
 slot. The application payload of an `unreliable` (`0x10`) push contains exactly
 one STREAM frame, because an unreliable submission carries one STREAM header and one payload in one unreliable message
 (one datagram on UDP)
-([Stream connector](../../stream-connector/32-stream-connector.en.md)). A record with any other frame count is a
+([Stream connector](../../stream-connector/32-stream-connector.en.md)). A record with any other frame count, or whose frame header sets the payload compressed flag (an unreliable send is never
+compressed, [Stream connector §5.1](../../stream-connector/32-stream-connector.en.md#51-message-kind)), is a
 protocol error ([Wire protocol](../02-channel-transport/06-wire-protocol.en.md)).
 
 **Binding completion and its recognition are defined by two linearization
