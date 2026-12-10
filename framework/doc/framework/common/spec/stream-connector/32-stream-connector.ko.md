@@ -339,7 +339,7 @@ codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않�
 | Unreliable | 6 | 채널마다 가장 최근 1건만 남는 단방향 packet. TCP·TLS·WS·WSS·IPC 연결에서 쓴다. UDP 연결의 비신뢰 송신은 Core 비신뢰 prefix가 채널과 세대를 나르고 framework header는 `Send`다 |
 
 비신뢰 송신은 연결 경로가 UDP면 Core 비신뢰 경로로, TCP·TLS·WS·WSS·IPC면 `Unreliable` packet으로 Core 연결별 비신뢰 큐에
-넣는다. 어느 경로든 Core가 채널마다 가장 최근 1건만 남긴다. 상대 버전을 확인하는 협상은 없으며, client와 server는 같은
+넣는다. 어느 경로든 Core가 채널마다 가장 최근 1건만 남긴다. 비신뢰 송신은 전송과 무관하게 payload를 압축하지 않는다 — client connector와 server session 모두 압축과 함께 요청한 비신뢰 송신을 제출 때 입력 오류(connector `ValidationFailed`, server는 언어별 argument validation error)로 거부하고 아무것도 보내지 않는다. 상대 버전을 확인하는 협상은 없으며, client와 server는 같은
 버전으로 배포한다(대표님 2026-12-09 23:32). `Unreliable`을 모르는 옛 상대는 그 packet을 decode error로 처리한다. UDP 연결에서 `Unreliable` kind를 받으면 decode error다(UDP는
 `Send`+Core prefix 하나만 쓴다). 경로는 연결의 transport로 정하며, 경로를 모르는 송신은 없다. INPROC 연결에는 Core
 비신뢰 큐가 없어 비신뢰 송신이 `NotSupported`로 실패한다(신뢰 송신으로 바꾸지 않는다).

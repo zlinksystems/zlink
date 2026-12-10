@@ -407,7 +407,7 @@ The user API doesn't handle raw header bytes.
 An unreliable send goes through the Core unreliable path on a UDP connection,
 and as an `Unreliable` packet into Core's per-connection unreliable queue on a
 TCP, TLS, WS, WSS or IPC connection. Either way, Core keeps only the latest message
-per channel. There is no negotiation of the peer's version; clients and
+per channel. An unreliable send never compresses its payload, whatever the transport — both the client connector and the server session reject an unreliable send requested together with compression at submit as an input error (connector `ValidationFailed`, server a language-specific argument validation error) and send nothing. There is no negotiation of the peer's version; clients and
 servers are deployed at the same version (대표님 2026-12-09 23:32). An older
 peer that doesn't know `Unreliable` treats the packet as a decode error. An
 `Unreliable` kind received on a UDP connection is a decode error (UDP uses only
