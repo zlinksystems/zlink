@@ -188,6 +188,7 @@ interface ZlinkStreamSendCall {
   metadata(key: string, value: string): ZlinkStreamSendCall;
   metadata(metadata: ZlinkStreamMetadata): ZlinkStreamSendCall;
   compress(): ZlinkStreamSendCall;
+  unreliable(channel: number): ZlinkStreamSendCall;   // unreliable send (paragraph at the end of §4)
   submit(): Promise<void>;
 }
 
@@ -453,6 +454,8 @@ The default value of an option is owned by
 [Common Spec §6.1](../../32-stream-connector.en.md). TypeScript
 expresses this as a field of `ZlinkStreamConnectorOptions`, and exposes
 the fully resolved value as `RequiredZlinkStreamConnectorOptions`.
+
+**Unreliable send.** `unreliable(channel)` sends this one-way message as the unreliable send of [common spec §5.1](../../32-stream-connector.en.md#51-message-kind). The channel is 0-255, and only the latest message per channel is kept. A value that isn't an integer from 0 to 255 makes the `unreliable(...)` call throw a `ZlinkStreamException` carrying `ValidationFailed`. A call that also sets `compress()` fails at submit with `ValidationFailed` (an unreliable packet is never compressed). Received messages and headers don't expose the channel or the binding generation — both are connector-internal values.
 
 ### 4.1 Test Wait Surface
 
