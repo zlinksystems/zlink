@@ -39,6 +39,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     private readonly Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> _objects = [];
     private readonly Dictionary<NetworkSyncObjectId, float> _visibility = [];
     private readonly HashSet<NetworkSyncObjectId> _previousIds = [];
+    private readonly List<NetworkSyncObjectId> _deleted = [];
     private readonly Dictionary<NetworkSyncObjectId, List<DeletionSend>> _deletions = [];
     private NetworkSyncObjectWriter<TObject> _writer;
     private Func<NetworkSyncObjectId, bool> _containsObject = null!;
@@ -257,9 +258,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         try
         {
             CaptureObjects(_writer);
-            var deleted = _previousIds.Where(id => !_objects.ContainsKey(id)).ToArray();
-            foreach (var id in deleted)
+            foreach (var id in _previousIds)
+            {
+                if (_objects.ContainsKey(id))
+                    continue;
+                _deleted.Add(id);
                 _deletions.Add(id, []);
+            }
             _previousIds.Clear();
             _previousIds.UnionWith(_objects.Keys);
 
@@ -269,8 +274,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             {
                 _visibility.Clear();
                 interest?.Select(actorId, new(_objects), interestWriter);
-                recipient.Send(_objects, interest is null ? null : _visibility, deleted, _deletions,
-                    Context.SpotId, tick, TickUs, _clock, _match.GetLastActionId(actorId), _snapshotFragments,
+                recipient.Send(_objects, interest is null ? null : _visibility, _deleted, _deletions,
+                    Context.SpotId, tick, TickUs, _clock.Source, _match.GetLastActionId(actorId), _snapshotFragments,
                     _payloadCodec.WireContentType);
             }
         }
@@ -278,6 +283,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
         {
             _objects.Clear();
             _visibility.Clear();
+            _deleted.Clear();
         }
     }
 
@@ -300,6 +306,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             return;
 
         var arrivedAt = _clock.GetTimestamp();
+        recipient.RecordAcceptedSnapshots();
         var currentEpoch = _match.LatestTick.Epoch;
         var inputEpoch = unchecked((long)message.Epoch);
         if (recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
@@ -315,7 +322,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             NetworkSyncActionValidation? validation = null;
             if (action.View is { } view)
             {
-                // 07 §3: take the RTT sample from the action's view.to_tick.
+                // 07 §2: take the RTT sample from the action's view.to_tick.
                 recipient.Rewind.Observe(currentEpoch, message.MatchId, inputEpoch,
                     unchecked((long)view.ToTick), arrivedAt);
                 var fraction = view.FractionQ16 / 65536d;
@@ -392,6 +399,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
 
     private sealed class MatchClock(TimeProvider clock) : TimeProvider
     {
+        public TimeProvider Source => clock;
         public long Sample { get; private set; }
 
         public override long TimestampFrequency => clock.TimestampFrequency;

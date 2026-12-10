@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <Description>Managed client for tick-based input and object snapshots over ZLink STREAM.</Description>
     <Authors>zlink</Authors>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/zlinksystems/zlink</RepositoryUrl>

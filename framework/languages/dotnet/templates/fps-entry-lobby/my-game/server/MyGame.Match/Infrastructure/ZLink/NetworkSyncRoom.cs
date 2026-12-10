@@ -113,12 +113,12 @@ public sealed class NetworkSyncRoom
 
     public override void CaptureObjects(NetworkSyncObjectWriter<RoomSyncObject> writer)
     {
-        writer.Put(new(0), new(Room: new(state.Phase, state.Winner)));
+        writer.Put(new(GameNames.RoomObjectId), new(Room: new(state.Phase, state.Winner)));
         // RoomState keeps admission order and never reuses an occupied slot within a match.
         for (var slot = 0; slot < state.Players.Count; slot++)
         {
             var player = state.Players[slot];
-            writer.Put(new((uint)slot + 1), new(Player: new(player.PlayerId, player.Position, player.Hp, player.Sequence)));
+            writer.Put(new(GameNames.RoomObjectId + 1 + (uint)slot), new(Player: new(player.PlayerId, player.Position, player.Hp, player.Sequence)));
         }
     }
 }
