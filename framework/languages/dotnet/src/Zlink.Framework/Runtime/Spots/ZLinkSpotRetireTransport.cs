@@ -2028,7 +2028,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             )
             {
                 return request.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? ConfirmFollowAsync
+                    ? ConfirmInstanceSpotAsync
                     : ConfirmAuthorityAsync;
 
                 Task<bool> ConfirmAuthorityAsync() =>
@@ -2039,7 +2039,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         cancellationToken
                     );
 
-                async Task<bool> ConfirmFollowAsync()
+                async Task<bool> ConfirmInstanceSpotAsync()
                 {
                     if (!await ConfirmAuthorityAsync().ConfigureAwait(false))
                         return false;

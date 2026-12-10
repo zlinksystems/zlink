@@ -5532,17 +5532,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 cancellationToken
             );
 
-    private bool TryAcceptStagedInstanceSpotFollow(
+    private bool TryAcceptStagedInstanceSpotSend(
         ZLinkManagedSpot spot,
-        ZLinkServiceWireCodec.StatefulRecord follow,
+        ZLinkServiceWireCodec.StatefulRecord stateful,
         RoutingId sourceRid,
         ObservedAuthority authority,
+        string? instanceOwnerId,
         out SpotTargetAdmission? admission
     )
     {
         var confirm = ConfirmSpotTargetIngress(
-            follow.TargetSpotId,
-            follow.TargetSpotGeneration,
+            stateful.TargetSpotId,
+            stateful.TargetSpotGeneration,
             authority,
             _stop?.Token ?? CancellationToken.None,
             ZLinkPlacementObjectKind.InstanceSpot
@@ -5557,25 +5558,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             async () => await confirm().ConfigureAwait(false) || IsPublishedTarget(),
             () =>
                 ReportReadyInstanceSpotRejection(
-                    follow.TargetSpotId,
+                    stateful.TargetSpotId,
                     sourceRid,
                     request: false,
                     ServiceWireConstants.FrameworkErrorCode.SpotMoving
-                )
+                ),
+            ReadyInstanceRoute: stateful.ReadyInstanceRoute
         );
         return true;
 
         // Publication can advance while ingress resolves staging or reads the Store.
         bool IsPublishedTarget() =>
             TryAcceptDirectSpot(
-                follow.TargetSpotId,
-                follow.TargetSpotGeneration,
+                stateful.TargetSpotId,
+                stateful.TargetSpotGeneration,
                 authority,
-                null,
+                instanceOwnerId,
                 out var current,
                 exactGeneration: true
             ) && ReferenceEquals(current, spot);
     }
+
+    private bool MatchesInstanceSpotOwner(string? ownerId) =>
+        ownerId is null || ownerId == _localRequestSourceFence.OwnerId;
 
     private bool TryAcceptDirectSpot(
         string spotId,
@@ -5595,7 +5600,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && (
                 instanceOwnerId is null
                 || spot.LifecycleGeneration >= objectGeneration
-                    && instanceOwnerId == _localRequestSourceFence.OwnerId
+                    && MatchesInstanceSpotOwner(instanceOwnerId)
             )
             && (
                 authority is not { } observed
@@ -9306,13 +9311,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 stateful.AuthorityOwnerGeneration,
                 stateful.OwnerLeaseGeneration
             );
+            var instanceOwnerId = stateful.MessageFollowHopCount == 0
+                ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
+                : null;
             var accepted = TryAcceptDirectSpot(
                 stateful.TargetSpotId,
                 stateful.TargetSpotGeneration,
                 authority,
-                instanceReadyRoute && stateful.MessageFollowHopCount == 0
-                    ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
-                    : null,
+                instanceOwnerId,
                 out var spot,
                 exactGeneration: instanceReadyRoute && stateful.MessageFollowHopCount != 0
             );
@@ -9337,15 +9343,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             else if (
                 !accepted
-                && instanceFollow
+                && instanceReadyRoute
+                && !request
                 && spot is { IsActive: true }
                 && spot.LifecycleGeneration == stateful.TargetSpotGeneration
+                && MatchesInstanceSpotOwner(instanceOwnerId)
             )
-                accepted = TryAcceptStagedInstanceSpotFollow(
+                accepted = TryAcceptStagedInstanceSpotSend(
                     spot,
                     stateful,
                     sourceRid,
                     authority,
+                    instanceOwnerId,
                     out spotTargetAdmission
                 );
 
@@ -9587,7 +9596,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
             instanceIntent: instanceFollow,
-            readyInstanceRoute: stateful.ReadyInstanceRoute
+            readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null
         );
         record.ApplicationPayloadBytes = SumParts(parts, 1);
         return EnqueueOwned(owner, record, parts, true, ownership.TakeApplicationOwner());
