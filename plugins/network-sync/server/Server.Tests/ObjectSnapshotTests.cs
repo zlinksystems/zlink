@@ -81,6 +81,22 @@ public sealed class ObjectSnapshotTests
     }
 
     [Fact]
+    public async Task InitialGroupingUsesReliableLimitAndFirstPeriodicAttemptUsesNoLimit()
+    {
+        var game = await Game.Start();
+        game.Transport.UnreliableLimit = int.MaxValue;
+        for (uint id = 1; id <= 3; id++)
+            game.Values[id] = new string('a', 32_000);
+
+        game.Tick();
+        var full = game.Transport.Packets.Select(entry => Assert.IsType<NetworkSyncObjectsV2>(entry.Message));
+        Assert.Equal(new[] { 2, 1 }, full.Select(message => message.Packet.Records.Count));
+
+        game.Tick();
+        Assert.Equal(3, Assert.Single(game.PeriodicPackets()).Records.Count);
+    }
+
+    [Fact]
     public async Task SmallFinalFragmentDoesNotReplaceLargestAcceptedGrouping()
     {
         var game = await Game.Start();
@@ -292,6 +308,101 @@ public sealed class ObjectSnapshotTests
             && objects.Packet.Tick == 3 && objects.Packet.Records.Any(record => record.Id == 1u));
     }
 
+    [Theory]
+    [InlineData(false, 9UL)]
+    [InlineData(true, 10UL)]
+    public async Task RejectedFirstFragmentKeepsLatestFeedbackForQueuedRemoval(bool newInput, ulong expected)
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Input(target: 2);
+        var rejection = new TaskCompletionSource();
+        game.Transport.HoldPeriodic = rejection.Task;
+        game.Tick();
+
+        if (newInput)
+            game.Input(target: 3, t1Us: 10);
+        game.Values.Remove(1);
+        game.Tick();
+        var pending = game.PendingSnapshot();
+        rejection.SetException(new Systems.Zlink.ZlinkSubmitException(
+            Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected));
+        await pending;
+
+        var removal = Assert.Single(game.Transport.Packets.Select(entry => entry.Message)
+            .OfType<NetworkSyncObjectsV2>().Where(message => message.Packet.Removed.Count != 0));
+        Assert.Equal(expected, removal.Packet.Feedback?.Input?.T1Us);
+        game.Transport.HoldPeriodic = null;
+        game.Values[1] = "new";
+        game.Tick();
+        Assert.Null(game.PeriodicPackets().Last().Feedback?.Input);
+    }
+
+    [Fact]
+    public async Task QueuedRemovalRecordsWhenItWasSubmitted()
+    {
+        var game = await Game.Start();
+        game.Values[2] = "two";
+        game.Tick();
+        var periodic = new TaskCompletionSource();
+        game.Transport.HoldPeriodic = periodic.Task;
+        game.Tick();
+        game.Values.Remove(2);
+        var deletion = new TaskCompletionSource();
+        var deletionSubmitted = new TaskCompletionSource();
+        game.Transport.HoldDeletion = deletion.Task;
+        game.Transport.DeletionSubmitted = deletionSubmitted;
+        game.Tick();
+
+        game.Advance(TimeSpan.FromMilliseconds(10));
+        var submittedAt = game.Now;
+        periodic.SetResult();
+        await deletionSubmitted.Task;
+        game.Advance(TimeSpan.FromMilliseconds(10));
+        deletion.SetResult();
+        await game.PendingSnapshot();
+        game.Tick();
+
+        Assert.Equal(submittedAt, game.SentTimestamp(3));
+    }
+
+    [Fact]
+    public async Task FailedRecipientSendDoesNotCloseSpotOrPreventOtherSends()
+    {
+        var game = await Game.Start();
+        var second = await game.Join("second");
+        game.Tick();
+
+        var rejection = new TaskCompletionSource();
+        game.Transport.HoldPeriodic = rejection.Task;
+        game.Tick();
+        var completion = game.PendingSnapshot();
+        rejection.SetException(new IOException("The session send failed."));
+        await Record.ExceptionAsync(() => completion);
+
+        game.Tick();
+        Assert.DoesNotContain("CloseAsync", FakeProxy.CallsOf(game.Context));
+        Assert.Contains(second.Packets, entry => entry.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 3);
+    }
+
+    [Fact]
+    public async Task RejectedInitialFragmentRetriesFullStateWithoutRebinding()
+    {
+        var game = await Game.Start();
+        game.Values[2] = "two";
+        game.Transport.RejectNextReliable = true;
+        game.Tick();
+        Assert.Empty(game.Transport.Packets);
+
+        game.Values[1] = "changed";
+        game.Tick();
+        AssertReliableFull(game.Transport, expectedFirst: "changed");
+        game.Transport.Packets.Clear();
+        game.Tick();
+        Assert.NotEmpty(game.PeriodicPackets());
+    }
+
     [Fact]
     public async Task MissingWireCodecFailsOnFirstSendAndClosesSpot()
     {
@@ -319,7 +430,10 @@ public sealed class ObjectSnapshotTests
     internal sealed class Transport : IZLinkBoundSession
     {
         public bool UseJsonFallback { get; set; }
+        public bool RejectNextReliable { get; set; }
+        public int UnreliableLimit { get; set; } = 890;
         public Task? HoldDeletion { get; set; }
+        public TaskCompletionSource? DeletionSubmitted { get; set; }
         public Task? HoldPeriodic { get; set; }
         public List<(byte? Channel, object? Message)> Packets { get; } = [];
         public IZLinkBoundSessionSendCall Send<TMessage>(TMessage message) => new Call(this, message);
@@ -337,16 +451,28 @@ public sealed class ObjectSnapshotTests
                 if (transport.UseJsonFallback && message is NetworkSyncObjectsV2 fallback)
                     _ = System.Text.Json.JsonSerializer.Serialize(fallback);
                 if (_channel.HasValue && message is NetworkSyncObjectsV2 objects
-                    && objects.Packet.Records.Sum(record => record.Value.Length + 6) + 120 > 890)
+                    && objects.Packet.Records.Sum(record => record.Value.Length + 6) + 120 > transport.UnreliableLimit)
                     return ValueTask.FromException((Exception)Activator.CreateInstance(typeof(Systems.Zlink.ZlinkSubmitException),
                         BindingFlags.NonPublic | BindingFlags.Instance, null,
                         [Systems.Zlink.ZlinkSubmitException.ErrorCode.InvalidArgument, 90], null)!);
 
-                transport.Packets.Add((_channel, message));
+                if (!_channel.HasValue && transport.RejectNextReliable)
+                {
+                    transport.RejectNextReliable = false;
+                    return ValueTask.FromException(new Systems.Zlink.ZlinkSubmitException(
+                        Systems.Zlink.ZlinkSubmitException.ErrorCode.NotConnected));
+                }
+
+                transport.Packets.Add((_channel, FakeProxy.CopyMessage(message)));
                 if (_channel.HasValue && transport.HoldPeriodic is { } periodic)
                     return new ValueTask(periodic);
-                return message is NetworkSyncObjectsV2 packet && packet.Packet.Removed.Count != 0
-                    && transport.HoldDeletion is { } hold ? new ValueTask(hold) : ValueTask.CompletedTask;
+                if (message is NetworkSyncObjectsV2 packet && packet.Packet.Removed.Count != 0)
+                {
+                    transport.DeletionSubmitted?.SetResult();
+                    if (transport.HoldDeletion is { } hold)
+                        return new ValueTask(hold);
+                }
+                return ValueTask.CompletedTask;
             }
         }
     }
@@ -399,11 +525,11 @@ public sealed class ObjectSnapshotTests
         private static IZLinkActor Actor(string id) => FakeProxy.Make<IZLinkActor>(
             ("get_Context", FakeProxy.Make<IZLinkActorContext>(("get_ActorId", id))));
 
-        internal void Input(ulong target)
+        internal void Input(ulong target, ulong t1Us = 9)
         {
             var receive = typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
                 .GetMethod("ReceiveInput", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            receive.Invoke(this, [Actor("actor"), new NetworkSyncInputV1<int, int>("match", 1, target, 9, 1, [])]);
+            receive.Invoke(this, [Actor("actor"), new NetworkSyncInputV1<int, int>("match", 1, target, t1Us, 1, [])]);
         }
 
         public void Tick(TimeSpan? elapsed = null)
@@ -412,13 +538,21 @@ public sealed class ObjectSnapshotTests
             OnTimer.Invoke(this, BindingFlags.DoNotWrapExceptions, null, null, null);
         }
 
-        internal Task PendingSnapshot()
-        {
-            var recipients = (Dictionary<string, SnapshotRecipient>)typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
-                .GetField("_recipients", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!;
-            return (Task)typeof(SnapshotRecipient).GetField("_tail", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(recipients["actor"])!;
-        }
+        public long Now => clock.GetTimestamp();
+
+        public void Advance(TimeSpan elapsed) => clock.Advance(elapsed);
+
+        private SnapshotRecipient Recipient =>
+            ((Dictionary<string, SnapshotRecipient>)typeof(NetworkSyncSpot<Game, IZLinkActor, int, int, string>)
+                .GetField("_recipients", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!)["actor"];
+
+        internal Task PendingSnapshot() =>
+            (Task)typeof(SnapshotRecipient).GetField("_tail", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Recipient)!;
+
+        internal long SentTimestamp(long tick) =>
+            ((Dictionary<long, long>)typeof(RewindValidator).GetField("_sentTicks", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Recipient.Rewind)!)[tick];
 
         internal IEnumerable<Zlink.NetworkSync.Wire.ObjectPacket> PeriodicPackets() => Transport.Packets
             .Where(packet => packet.Channel.HasValue)

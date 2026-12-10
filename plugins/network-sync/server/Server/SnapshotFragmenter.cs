@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Errors;
@@ -10,172 +11,273 @@ namespace Zlink.NetworkSync.Server;
 
 /// <summary>Builds object-aligned packets and learns the next grouping size from Core admission.</summary>
 internal sealed class SnapshotFragmenter(
-    IZLinkBoundSession session, string actorId, ILogger logger, AnchorV1 anchor, string codec,
-    ObjectFeedback feedback)
+    IZLinkBoundSession? session, string actorId, ILogger logger, InputSample? feedback = null)
 {
-    // Leave room for the STREAM header in UDP's reliable message. A maximum-sized value occupies its own packet.
-    private const int ReliableBodyTarget = NetworkSyncObjectWriter<byte>.MaxValueBytes;
-    private readonly int _headerBytes = ObjectWire.HeaderBytes(anchor.MatchId, anchor.SnapshotUs.HasValue, null);
+    private const int ReliablePacketLimit = 64 * 1024;
+    // Bound-session snapshots send no metadata. Reserve framing, the packet name, correlation and flow IDs.
+    private const int StreamHeaderAllowance = 6 + 4 + 1 + 1 + byte.MaxValue + 16 + 1;
+    private static readonly int ReliableBodyLimit = ReliablePacketLimit - StreamHeaderAllowance - ObjectWire.PacketName.Length;
+    private static readonly InputTiming InputTimingPlaceholder = new();
 
-    internal readonly record struct Result(ushort NextIndex, int AcceptedBytes, bool FirstAccepted);
+    private readonly ConcurrentQueue<(ulong Epoch, ulong Tick, long SentAt)> _sent = new();
+    private readonly List<Candidate> _staged = [];
+    private readonly List<Candidate> _oversized = [];
+    private readonly List<Candidate> _submitted = [];
+    private SnapshotRecord[] _records = [];
+    private int _recordCount;
+    private InputSample? _feedback = feedback;
+    private int _largestAcceptedBytes;
 
-    public async Task<Result> SendPeriodicAsync(
-        PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> ordered,
-        int limit, int largestAcceptedBytes, List<Candidate> submitted, CancellationToken stop)
+    public IZLinkBoundSession? Session { get; } = session;
+
+    public InputSample? Feedback
     {
-        var staged = new List<Candidate>();
-        var oversized = new List<SnapshotRecord>();
+        get => Volatile.Read(ref _feedback);
+        set => Volatile.Write(ref _feedback, value);
+    }
+
+    internal readonly record struct Result(ushort NextIndex, bool FirstAccepted);
+
+    internal readonly record struct Opportunity(AnchorV1 Anchor, string Codec, TimeProvider Clock,
+        ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput, CancellationToken Stop)
+    {
+        public ObjectFeedback Feedback(InputTiming? input) => new()
+        {
+            LastActionId = LastActionId,
+            LastAppliedInputTick = LastAppliedInputTick,
+            UsedFallbackInput = UsedFallbackInput,
+            Input = input,
+        };
+
+        public int HeaderBytes(ObjectFeedback? feedback) =>
+            ObjectWire.HeaderBytes(Anchor.MatchId, Anchor.SnapshotUs.HasValue, feedback);
+    }
+
+    public void RecordAccepted(RewindValidator rewind)
+    {
+        // 07 §2: publish the send timestamp to the Spot turn only after admission.
+        while (_sent.TryDequeue(out var sent))
+            rewind.RecordSent((long)sent.Epoch, (long)sent.Tick, sent.SentAt);
+    }
+
+    public void CompleteSelection()
+    {
+        foreach (var candidate in _submitted)
+            candidate.Complete();
+        _submitted.Clear();
+    }
+
+    public async Task<Result> SendPeriodicAsync(Opportunity opportunity, PriorityQueue<Candidate, SnapshotRank> ordered, int limit)
+    {
         var offset = 0;
         ushort index = 0;
-        var firstAccepted = false;
         var admissionFailed = false;
-        while (index < limit && (offset < staged.Count || ordered.Count != 0)
-            && !admissionFailed && !stop.IsCancellationRequested)
+        var headerBytes = opportunity.HeaderBytes(null);
+        try
         {
-            var header = index == 0
-                ? ObjectWire.HeaderBytes(anchor.MatchId, anchor.SnapshotUs.HasValue, feedback)
-                : _headerBytes;
-            var budget = (largestAcceptedBytes > 0 ? largestAcceptedBytes : ReliableBodyTarget) - header;
-            var count = Stage(ordered, staged, offset, budget);
-            var records = new SnapshotRecord[count];
-            for (var i = 0; i < records.Length; i++)
-                records[i] = staged[offset + i].Record;
-
-            while (!stop.IsCancellationRequested)
+            while (index < limit && (offset < _staged.Count || ordered.Count != 0)
+                && !admissionFailed && !opportunity.Stop.IsCancellationRequested)
             {
-                var range = new ArraySegment<SnapshotRecord>(records, 0, count);
-                try
+                var sample = index == 0 ? Feedback : null;
+                var firstFeedback = index == 0 ? MakeFeedback(opportunity, sample) : null;
+                var header = firstFeedback is null ? headerBytes : opportunity.HeaderBytes(firstFeedback);
+                var budget = _largestAcceptedBytes == 0 ? int.MaxValue : _largestAcceptedBytes - header;
+                var count = Stage(ordered, offset, budget);
+                EnsureRecordCapacity(count);
+                for (var i = 0; i < count; i++)
+                    _records[i] = _staged[offset + i].Record;
+
+                while (!opportunity.Stop.IsCancellationRequested)
                 {
-                    if (!await SubmitAsync(index, range, Array.Empty<uint>(), (byte)(index + 1)).ConfigureAwait(false))
+                    try
                     {
-                        admissionFailed = true;
+                        if (!await SubmitAsync(opportunity, index, new(_records, 0, count), Array.Empty<uint>(),
+                            (byte)(index + 1), firstFeedback, sample).ConfigureAwait(false))
+                        {
+                            admissionFailed = true;
+                            break;
+                        }
+
+                        var acceptedBytes = header;
+                        for (var i = 0; i < count; i++)
+                        {
+                            acceptedBytes += _records[i].WireBytes;
+                            _submitted.Add(_staged[offset + i]);
+                        }
+                        _largestAcceptedBytes = Math.Max(_largestAcceptedBytes, acceptedBytes);
+                        index++;
                         break;
                     }
-
-                    if (index == 0)
-                        firstAccepted = true;
-                    var acceptedBytes = header;
-                    for (var i = 0; i < count; i++)
+                    catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
                     {
-                        acceptedBytes += records[i].WireBytes;
-                        submitted.Add(staged[offset + i]);
+                        if (count > 1)
+                        {
+                            count /= 2;
+                            // A new input can arrive during the rejected submission.
+                            if (index == 0)
+                            {
+                                sample = Feedback;
+                                firstFeedback = MakeFeedback(opportunity, sample);
+                                header = opportunity.HeaderBytes(firstFeedback);
+                            }
+                            continue;
+                        }
+
+                        NetworkSyncMetrics.RecordOversizedObject();
+                        _oversized.Add(_staged[offset]);
+                        break;
                     }
-                    largestAcceptedBytes = Math.Max(largestAcceptedBytes, acceptedBytes);
-                    index++;
-                    break;
                 }
-                catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
+                offset += count;
+                if (offset == _staged.Count)
                 {
-                    if (count > 1)
-                    {
-                        count /= 2;
-                        continue;
-                    }
-                    NetworkSyncMetrics.RecordOversizedObject();
-                    oversized.Add(records[0]);
-                    submitted.Add(staged[offset]);
-                    break;
+                    _staged.Clear();
+                    offset = 0;
                 }
             }
-            offset += count;
-            if (offset == staged.Count)
+
+            if (index == 0 && !admissionFailed && !opportunity.Stop.IsCancellationRequested)
             {
-                staged.Clear();
-                offset = 0;
+                var sample = Feedback;
+                if (await SubmitAsync(opportunity, 0, Array.Empty<SnapshotRecord>(), Array.Empty<uint>(),
+                    1, MakeFeedback(opportunity, sample), sample).ConfigureAwait(false))
+                    index++;
             }
-        }
 
-        if (index == 0 && !admissionFailed && !stop.IsCancellationRequested)
-        {
-            firstAccepted = await SubmitAsync(0, Array.Empty<SnapshotRecord>(), Array.Empty<uint>(), 1)
-                .ConfigureAwait(false);
-            if (firstAccepted)
-                index++;
+            if (_oversized.Count != 0)
+                return await SendReliableAsync(opportunity, index, _oversized).ConfigureAwait(false);
+            return new(index, index != 0);
         }
-
-        if (oversized.Count != 0)
+        finally
         {
-            var reliable = await SendReliableAsync(index, oversized.ToArray(), stop).ConfigureAwait(false);
-            firstAccepted |= index == 0 && reliable.FirstAccepted;
-            index = reliable.NextIndex;
+            ordered.Clear();
+            _staged.Clear();
+            _oversized.Clear();
+            ClearRecords();
         }
-        return new(index, largestAcceptedBytes, firstAccepted);
     }
 
-    public async Task<Result> SendReliableAsync(ushort index, SnapshotRecord[] records, CancellationToken stop)
+    public async Task<Result> SendInitialAsync(Opportunity opportunity, List<Candidate> candidates)
     {
+        try
+        {
+            return await SendReliableAsync(opportunity, 0, candidates).ConfigureAwait(false);
+        }
+        finally
+        {
+            candidates.Clear();
+            ClearRecords();
+        }
+    }
+
+    private async Task<Result> SendReliableAsync(Opportunity opportunity, ushort index, List<Candidate> candidates)
+    {
+        EnsureRecordCapacity(candidates.Count);
+        for (var i = 0; i < candidates.Count; i++)
+            _records[i] = candidates[i].Record;
+
         var cursor = 0;
-        var firstAccepted = false;
         do
         {
-            if (stop.IsCancellationRequested)
+            if (opportunity.Stop.IsCancellationRequested)
                 break;
-            var header = index == 0
-                ? ObjectWire.HeaderBytes(anchor.MatchId, anchor.SnapshotUs.HasValue, feedback)
-                : _headerBytes;
-            var count = PrefixLength(records, cursor, ReliableBodyTarget - header);
-            var accepted = await SubmitAsync(index, new ArraySegment<SnapshotRecord>(records, cursor, count),
-                Array.Empty<uint>(), null).ConfigureAwait(false);
-            firstAccepted |= index == 0 && accepted;
-            index++;
-            cursor += count;
-        } while (cursor < records.Length);
+            var sample = index == 0 ? Feedback : null;
+            var firstFeedback = index == 0 ? MakeFeedback(opportunity, sample) : null;
+            var remaining = ReliableBodyLimit - opportunity.HeaderBytes(firstFeedback);
+            var end = cursor;
+            while (end < candidates.Count && _records[end].WireBytes <= remaining)
+                remaining -= _records[end++].WireBytes;
+            if (end == cursor && cursor < candidates.Count)
+            {
+                logger.LogWarning("Network sync reliable packet exceeds the size limit for Actor {ActorId}.", actorId);
+                break;
+            }
 
-        return new(index, 0, firstAccepted);
+            if (!await SubmitAsync(opportunity, index, new(_records, cursor, end - cursor), Array.Empty<uint>(),
+                null, firstFeedback, sample).ConfigureAwait(false))
+                break;
+
+            for (var i = cursor; i < end; i++)
+                _submitted.Add(candidates[i]);
+            index++;
+            cursor = end;
+        } while (cursor < candidates.Count);
+
+        return new(index, index != 0);
     }
 
-    public int RemovalPacketCapacity => (ReliableBodyTarget
-        - ObjectWire.HeaderBytes(anchor.MatchId, anchor.SnapshotUs.HasValue, feedback)) / sizeof(uint);
+    public int RemovalPacketCapacity(Opportunity opportunity) =>
+        (ReliableBodyLimit - opportunity.HeaderBytes(opportunity.Feedback(InputTimingPlaceholder))) / sizeof(uint);
 
-    public async Task<Result> SendRemovalsAsync(Task<Result>? previous, bool sameOpportunity,
-        ArraySegment<uint> removed, CancellationToken stop, DeletionSend deletion)
+    public async Task<Result> SendRemovalsAsync(Opportunity opportunity, Task<Result>? previous, bool sameOpportunity,
+        ArraySegment<uint> removed, DeletionSend deletion)
     {
         var preceding = previous is null ? default : await previous.ConfigureAwait(false);
         var index = sameOpportunity ? preceding.NextIndex : (ushort)0;
-        if (stop.IsCancellationRequested)
-            return new(index, 0, false);
+        if (opportunity.Stop.IsCancellationRequested)
+            return new(index, false);
 
-        var accepted = await SubmitAsync(index, Array.Empty<SnapshotRecord>(), removed, null, deletion).ConfigureAwait(false);
-        return new((ushort)(index + 1), sameOpportunity ? preceding.AcceptedBytes : 0,
-            sameOpportunity && preceding.FirstAccepted || index == 0 && accepted);
+        var sample = index == 0 ? Feedback : null;
+        var accepted = await SubmitAsync(opportunity, index, Array.Empty<SnapshotRecord>(), removed,
+            null, index == 0 ? MakeFeedback(opportunity, sample) : null, sample, deletion).ConfigureAwait(false);
+        return new((ushort)(index + 1), sameOpportunity && preceding.FirstAccepted || index == 0 && accepted);
     }
 
     // The unsent part of a split remains at the front of the heap's output.
-    private static int Stage(PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> ordered,
-        List<Candidate> staged, int offset, int budget)
+    private int Stage(PriorityQueue<Candidate, SnapshotRank> ordered, int offset, int budget)
     {
-        if (offset == staged.Count)
-            staged.Add(ordered.Dequeue());
+        if (offset == _staged.Count)
+            _staged.Add(ordered.Dequeue());
         var end = offset + 1;
-        budget -= staged[offset].Record.WireBytes;
-        while (end < staged.Count && staged[end].Record.WireBytes <= budget)
-            budget -= staged[end++].Record.WireBytes;
-        while (end == staged.Count && ordered.TryPeek(out var candidate, out _)
+        budget -= _staged[offset].Record.WireBytes;
+        while (end < _staged.Count && _staged[end].Record.WireBytes <= budget)
+            budget -= _staged[end++].Record.WireBytes;
+        while (end == _staged.Count && ordered.TryPeek(out var candidate, out _)
             && candidate.Record.WireBytes <= budget)
         {
-            staged.Add(ordered.Dequeue());
+            _staged.Add(ordered.Dequeue());
             budget -= candidate.Record.WireBytes;
             end++;
         }
         return end - offset;
     }
 
-    private static int PrefixLength(SnapshotRecord[] records, int cursor, int budget)
+    private void EnsureRecordCapacity(int count)
     {
-        if (cursor == records.Length)
-            return 0;
-
-        // Even when the previous success was small, let Core decide whether the next object fits alone.
-        var end = cursor + 1;
-        budget -= records[cursor].WireBytes;
-        while (end < records.Length && records[end].WireBytes <= budget)
-            budget -= records[end++].WireBytes;
-        return end - cursor;
+        if (_records.Length < count)
+            Array.Resize(ref _records, Math.Max(count, 2 * _records.Length));
+        _recordCount = Math.Max(count, _recordCount);
     }
 
-    private async ValueTask<bool> SubmitAsync(ushort index, ArraySegment<SnapshotRecord> records,
-        ArraySegment<uint> removed, byte? channel, DeletionSend? deletion = null)
+    private void ClearRecords()
     {
+        Array.Clear(_records, 0, _recordCount);
+        _recordCount = 0;
+    }
+
+    private static ObjectFeedback MakeFeedback(Opportunity opportunity, InputSample? sample)
+    {
+        if (sample is null)
+            return opportunity.Feedback(null);
+
+        var marginTicks = sample.Result.ArrivalMargin?.Ticks ?? 0;
+        var marginUs = Math.DivRem(marginTicks, TimeSpan.TicksPerMicrosecond, out var remainder)
+            + Math.Sign(remainder);
+        return opportunity.Feedback(new InputTiming
+        {
+            TargetTick = sample.TargetTick,
+            T1Us = sample.T1Us,
+            HoldUs = (ulong)(opportunity.Clock.GetElapsedTime(sample.ReceivedAt).Ticks / TimeSpan.TicksPerMicrosecond),
+            ArrivalMarginUs = marginUs,
+            Disposition = (byte)sample.Result.Disposition.ToWire(),
+        });
+    }
+
+    private async ValueTask<bool> SubmitAsync(Opportunity opportunity, ushort index,
+        ArraySegment<SnapshotRecord> records, ArraySegment<uint> removed, byte? channel,
+        ObjectFeedback? firstFeedback, InputSample? sample, DeletionSend? deletion = null)
+    {
+        var anchor = opportunity.Anchor;
         var message = new NetworkSyncObjectsV2(new ObjectPacket
         {
             MatchId = anchor.MatchId,
@@ -185,17 +287,18 @@ internal sealed class SnapshotFragmenter(
             SinceTickUs = anchor.SinceTickUs,
             SnapshotUs = anchor.SnapshotUs,
             Index = index,
-            ContentType = codec,
-            Feedback = index == 0 ? feedback : null,
+            ContentType = opportunity.Codec,
+            Feedback = firstFeedback,
             Records = records,
             Removed = removed,
         });
 
         try
         {
-            var call = session.Send(message);
+            var call = Session!.Send(message);
             if (channel is byte value)
                 call = call.Unreliable(value);
+            var sentAt = index == 0 ? opportunity.Clock.GetTimestamp() : 0;
             var operation = call.Async();
             if (deletion is null)
                 await operation.ConfigureAwait(false);
@@ -205,6 +308,14 @@ internal sealed class SnapshotFragmenter(
                 deletion.RecordSubmission(submission);
                 await submission.ConfigureAwait(false);
             }
+
+            if (index == 0)
+            {
+                // 05 §4: an accepted first fragment consumes only the input it carried.
+                if (sample is not null)
+                    Interlocked.CompareExchange(ref _feedback, null, sample);
+                _sent.Enqueue((anchor.Epoch, anchor.Tick, sentAt));
+            }
             return true;
         }
         catch (ZLinkFrameworkException error) when (channel.HasValue
@@ -212,18 +323,11 @@ internal sealed class SnapshotFragmenter(
         {
             throw sizeError;
         }
-        catch (ZlinkSubmitException error) when (channel is null || !error.IsMessageTooLarge)
+        catch (Exception error) when (!MissingNetworkSyncWireCodec.IsRegistrationError(error)
+            && (channel is null || error is not ZlinkSubmitException { IsMessageTooLarge: true }))
         {
-            LogFailure(error);
-            return false;
-        }
-        catch (ZLinkFrameworkException error)
-        {
-            LogFailure(error);
+            logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
             return false;
         }
     }
-
-    private void LogFailure(Exception error) =>
-        logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
 }

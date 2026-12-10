@@ -466,6 +466,7 @@ jobs:
           package="${package_dir}/Zlink.NetworkSync.${FRAMEWORK_VERSION}.nupkg"
           unzip -tq "${package}"
           unzip -Z1 "${package}" | grep -Fx 'lib/netstandard2.1/Zlink.NetworkSync.dll'
+          unzip -tq "${package%.nupkg}.snupkg"
 
       # The network-sync Unity connector ships as a UPM tarball with the same
       # version as the framework (#3774). UPM installs from a git URL or a local

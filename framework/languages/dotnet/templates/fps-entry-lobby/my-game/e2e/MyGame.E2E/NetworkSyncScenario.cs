@@ -40,7 +40,7 @@ internal static class NetworkSyncScenario
             var (senderFrame, peerFrame) = await FrameAsync(default);
             baseline = Players(sender.Objects);
             if (senderFrame.HasState && peerFrame.HasState &&
-                sender.Objects.TryGet(new NetworkSyncObjectId(0), out var room) &&
+                sender.Objects.TryGet(new NetworkSyncObjectId(GameNames.RoomObjectId), out var room) &&
                 room.To.Room?.Phase == MatchPhase.Playing &&
                 baseline.Count == GameNames.PlayersPerRoom && Players(peer.Objects).Count == GameNames.PlayersPerRoom)
                 break;

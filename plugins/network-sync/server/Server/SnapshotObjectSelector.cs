@@ -1,3 +1,4 @@
+global using SnapshotRank = (bool Existing, double NegativePoints, uint Id);
 using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync.Server;
@@ -7,7 +8,8 @@ internal sealed class SnapshotObjectSelector
 {
     private readonly Dictionary<NetworkSyncObjectId, Score> _scores = [];
     private readonly List<NetworkSyncObjectId> _exits = [];
-    private readonly PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> _ranked = new();
+    private readonly PriorityQueue<Candidate, SnapshotRank> _ranked = new();
+    private readonly List<(Candidate Element, SnapshotRank Priority)> _rankInput = [];
 
     public IReadOnlyList<NetworkSyncObjectId> Update<TObject>(
         Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured,
@@ -56,10 +58,13 @@ internal sealed class SnapshotObjectSelector
         public bool IsNew = true;
     }
 
-    public PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> Rank(List<Candidate> candidates)
+    public PriorityQueue<Candidate, SnapshotRank> Rank(List<Candidate> candidates)
     {
         _ranked.Clear();
-        _ranked.EnqueueRange(candidates.Select(static item => (item, (!item.Score.IsNew, -item.Points, item.Record.Id))));
+        foreach (var candidate in candidates)
+            _rankInput.Add((candidate, (!candidate.Score.IsNew, -candidate.Points, candidate.Record.Id)));
+        _ranked.EnqueueRange(_rankInput);
+        _rankInput.Clear();
         return _ranked;
     }
 
