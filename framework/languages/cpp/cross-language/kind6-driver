@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+limit="${XLANG_MAX_CELL_LOAD:-}"
+if [[ -z "$limit" && -r "$XLANG_RUN_DIR/max-cell-load" ]]; then
+  read -r limit < "$XLANG_RUN_DIR/max-cell-load"
+fi
+if [[ -n "$limit" ]]; then
+  until awk -v limit="$limit" '{ exit ($1 > limit) }' /proc/loadavg; do
+    sleep 5
+  done
+fi
+awk '{ print "1m load at cell start:", $1 }' /proc/loadavg
+exec python3 -B "$here/kind6-scenario.py" "$@"
