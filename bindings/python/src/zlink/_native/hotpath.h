@@ -3124,11 +3124,9 @@ static PyObject *track_native_wait (PyObject *owner, PyObject *entry)
 }
 
 /* Publishes the Core token of an admitted request and tracks its native wait. */
-static PyObject *owner_finish_request_submit (PyObject *owner, PyObject *args)
+static PyObject *finish_request_submit (PyObject *owner, PyObject *entry,
+                                       PyObject *completion_id)
 {
-    PyObject *entry, *completion_id;
-    if (!PyArg_ParseTuple (args, "OO", &entry, &completion_id))
-        return NULL;
     PyObject *published = PyObject_CallMethodOneArg (entry, hp_publish_request, completion_id);
     if (!published)
         return NULL;
@@ -3146,7 +3144,7 @@ static PyObject *owner_finish_request_submit (PyObject *owner, PyObject *args)
     int shutdown = entry_truth (owner, hp__shutdown);
     PyObject *entries = shutdown == 0 ? PyObject_GetAttr (owner, hp__entries) : NULL;
     PyObject *context = entries ? PyObject_GetAttr (entry, hp_context) : NULL;
-    PyObject *found = context ? PyObject_CallMethodOneArg (entries, hp_get, context) : NULL;
+    PyObject *found = context ? completion_lookup (entries, context) : NULL;
     int ours = found == entry;
     Py_XDECREF (found);
     Py_XDECREF (context);
@@ -3168,6 +3166,14 @@ static PyObject *owner_finish_request_submit (PyObject *owner, PyObject *args)
     if (failed)
         return NULL;
     Py_RETURN_NONE;
+}
+
+static PyObject *owner_finish_request_submit (PyObject *owner, PyObject *args)
+{
+    PyObject *entry, *completion_id;
+    if (!PyArg_ParseTuple (args, "OO", &entry, &completion_id))
+        return NULL;
+    return finish_request_submit (owner, entry, completion_id);
 }
 
 static PyMethodDef owner_finish_request_def = {"_finish_request_submit", owner_finish_request_submit, METH_VARARGS, NULL};
@@ -3247,7 +3253,14 @@ static PyObject *owner_attempt_request (PyObject *owner, PyObject *entry)
     }
     /* Decision owner: CompletionOwner._submit_parts (routed_async.py) selects
      * the binding's submit path and converts the routing target. */
-    submitted = hot_call (owner, hp__submit_parts, "OOiOO", target, parts, ZLINK_DONTWAIT, entry, timeout);
+    PyObject *flags = PyLong_FromLong (ZLINK_DONTWAIT);
+    if (flags) {
+        PyObject *submit_args[] = {owner, target, parts, flags, entry, timeout};
+        submitted = PyObject_VectorcallMethod (hp__submit_parts, submit_args, 6, NULL);
+        Py_DECREF (flags);
+    } else {
+        close_submit_parts (parts, 0);
+    }
     if (!submitted) {
         PyObject *type, *error, *tb;
         PyErr_Fetch (&type, &error, &tb);
@@ -3285,10 +3298,8 @@ static PyObject *owner_attempt_request (PyObject *owner, PyObject *entry)
             outcome = error;
         } else {
             PyObject *cid = PyLong_FromUnsignedLongLong (completion_id);
-            PyObject *finish_args = cid ? PyTuple_Pack (2, entry, cid) : NULL;
-            PyObject *finished = finish_args ? owner_finish_request_submit (owner, finish_args) : NULL;
+            PyObject *finished = cid ? finish_request_submit (owner, entry, cid) : NULL;
             Py_XDECREF (cid);
-            Py_XDECREF (finish_args);
             if (!finished)
                 goto done;
             Py_DECREF (finished);
@@ -4042,12 +4053,9 @@ static PyObject *py_completion_messages (PyObject *self, PyObject *args)
     return messages;
 }
 
-static PyObject *py_message_data (PyObject *self, PyObject *args)
+static PyObject *py_message_data (PyObject *self, PyObject *message)
 {
-    PyObject *message, *byte_type;
     (void) self;
-    if (!PyArg_ParseTuple (args, "OO", &message, &byte_type))
-        return NULL;
     PyObject *storage = PyObject_GetAttr (message, hp__msg);
     if (!storage)
         return NULL;
@@ -4072,6 +4080,10 @@ static PyObject *py_message_data (PyObject *self, PyObject *args)
         Py_DECREF (empty);
         return view;
     }
+    if (size > PY_SSIZE_T_MAX) {
+        PyErr_SetString (PyExc_OverflowError, "message data is too large for a memoryview");
+        return NULL;
+    }
     PyObject *cached = PyObject_GetAttr (message, hp__data_view_cache);
     if (!cached && PyErr_ExceptionMatches (PyExc_AttributeError))
         PyErr_Clear ();
@@ -4087,14 +4099,10 @@ static PyObject *py_message_data (PyObject *self, PyObject *args)
     Py_XDECREF (cached);
     PyObject *length = PyLong_FromSize_t (size);
     PyObject *address = PyLong_FromVoidPtr (data);
-    PyObject *array_type = length ? PyNumber_Multiply (byte_type, length) : NULL;
-    PyObject *array = array_type && address
-      ? PyObject_CallMethod (array_type, "from_address", "(O)", address) : NULL;
-    PyObject *raw_view = array ? PyMemoryView_FromObject (array) : NULL;
-    PyObject *view = raw_view ? PyObject_CallMethod (raw_view, "cast", "s", "B") : NULL;
-    Py_XDECREF (array_type);
-    Py_XDECREF (array);
-    Py_XDECREF (raw_view);
+    /* The Message owns this payload. Like the ctypes view, this writable
+     * byte view is valid only while the Message still holds the payload. */
+    PyObject *view = length && address
+      ? PyMemoryView_FromMemory (data, (Py_ssize_t) size, PyBUF_WRITE) : NULL;
     PyObject *cache = view && address && length ? PyTuple_Pack (3, address, length, view) : NULL;
     Py_XDECREF (address);
     Py_XDECREF (length);

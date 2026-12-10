@@ -472,7 +472,7 @@ class Message:
         if not self._valid:
             return memoryview(b"")
         if _native_extension is not None:
-            return _native_extension.message_data(self, ctypes.c_ubyte)
+            return _native_extension.message_data(self)
         size = _msg_size(self._msg)
         if not size:
             return memoryview(b"")
