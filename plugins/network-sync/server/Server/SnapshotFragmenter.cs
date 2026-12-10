@@ -13,11 +13,7 @@ namespace Zlink.NetworkSync.Server;
 internal sealed class SnapshotFragmenter(
     IZLinkBoundSession? session, string actorId, ILogger logger, InputSample? feedback = null)
 {
-    private const int ReliablePacketLimit = 64 * 1024;
-    // Bound-session snapshots send no metadata. Reserve framing, the packet name, correlation and flow IDs.
-    private const int StreamHeaderAllowance = 6 + 4 + 1 + 1 + byte.MaxValue + 16 + 1;
-    private static readonly int ReliableBodyLimit = ReliablePacketLimit - StreamHeaderAllowance - ObjectWire.PacketName.Length;
-    private static readonly InputTiming InputTimingPlaceholder = new();
+    public const int RemovalPacketCapacity = NetworkSyncObjectWriter<object>.MaxValueBytes / sizeof(uint);
 
     private readonly ConcurrentQueue<(ulong Epoch, ulong Tick, long SentAt)> _sent = new();
     private readonly List<Candidate> _staged = [];
@@ -183,15 +179,13 @@ internal sealed class SnapshotFragmenter(
                 break;
             var sample = index == 0 ? Feedback : null;
             var firstFeedback = index == 0 ? MakeFeedback(opportunity, sample) : null;
-            var remaining = ReliableBodyLimit - opportunity.HeaderBytes(firstFeedback);
+            var remaining = NetworkSyncObjectWriter<object>.MaxValueBytes;
             var end = cursor;
+            // The envelope allowance covers the first record's framing when its value uses the full budget.
+            if (end < candidates.Count)
+                remaining -= _records[end++].Value.Length;
             while (end < candidates.Count && _records[end].WireBytes <= remaining)
                 remaining -= _records[end++].WireBytes;
-            if (end == cursor && cursor < candidates.Count)
-            {
-                logger.LogWarning("Network sync reliable packet exceeds the size limit for Actor {ActorId}.", actorId);
-                break;
-            }
 
             if (!await SubmitAsync(opportunity, index, new(_records, cursor, end - cursor), Array.Empty<uint>(),
                 null, firstFeedback, sample).ConfigureAwait(false))
@@ -205,9 +199,6 @@ internal sealed class SnapshotFragmenter(
 
         return new(index, index != 0);
     }
-
-    public int RemovalPacketCapacity(Opportunity opportunity) =>
-        (ReliableBodyLimit - opportunity.HeaderBytes(opportunity.Feedback(InputTimingPlaceholder))) / sizeof(uint);
 
     public async Task<Result> SendRemovalsAsync(Opportunity opportunity, Task<Result>? previous, bool sameOpportunity,
         ArraySegment<uint> removed, DeletionSend deletion)
@@ -319,14 +310,13 @@ internal sealed class SnapshotFragmenter(
             }
             return true;
         }
-        catch (ZLinkFrameworkException error) when (channel.HasValue
-            && error.InnerException is ZlinkSubmitException { IsMessageTooLarge: true } sizeError)
-        {
-            throw sizeError;
-        }
-        catch (Exception error) when (!MissingNetworkSyncWireCodec.IsRegistrationError(error)
+        catch (Exception error) when (error is ZLinkFrameworkException or ZlinkSubmitException
             && (channel is null || error is not ZlinkSubmitException { IsMessageTooLarge: true }))
         {
+            if (channel.HasValue && error is ZLinkFrameworkException
+                { InnerException: ZlinkSubmitException { IsMessageTooLarge: true } sizeError })
+                throw sizeError;
+
             logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
             return false;
         }

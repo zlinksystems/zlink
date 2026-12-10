@@ -5,7 +5,8 @@ public readonly record struct NetworkSyncObjectId(uint Value);
 public readonly struct NetworkSyncObjectWriter<TObject>
 {
     internal const int MaxObjects = 16_384;
-    internal const int MaxValueBytes = 60 * 1024;
+    internal const int ReliableEnvelopeBytes = 4 * 1024;
+    internal const int MaxValueBytes = 64 * 1024 - ReliableEnvelopeBytes;
 
     private readonly Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> _objects;
     private readonly NetworkSyncPayloadCodec _codec;

@@ -107,6 +107,7 @@ internal sealed class SnapshotRecipient(
             _selection = null;
             var result = selection.GetAwaiter().GetResult();
             _fragmenter.CompleteSelection();
+            // MaxValueBytes (60 KiB) and ReliableEnvelopeBytes (4 KiB) prevent an oversized initial packet from triggering a retry.
             if (result.FirstAccepted)
                 _needsFull = false;
         }
@@ -154,11 +155,10 @@ internal sealed class SnapshotRecipient(
 
             if (length != 0)
             {
-                var capacity = _fragmenter.RemovalPacketCapacity(opportunity);
                 var sameOpportunity = canSelect;
                 for (var offset = 0; offset < length;)
                 {
-                    var count = Math.Min(capacity, length - offset);
+                    var count = Math.Min(SnapshotFragmenter.RemovalPacketCapacity, length - offset);
                     var pending = new DeletionSend(this);
                     _tail = _fragmenter.SendRemovalsAsync(opportunity, _tail, sameOpportunity,
                         new ArraySegment<uint>(removals, offset, count), pending);

@@ -1054,22 +1054,11 @@ TEMPLATE_CONFIG_FIELDS = {
     ),
 }
 
-# Opt-in packages follow the release versions independently of the template defaults.
+# .NET templates that pin more Framework packages than the default four. The
+# fps-entry-lobby copy pins the opt-in network-sync server plugin package (#3774).
 TEMPLATE_DOTNET_FRAMEWORK_PINS = {
-    "framework/languages/dotnet/templates/fps-entry-lobby": (
-        TemplateField(
-            "Directory.Packages.props",
-            "framework",
-            rf"(<NetworkSyncPackageVersion>)(?P<version>{SEMVER})(</NetworkSyncPackageVersion>)",
-        ),
-        TemplateField(
-            "Directory.Packages.props",
-            "binding",
-            rf"(<NetworkSyncBindingVersion>)(?P<version>{SEMVER})(</NetworkSyncBindingVersion>)",
-        ),
-    ),
+    "framework/languages/dotnet/templates/fps-entry-lobby": 5,
 }
-
 
 # These .NET templates receive the binding transitively from Zlink.Framework and
 # pin no Zlink package.
@@ -1262,6 +1251,8 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
                     lambda match, version=version: replace_version_group(match, version),
                     0
                     if field.kind == "binding" and template in TEMPLATE_TRANSITIVE_BINDING
+                    else TEMPLATE_DOTNET_FRAMEWORK_PINS.get(template, field.expected)
+                    if language == "dotnet" and field.kind == "framework"
                     else field.expected,
                 )
             lock = f"{game}/package-lock.json"
@@ -1356,20 +1347,11 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
 
 
 def synchronize_template_versions(
-    write: bool, local_packages: bool = False, dotnet_release: dict[str, str] | None = None,
+    write: bool, local_packages: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[Path]]:
     templates = template_versions()
     sync = Synchronizer(write)
     synchronize_templates(sync, templates)
-    if dotnet_release is not None:
-        for template, fields in TEMPLATE_DOTNET_FRAMEWORK_PINS.items():
-            for field in fields:
-                sync.regex(
-                    f"{template}/my-game/{field.relative}",
-                    field.pattern,
-                    lambda match, version=dotnet_release[field.kind]: replace_version_group(match, version),
-                    field.expected,
-                )
     for template in TEMPLATE_NODE_LOCKS:
         synchronize_node_lock(
             sync, f"{template}/my-game/package-lock.json", regenerate=not local_packages
@@ -1753,9 +1735,7 @@ def synchronize(
     )
     framework_sync = Synchronizer(write)
     synchronize_framework(framework_sync, frameworks, local_packages)
-    templates, template_changed = synchronize_template_versions(
-        write, local_packages, {"framework": frameworks["dotnet"], "binding": bindings["dotnet"]}
-    )
+    templates, template_changed = synchronize_template_versions(write, local_packages)
     node_lock = "framework/languages/node/package-lock.json"
     node_lock_path = REPO_ROOT / node_lock
     packages = json.loads(node_lock_path.read_text(encoding="utf-8"))["packages"]

@@ -69,6 +69,7 @@ public class FakeProxy : DispatchProxy
             SinceTickUs = packet.SinceTickUs,
             SnapshotUs = packet.SnapshotUs,
             Index = packet.Index,
+            Reliable = packet.Reliable,
             ContentType = packet.ContentType,
             Feedback = packet.Feedback,
             Records = packet.Records.ToArray(),

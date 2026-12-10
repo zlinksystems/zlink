@@ -451,23 +451,6 @@ jobs:
           unzip -Z1 "${package}.nupkg" | grep -Fx 'lib/net8.0/Zlink.NetworkSync.Server.dll'
           unzip -tq "${package}.snupkg"
 
-      - name: Pack and verify the network-sync managed client package
-        env:
-          CI: true
-          FRAMEWORK_VERSION: ${{ steps.versions.outputs.version }}
-        shell: bash
-        run: |
-          package_dir="${GITHUB_WORKSPACE}/dist/framework-dotnet"
-          dotnet pack plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/Zlink.NetworkSync.csproj -c Release \
-            -p:PackageVersion="${FRAMEWORK_VERSION}" \
-            -p:NetworkSyncConnectorVersion="${FRAMEWORK_VERSION}" \
-            -p:PackageOutputPath="${package_dir}" \
-            -p:RestoreAdditionalProjectSources="${package_dir}"
-          package="${package_dir}/Zlink.NetworkSync.${FRAMEWORK_VERSION}.nupkg"
-          unzip -tq "${package}"
-          unzip -Z1 "${package}" | grep -Fx 'lib/netstandard2.1/Zlink.NetworkSync.dll'
-          unzip -tq "${package%.nupkg}.snupkg"
-
       # The network-sync Unity connector ships as a UPM tarball with the same
       # version as the framework (#3774). UPM installs from a git URL or a local
       # tarball, so the release attaches the tarball; release-network-sync-unity
