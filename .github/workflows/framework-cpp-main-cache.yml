@@ -4,12 +4,6 @@ name: Framework cpp main dependency cache
 # The cache key depends on the files listed below and on the runner image's vcpkg
 # revision, so a manual run on main re-warms the caches after an image update.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "framework/languages/cpp/vcpkg.json"
-      - "framework/languages/cpp/cmake/vcpkg-triplets/**"
-      - "scripts/ci/framework-cpp-vcpkg.sh"
   workflow_dispatch:
 
 permissions:

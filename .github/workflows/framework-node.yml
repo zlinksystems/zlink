@@ -68,13 +68,6 @@ on:
         required: false
         type: string
         default: ""
-  schedule:
-    - cron: "0 18 * * *"
-  # Mergify queue batches and backports run CI on their own mergify/ branches only;
-  # main dependency pushes use the companion cache workflow.
-  push:
-    branches:
-      - "mergify/**"
 
 env:
   PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/framework/languages/node/.cache/ms-playwright

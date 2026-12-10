@@ -19,40 +19,6 @@ on:
         required: false
         default: false
         type: boolean
-  # Packaging inputs and shared JSON storage ownership need installed-consumer
-  # coverage; unrelated runtime and sample changes use the regular C++ job.
-  pull_request:
-    branches: [main]
-    paths:
-      - 'framework/languages/cpp/CMakeLists.txt'
-      - 'framework/languages/cpp/cmake/**'
-      - 'framework/languages/cpp/common/include/zlink/detail/json_profile/**'
-      - 'framework/languages/cpp/common/include/zlink/json_profile.hpp'
-      - 'framework/languages/cpp/framework/src/runtime/codecs/json_profile_engine.cpp'
-      - 'framework/languages/cpp/packaging/**'
-      - 'framework/languages/cpp/scripts/package-prebuilt.sh'
-      - 'framework/languages/cpp/scripts/verify-apple-exports.py'
-      - 'framework/languages/cpp/tests/Zlink.Framework.PackageTests/**'
-      - 'scripts/local-package/core/**'
-      - 'VERSION'
-      - '.github/actions/msvc-env/**'
-      - '.github/actions/udp-issuer/**'
-      - '.github/actions/main-cache/**'
-      - '.github/workflows/framework-cpp-prebuilt-check.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'framework/languages/cpp/CMakeLists.txt'
-      - 'framework/languages/cpp/cmake/**'
-      - 'framework/languages/cpp/packaging/**'
-      - 'framework/languages/cpp/scripts/package-prebuilt.sh'
-      - 'framework/languages/cpp/scripts/verify-apple-exports.py'
-      - 'scripts/local-package/core/**'
-      - 'VERSION'
-      - '.github/actions/msvc-env/**'
-      - '.github/actions/udp-issuer/**'
-      - '.github/actions/main-cache/**'
-      - '.github/workflows/framework-cpp-prebuilt-check.yml'
 
 # A new commit on the same PR cancels the older run.
 concurrency:

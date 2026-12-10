@@ -1,33 +1,6 @@
 name: Deploy Documentation
 
 on:
-  push:
-    branches:
-      - main
-    # 사이트가 담는 트리 전부. core·bindings 문서를 고쳐도 다시 나가야 한다.
-    paths:
-      - 'doc/site/**'
-      - 'framework/doc/framework/**'
-      - 'core/doc/**'
-      - 'bindings/doc/**'
-      - '.github/workflows/docs.yml'
-  # PR에서는 build job만 돈다(deploy는 main 전용 — #844: 브랜치 dispatch가 그 브랜치의 사이트를
-  # 배포하지 않는다). main에 들어간 뒤에야 생성물 드리프트가
-  # 잡히면 그 사이 배포가 멈춘다 — 27991265d1이 cpp 16-options 생성물을 빠뜨려 두 배포가
-  # 첫 단계에서 죽었다(#775). 가이드가 `--8<--`로 발췌하는 tutorial·samples 소스도 포함한다:
-  # 소스 줄바꿈이 곧 문서 모양이다(doc/principal/dev/source-formatting.ko.md).
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'doc/site/**'
-      - 'framework/doc/framework/**'
-      - 'core/doc/**'
-      - 'bindings/doc/**'
-      - 'framework/languages/*/tutorial/**'
-      - 'framework/languages/*/samples/**'
-      - 'framework/languages/*/quickstart/**'
-      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:

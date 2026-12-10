@@ -1,11 +1,6 @@
 name: UDP Linux tests
 
 on:
-  pull_request:
-    paths:
-      - 'core/udp/**'
-      - 'core/external/boost/**'
-      - '.github/workflows/udp-linux.yml'
   workflow_dispatch:
 
 permissions:

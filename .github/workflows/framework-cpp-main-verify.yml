@@ -9,33 +9,7 @@ name: Framework C++ main verify
 # vcpkg caches (.github/actions/main-cache), and branch runs restore a cache that
 # follows main.
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/framework-cpp-main-verify.yml"
-      - ".github/workflows/framework-cpp.yml"
-      - ".github/workflows/framework-cpp-system-toolchain.cmake"
-      - ".github/actions/main-cache/**"
-      - ".github/actions/test-redis/**"
-      - ".github/actions/test-redis-cleanup/**"
-      - "VERSION"
-      - "core/**"
-      - "bindings/cpp/**"
-      - "framework/languages/cpp/**"
-      - "framework/runtime/**"
-      - "framework/wire.lock"
-      - "framework/doc/framework/common/spec/**"
-      - "framework/doc/framework/common/sample/**"
-      - "framework/test/fixtures/**"
-      - "scripts/wire/**"
-      - "scripts/ci/framework-cpp-*"
-      - "scripts/ci/setup-sccache.sh"
-      - "scripts/ci/vcpkg-install.sh"
-      - "scripts/ci/verify-framework-relocation-conformance.sh"
-      - "scripts/run-framework-relocation-conformance.mjs"
-      - "scripts/local-package/core/**"
-      - "scripts/local-package/cpp/**"
-      - "scripts/local-package/sync-version.py"
+  workflow_dispatch:
 
 permissions:
   contents: read

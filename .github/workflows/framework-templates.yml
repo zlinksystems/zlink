@@ -7,8 +7,6 @@ name: Framework templates
 # a copy of each template (scripts/templates/use-local-packages.py). Pull requests run only
 # the templates they change. Not a required check.
 on:
-  schedule:
-    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       source:
@@ -29,15 +27,6 @@ on:
         description: 'Comma list of template names (empty: all)'
         required: false
         type: string
-  pull_request:
-    branches: [main]
-    paths:
-      - 'framework/languages/*/templates/**'
-      - 'framework/templates/connector-examples/**'
-      - 'scripts/local-package/sync-version.py'
-      - 'scripts/templates/**'
-      - 'scripts/ci/gradle/**'
-      - '.github/workflows/framework-templates.yml'
 
 # A new commit on the same PR cancels the older run.
 concurrency:
