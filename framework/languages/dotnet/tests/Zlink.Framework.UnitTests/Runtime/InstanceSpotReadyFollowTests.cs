@@ -16,6 +16,8 @@ public sealed class InstanceSpotReadyFollowTests
     [InlineData("committed-staging")]
     [InlineData("follow-without-intent")]
     [InlineData("direct")]
+    [InlineData("direct-during-publication")]
+    [InlineData("wrong-direct-owner-during-publication")]
     [InlineData("no-route")]
     [InlineData("expired")]
     [InlineData("generation-mismatch")]
@@ -80,7 +82,9 @@ public sealed class InstanceSpotReadyFollowTests
         await using var caller = await SpotCloseHost.StartAsync(previous.Store, clientOnly: true);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await previous.WaitForPeerAsync(target, deadline.Token);
-        await caller.WaitForPeerAsync(scenario == "direct" ? target : previous, deadline.Token);
+        var checkDirectOwnerFence = scenario == "wrong-direct-owner-during-publication";
+        var direct = checkDirectOwnerFence || scenario is "direct" or "direct-during-publication";
+        await caller.WaitForPeerAsync(direct ? target : previous, deadline.Token);
         var resolver = caller.Runtime.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
         var spotKey = new ZLinkSpotLocationKey(spotId);
         if (scenario == "follow")
@@ -88,7 +92,9 @@ public sealed class InstanceSpotReadyFollowTests
                 snapshot.NodeRid,
                 (await resolver.ResolveSpotRowAsync(spotKey))!.OwnerNodeRid
             );
-        var holdPublication = scenario == "committed-staging";
+        var checkFollowFence = scenario == "committed-staging";
+        var holdPublication =
+            checkFollowFence || checkDirectOwnerFence || scenario == "direct-during-publication";
         var targetNode = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
         var prepared = new TaskCompletionSource<ZLinkInstanceSpotActivation>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -121,36 +127,50 @@ public sealed class InstanceSpotReadyFollowTests
                 Assert.True(staged.PendingApplicationCompletion.IsCompleted);
                 Assert.Equal(1UL, (await relocation.WaitAsync(deadline.Token)).CommittedUnitCount);
 
-                await SubmitReadyAsync(snapshot);
+                var readyRoute = direct ? await ReadCommittedRouteAsync() : snapshot;
+                if (checkDirectOwnerFence)
+                    readyRoute = readyRoute with { OwnerId = "wrong-owner" };
+                await SubmitReadyAsync(readyRoute);
                 await WaitUntilAsync(
                     () =>
                         !staged.PendingApplicationCompletion.IsCompleted || FindDrops().Length != 0,
                     deadline.Token
                 );
-                Assert.Empty(FindDrops());
-                Assert.False(staged.PendingApplicationCompletion.IsCompleted);
+                if (checkDirectOwnerFence)
+                {
+                    Assert.Single(FindDrops());
+                    Assert.True(staged.PendingApplicationCompletion.IsCompleted);
+                }
+                else
+                {
+                    Assert.Empty(FindDrops());
+                    Assert.False(staged.PendingApplicationCompletion.IsCompleted);
+                }
                 Assert.DoesNotContain(marker, previous.State.InstanceHandlerMarkers);
                 Assert.DoesNotContain(marker, target.State.InstanceHandlerMarkers);
 
-                var committed = await ReadCommittedRouteAsync();
-                var targetEndpoint = Assert.IsType<string>(
-                    Assert
-                        .IsType<ZLinkBackendSpotNodeWrapper>(targetNode)
-                        .NativeNode.Status()
-                        .LocalEndpoint
-                );
-                await SendFollowAsync(
-                    targetEndpoint,
-                    committed with
-                    {
-                        AuthorityOwnerGeneration = committed.AuthorityOwnerGeneration + 1,
-                    },
-                    hop: 1,
-                    "wrong-fence"
-                );
-                await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
-                Assert.Single(FindDrops());
-                Assert.DoesNotContain(marker, target.State.InstanceHandlerMarkers);
+                if (checkFollowFence)
+                {
+                    var committed = await ReadCommittedRouteAsync();
+                    var targetEndpoint = Assert.IsType<string>(
+                        Assert
+                            .IsType<ZLinkBackendSpotNodeWrapper>(targetNode)
+                            .NativeNode.Status()
+                            .LocalEndpoint
+                    );
+                    await SendFollowAsync(
+                        targetEndpoint,
+                        committed with
+                        {
+                            AuthorityOwnerGeneration = committed.AuthorityOwnerGeneration + 1,
+                        },
+                        hop: 1,
+                        "wrong-fence"
+                    );
+                    await WaitUntilAsync(() => FindDrops().Length != 0, deadline.Token);
+                    Assert.Single(FindDrops());
+                    Assert.DoesNotContain(marker, target.State.InstanceHandlerMarkers);
+                }
             }
             finally
             {
@@ -230,13 +250,14 @@ public sealed class InstanceSpotReadyFollowTests
         await WaitUntilAsync(
             () =>
                 target.State.InstanceHandlerMarkers.Contains(marker)
-                || FindDrops().Length > (holdPublication ? 1 : 0),
+                || FindDrops().Length > (checkFollowFence ? 1 : 0),
             handlerDeadline.Token
         );
         MessageFlowDeliveryTests.WaitForDelivery();
         if (
             scenario
             is "direct"
+                or "direct-during-publication"
                 or "follow"
                 or "follow-without-intent"
                 or "committed-staging"
@@ -248,7 +269,7 @@ public sealed class InstanceSpotReadyFollowTests
                 "The relocated Instance Spot did not receive the Ready send."
             );
             Assert.Single(target.State.InstanceHandlerMarkers, value => value == marker);
-            Assert.Equal(holdPublication ? 1 : 0, FindDrops().Length);
+            Assert.Equal(checkFollowFence ? 1 : 0, FindDrops().Length);
             Assert.DoesNotContain("wrong-fence", target.State.InstanceHandlerMarkers);
         }
         else

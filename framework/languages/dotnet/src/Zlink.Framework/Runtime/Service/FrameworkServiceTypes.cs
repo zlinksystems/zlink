@@ -496,7 +496,8 @@ internal readonly record struct SpotRelocationIngress(
 internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
     Action Reject,
-    ZLinkRequestAdmission? Admission = null
+    ZLinkRequestAdmission? Admission = null,
+    ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute = null
 ) : MeshRecordPayload;
 
 internal interface ICanonicalRelocationTarget
@@ -989,7 +990,7 @@ internal struct MeshReceiveRecord
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
     internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute =>
-        _kindData as ServiceWireCodec.InstanceRouteV1Case0;
+        _kindData as ServiceWireCodec.InstanceRouteV1Case0 ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
 
