@@ -4663,10 +4663,9 @@ export class ServiceStatefulRuntime {
     } catch (error) {
       const result =
         isZLinkBackendResultError(error) && error.operation === 'submit' ? error.result : undefined;
-      // Mesh ingress owns protocol errors. Local exceptions go to the caller.
-      if (error instanceof ServiceWireProtocolError || (result === undefined && sourceRid === undefined)) {
-        throw error;
-      }
+      // Mesh ingress owns protocol errors and unexpected infrastructure exceptions.
+      // Local callers receive those same exceptions directly.
+      if (result === undefined) throw error;
       const reason =
         result === SubmitResult.Backpressured || result === SubmitResult.NotAdmitted
           ? ZLinkDispatchErrorReason.Backpressure
@@ -4676,7 +4675,7 @@ export class ServiceStatefulRuntime {
               ? ZLinkDispatchErrorReason.StaleTarget
               : ZLinkDispatchErrorReason.HandlerException;
       this.traceRejectedBoundSessionSend(actor.actorId, sourceRid, sessionRid, reason, error);
-      return result ?? SubmitResult.InvalidState;
+      return result;
     } finally {
       job?.close();
     }

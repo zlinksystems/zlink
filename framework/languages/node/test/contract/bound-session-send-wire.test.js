@@ -172,19 +172,24 @@ test('two Node mesh nodes submit reliable and unreliable pushes to a TCP Session
   const sessionNode = startMesh(t, 'session-owner', 1n, queue, event => protocolErrors.push(event));
   const actorNode = startMesh(t, actor.nodeRid, 2n,
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()));
-  const stateful = withTestSessionOwners(new ServiceStatefulRuntime(sessionNode, 'session-owner', 1n));
-  t.after(() => stateful.close());
   const ingress = new EventEmitter();
   const arrivals = on(ingress, 'record', { signal: t.signal });
   t.after(() => arrivals.return());
-  const finishReceive = sessionNode.finishReceive.bind(sessionNode);
-  t.mock.method(sessionNode, 'finishReceive', (record, owner, observe, result) => {
-    const finished = finishReceive(record, owner, observe, result);
-    if (record.parts[0]?.[3] === statefulWire.M6bServiceWireCommand.boundSessionSend) {
-      ingress.emit('record', finished);
+  const setServiceIngress = sessionNode.setServiceIngress.bind(sessionNode);
+  t.mock.method(sessionNode, 'setServiceIngress', handler => setServiceIngress(record => {
+    const result = handler(record);
+    if (record.command === statefulWire.M6bServiceWireCommand.boundSessionSend) {
+      // Observe after the mesh has reported protocol errors and released the record.
+      void Promise.resolve(result).then(
+        finished => setImmediate(() => ingress.emit('record', finished)),
+        error => ingress.emit('error', error)
+      );
     }
-    return finished;
-  });
+    return result;
+  }));
+  const stateful = withTestSessionOwners(new ServiceStatefulRuntime(sessionNode, 'session-owner', 1n));
+  t.after(() => stateful.close());
+
   async function receivePush() {
     return (await arrivals.next()).value[0];
   }
