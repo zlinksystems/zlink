@@ -693,7 +693,7 @@ provider_location_repository_t::list_authorities (std::string key_prefix,
 {
     if (cancellation.stop_requested ())
         co_return co_await cancelled<authority_scan_result_t> ();
-    if (limit == 0 || limit > location_page_item_limit)
+    if (limit == 0 || limit > location_store_limits::scan_page_items)
         throw std::invalid_argument ("authority scan limit must be between 1 and 1000");
     store_scan_request_t scan_request{
       prefix_authority (key_prefix),
@@ -1090,8 +1090,8 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                     && std::chrono::system_clock::now () >= request->operation_deadline)
                     throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                                  "User Spot membership scan deadline elapsed");
-                auto scanned =
-                  co_await list_authorities ("", cursor, location_page_item_limit, cancellation);
+                auto scanned = co_await list_authorities (
+                  "", cursor, location_store_limits::scan_page_items, cancellation);
                 const auto *page = std::get_if<authority_page_t> (&scanned);
                 if (!page) {
                     cursor.reset ();
@@ -1523,7 +1523,8 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
     std::optional<store_scan_cursor_t> cursor;
     do {
         check_deadline ();
-        auto scan = co_await _store.scan ({prefix_authority (), cursor, location_page_item_limit});
+        auto scan = co_await _store.scan (
+          {prefix_authority (), cursor, location_store_limits::scan_page_items});
         const auto *page = std::get_if<store_scan_page_t> (&scan);
         if (!page)
             throw framework_exception_t (framework_error_kind_t::internal_failure,
@@ -3330,10 +3331,7 @@ task_t<bool> provider_location_repository_t::retarget_fences_unchanged (
 bool provider_location_repository_t::batch_fits (const store_write_request_t &request)
 {
     try {
-        validate_location_write (request, [] (std::string_view key) {
-            if (key.empty () || key.size () > location_store_limits::key_bytes)
-                throw std::invalid_argument ("Location Store key exceeds batch limits");
-        });
+        validate_location_write (request);
         return true;
     }
     catch (const std::invalid_argument &) {
@@ -3595,7 +3593,7 @@ provider_location_repository_t::read_capacity (const std::string &scope)
         capacity_snapshot_t counters;
         std::optional<store_scan_cursor_t> cursor;
         do {
-            store_scan_request_t request{scope, cursor, location_page_item_limit};
+            store_scan_request_t request{scope, cursor, location_store_limits::scan_page_items};
             auto result = co_await _store.scan (std::move (request));
             const auto *page = std::get_if<store_scan_page_t> (&result);
             if (!page)

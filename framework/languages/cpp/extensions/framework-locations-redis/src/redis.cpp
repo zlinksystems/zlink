@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/locations/redis.hpp>
+#include <zlink/framework/detail/utf8.hpp>
 #include "runtime/locations/location_store_write.hpp"
 
 #include <array>
@@ -15,6 +16,7 @@
 
 namespace zlink::framework::redis
 {
+using namespace runtime::location_store_limits;
 
 namespace detail
 {
@@ -107,120 +109,82 @@ script_reply_t eval_script (sw::redis::Redis &redis,
       });
 }
 
+class retention_bound_error_t final : public std::invalid_argument
+{
+  public:
+    retention_bound_error_t () : std::invalid_argument ("Store retention exceeds the expiry bound.")
+    {
+    }
+};
+
 template <typename T> result_t<T> redis_failure (const std::exception &error)
 {
+    if (dynamic_cast<const retention_bound_error_t *> (&error))
+        return zlink::framework::detail::current_exception_result<T> ();
     const auto *framework_error = dynamic_cast<const framework_exception_t *> (&error);
     return result_t<T>::failure (framework_error ? framework_error->kind ()
                                                  : framework_error_kind_t::internal_failure,
                                  error.what ());
 }
 
-class redis_location_client_t
-{
-  public:
-    redis_location_client_t (const std::string &connection_string,
-                             std::chrono::milliseconds operation_timeout) :
-        _redis (make_redis<sw::redis::AsyncRedis> (connection_string, operation_timeout))
-    {
-    }
-
-    ~redis_location_client_t ()
-    {
-        // Prevent new fallback submissions before redis++ drains its callbacks.
-        std::unique_ptr<sw::redis::AsyncRedis> redis;
-        {
-            std::lock_guard lock (_fallback_gate);
-            redis = std::move (_redis);
-        }
-    }
-
-    template <typename T, typename TDecode>
-    task_t<T> eval_script (const redis_script_t &script,
-                           std::vector<std::string> keys,
-                           std::vector<std::string> args,
-                           TDecode decode)
-    {
-        struct request_t
-        {
-            void succeed (script_reply_t reply)
-            {
-                completion.complete (result_t<T>::success (decode (std::move (reply))));
-            }
-
-            void fail (const std::exception &error)
-            {
-                completion.complete (redis_failure<T> (error));
-            }
-
-            std::vector<std::string> keys;
-            std::vector<std::string> args;
-            TDecode decode;
-            task_completion_source_t<T> completion;
-        };
-        auto request =
-          std::make_shared<request_t> (std::move (keys), std::move (args), std::move (decode));
-        auto task = request->completion.task ();
-        try {
-            _redis->evalsha<script_reply_t> (
-              script.sha1, request->keys.begin (), request->keys.end (), request->args.begin (),
-              request->args.end (),
-              [this, body = script.body, request] (sw::redis::Future<script_reply_t> result) {
-                  try {
-                      evalsha_reply (
-                        [&] { return result.get (); },
-                        [&] (script_reply_t reply) { request->succeed (std::move (reply)); },
-                        [&] {
-                            std::lock_guard lock (_fallback_gate);
-                            if (!_redis)
-                                throw sw::redis::Error ("Redis location connection is closing");
-                            _redis->eval<script_reply_t> (
-                              std::string (body), request->keys.begin (), request->keys.end (),
-                              request->args.begin (), request->args.end (),
-                              [request] (sw::redis::Future<script_reply_t> fallback) {
-                                  try {
-                                      request->succeed (fallback.get ());
-                                  }
-                                  catch (const std::exception &error) {
-                                      request->fail (error);
-                                  }
-                              });
-                        });
-                  }
-                  catch (const std::exception &error) {
-                      request->fail (error);
-                  }
-              });
-        }
-        catch (const std::exception &error) {
-            request->fail (error);
-        }
-        return task;
-    }
-
-  private:
-    std::mutex _fallback_gate;
-    std::unique_ptr<sw::redis::AsyncRedis> _redis;
-};
-
 class redis_location_worker_t
 {
   public:
-    redis_location_worker_t () : _thread ([this] { run (); }) {}
+    void start (std::shared_ptr<void> lifetime)
+    {
+        // Keep the backend alive until queued work and Redis callbacks have finished.
+        _thread = std::thread ([this, lifetime = std::move (lifetime)] { run (); });
+    }
 
-    ~redis_location_worker_t ()
+    void close ()
     {
         {
             std::lock_guard lock (_gate);
             _stopping = true;
         }
         _ready.notify_all ();
-        if (_thread.joinable ()) {
+        // Redis callbacks and task continuations may destroy the Store.
+        if (_thread.get_id () == std::this_thread::get_id () || _callback_worker == this
+            || zlink::framework::detail::current_completion_owner () != nullptr)
+            _thread.detach ();
+        else
             _thread.join ();
-        }
     }
 
-    redis_location_worker_t (const redis_location_worker_t &) = delete;
-    redis_location_worker_t &operator= (const redis_location_worker_t &) = delete;
+    class rpc_t
+    {
+      public:
+        explicit rpc_t (redis_location_worker_t &worker) : _worker (&worker)
+        {
+            std::lock_guard lock (worker._gate);
+            ++worker._active_rpcs;
+        }
+        rpc_t (const rpc_t &) = delete;
+        rpc_t &operator= (const rpc_t &) = delete;
+        ~rpc_t () { finish (); }
+
+        template <typename T>
+        void complete (task_completion_source_t<T> &source, result_t<T> result)
+        {
+            const auto *previous = std::exchange (_callback_worker, _worker);
+            source.complete (std::move (result));
+            _callback_worker = previous;
+            // The client may retain an invoked callback after the RPC completes.
+            finish ();
+        }
+
+      private:
+        void finish ()
+        {
+            if (auto *worker = std::exchange (_worker, nullptr)) {
+                std::lock_guard lock (worker->_gate);
+                if (--worker->_active_rpcs == 0)
+                    worker->_ready.notify_one ();
+            }
+        }
+
+        redis_location_worker_t *_worker;
+    };
 
     template <typename T, typename TFunc> task_t<T> submit (TFunc &&func)
     {
@@ -257,10 +221,10 @@ class redis_location_worker_t
             std::function<void ()> work;
             {
                 std::unique_lock lock (_gate);
-                _ready.wait (lock, [&] { return _stopping || !_queue.empty (); });
-                if (_stopping && _queue.empty ()) {
+                _ready.wait (lock,
+                             [&] { return !_queue.empty () || (_stopping && _active_rpcs == 0); });
+                if (_queue.empty ())
                     return;
-                }
                 work = std::move (_queue.front ());
                 _queue.pop_front ();
             }
@@ -268,11 +232,101 @@ class redis_location_worker_t
         }
     }
 
+    inline static thread_local const redis_location_worker_t *_callback_worker = nullptr;
     std::mutex _gate;
     std::condition_variable _ready;
     std::deque<std::function<void ()>> _queue;
     bool _stopping = false;
+    std::size_t _active_rpcs = 0;
     std::thread _thread;
+};
+
+class redis_location_client_t
+{
+  public:
+    redis_location_client_t (redis_location_worker_t &worker,
+                             const std::string &connection_string,
+                             std::chrono::milliseconds operation_timeout) :
+        _worker (worker),
+        _redis (make_redis<sw::redis::AsyncRedis> (connection_string, operation_timeout))
+    {
+    }
+
+    template <typename T, typename TDecode>
+    task_t<T> eval_script (const redis_script_t &script,
+                           std::vector<std::string> keys,
+                           std::vector<std::string> args,
+                           TDecode decode)
+    {
+        struct request_t
+        {
+            request_t (redis_location_worker_t &worker,
+                       std::vector<std::string> keys,
+                       std::vector<std::string> args,
+                       TDecode decode) :
+                rpc (worker),
+                keys (std::move (keys)),
+                args (std::move (args)),
+                decode (std::move (decode))
+            {
+            }
+
+            void succeed (script_reply_t reply)
+            {
+                rpc.complete (completion, result_t<T>::success (decode (std::move (reply))));
+            }
+
+            void fail (const std::exception &error)
+            {
+                rpc.complete (completion, redis_failure<T> (error));
+            }
+
+            redis_location_worker_t::rpc_t rpc;
+            std::vector<std::string> keys;
+            std::vector<std::string> args;
+            TDecode decode;
+            task_completion_source_t<T> completion;
+        };
+        auto request = std::make_shared<request_t> (_worker, std::move (keys), std::move (args),
+                                                    std::move (decode));
+        auto task = request->completion.task ();
+        try {
+            _redis->evalsha<script_reply_t> (
+              script.sha1, request->keys.begin (), request->keys.end (), request->args.begin (),
+              request->args.end (),
+              [this, body = script.body, request] (sw::redis::Future<script_reply_t> result) {
+                  try {
+                      evalsha_reply (
+                        [&] { return result.get (); },
+                        [&] (script_reply_t reply) { request->succeed (std::move (reply)); },
+                        [&] {
+                            _redis->eval<script_reply_t> (
+                              std::string (body), request->keys.begin (), request->keys.end (),
+                              request->args.begin (), request->args.end (),
+                              [request] (sw::redis::Future<script_reply_t> fallback) {
+                                  try {
+                                      request->succeed (fallback.get ());
+                                  }
+                                  catch (const std::exception &error) {
+                                      request->fail (error);
+                                  }
+                              });
+                        });
+                  }
+                  catch (const std::exception &error) {
+                      request->fail (error);
+                  }
+              });
+        }
+        catch (const std::exception &error) {
+            request->fail (error);
+        }
+        return task;
+    }
+
+  private:
+    redis_location_worker_t &_worker;
+    std::unique_ptr<sw::redis::AsyncRedis> _redis;
 };
 
 } // namespace
@@ -282,7 +336,26 @@ class redis_location_worker_t
 namespace
 {
 
-class location_store_backend_t final : public location_store_t
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+const std::string &retention_script ()
+{
+    static const auto source = "local maxStoreTime = " + std::to_string (max_time) + R"(
+local function retentionExpiry(nowMs, retentionMs)
+  if retentionMs > maxStoreTime - nowMs then return nil end
+  return nowMs + retentionMs
+end
+)";
+    return source;
+}
+
+void check_retention_reply (const detail::script_reply_t &reply)
+{
+    if (!reply.empty () && reply.front () == "invalid-retention")
+        throw detail::retention_bound_error_t ();
+}
+#endif
+
+class location_store_backend_t final
 {
   public:
     using options_type = redis_location_options_t;
@@ -299,14 +372,15 @@ class location_store_backend_t final : public location_store_t
         if (_options.operation_timeout <= std::chrono::milliseconds::zero ())
             throw std::invalid_argument ("Redis location operation timeout must be positive");
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-        _redis.emplace (_options.connection_string, _options.operation_timeout);
+        _redis.emplace (_worker, _options.connection_string, _options.operation_timeout);
 #endif
     }
 
-    ~location_store_backend_t () override = default;
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+    detail::redis_location_worker_t &worker () { return _worker; }
+#endif
 
-  private:
-    task_t<store_read_result_t> read (store_key_t key) override
+    task_t<store_read_result_t> read (store_key_t key)
     {
         validate_key (key.value);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
@@ -317,19 +391,14 @@ class location_store_backend_t final : public location_store_t
                   throw sw::redis::Error ("invalid opaque location read result");
               const auto now = from_unix_ms (std::stoll (result[1]));
               if (result[0] == "missing")
-                  return store_read_result_t{store_missing_t { now }};
+                  return store_read_result_t{store_missing_t{now}};
               if (result[0] != "found" || result.size () != 5)
                   throw sw::redis::Error ("unknown opaque location read result");
               const auto expires_at_ms = std::stoll (result[4]);
-              return store_read_result_t{store_found_t {
-                  store_value_t {
-                      string_to_bytes (result[2]),
-                      store_version_t{result[3]},
-                      expires_at_ms > 0 ? std::optional{from_unix_ms (expires_at_ms)}
-                                        : std::nullopt,
-                      now
-                  }
-              }};
+              return store_read_result_t{store_found_t{store_value_t{
+                string_to_bytes (result[2]), store_version_t{result[3]},
+                expires_at_ms > 0 ? std::optional{from_unix_ms (expires_at_ms)} : std::nullopt,
+                now}}};
           });
 #else
         (void) key;
@@ -337,9 +406,9 @@ class location_store_backend_t final : public location_store_t
 #endif
     }
 
-    task_t<store_write_result_t> write (store_write_request_t request) override
+    task_t<store_write_result_t> write (store_write_request_t request)
     {
-        runtime::validate_location_write (request, validate_key);
+        const auto longest_retention = runtime::validate_location_write (request);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
 
         std::vector<std::string> logical_keys;
@@ -365,6 +434,7 @@ class location_store_backend_t final : public location_store_t
         keys.push_back (sequence_key ());
 
         std::vector<std::string> args;
+        args.push_back (std::to_string (longest_retention.count ()));
         args.push_back (std::to_string (request.conditions.size ()));
         for (const auto &condition : request.conditions) {
             if (const auto *sum = std::get_if<store_sum_at_most_condition_t> (&condition)) {
@@ -423,17 +493,19 @@ class location_store_backend_t final : public location_store_t
               mutation);
         }
 
-        static const detail::redis_script_t script (write_script);
+        static const auto source = retention_script () + std::string (write_script);
+        static const detail::redis_script_t script (source);
         return _redis->eval_script<store_write_result_t> (
           script, std::move (keys), std::move (args),
           [logical_keys = std::move (logical_keys)] (const std::vector<std::string> &result) {
+              check_retention_reply (result);
               if (result.size () < 2)
                   throw sw::redis::Error ("invalid opaque location write result");
               const auto now = from_unix_ms (std::stoll (result[1]));
               if (result[0] == "conflict")
-                  return store_write_result_t{store_write_conflict_t { now }};
+                  return store_write_result_t{store_write_conflict_t{now}};
               if (result[0] == "corrupt")
-                  return store_write_result_t{store_write_corrupt_t { now }};
+                  return store_write_result_t{store_write_corrupt_t{now}};
               if (result[0] != "applied" || (result.size () - 2) % 2 != 0)
                   throw sw::redis::Error ("unknown opaque location write result");
               store_write_applied_t applied;
@@ -443,23 +515,19 @@ class location_store_backend_t final : public location_store_t
                   if (logical_index == 0 || logical_index > logical_keys.size ())
                       throw sw::redis::Error ("invalid opaque location key index");
                   applied.put_versions.push_back (
-                    {{logical_keys[logical_index - 1]}, store_version_t {
-                         result[index + 1]
-                     }});
+                    {{logical_keys[logical_index - 1]}, store_version_t{result[index + 1]}});
               }
               return store_write_result_t{std::move (applied)};
           });
 #else
-        (void) request;
+        (void) longest_retention;
         return unavailable<store_write_result_t> ();
 #endif
     }
 
-    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    task_t<store_scan_result_t> scan (store_scan_request_t request)
     {
-        validate_prefix (request.prefix);
-        if (request.limit == 0 || request.limit > 1000)
-            throw std::invalid_argument ("location scan limit must be 1..1000");
+        validate_scan_request (request);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<store_scan_result_t> ([this, request = std::move (request)] {
             const auto steady_now = std::chrono::steady_clock::now ();
@@ -478,19 +546,19 @@ class location_store_backend_t final : public location_store_t
                     ? std::string::npos
                     : request.cursor->value.find (':', first_separator + 1);
                 if (first_separator == std::string::npos || second_separator == std::string::npos)
-                    return store_scan_result_t{store_scan_expired_t {}};
+                    return store_scan_result_t{store_scan_expired_t{}};
                 try {
                     const auto epoch =
                       std::stoull (request.cursor->value.substr (0, first_separator));
                     if (epoch != _scan_epoch)
-                        return store_scan_result_t{store_scan_expired_t {}};
+                        return store_scan_result_t{store_scan_expired_t{}};
                     snapshot_id = std::stoull (request.cursor->value.substr (
                       first_separator + 1, second_separator - first_separator - 1));
                     offset = static_cast<std::size_t> (
                       std::stoull (request.cursor->value.substr (second_separator + 1)));
                 }
                 catch (...) {
-                    return store_scan_result_t{store_scan_expired_t {}};
+                    return store_scan_result_t{store_scan_expired_t{}};
                 }
             } else {
                 if (_scan_snapshots.size () >= max_scan_snapshots)
@@ -520,25 +588,26 @@ class location_store_backend_t final : public location_store_t
                         continue;
                     snapshot.items.push_back (
                       {{decoded.original_key},
-                       { string_to_bytes (decoded.raw_bytes),
-                         store_version_t{decoded.version},
-                         decoded.expires_at_ms > 0
-                           ? std::optional{from_unix_ms (
-                               static_cast<std::int64_t> (decoded.expires_at_ms))}
-                           : std::nullopt }});
+                       {string_to_bytes (decoded.raw_bytes), store_version_t{decoded.version},
+                        decoded.expires_at_ms > 0
+                          ? std::optional{from_unix_ms (
+                              static_cast<std::int64_t> (decoded.expires_at_ms))}
+                          : std::nullopt}});
                 }
             }
 
             const auto snapshot = _scan_snapshots.find (snapshot_id);
             if (snapshot == _scan_snapshots.end () || offset > snapshot->second.items.size ())
-                return store_scan_result_t{store_scan_expired_t {}};
+                return store_scan_result_t{store_scan_expired_t{}};
             store_scan_page_t page;
             page.store_now = snapshot->second.store_now;
             auto end = offset;
             std::size_t encoded_size = 0;
             while (end < snapshot->second.items.size () && end - offset < request.limit) {
-                const auto item_size = encoded_scan_item_size (snapshot->second.items[end]);
-                if (end != offset && encoded_size + item_size > max_scan_page_bytes)
+                const auto &item = snapshot->second.items[end];
+                const auto item_size =
+                  encoded_scan_item_bytes (item.key.value.size (), item.value.bytes.size ());
+                if (encoded_size + item_size > scan_page_bytes)
                     break;
                 encoded_size += item_size;
                 ++end;
@@ -614,7 +683,8 @@ return {'found', tostring(nowMs), record[2], record[3], tostring(expiresAt)}
 )";
 
     // KEYS = { record_key_1..N, index_key, map_key, sequence_key }
-    // ARGV = conditionCount, {kind, keyIndex, expected | sum, delta, limit, keyCount, keyIndexes}*,
+    // ARGV = longestRetentionMs, conditionCount,
+    //        {kind, keyIndex, expected | sum, delta, limit, keyCount, keyIndexes}*,
     //        addCount, {keyIndex, delta}*, mutationCount,
     //        {keyIndex, originalKey, kind, bytes, retentionMs}*.
     static constexpr std::string_view write_script = R"(
@@ -684,7 +754,12 @@ local function addSigned(a, b)
   return aNegative and result ~= '0' and '-' .. result or result
 end
 
-local offset = 1
+local longestRetentionMs = tonumber(ARGV[1])
+if longestRetentionMs > 0 and not retentionExpiry(nowMs, longestRetentionMs) then
+  return {'invalid-retention'}
+end
+
+local offset = 2
 local conditionCount = tonumber(ARGV[offset])
 offset = offset + 1
 for i = 1, conditionCount do
@@ -774,18 +849,6 @@ return result
                                 "redis-plus-plus client is not available in this build"));
     }
 
-    static void validate_key (const std::string &key)
-    {
-        if (key.empty () || key.size () > 1024)
-            throw std::invalid_argument ("location store key must contain 1..1024 bytes");
-    }
-
-    static void validate_prefix (const std::string &prefix)
-    {
-        if (prefix.size () > 1024)
-            throw std::invalid_argument ("location scan prefix exceeds 1024 bytes");
-    }
-
     static std::string bytes_to_string (const std::vector<std::byte> &bytes)
     {
         return {reinterpret_cast<const char *> (bytes.data ()), bytes.size ()};
@@ -795,11 +858,6 @@ return result
     {
         const auto *first = reinterpret_cast<const std::byte *> (value.data ());
         return {first, first + value.size ()};
-    }
-
-    static std::size_t encoded_scan_item_size (const store_scan_item_t &item) noexcept
-    {
-        return item.key.value.size () + item.value.version.value.size () + item.value.bytes.size ();
     }
 
     // 22-location-store-redis.md#7: the public opaque-record key. The
@@ -818,18 +876,6 @@ return result
     std::string index_key () const { return hash_base () + ":opaque:index"; }
     std::string map_key () const { return hash_base () + ":opaque:map"; }
     std::string sequence_key () const { return hash_base () + ":opaque:sequence"; }
-
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-    static std::chrono::system_clock::time_point redis_now (sw::redis::Redis &redis)
-    {
-        const auto reply = redis.command<std::vector<std::string>> ("TIME");
-        if (reply.size () != 2)
-            throw sw::redis::Error ("invalid Redis TIME result");
-        return std::chrono::system_clock::time_point{
-          std::chrono::seconds (std::stoll (reply[0]))
-          + std::chrono::microseconds (std::stoll (reply[1]))};
-    }
-#endif
 
     static std::chrono::system_clock::time_point from_unix_ms (std::int64_t value)
     {
@@ -850,20 +896,19 @@ return result
         std::chrono::steady_clock::time_point expires_at;
     };
     static constexpr std::size_t max_scan_snapshots = 128;
-    static constexpr std::size_t max_scan_page_bytes = 4u * 1024u * 1024u;
     static constexpr auto scan_snapshot_retention = std::chrono::minutes (5);
 
     std::map<std::uint64_t, scan_snapshot_t> _scan_snapshots;
     std::uint64_t _scan_epoch = detail::next_scan_epoch ();
     std::uint64_t _next_snapshot = 0;
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-    std::optional<detail::redis_location_client_t> _redis;
     detail::redis_location_worker_t _worker;
+    std::optional<detail::redis_location_client_t> _redis;
 #endif
 };
 
 
-class relocation_store_backend_t final : public relocation_store_t
+class relocation_store_backend_t final
 {
   public:
     using options_type = redis_relocation_options_t;
@@ -884,16 +929,17 @@ class relocation_store_backend_t final : public relocation_store_t
 #endif
     }
 
-    ~relocation_store_backend_t () override = default;
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+    detail::redis_location_worker_t &worker () { return _worker; }
+#endif
 
-  private:
     task_t<blob_put_result_t> put (blob_reference_t reference,
                                    std::span<const std::byte> payload,
-                                   std::chrono::milliseconds retention) override
+                                   std::chrono::milliseconds retention)
     {
         validate (reference, retention);
         // Provider input includes the data chunk's 23-byte immutable envelope.
-        if (payload.size () > 64u * 1024u * 1024u + 23u)
+        if (payload.size () > relocation_blob_bytes)
             throw std::invalid_argument ("relocation encoded blob exceeds 64 MiB + 23 bytes");
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         std::vector<std::byte> owned (payload.begin (), payload.end ());
@@ -904,18 +950,21 @@ class relocation_store_backend_t final : public relocation_store_t
               const auto args = std::vector<std::string>{
                 std::string{reinterpret_cast<const char *> (payload.data ()), payload.size ()},
                 std::to_string (retention.count ())};
-              static const detail::redis_script_t script (put_script);
+              static const auto source =
+                retention_script () + std::string (expiry_script) + std::string (put_script);
+              static const detail::redis_script_t script (source);
               const auto result = detail::eval_script (redis, script, keys, args);
+              check_retention_reply (result);
               if (result.size () != 3)
                   throw sw::redis::Error ("invalid opaque relocation put result");
               const auto now = from_unix_ms (std::stoll (result[1]));
               const auto expires_at = from_unix_ms (std::stoll (result[2]));
               if (result[0] == "stored")
-                  return blob_put_result_t{blob_stored_t { expires_at, now }};
+                  return blob_put_result_t{blob_stored_t{expires_at, now}};
               if (result[0] == "same")
-                  return blob_put_result_t{blob_already_stored_t { expires_at, now }};
+                  return blob_put_result_t{blob_already_stored_t{expires_at, now}};
               if (result[0] == "conflict")
-                  return blob_put_result_t{blob_conflict_t { now }};
+                  return blob_put_result_t{blob_conflict_t{now}};
               throw sw::redis::Error ("unknown opaque relocation put result");
           });
 #else
@@ -926,26 +975,25 @@ class relocation_store_backend_t final : public relocation_store_t
 #endif
     }
 
-    task_t<blob_read_result_t> read (blob_reference_t reference) override
+    task_t<blob_read_result_t> read (blob_reference_t reference)
     {
-        validate_reference (reference);
+        validate_relocation_reference (reference.value);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<blob_read_result_t> ([this, reference = std::move (reference)] {
-            auto &redis = *_redis;
-            const auto key = payload_key (reference.value);
-            const auto payload = redis.get (key);
-            const auto now = redis_now (redis);
-            if (!payload)
-                return blob_read_result_t{blob_missing_t { now }};
-            const auto ttl = redis.pttl (key);
-            if (ttl <= 0)
-                return blob_read_result_t{blob_missing_t { now }};
-            const auto *first = reinterpret_cast<const std::byte *> (payload->data ());
-            return blob_read_result_t{blob_found_t {
-                {first, first + payload->size ()},
-                now + std::chrono::milliseconds{ttl},
-                now
-            }};
+            static const auto source = std::string (expiry_script) + std::string (read_script);
+            static const detail::redis_script_t script (source);
+            const auto reply =
+              detail::eval_script (*_redis, script, {payload_key (reference.value)}, {});
+            if (reply.size () == 2 && reply[0] == "missing")
+                return blob_read_result_t{blob_missing_t{from_unix_ms (std::stoll (reply[1]))}};
+            if (reply.size () != 4 || reply[0] != "found")
+                throw sw::redis::Error ("invalid opaque relocation read result");
+            const auto now = from_unix_ms (std::stoll (reply[1]));
+            const auto expires_at = from_unix_ms (std::stoll (reply[2]));
+            const auto &payload = reply[3];
+            const auto *first = reinterpret_cast<const std::byte *> (payload.data ());
+            return blob_read_result_t{
+              blob_found_t{{first, first + payload.size ()}, expires_at, now}};
         });
 #else
         (void) reference;
@@ -954,18 +1002,26 @@ class relocation_store_backend_t final : public relocation_store_t
     }
 
     task_t<blob_renew_result_t> renew (blob_reference_t reference,
-                                       std::chrono::milliseconds retention) override
+                                       std::chrono::milliseconds retention)
     {
         validate (reference, retention);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<blob_renew_result_t> (
           [this, reference = std::move (reference), retention] {
-              auto &redis = *_redis;
-              const auto key = payload_key (reference.value);
-              const auto now = redis_now (redis);
-              if (!redis.pexpire (key, retention))
-                  return blob_renew_result_t{blob_missing_t { now }};
-              return blob_renew_result_t{blob_renewed_t { now + retention, now }};
+              static const auto source =
+                retention_script () + std::string (expiry_script) + std::string (renew_script);
+              static const detail::redis_script_t script (source);
+              const auto reply =
+                detail::eval_script (*_redis, script, {payload_key (reference.value)},
+                                     {std::to_string (retention.count ())});
+              check_retention_reply (reply);
+              if (reply.size () == 2 && reply[0] == "missing")
+                  return blob_renew_result_t{blob_missing_t{from_unix_ms (std::stoll (reply[1]))}};
+              if (reply.size () != 3 || reply[0] != "renewed")
+                  throw sw::redis::Error ("invalid opaque relocation renew result");
+              const auto now = from_unix_ms (std::stoll (reply[1]));
+              const auto expires_at = from_unix_ms (std::stoll (reply[2]));
+              return blob_renew_result_t{blob_renewed_t{expires_at, now}};
           });
 #else
         (void) reference;
@@ -974,9 +1030,9 @@ class relocation_store_backend_t final : public relocation_store_t
 #endif
     }
 
-    task_t<void> erase (blob_reference_t reference) override
+    task_t<void> erase (blob_reference_t reference)
     {
-        validate_reference (reference);
+        validate_relocation_reference (reference.value);
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
         return _worker.submit<void> ([this, reference = std::move (reference)] {
             auto &redis = *_redis;
@@ -991,23 +1047,44 @@ class relocation_store_backend_t final : public relocation_store_t
     }
 
   private:
-    static constexpr std::string_view put_script = R"(
-if redis.replicate_commands then redis.replicate_commands() end
+    static constexpr std::string_view expiry_script = R"(
 local time = redis.call('TIME')
 local nowMs = tonumber(time[1]) * 1000
   + math.floor(tonumber(time[2]) / 1000)
-local existing = redis.call('GET', KEYS[1])
-if existing then
-  local ttl = redis.call('PTTL', KEYS[1])
-  local expiresAt = ttl > 0 and nowMs + ttl or nowMs
+local expiresAt = redis.call('PEXPIRETIME', KEYS[1])
+if expiresAt <= nowMs then expiresAt = nil end
+)";
+
+    static constexpr std::string_view put_script = R"(
+local newExpiresAt = retentionExpiry(nowMs, tonumber(ARGV[2]))
+if not newExpiresAt then return {'invalid-retention'} end
+if expiresAt then
+  local existing = redis.call('GET', KEYS[1])
   if existing == ARGV[1] then
     return {'same', tostring(nowMs), tostring(expiresAt)}
   end
   return {'conflict', tostring(nowMs), tostring(expiresAt)}
 end
-redis.call('PSETEX', KEYS[1], ARGV[2], ARGV[1])
-return {'stored', tostring(nowMs),
-        tostring(nowMs + tonumber(ARGV[2]))}
+redis.call('SET', KEYS[1], ARGV[1], 'PXAT', newExpiresAt)
+return {'stored', tostring(nowMs), tostring(newExpiresAt)}
+)";
+
+    static constexpr std::string_view read_script = R"(
+if not expiresAt then
+  return {'missing', tostring(nowMs)}
+end
+return {'found', tostring(nowMs), tostring(expiresAt),
+        redis.call('GET', KEYS[1])}
+)";
+
+    static constexpr std::string_view renew_script = R"(
+local newExpiresAt = retentionExpiry(nowMs, tonumber(ARGV[1]))
+if not newExpiresAt then return {'invalid-retention'} end
+if not expiresAt then
+  return {'missing', tostring(nowMs)}
+end
+redis.call('PEXPIREAT', KEYS[1], newExpiresAt)
+return {'renewed', tostring(nowMs), tostring(newExpiresAt)}
 )";
 
     template <typename T> static task_t<T> unavailable ()
@@ -1017,15 +1094,9 @@ return {'stored', tostring(nowMs),
                                 "redis-plus-plus client is not available in this build"));
     }
 
-    static void validate_reference (const blob_reference_t &reference)
-    {
-        if (reference.value.empty () || reference.value.size () > 4096)
-            throw std::invalid_argument ("relocation reference must contain 1..4096 bytes");
-    }
-
     static void validate (const blob_reference_t &reference, std::chrono::milliseconds retention)
     {
-        validate_reference (reference);
+        validate_relocation_reference (reference.value);
         if (retention <= std::chrono::milliseconds::zero ())
             throw std::invalid_argument ("relocation retention must be positive");
     }
@@ -1039,18 +1110,6 @@ return {'stored', tostring(nowMs),
         return _options.key_prefix + ":{zlink-relocation-v1}:blob:" + std::string (reference);
     }
 
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-    static std::chrono::system_clock::time_point redis_now (sw::redis::Redis &redis)
-    {
-        const auto reply = redis.command<std::vector<std::string>> ("TIME");
-        if (reply.size () != 2)
-            throw sw::redis::Error ("invalid Redis TIME result");
-        return std::chrono::system_clock::time_point{
-          std::chrono::seconds (std::stoll (reply[0]))
-          + std::chrono::microseconds (std::stoll (reply[1]))};
-    }
-#endif
-
     static std::chrono::system_clock::time_point from_unix_ms (std::int64_t value)
     {
         return std::chrono::system_clock::time_point{std::chrono::milliseconds (value)};
@@ -1063,10 +1122,36 @@ return {'stored', tostring(nowMs),
 #endif
 };
 
+template <typename Backend> struct redis_store_lifetime_t
+{
+    template <typename Options>
+    explicit redis_store_lifetime_t (Options options) :
+        backend (std::make_shared<Backend> (std::move (options)))
+    {
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+        backend->worker ().start (backend);
+#endif
+    }
+
+    ~redis_store_lifetime_t ()
+    {
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+        backend->worker ().close ();
+#endif
+    }
+
+    std::shared_ptr<Backend> backend;
+};
+
 } // namespace
 
+struct redis_location_store_t::impl_t : redis_store_lifetime_t<location_store_backend_t>
+{
+    using redis_store_lifetime_t::redis_store_lifetime_t;
+};
+
 redis_location_store_t::redis_location_store_t (redis_location_options_t options) :
-    _store (std::make_unique<location_store_backend_t> (std::move (options)))
+    _store (std::make_unique<impl_t> (std::move (options)))
 {
 }
 
@@ -1074,21 +1159,26 @@ redis_location_store_t::~redis_location_store_t () = default;
 
 task_t<store_read_result_t> redis_location_store_t::read (store_key_t key)
 {
-    return _store->read (std::move (key));
+    return _store->backend->read (std::move (key));
 }
 
 task_t<store_write_result_t> redis_location_store_t::write (store_write_request_t request)
 {
-    return _store->write (std::move (request));
+    return _store->backend->write (std::move (request));
 }
 
 task_t<store_scan_result_t> redis_location_store_t::scan (store_scan_request_t request)
 {
-    return _store->scan (std::move (request));
+    return _store->backend->scan (std::move (request));
 }
 
+struct redis_relocation_store_t::impl_t : redis_store_lifetime_t<relocation_store_backend_t>
+{
+    using redis_store_lifetime_t::redis_store_lifetime_t;
+};
+
 redis_relocation_store_t::redis_relocation_store_t (redis_relocation_options_t options) :
-    _store (std::make_unique<relocation_store_backend_t> (std::move (options)))
+    _store (std::make_unique<impl_t> (std::move (options)))
 {
 }
 
@@ -1098,23 +1188,23 @@ task_t<blob_put_result_t> redis_relocation_store_t::put (blob_reference_t refere
                                                          std::span<const std::byte> payload,
                                                          std::chrono::milliseconds retention)
 {
-    return _store->put (std::move (reference), payload, retention);
+    return _store->backend->put (std::move (reference), payload, retention);
 }
 
 task_t<blob_read_result_t> redis_relocation_store_t::read (blob_reference_t reference)
 {
-    return _store->read (std::move (reference));
+    return _store->backend->read (std::move (reference));
 }
 
 task_t<blob_renew_result_t> redis_relocation_store_t::renew (blob_reference_t reference,
                                                              std::chrono::milliseconds retention)
 {
-    return _store->renew (std::move (reference), retention);
+    return _store->backend->renew (std::move (reference), retention);
 }
 
 task_t<void> redis_relocation_store_t::erase (blob_reference_t reference)
 {
-    return _store->erase (std::move (reference));
+    return _store->backend->erase (std::move (reference));
 }
 
 } // namespace zlink::framework::redis

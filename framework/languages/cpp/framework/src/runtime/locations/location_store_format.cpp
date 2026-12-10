@@ -72,7 +72,7 @@ class provider_location_repository_t::store_format_t
     {
         check_cancelled ();
         return _store.scan (
-          {std::move (scan_prefix), std::move (cursor), location_page_item_limit});
+          {std::move (scan_prefix), std::move (cursor), location_store_limits::scan_page_items});
     }
 
     static std::uint64_t migration_generation (const std::vector<std::byte> &bytes)
@@ -1699,7 +1699,7 @@ bool store_location_runtime_query_t::matches (const authority_snapshot_t &snapsh
 
 void store_location_runtime_query_t::validate_page (const location_page_request_t &page)
 {
-    if (page.page_size < 1 || page.page_size > location_page_item_limit)
+    if (page.page_size < 1 || page.page_size > location_store_limits::scan_page_items)
         throw std::invalid_argument ("location query page size must be between 1 and 1000");
 }
 

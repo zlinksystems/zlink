@@ -5,6 +5,7 @@
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <map>
@@ -35,19 +36,18 @@ inline std::size_t counter_operand_size (std::int64_t value)
                                      - digits);
 }
 
-template <typename ValidateKey>
-void validate_location_write (
-  const store_write_request_t &request,
-  ValidateKey validate_key,
-  bool (*valid_version) (std::string_view) = nullptr,
-  std::uint64_t max_retention = std::numeric_limits<std::int64_t>::max ())
+inline std::chrono::milliseconds
+validate_location_write (const store_write_request_t &request,
+                         bool (*valid_version) (std::string_view) = nullptr,
+                         std::uint64_t retention_limit = std::numeric_limits<std::int64_t>::max ())
 {
     constexpr unsigned condition_key = 1;
     constexpr unsigned mutation_key = 2;
     std::map<std::string_view, unsigned> keys;
     std::size_t size = 0;
+    std::chrono::milliseconds longest_retention{};
     const auto count_key = [&] (const store_key_t &key, unsigned role) {
-        validate_key (key.value);
+        location_store_limits::validate_key (key.value);
         auto &seen = keys[key.value];
         if (seen & role)
             throw std::invalid_argument ("Location write repeats a key in conditions or mutations");
@@ -75,10 +75,12 @@ void validate_location_write (
         if (const auto *put = std::get_if<store_put_t> (&mutation)) {
             if (put->bytes.size () > location_store_limits::value_bytes)
                 throw std::invalid_argument ("Location value exceeds 1 MiB");
-            if (put->retention
-                && (put->retention->count () <= 0
-                    || static_cast<std::uint64_t> (put->retention->count ()) > max_retention))
-                throw std::invalid_argument ("Invalid location retention");
+            if (put->retention) {
+                if (put->retention->count () <= 0
+                    || static_cast<std::uint64_t> (put->retention->count ()) > retention_limit)
+                    throw std::invalid_argument ("Invalid location retention");
+                longest_retention = std::max (longest_retention, *put->retention);
+            }
             size += put->bytes.size ();
         } else if (const auto *add = std::get_if<store_add_t> (&mutation)) {
             size += counter_operand_size (add->delta);
@@ -88,6 +90,7 @@ void validate_location_write (
         throw std::invalid_argument ("Location write exceeds 2048 unique keys");
     if (size > location_store_limits::write_bytes)
         throw std::invalid_argument ("Location write exceeds 4 MiB");
+    return longest_retention;
 }
 
 inline constexpr auto location_counter_max = std::numeric_limits<std::int64_t>::max ();

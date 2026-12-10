@@ -265,7 +265,8 @@ class redis_location_store_t final : public location_store_t
     task_t<store_write_result_t> write (store_write_request_t request) override;
     task_t<store_scan_result_t> scan (store_scan_request_t request) override;
 
-    std::unique_ptr<location_store_t> _store;
+    struct impl_t;
+    std::unique_ptr<impl_t> _store;
 };
 
 class redis_relocation_store_t final : public relocation_store_t
@@ -286,7 +287,8 @@ class redis_relocation_store_t final : public relocation_store_t
                                        std::chrono::milliseconds retention) override;
     task_t<void> erase (blob_reference_t reference) override;
 
-    std::unique_ptr<relocation_store_t> _store;
+    struct impl_t;
+    std::unique_ptr<impl_t> _store;
 };
 
 } // namespace zlink::framework::redis

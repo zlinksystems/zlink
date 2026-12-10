@@ -6,15 +6,21 @@
 
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
 #include "../support/redis_location_options.hpp"
+#include "../support/redis_test_namespace.hpp"
 #endif
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
 #include <zlink/locations/etcd.hpp>
 #endif
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+#include "postgresql_test_database.hpp"
+#endif
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <thread>
 
 namespace
@@ -27,7 +33,8 @@ enum class provider_t
 {
     memory,
     redis,
-    etcd
+    etcd,
+    postgresql
 };
 
 std::vector<std::byte> bytes (std::string_view text)
@@ -48,6 +55,7 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
             case provider_t::redis:
 #if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
                 if (const auto options = test::find_redis_options ()) {
+                    redis_namespace = std::make_unique<test::redis_test_namespace_t> (*options);
                     store = std::make_unique<redis::redis_location_store_t> (*options);
                     return;
                 }
@@ -71,6 +79,27 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
                 }
 #endif
                 GTEST_SKIP () << "Set ZLINK_ETCD_ENDPOINTS and ZLINK_ETCD_NAMESPACE";
+            case provider_t::postgresql:
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+                if (const auto *connection = std::getenv ("ZLINK_POSTGRESQL_CONNECTION_STRING");
+                    connection && *connection) {
+                    postgres_db = std::make_unique<test::postgresql_test::database_t> (connection);
+                    store = std::make_unique<postgresql::postgresql_location_store_t> (
+                      postgres_db->options);
+                    return;
+                }
+#endif
+                GTEST_SKIP () << "Set ZLINK_POSTGRESQL_CONNECTION_STRING";
+        }
+    }
+
+    void TearDown () override
+    {
+        if (GetParam () == provider_t::etcd && !mutated_keys.empty ()) {
+            store_write_request_t cleanup;
+            for (const auto &key : mutated_keys)
+                cleanup.mutations.emplace_back (store_delete_t{{key}});
+            EXPECT_TRUE (store->write (std::move (cleanup)).result ());
         }
     }
 
@@ -78,6 +107,7 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
 
     store_write_result_t write (store_write_request_t request)
     {
+        record_mutations (request);
         return store->write (std::move (request)).result ().value ();
     }
 
@@ -92,6 +122,37 @@ class LocationStoreCounters : public testing::TestWithParam<provider_t>
           write ({{}, {store_put_t{key, bytes (value), std::nullopt}}})));
     }
 
+    std::array<store_write_result_t, 2> concurrent_writes (const store_write_request_t &request)
+    {
+        record_mutations (request);
+        std::barrier ready (2);
+        std::array<std::optional<result_t<store_write_result_t>>, 2> results;
+        const auto submit = [&] (std::size_t index) {
+            ready.arrive_and_wait ();
+            results[index] = store->write (request).result ();
+        };
+        std::jthread first (submit, 0);
+        std::jthread second (submit, 1);
+        first.join ();
+        second.join ();
+        return {results[0]->value (), results[1]->value ()};
+    }
+
+    void record_mutations (const store_write_request_t &request)
+    {
+        if (GetParam () == provider_t::etcd)
+            for (const auto &mutation : request.mutations)
+                std::visit ([&] (const auto &value) { mutated_keys.insert (value.key.value); },
+                            mutation);
+    }
+
+    std::set<std::string> mutated_keys;
+#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
+    std::unique_ptr<test::redis_test_namespace_t> redis_namespace;
+#endif
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+    std::unique_ptr<test::postgresql_test::database_t> postgres_db;
+#endif
     std::unique_ptr<location_store_t> store;
     const std::string prefix =
       "cpp-counters/"
@@ -152,7 +213,7 @@ TEST_P (LocationStoreCounters, CorruptBatchLeavesEveryValueAndVersionUntouched)
     EXPECT_EQ (zero.bytes, bytes ("0"));
     EXPECT_NE (zero.version.value, before.version.value);
     // Isolated namespaces give both Redis and memory consecutive write versions.
-    if (GetParam () != provider_t::etcd)
+    if (GetParam () == provider_t::memory || GetParam () == provider_t::redis)
         EXPECT_EQ (std::stoull (zero.version.value), std::stoull (opaque_before.version.value) + 1);
 }
 
@@ -176,31 +237,39 @@ TEST_P (LocationStoreCounters, RejectsNonCanonicalValuesOnlyForCounterOperations
       write ({{}, {store_add_t{counter, std::numeric_limits<std::int64_t>::min ()}}})));
 }
 
+// counter.atomicity — Location SPI §2:147-166. The neighboring cases cover
+// Corrupt counter bytes and concurrent writes with no condition.
+TEST_P (LocationStoreCounters, CounterAtomicity)
+{
+    const auto counter = key ("capacity");
+    const auto results = concurrent_writes (
+      {{store_sum_at_most_condition_t{{counter}, 1, 1}}, {store_add_t{counter, 1}}});
+    EXPECT_EQ (
+      std::ranges::count_if (
+        results,
+        [] (const auto &result) { return std::holds_alternative<store_write_applied_t> (result); }),
+      1);
+    EXPECT_EQ (std::ranges::count_if (results,
+                                      [] (const auto &result) {
+                                          return std::holds_alternative<store_write_conflict_t> (
+                                            result);
+                                      }),
+               1);
+    EXPECT_EQ (std::get<store_found_t> (read (counter)).value.bytes, bytes ("1"));
+}
+
 TEST_P (LocationStoreCounters, ConcurrentAddOnlyWritesBothApply)
 {
     const auto counter = key ("counter");
-    std::barrier ready (2);
-    using task_result_t = result_t<store_write_result_t>;
-    std::array<std::optional<task_result_t>, 2> results;
-    auto add = [&] (std::size_t index) {
-        ready.arrive_and_wait ();
-        results[index] = store->write ({{}, {store_add_t{counter, 1}}}).result ();
-    };
-    std::jthread first (add, 0);
-    std::jthread second (add, 1);
-    first.join ();
-    second.join ();
-    for (const auto &result : results) {
-        ASSERT_TRUE (result && result->has_value ());
-        EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (result->value ()));
-    }
+    for (const auto &result : concurrent_writes ({{}, {store_add_t{counter, 1}}}))
+        EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (result));
     EXPECT_EQ (std::get<store_found_t> (read (counter)).value.bytes, bytes ("2"));
 }
 
 TEST_P (LocationStoreCounters, CountsUniqueKeysAndRejectsRepeatedConditionKeys)
 {
     store_sum_at_most_condition_t sum{{}, 0, 1};
-    for (std::size_t index = 0; index != 2048; ++index)
+    for (std::size_t index = 0; index != runtime::location_store_limits::write_keys; ++index)
         sum.keys.push_back (key (std::to_string (index)));
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
       write ({{sum}, {store_add_t{sum.keys.front (), 1}}})));
@@ -215,7 +284,7 @@ TEST_P (LocationStoreCounters, CountsUniqueKeysAndRejectsRepeatedConditionKeys)
 
 TEST_P (LocationStoreCounters, CountsEncodedCounterOperands)
 {
-    constexpr std::size_t mebibyte = 1024 * 1024;
+    constexpr auto mebibyte = runtime::location_store_limits::value_bytes;
     const auto counter = key ("counter");
     store_write_request_t request{{store_sum_at_most_condition_t{{counter}, 0, 1}},
                                   {store_add_t{counter, 1}}};
@@ -239,5 +308,10 @@ INSTANTIATE_TEST_SUITE_P (Redis, LocationStoreCounters, testing::Values (provide
 #endif
 #if defined(ZLINK_TEST_LOCATION_COUNTERS_ETCD)
 INSTANTIATE_TEST_SUITE_P (Etcd, LocationStoreCounters, testing::Values (provider_t::etcd));
+#endif
+#if defined(ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+INSTANTIATE_TEST_SUITE_P (PostgreSQL,
+                          LocationStoreCounters,
+                          testing::Values (provider_t::postgresql));
 #endif
 } // namespace

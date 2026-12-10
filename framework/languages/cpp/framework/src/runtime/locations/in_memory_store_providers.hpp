@@ -4,7 +4,6 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/location_store_write.hpp"
-#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 
@@ -12,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -24,17 +24,24 @@
 namespace zlink::framework::runtime
 {
 
+using in_memory_store_clock_t = std::function<std::chrono::system_clock::time_point ()>;
 
 class in_memory_location_store_t final : public location_store_t
 {
     friend struct in_memory_store_continuation_test_access_t;
 
   public:
+    explicit in_memory_location_store_t (
+      in_memory_store_clock_t now = std::chrono::system_clock::now) :
+        _now (std::move (now))
+    {
+    }
+
     task_t<store_read_result_t> read (store_key_t key) override
     {
-        validate_key (key.value);
+        location_store_limits::validate_key (key.value);
         return _lane.run_task ([this, key = std::move (key)] {
-            const auto now = std::chrono::system_clock::now ();
+            const auto now = _now ();
             expire (key.value, now);
             const auto found = _values.find (key.value);
             if (found == _values.end ())
@@ -46,9 +53,17 @@ class in_memory_location_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
-        validate_location_write (request, validate_key);
-        return _lane.run_task ([this, request = std::move (request)] () mutable {
-            const auto now = std::chrono::system_clock::now ();
+        const auto longest_retention = validate_location_write (request);
+        return _lane.run_task ([this, request = std::move (request),
+                                longest_retention] () mutable -> task_t<store_write_result_t> {
+            const auto now = std::chrono::floor<std::chrono::milliseconds> (_now ());
+            try {
+                (void) location_store_limits::retention_expiry (now, longest_retention);
+            }
+            catch (const std::invalid_argument &) {
+                return task_t<store_write_result_t> (
+                  detail::current_exception_result<store_write_result_t> ());
+            }
             const auto live_value = [&] (const store_key_t &key) -> const store_value_t * {
                 const auto found = _values.find (key.value);
                 if (found == _values.end () || expired (found->second, now))
@@ -85,16 +100,16 @@ class in_memory_location_store_t final : public location_store_t
                   },
                   condition);
                 if (result == location_sum_result_t::corrupt)
-                    return store_write_result_t{store_write_corrupt_t{now}};
+                    return completed<store_write_result_t> (store_write_corrupt_t{now});
                 if (result == location_sum_result_t::exceeds)
-                    return store_write_result_t{store_write_conflict_t{now}};
+                    return completed<store_write_result_t> (store_write_conflict_t{now});
             }
 
             for (auto &mutation : request.mutations) {
                 if (const auto *add = std::get_if<store_add_t> (&mutation)) {
                     auto put = prepare_location_add (*add, counter (add->key));
                     if (!put)
-                        return store_write_result_t{store_write_corrupt_t{now}};
+                        return completed<store_write_result_t> (store_write_corrupt_t{now});
                     mutation = std::move (*put);
                 }
             }
@@ -104,7 +119,7 @@ class in_memory_location_store_t final : public location_store_t
             for (auto &mutation : request.mutations) {
                 if (auto *put = std::get_if<store_put_t> (&mutation)) {
                     const store_version_t version{next_version ()};
-                    auto expires_at =
+                    const std::optional<std::chrono::system_clock::time_point> expires_at =
                       put->retention ? std::optional{now + *put->retention} : std::nullopt;
                     _values[put->key.value] =
                       store_value_t{std::move (put->bytes), version, expires_at, now};
@@ -113,18 +128,16 @@ class in_memory_location_store_t final : public location_store_t
                     _values.erase (std::get<store_delete_t> (mutation).key.value);
                 }
             }
-            return store_write_result_t{std::move (applied)};
+            return completed<store_write_result_t> (std::move (applied));
         });
     }
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
-        validate_prefix (request.prefix);
-        if (request.limit == 0 || request.limit > location_page_item_limit)
-            throw std::invalid_argument ("location scan limit must be 1..1000");
+        location_store_limits::validate_scan_request (request);
 
         return _lane.run_task ([this, request = std::move (request)] {
-            const auto now = std::chrono::system_clock::now ();
+            const auto now = _now ();
             std::uint64_t snapshot_id = 0;
             std::size_t offset = 0;
             if (request.cursor) {
@@ -173,8 +186,10 @@ class in_memory_location_store_t final : public location_store_t
             auto end = offset;
             std::size_t encoded_size = 0;
             while (end < snapshot->second.size () && end - offset < request.limit) {
-                const auto item_size = encoded_scan_item_size (snapshot->second[end]);
-                if (end != offset && encoded_size + item_size > max_scan_page_bytes)
+                const auto &item = snapshot->second[end];
+                const auto item_size = location_store_limits::encoded_scan_item_bytes (
+                  item.key.value.size (), item.value.bytes.size ());
+                if (encoded_size + item_size > location_store_limits::scan_page_bytes)
                     break;
                 encoded_size += item_size;
                 ++end;
@@ -198,18 +213,6 @@ class in_memory_location_store_t final : public location_store_t
         return task_t<T> (result_t<T>::success (std::move (value)));
     }
 
-    static void validate_key (const std::string &key)
-    {
-        if (key.empty () || key.size () > location_store_limits::key_bytes)
-            throw std::invalid_argument ("location store key must contain 1..1024 bytes");
-    }
-
-    static void validate_prefix (const std::string &prefix)
-    {
-        if (prefix.size () > location_store_limits::key_bytes)
-            throw std::invalid_argument ("location scan prefix must contain at most 1024 bytes");
-    }
-
     static bool expired (const store_value_t &value, std::chrono::system_clock::time_point now)
     {
         return value.expires_at && *value.expires_at <= now;
@@ -224,11 +227,6 @@ class in_memory_location_store_t final : public location_store_t
 
     std::string next_version () { return std::to_string (++_next_version); }
 
-    static std::size_t encoded_scan_item_size (const store_scan_item_t &item) noexcept
-    {
-        return item.key.value.size () + item.value.version.value.size () + item.value.bytes.size ();
-    }
-
     static std::uint64_t make_scan_epoch ()
     {
         std::random_device source;
@@ -236,11 +234,11 @@ class in_memory_location_store_t final : public location_store_t
                ^ static_cast<std::uint64_t> (source ());
     }
 
+    const in_memory_store_clock_t _now;
     state_lane_t _lane;
     std::map<std::string, store_value_t> _values;
     std::map<std::uint64_t, std::vector<store_scan_item_t>> _snapshots;
     static constexpr std::size_t max_scan_snapshots = 128;
-    static constexpr std::size_t max_scan_page_bytes = protocol::descriptorPageBytes;
     const std::uint64_t _scan_epoch = make_scan_epoch ();
     std::uint64_t _next_version = 0;
     std::uint64_t _next_snapshot = 0;
@@ -249,18 +247,25 @@ class in_memory_location_store_t final : public location_store_t
 class in_memory_relocation_store_t final : public relocation_store_t
 {
   public:
+    explicit in_memory_relocation_store_t (
+      in_memory_store_clock_t now = std::chrono::system_clock::now) :
+        _now (std::move (now))
+    {
+    }
+
     task_t<blob_put_result_t> put (blob_reference_t reference,
                                    std::span<const std::byte> payload,
                                    std::chrono::milliseconds retention) override
     {
-        validate_reference (reference);
-        if (payload.size () > 64u * 1024u * 1024u)
-            throw std::invalid_argument ("relocation blob exceeds 64 MiB");
+        location_store_limits::validate_relocation_reference (reference.value);
+        if (payload.size () > location_store_limits::relocation_blob_bytes)
+            throw std::invalid_argument ("relocation encoded blob exceeds 64 MiB + 23 bytes");
         if (retention <= std::chrono::milliseconds::zero ())
             throw std::invalid_argument ("relocation retention must be positive");
         return _lane
           .run ([&] {
-              const auto now = std::chrono::system_clock::now ();
+              const auto now = std::chrono::floor<std::chrono::milliseconds> (_now ());
+              const auto expires_at = location_store_limits::retention_expiry (now, retention);
               expire (reference.value, now);
               const auto found = _values.find (reference.value);
               if (found != _values.end ()) {
@@ -270,7 +275,6 @@ class in_memory_relocation_store_t final : public relocation_store_t
                         blob_already_stored_t{found->second.expires_at, now});
                   return completed<blob_put_result_t> (blob_conflict_t{now});
               }
-              const auto expires_at = now + retention;
               _values.emplace (std::move (reference.value),
                                entry_t{{payload.begin (), payload.end ()}, expires_at});
               return completed<blob_put_result_t> (blob_stored_t{expires_at, now});
@@ -280,10 +284,10 @@ class in_memory_relocation_store_t final : public relocation_store_t
 
     task_t<blob_read_result_t> read (blob_reference_t reference) override
     {
-        validate_reference (reference);
+        location_store_limits::validate_relocation_reference (reference.value);
         return _lane
           .run ([&] {
-              const auto now = std::chrono::system_clock::now ();
+              const auto now = _now ();
               expire (reference.value, now);
               const auto found = _values.find (reference.value);
               if (found == _values.end ())
@@ -297,17 +301,18 @@ class in_memory_relocation_store_t final : public relocation_store_t
     task_t<blob_renew_result_t> renew (blob_reference_t reference,
                                        std::chrono::milliseconds retention) override
     {
-        validate_reference (reference);
+        location_store_limits::validate_relocation_reference (reference.value);
         if (retention <= std::chrono::milliseconds::zero ())
             throw std::invalid_argument ("relocation retention must be positive");
         return _lane
           .run ([&] {
-              const auto now = std::chrono::system_clock::now ();
+              const auto now = std::chrono::floor<std::chrono::milliseconds> (_now ());
+              const auto expires_at = location_store_limits::retention_expiry (now, retention);
               expire (reference.value, now);
               const auto found = _values.find (reference.value);
               if (found == _values.end ())
                   return completed<blob_renew_result_t> (blob_missing_t{now});
-              found->second.expires_at = now + retention;
+              found->second.expires_at = expires_at;
               return completed<blob_renew_result_t> (blob_renewed_t{found->second.expires_at, now});
           })
           .get ();
@@ -315,7 +320,7 @@ class in_memory_relocation_store_t final : public relocation_store_t
 
     task_t<void> erase (blob_reference_t reference) override
     {
-        validate_reference (reference);
+        location_store_limits::validate_relocation_reference (reference.value);
         return _lane
           .run ([&] {
               _values.erase (reference.value);
@@ -336,13 +341,6 @@ class in_memory_relocation_store_t final : public relocation_store_t
         return task_t<T> (result_t<T>::success (std::move (value)));
     }
 
-    static void validate_reference (const blob_reference_t &reference)
-    {
-        if (reference.value.empty ()
-            || reference.value.size () > protocol::relocationReferenceBytes)
-            throw std::invalid_argument ("relocation reference must contain 1..4096 bytes");
-    }
-
     void expire (const std::string &reference, std::chrono::system_clock::time_point now)
     {
         const auto found = _values.find (reference);
@@ -350,6 +348,7 @@ class in_memory_relocation_store_t final : public relocation_store_t
             _values.erase (found);
     }
 
+    const in_memory_store_clock_t _now;
     state_lane_t _lane;
     std::map<std::string, entry_t> _values;
 };
