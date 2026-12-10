@@ -272,7 +272,7 @@ Actor가 session에 보내는 push는 `boundSessionSend(36)` record로 session o
 transport와 Actor owner 경계에서 각각 확인한다. 제출하는 frame에는 그 binding의 Actor slot을 싣는다.
 `unreliable`(`0x10`) push의 application payload에는 STREAM frame이 정확히 하나 있어야 한다 — 비신뢰 제출은
 비신뢰 메시지 하나(UDP에서는 datagram 하나)에 STREAM header 하나와 payload 하나를 담기 때문이다([Stream connector](../../stream-connector/32-stream-connector.ko.md)).
-frame이 하나가 아니면 그 record는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
+frame이 하나가 아니거나 그 frame의 header에 payload compressed flag가 서 있으면(비신뢰 송신은 압축하지 않는다, [Stream connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)) 그 record는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
 
 **Binding의 완료와 그 인지는 해석의 여지가 없는 두 선형화점으로 정의한다. push의
 current 판정에 그 선형화점 밖의 사본을 사용하지 않는다.**
