@@ -35,41 +35,34 @@ final class PerfMultiRoutedSendCoordinator {
         return Duration.ofMillis(5000L);
     }
 
-    static void run(int socketCount,
-                    long activeEnd,
-                    PerfSocketPollSet pollSet,
-                    Submitter submitter,
-                    ReplyDrainer replyDrainer,
-                    ReplyDrainer teardownDrainer,
-                    Duration terminalTimeout,
-                    String label) {
-        Objects.requireNonNull(pollSet, "pollSet");
-        Objects.requireNonNull(replyDrainer, "replyDrainer");
-        Objects.requireNonNull(teardownDrainer, "teardownDrainer");
-        Objects.requireNonNull(terminalTimeout, "terminalTimeout");
-        BackpressureCoordinator submissions = new BackpressureCoordinator(
-            socketCount, activeEnd, submitter);
+    static PhaseStats run(int socketCount,
+                          long phaseEnd,
+                          PerfSocketPollSet pollSet,
+                          Submitter submitter,
+                          ReplyDrainer replyDrainer,
+                          Duration terminalTimeout,
+                          String label,
+                          PerfMultiPacing.Schedule schedule) {
+        var submissions = new BackpressureCoordinator(socketCount, phaseEnd, submitter,
+            schedule);
+        PacedReplyTurn replyTurn = schedule == null ? null
+            : new PacedReplyTurn(submissions::submitDue);
 
         long received = 0L;
-        while (System.nanoTime() < activeEnd && !submissions.hasFailure()) {
-            boolean submitted = submissions.submitRound();
+        while (System.nanoTime() < phaseEnd && !submissions.hasFailure()) {
+            boolean submitted = schedule == null
+                ? submissions.submitRound() : submissions.submitDue();
             if (submissions.hasFailure()) {
                 break;
             }
 
-            // One public poller turn services both reply readiness and async
-            // admission completions for every socket. Immediate OK never
-            // blocks; only a turn with no eligible sender may wait briefly.
-            int readyCount = pollSet.poll(submitted ? 0
-                : pollWaitMillis(activeEnd));
-            for (int readyOffset = 0; readyOffset < readyCount;
-                 readyOffset++) {
-                if (!pollSet.readyHasEventAt(readyOffset,
-                        PollEventFlags.POLLIN)) {
-                    continue;
-                }
-                received += replyDrainer.drain(pollSet.readyIndexAt(readyOffset));
+            int waitMillis = 0;
+            if (!submitted) {
+                waitMillis = schedule == null ? pollWaitMillis(phaseEnd)
+                    : submissions.pacedWaitMillis();
             }
+            received += pollAndDrain(pollSet, replyDrainer, waitMillis,
+                false, replyTurn);
         }
 
         System.err.println("CLIENT_DRAIN_DETAIL,enter,pending="
@@ -78,25 +71,15 @@ final class PerfMultiRoutedSendCoordinator {
             + submissions.admittedCount() + ",received=" + received
             + ",outstanding=" + (submissions.admittedCount() - received)
             + ",label=" + label);
-        long drainStart = System.nanoTime();
-        long activeReceived = received;
-        long drained = 0L;
-        try {
-            drained = submissions.awaitPendingWhileReceiving(terminalTimeout,
-                label, activeReceived,
-                waitMillis -> pollAndDrain(pollSet, teardownDrainer,
-                    waitMillis));
-        } finally {
-            System.err.println("CLIENT_DRAIN_DETAIL,exit,pending="
-                + submissions.pendingCount() + ",drained=" + drained
-                + ",outstanding="
-                + (submissions.admittedCount() - activeReceived - drained)
-                + ",elapsed_ms="
-                + ((System.nanoTime() - drainStart) / 1_000_000L)
-                + ",label=" + label);
-        }
+        submissions.awaitPendingWhileReceiving(terminalTimeout, label, received,
+            waitMillis -> pollAndDrain(pollSet, replyDrainer, waitMillis, true, null));
         submissions.throwIfFailed(label);
+        return new PhaseStats(
+            submissions.admittedCount() - submissions.postDeadlineActiveAdmissions.get(),
+            submissions.lateCount.get());
     }
+
+    record PhaseStats(long admittedCount, long lateCount) {}
 
     static void runAdmissions(int socketCount,
                               long activeEnd,
@@ -139,14 +122,16 @@ final class PerfMultiRoutedSendCoordinator {
 
     private static int pollAndDrain(PerfSocketPollSet pollSet,
                                     ReplyDrainer drainer,
-                                    int timeoutMillis) {
+                                    int timeoutMillis,
+                                    boolean draining,
+                                    Runnable onReply) {
         int readyCount = pollSet.poll(timeoutMillis);
         int drained = 0;
         for (int readyOffset = 0; readyOffset < readyCount; readyOffset++) {
             if (!pollSet.readyHasEventAt(readyOffset, PollEventFlags.POLLIN)) {
                 continue;
             }
-            drained += drainer.drain(pollSet.readyIndexAt(readyOffset));
+            drained += drainer.drain(pollSet.readyIndexAt(readyOffset), draining, onReply);
         }
         return drained;
     }
@@ -156,14 +141,31 @@ final class PerfMultiRoutedSendCoordinator {
         if (remainingNanos <= 0L) {
             return 0;
         }
-        return (int) Math.min(50L,
-            Math.max(1L, remainingNanos / 1_000_000L));
+        return (int) Math.min(PerfMultiPacing.MAX_WAIT_MS,
+            Math.max(1L, remainingNanos / PerfMultiPacing.NS_PER_MS));
     }
 
     @FunctionalInterface
     interface ReplyDrainer {
         /** @return the number of replies consumed from this socket. */
-        int drain(int socketIndex);
+        int drain(int socketIndex, boolean draining, Runnable onReply);
+    }
+
+    static final class PacedReplyTurn implements Runnable {
+        private final Runnable submitDue;
+        private int received;
+
+        PacedReplyTurn(Runnable submitDue) {
+            this.submitDue = submitDue;
+        }
+
+        @Override
+        public void run() {
+            if (++received == PerfMultiPacing.MAX_BURST_PER_SENDER) {
+                received = 0;
+                submitDue.run();
+            }
+        }
     }
 
     /**
@@ -178,22 +180,34 @@ final class PerfMultiRoutedSendCoordinator {
         private final int socketCount;
         private final long activeEnd;
         private final Submitter submitter;
+        private final PerfMultiPacing.Schedule schedule;
         private final AtomicIntegerArray states;
         private final AtomicInteger pendingCount = new AtomicInteger();
+        // The drain uses all admissions because each accepted send may still owe a reply.
         private final AtomicLong admittedCount = new AtomicLong();
+        private final AtomicLong postDeadlineActiveAdmissions = new AtomicLong();
+        private final AtomicLong lateCount = new AtomicLong();
         private final AtomicReference<Throwable> failure =
             new AtomicReference<>();
         private int roundRobinIndex;
+        private int senderBurst;
         private long submittedCount;
 
         BackpressureCoordinator(int socketCount, long activeEnd,
                                 Submitter submitter) {
+            this(socketCount, activeEnd, submitter, null);
+        }
+
+        BackpressureCoordinator(int socketCount, long activeEnd,
+                                Submitter submitter,
+                                PerfMultiPacing.Schedule schedule) {
             if (socketCount <= 0) {
                 throw new IllegalArgumentException(
                     "socketCount must be greater than zero");
             }
             this.socketCount = socketCount;
             this.activeEnd = activeEnd;
+            this.schedule = schedule;
             this.submitter = Objects.requireNonNull(submitter, "submitter");
             this.states = new AtomicIntegerArray(socketCount);
         }
@@ -213,24 +227,73 @@ final class PerfMultiRoutedSendCoordinator {
                 if (states.get(index) != AVAILABLE) {
                     continue;
                 }
-                submitted |= submitOnce(index);
+                submitted |= submitOnce(index, 0) != null;
             }
             return submitted;
         }
 
-        private boolean submitOnce(int index) {
+        boolean submitDue() {
+            boolean submitted = false;
+            for (int visited = 0; visited < socketCount && !hasFailure();) {
+                long now = System.nanoTime();
+                long due = schedule.dueAt(submittedCount);
+                if (now >= activeEnd || now < due) {
+                    break;
+                }
+                int index = roundRobinIndex;
+                if (states.get(index) != AVAILABLE) {
+                    advanceSender();
+                    visited++;
+                    continue;
+                }
+                SubmitResult result = submitOnce(index, due);
+                if (result == null) {
+                    break;
+                }
+                submitted = true;
+                if (result == SubmitResult.BACKPRESSURED
+                        || ++senderBurst == PerfMultiPacing.MAX_BURST_PER_SENDER) {
+                    advanceSender();
+                    visited++;
+                }
+            }
+            return submitted;
+        }
+
+        private void advanceSender() {
+            roundRobinIndex = (roundRobinIndex + 1) % socketCount;
+            senderBurst = 0;
+        }
+
+        private int pacedWaitMillis() {
+            long now = System.nanoTime();
+            long due = schedule.dueAt(submittedCount);
+            if (due <= now) {
+                for (int index = 0; index < socketCount; index++) {
+                    if (states.get(index) == AVAILABLE) {
+                        return 0;
+                    }
+                }
+                // A due tick with all senders blocked waits for admission
+                // completions or the phase deadline.
+                due = activeEnd;
+            }
+            return PerfMultiPacing.waitMillis(now, Math.min(activeEnd, due));
+        }
+
+        private SubmitResult submitOnce(int index, long due) {
             SendSubmission submission;
             try {
                 submission = Objects.requireNonNull(submitter.submit(index),
                     "async send submission");
             } catch (Throwable error) {
                 recordFailure(error);
-                return false;
+                return null;
             }
             submittedCount++;
             if (!PerfMultiAsyncSendLoop.isBackpressured(submission)) {
-                admittedCount.incrementAndGet();
-                return true;
+                recordAdmission(due);
+                return SubmitResult.OK;
             }
 
             states.set(index, BACKPRESSURED);
@@ -239,21 +302,33 @@ final class PerfMultiRoutedSendCoordinator {
                 Objects.requireNonNull(submission.admitted(),
                     "backpressured admission stage")
                     .whenComplete((ignored, error) ->
-                        completeAdmission(index, error));
+                        completeAdmission(index, due, error));
             } catch (Throwable error) {
-                completeAdmission(index, error);
+                completeAdmission(index, due, error);
             }
-            return true;
+            return SubmitResult.BACKPRESSURED;
         }
 
-        private void completeAdmission(int index, Throwable error) {
+        private void completeAdmission(int index, long due, Throwable error) {
             if (error != null) {
                 recordFailure(error);
             } else {
-                admittedCount.incrementAndGet();
+                recordAdmission(due);
             }
             states.set(index, AVAILABLE);
             pendingCount.decrementAndGet();
+        }
+
+        private void recordAdmission(long due) {
+            long admittedAt = System.nanoTime();
+            if (schedule != null) {
+                if (PerfMultiPacing.isLate(admittedAt, due)) {
+                    lateCount.incrementAndGet();
+                }
+            } else if (admittedAt >= activeEnd) {
+                postDeadlineActiveAdmissions.incrementAndGet();
+            }
+            admittedCount.incrementAndGet();
         }
 
         boolean hasFailure() {
@@ -289,29 +364,34 @@ final class PerfMultiRoutedSendCoordinator {
 
         /**
          * Awaits BACKPRESSURED admissions while continuing to consume echo
-         * replies. Replies consumed here are outside the active window and do
-         * not reach the RESULT aggregate.
+         * replies. The caller classifies paced samples by their send stamp
+         * even when they arrive during this drain.
          */
         long awaitPendingWhileReceiving(Duration timeout, String label,
                                          long activeReceived,
                                          TeardownReceiver receiver) {
-            long deadline = System.nanoTime() + timeout.toNanos();
+            long drainStart = System.nanoTime();
+            long deadline = drainStart + timeout.toNanos();
             long drained = 0L;
-            while (pendingCount() > 0
-                || admittedCount() - activeReceived - drained > 0L) {
-                if (hasFailure()) {
-                    break;
+            try {
+                while (!hasFailure()) {
+                    int pending = pendingCount();
+                    long outstanding = admittedCount() - activeReceived - drained;
+                    if (pending == 0 && outstanding <= 0L) {
+                        break;
+                    }
+                    int waitMillis = pollWaitMillis(deadline);
+                    if (waitMillis == 0) {
+                        throw new IllegalStateException(label + " timed out");
+                    }
+                    drained += receiver.receive(waitMillis);
                 }
-                long remainingNanos = deadline - System.nanoTime();
-                if (remainingNanos <= 0L) {
-                    break;
-                }
-                int waitMillis = (int) Math.min(50L,
-                    Math.max(1L, remainingNanos / 1_000_000L));
-                drained += receiver.receive(waitMillis);
-            }
-            if (pendingCount() > 0 && !hasFailure()) {
-                throw new IllegalStateException(label + " timed out");
+            } finally {
+                System.err.println("CLIENT_DRAIN_DETAIL,exit,pending=" + pendingCount()
+                    + ",drained=" + drained
+                    + ",outstanding=" + (admittedCount() - activeReceived - drained)
+                    + ",elapsed_ms=" + ((System.nanoTime() - drainStart) / PerfMultiPacing.NS_PER_MS)
+                    + ",label=" + label);
             }
             return drained;
         }

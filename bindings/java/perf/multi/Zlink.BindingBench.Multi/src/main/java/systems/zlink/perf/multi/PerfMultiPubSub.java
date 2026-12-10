@@ -2,6 +2,8 @@
 
 package systems.zlink.perf.multi;
 
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_MS;
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
 import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
 import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
 import static systems.zlink.perf.PerfUtil.PHASE_WARMUP;
@@ -32,15 +34,10 @@ import java.util.concurrent.TimeUnit;
 final class PerfMultiPubSub {
     private static final String TOPIC = "bench";
     private static final MonitorEventType READY_EVENT = MonitorEventType.CONNECTION_READY;
-    private static final long NS_PER_MS = 1_000_000L;
-    private static final long NS_PER_SECOND = 1_000_000_000L;
     // PERF_MULTI_TEST_POLICY.md §5.1 bounds both PUBSUB drain phases.
     private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
     private static final int RECEIVE_POLL_MS = 10;
-    private static final int MAX_BURST_PER_SUBSCRIBER = 64;
-    private static final int MAX_PACED_WAIT_MS = 50;
-    private static final double TARGET_FRACTION = 0.8;
     private static final long CATCH_UP_WINDOW_NS = 500 * NS_PER_MS;
     private static final long RECEIVE_QUANTUM = 1;
 
@@ -84,7 +81,7 @@ final class PerfMultiPubSub {
                             pub,
                             payloadBuffer,
                             config.size(),
-                            targetRate(paced.value(), config),
+                            PerfMultiPacing.targetRate(paced.value(), config.durationSeconds()),
                             latencyNs,
                             control);
             finishPublishing(pub, payloadBuffer, config.size(), PHASE_LATENCY);
@@ -189,8 +186,8 @@ final class PerfMultiPubSub {
                     throw new IllegalStateException("pubsub_subscriber_without_active_samples");
                 }
 
-                PacedReceive paced =
-                        new PacedReceive(config, latencyNs, targetRate(minActive, config));
+                double rate = PerfMultiPacing.targetRate(minActive, config.durationSeconds());
+                PacedReceive paced = new PacedReceive(config, latencyNs, rate);
                 System.out.println("PHASE_DRAINED," + config.size() + "," + minActive);
                 long[] latencyReceived = new long[subscribers.size()];
                 boolean pacedDrained =
@@ -262,10 +259,6 @@ final class PerfMultiPubSub {
         return seconds * NS_PER_SECOND;
     }
 
-    private static double targetRate(long minActive, PerfUtil.Config config) {
-        return minActive / (double) config.durationSeconds() * TARGET_FRACTION;
-    }
-
     private static void publishPayload(
             PubSocket pub, byte[] buffer, int size, int phase, long seq, long timestamp) {
         try (Message message =
@@ -308,7 +301,8 @@ final class PerfMultiPubSub {
             }
             long next = epoch + (long) (sent * (double) NS_PER_SECOND / rate);
             if (now < next) {
-                long waitMs = Math.min(MAX_PACED_WAIT_MS, (Math.min(end, next) - now) / NS_PER_MS);
+                long waitMs = Math.min(PerfMultiPacing.MAX_WAIT_MS,
+                        (Math.min(end, next) - now) / NS_PER_MS);
                 if (waitMs > 0) {
                     control.pause(waitMs);
                 }
@@ -316,7 +310,7 @@ final class PerfMultiPubSub {
             }
             int phase = caughtUpAt == 0 ? PHASE_WARMUP : PHASE_LATENCY;
             publishPayload(pub, buffer, size, phase, PerfUtil.nextSequence(), PerfUtil.nowNs());
-            if (PerfUtil.nowNs() - next > NS_PER_MS) {
+            if (PerfMultiPacing.isLate(PerfUtil.nowNs(), next)) {
                 late++;
             }
             sent++;
@@ -378,7 +372,7 @@ final class PerfMultiPubSub {
                 SubSocket sub = subscribers.get(index);
                 TopicMessage message = slots.get(index);
                 for (int received = 0;
-                        received < MAX_BURST_PER_SUBSCRIBER
+                        received < PerfMultiPacing.MAX_BURST_PER_SENDER
                                 && sub.subscribe(message, RecvFlags.DONT_WAIT);
                         received++) {
                     long receivedAt = PerfUtil.nowNs();

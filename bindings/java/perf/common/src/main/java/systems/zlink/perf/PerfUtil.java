@@ -150,6 +150,14 @@ public final class PerfUtil {
             delegate.recordLatencySampleNanos(value);
         }
 
+        public long eventCount() {
+            return delegate.eventCount();
+        }
+
+        public long latencySampleCount() {
+            return delegate.latencySampleCount();
+        }
+
         public double[] latencyPercentilesNanos(double... percentiles) {
             return delegate.latencyPercentilesNanos(percentiles);
         }

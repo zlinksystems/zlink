@@ -74,6 +74,14 @@ final class PerfMetricsCollector {
         reservoir.add(value);
     }
 
+    long eventCount() {
+        return singleThreaded ? singleCount : count.sum();
+    }
+
+    long latencySampleCount() {
+        return singleThreaded ? singleSampleCount : sampleCount.sum();
+    }
+
     PerfUtil.Result finishSingle(PerfUtil.Config config) {
         return finish(config, 1_000_000.0d);
     }
@@ -83,7 +91,7 @@ final class PerfMetricsCollector {
     }
 
     private PerfUtil.Result finish(PerfUtil.Config config, double latencyDivisor) {
-        long totalCount = singleThreaded ? singleCount : count.sum();
+        long totalCount = eventCount();
         if (totalCount == 0) {
             return new PerfUtil.Result("fail", "no_active_samples", config.pattern(),
                 config.transport(), config.size(), 0.0d, 0.0d, 0.0d,
@@ -95,9 +103,7 @@ final class PerfMetricsCollector {
             * (PerfMeasurement.isEchoPattern(config.suite(), config.pattern())
                 ? 2.0d : 1.0d)
             / 1_000_000.0d;
-        long totalSampleCount = singleThreaded
-            ? singleSampleCount
-            : sampleCount.sum();
+        long totalSampleCount = latencySampleCount();
         long totalSum = singleThreaded ? singleSum : sum.sum();
         double mean = totalSampleCount == 0
             ? 0.0d

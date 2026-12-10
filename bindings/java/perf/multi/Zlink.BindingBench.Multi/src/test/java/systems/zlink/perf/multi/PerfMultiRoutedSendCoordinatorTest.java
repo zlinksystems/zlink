@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -16,10 +17,150 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import org.junit.jupiter.api.Test;
+import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.SendSubmission;
+import systems.zlink.contracts.sockets.PairSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.perf.PerfSocketPollSet;
+import systems.zlink.perf.PerfUtil;
 
 class PerfMultiRoutedSendCoordinatorTest {
+    @Test
+    void pacedReceiveTurnChecksTheScheduleAfterEvery64Replies() {
+        AtomicInteger checks = new AtomicInteger();
+        var turn = new PerfMultiRoutedSendCoordinator.PacedReplyTurn(checks::incrementAndGet);
+        for (int reply = 1; reply <= 128; reply++) {
+            turn.run();
+            assertEquals(reply / 64, checks.get(), "reply " + reply);
+        }
+    }
+
+    @Test
+    void pacedPollerTurnSubmitsDueSendsAfterReplies64And128() {
+        var config = PerfUtil.parseMultiArgs(new String[]{
+            "--multi-client", "DEALER_ROUTER_SENDSEND", "tcp", "64"
+        });
+        var metrics = new PerfUtil.Metrics(config);
+        var replies = new PerfMultiRoutedReplyMetrics(metrics, config.size(), 0,
+            TimeUnit.SECONDS.toNanos(1));
+        var schedule = dueSchedule();
+        replies.startPaced(schedule.epoch());
+        RuntimeException turnFinished = new IllegalStateException("receive turn finished");
+        AtomicInteger submissions = new AtomicInteger();
+        AtomicInteger admittedReads = new AtomicInteger();
+        int[] received = {0};
+        int[] beforeTurn = {0};
+
+        try (Context context = Zlink.createContext();
+             PairSocket receiver = context.createPairSocket();
+             PairSocket peer = context.createPairSocket();
+             PerfSocketPollSet pollSet = readyPollSet(receiver, peer);
+             Message payload = PerfUtil.payloadTemplate(config.size());
+             Message tail = PerfUtil.measurementPartCount() == 2 ? PerfUtil.measurementTail() : null;
+             Received reply = new Received((RoutingId) null, tail == null
+                 ? new Message[]{payload} : new Message[]{payload, tail})) {
+            PerfUtil.writePayload(payload, config.size(), (byte) PerfUtil.PHASE_LATENCY,
+                System.nanoTime());
+            var drainer = PerfMultiRoutedClient.replyDrainer(reply, (index, envelope) -> {
+                if (received[0] == 0) {
+                    beforeTurn[0] = submissions.get();
+                }
+                assertEquals(received[0] / 64 * 64, submissions.get() - beforeTurn[0],
+                    "due sends after receiving " + received[0] + " replies");
+                if (received[0] == 128) {
+                    return false;
+                }
+                received[0]++;
+                return true;
+            }, replies, Long.MAX_VALUE);
+
+            var failure = assertThrows(IllegalStateException.class,
+                () -> PerfMultiRoutedSendCoordinator.run(1, Long.MAX_VALUE, pollSet,
+                    index -> {
+                        submissions.incrementAndGet();
+                        return okSubmission(admittedReads);
+                    }, (index, draining, onReply) -> {
+                        assertEquals(128, drainer.drain(index, draining, onReply));
+                        throw turnFinished;
+                    }, Duration.ofSeconds(1), "test paced receive turn", schedule));
+            assertSame(turnFinished, failure);
+            assertEquals(128, received[0]);
+        }
+    }
+
+    @Test
+    void activeDiagnosticsExcludeAdmissionsCompletedInDrain() {
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        AtomicInteger submissions = new AtomicInteger();
+        AtomicInteger admittedReads = new AtomicInteger();
+        int[] drainTurns = {0};
+
+        try (Context context = Zlink.createContext();
+             PairSocket receiver = context.createPairSocket();
+             PairSocket peer = context.createPairSocket();
+             PerfSocketPollSet pollSet = readyPollSet(receiver, peer)) {
+            long phaseEnd = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+            var stats = PerfMultiRoutedSendCoordinator.run(1, phaseEnd, pollSet,
+                index -> submissions.getAndIncrement() == 0
+                    ? okSubmission(admittedReads) : backpressuredSubmission(pending),
+                (index, draining, onReply) -> {
+                    if (!draining) {
+                        return 0;
+                    }
+                    if (++drainTurns[0] == 1) {
+                        pending.complete(null);
+                        return 0;
+                    }
+                    return 1;
+                }, Duration.ofSeconds(1), "test active admissions", null);
+
+            assertEquals(2, submissions.get());
+            assertTrue(pending.isDone(), "the drain completed the pending admission");
+            assertEquals(3, drainTurns[0], "both admissions are owed a reply");
+            assertEquals(1, stats.admittedCount(), "only the in-phase admission is reported");
+        }
+    }
+
+    @Test
+    void pacedSendersTakeOneBurstEachPerPass() {
+        List<Integer> order = new ArrayList<>();
+        AtomicInteger admittedReads = new AtomicInteger();
+        var coordinator = new PerfMultiRoutedSendCoordinator.BackpressureCoordinator(
+            2, Long.MAX_VALUE, index -> {
+                order.add(index);
+                return okSubmission(admittedReads);
+            }, dueSchedule());
+
+        assertTrue(coordinator.submitDue());
+        assertEquals(128, order.size());
+        assertEquals(Collections.nCopies(64, 0), order.subList(0, 64));
+        assertEquals(Collections.nCopies(64, 1), order.subList(64, 128));
+    }
+
+    @Test
+    void pacedRotationAdvancesAfterBackpressureEvenIfAdmissionCompletesInline() {
+        List<Integer> order = new ArrayList<>();
+        AtomicInteger admittedReads = new AtomicInteger();
+        var coordinator = new PerfMultiRoutedSendCoordinator.BackpressureCoordinator(
+            2, Long.MAX_VALUE, index -> {
+                order.add(index);
+                return order.size() == 5
+                    ? backpressuredSubmission(CompletableFuture.completedFuture(null))
+                    : okSubmission(admittedReads);
+            }, dueSchedule());
+
+        assertTrue(coordinator.submitDue());
+        assertEquals(69, order.size());
+        assertEquals(Collections.nCopies(5, 0), order.subList(0, 5));
+        assertEquals(Collections.nCopies(64, 1), order.subList(5, 69));
+        assertEquals(0, coordinator.pendingCount());
+    }
+
     @Test
     void okImmediatelyKeepsSocketAvailableWithoutReadingAdmissionStage() {
         List<Integer> order = new ArrayList<>();
@@ -141,6 +282,20 @@ class PerfMultiRoutedSendCoordinatorTest {
     }
 
     @Test
+    void activeDrainReportsTimeoutForOutstandingEchoWithoutPendingAdmission() {
+        var coordinator = coordinator(1, index -> okSubmission(new AtomicInteger()));
+        assertTrue(coordinator.submitRound());
+        assertEquals(0, coordinator.pendingCount());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> coordinator.awaitPendingWhileReceiving(
+                Duration.ZERO, "test active drain", 0L,
+                waitMillis -> { throw new AssertionError("drain deadline already expired"); }));
+
+        assertEquals("test active drain timed out", failure.getMessage());
+    }
+
+    @Test
     void teardownReportsTimeoutForOutstandingBackpressure() {
         var coordinator = coordinator(1,
             index -> backpressuredSubmission(new CompletableFuture<>()));
@@ -190,6 +345,19 @@ class PerfMultiRoutedSendCoordinatorTest {
             "the harness-owned completion poller drives the admission");
         assertEquals(2, submissions[0]);
         assertEquals(List.of(callerThread, callerThread), submitThreads);
+    }
+
+    private static PerfSocketPollSet readyPollSet(PairSocket receiver, PairSocket peer) {
+        String endpoint = "inproc://perf-java-routed-coordinator-" + System.nanoTime();
+        receiver.bind(endpoint);
+        peer.connect(endpoint);
+        peer.send().message(Message.from("poll wakeup")).submit_sync();
+        return PerfSocketPollSet.fromSockets(List.of(receiver), PollEventFlags.POLLIN);
+    }
+
+    private static PerfMultiPacing.Schedule dueSchedule() {
+        return new PerfMultiPacing.Schedule(System.nanoTime() - TimeUnit.SECONDS.toNanos(1),
+            1_000_000_000);
     }
 
     private static PerfMultiRoutedSendCoordinator.BackpressureCoordinator

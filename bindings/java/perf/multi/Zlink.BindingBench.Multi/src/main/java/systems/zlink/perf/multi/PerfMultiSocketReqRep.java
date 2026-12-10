@@ -2,6 +2,11 @@
 
 package systems.zlink.perf.multi;
 
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_MS;
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
+import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
+import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.eventing.MonitorEventType;
@@ -17,13 +22,17 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.perf.PerfControl;
+import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfUtil;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -56,46 +65,96 @@ final class PerfMultiSocketReqRep {
             // PERF_POLICY.md:481, PERF_MULTI_TEST_POLICY.md:380,383 — the
             // request/reply server shuts down on the runner stdin STOP/QUIT
             // exactly like the C reference
-            // (bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:1041-1053),
+            // (bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:1090-1127),
             // not on a wire stop token. The 100 ms wait is the same auxiliary
-            // teardown wait C uses (perf_aux_poll_wait_ms(), :970).
+            // teardown wait C uses (bindings/c/perf/multi/common/perf_multi_poll.hpp:78).
+            // C retains backpressured replies at :1046-1086 and flushes them at :981-998.
             AtomicBoolean stopRequested =
                 PerfControl.watchStopSignal("socket reqrep server");
             PerfControl.emitReady(config.endpoint());
             PerfUtil.recalculateAutoHwm(ctx);
 
-            try (PerfSocketPollSet poller = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN);
-                 Received received = new Received()) {
-                while (!stopRequested.get()) {
-                    int readyCount = poller.poll(AUX_POLL_WAIT_MS);
-                    if (readyCount <= 0
-                        || !poller.readyHasEventAt(0,
-                            PollEventFlags.POLLIN)) {
-                        continue;
-                    }
-                    // The reference C server drains only after POLLIN.  Do
-                    // not add an unconditional native DONT_WAIT recv after a
-                    // poll wake that belongs to another event class.
+            runServerLoop(server, stopRequested);
+            return PerfUtil.Result.silent(config);
+        }
+    }
+
+    static void runServerLoop(RouterSocket server, AtomicBoolean stopRequested) {
+        var pending = new LinkedHashMap<RoutingId, ArrayDeque<Received>>();
+        Received received = new Received();
+        try (var poller = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN)) {
+            while (!stopRequested.get()) {
+                if (pending.isEmpty()) {
+                    poller.setEvents(0, PollEventFlags.POLLIN);
+                } else {
+                    poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLOUT);
+                }
+                if (poller.poll(AUX_POLL_WAIT_MS) == 0 || stopRequested.get()) {
+                    continue;
+                }
+                if (poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                     while (server.recv(received, RecvFlags.DONT_WAIT)) {
-                        if (received.replyToken().isEmpty()) {
+                        if (received.replyToken().isEmpty()
+                            || !PerfUtil.measurementPartsValid(received.parts())) {
                             received.close();
                             continue;
                         }
-                        Message payload = PerfUtil.measurementPayload(received.parts());
-                        if (payload == null) {
+                        RoutingId route = pending.isEmpty()
+                            ? null : received.getRoutingId().orElseThrow();
+                        var replies = route == null ? null : pending.get(route);
+                        if (replies == null && tryReply(received, stopRequested)) {
                             received.close();
-                            continue;
-                        }
-                        if (PerfUtil.measurementPartCount() == 2) {
-                            received.reply().message(payload).message(PerfUtil.measurementTail()).submit();
                         } else {
-                            received.reply().message(payload).submit();
+                            if (route == null) {
+                                route = received.getRoutingId().orElseThrow();
+                            }
+                            // The receive result owns the reply token and parts while queued.
+                            pending.computeIfAbsent(route, ignored -> new ArrayDeque<>())
+                                .addLast(received);
+                            received = new Received();
                         }
-                        received.close();
+                    }
+                }
+                if (!pending.isEmpty() && poller.readyHasEventAt(0, PollEventFlags.POLLOUT)) {
+                    var route = pending.firstEntry();
+                    var replies = route.getValue();
+                    if (tryReply(replies.getFirst(), stopRequested)) {
+                        replies.removeFirst().close();
+                        if (replies.isEmpty()) {
+                            pending.pollFirstEntry();
+                        }
+                    } else {
+                        pending.putLast(route.getKey(), replies);
                     }
                 }
             }
-            return PerfUtil.Result.silent(config);
+        } finally {
+            received.close();
+            for (var replies : pending.values()) {
+                replies.forEach(Received::close);
+            }
+        }
+    }
+
+    private static boolean tryReply(Received received, AtomicBoolean stopRequested) {
+        var parts = received.parts();
+        var reply = received.reply().message(parts.getFirst());
+        try {
+            if (parts.size() == 2) {
+                reply.message(parts.get(1));
+            }
+            reply.submit();
+            return true;
+        } catch (ZlinkSubmitException failure) {
+            int errno = failure.getNativeErrno();
+            if (failure.getResult() == SubmitResult.BACKPRESSURED
+                && (errno == PerfErrno.EAGAIN || errno == PerfErrno.EWOULDBLOCK_WIN)) {
+                return false;
+            }
+            if (stopRequested.get() && (errno == PerfErrno.ENOTCONN || errno == 0)) {
+                return true;
+            }
+            throw failure;
         }
     }
 
@@ -191,8 +250,14 @@ final class PerfMultiSocketReqRep {
             clients.size());
         RequestPayloadTemplates payloadTemplates =
             new RequestPayloadTemplates(config.size(), clients.size());
-        long activeEnd = System.nanoTime()
-            + config.durationSeconds() * 1_000_000_000L;
+        long activeStart = System.nanoTime();
+        long activeEnd = activeStart
+            + config.durationSeconds() * NS_PER_SECOND;
+        int latencySeconds = PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS",
+            config.durationSeconds());
+        CompletionMetrics completions = new CompletionMetrics(metrics,
+            config.size(), activeEnd, latencySeconds * NS_PER_SECOND);
+        AtomicLong activeAccepted = new AtomicLong();
         int requestTimeoutMs = resolveRequestTimeoutMs();
         Duration timeout = Duration.ofMillis(requestTimeoutMs);
         int clientCount = clients.size();
@@ -202,10 +267,8 @@ final class PerfMultiSocketReqRep {
                 long receivedAt = System.nanoTime();
                 Message payload = error == null
                     ? PerfUtil.measurementPayload(parts) : null;
-                if (error == null && payload != null
-                    && receivedAt < activeEnd) {
-                    PerfUtil.recordActiveLatency(metrics, payload,
-                        config.size(), true, receivedAt);
+                if (payload != null) {
+                    completions.recordCompletion(payload, receivedAt);
                 } else if (error != null) {
                     Throwable cause = PerfMultiAsyncSendLoop.completionCause(
                         error);
@@ -256,7 +319,9 @@ final class PerfMultiSocketReqRep {
                     submitted = true;
                     SubmitResult result = submission.result();
                     if (result == SubmitResult.OK) {
-                        // Remains eligible for the next round-robin turn.
+                        if (System.nanoTime() < activeEnd) {
+                            activeAccepted.incrementAndGet();
+                        }
                     } else {
                         if (result != SubmitResult.BACKPRESSURED) {
                             throw new IllegalStateException(
@@ -272,6 +337,8 @@ final class PerfMultiSocketReqRep {
                             if (error != null) {
                                 failure.compareAndSet(null,
                                     PerfMultiAsyncSendLoop.completionCause(error));
+                            } else if (System.nanoTime() < activeEnd) {
+                                activeAccepted.incrementAndGet();
                             }
                             backpressured.set(socketIndex, 0);
                             pendingAdmissions.decrementAndGet();
@@ -304,6 +371,83 @@ final class PerfMultiSocketReqRep {
                 throw new IllegalStateException("multi socket reqrep failed",
                     failure.get());
             }
+            long completedActive = metrics.eventCount();
+            if (completedActive <= 0) {
+                throw new IllegalStateException("multi socket reqrep had no active replies");
+            }
+            long epoch = System.nanoTime();
+            long pacedEnd = completions.startPaced(epoch);
+            var schedule = new PerfMultiPacing.Schedule(epoch,
+                PerfMultiPacing.targetRate(completedActive, config.durationSeconds()));
+            PacedAdmissions pacedAdmissions = new PacedAdmissions();
+            int nextSender = 0;
+            long pacedSubmitted = 0;
+            while (System.nanoTime() < pacedEnd && failure.get() == null) {
+                long now = System.nanoTime();
+                long sendDue = schedule.dueAt(pacedSubmitted);
+                if (now < sendDue) {
+                    completionPoller.poll(PerfMultiPacing.waitMillis(now, sendDue));
+                    continue;
+                }
+                int selected = -1;
+                for (int attempt = 0; attempt < clients.size(); attempt++) {
+                    int candidate = (nextSender + attempt) % clients.size();
+                    if (backpressured.get(candidate) == 0) {
+                        selected = candidate;
+                        nextSender = (candidate + 1) % clients.size();
+                        break;
+                    }
+                }
+                if (selected < 0) {
+                    completionPoller.poll(1);
+                    continue;
+                }
+                payloadTemplates.prepare(selected, (byte) PHASE_LATENCY,
+                    System.nanoTime());
+                RequestSubmission submission = submit(clients.get(selected),
+                    routedClients, payloadTemplates.copyForSubmit(selected),
+                    timeout, outstanding, diagnostics == null ? completion
+                        : diagnostics.beforeSubmit(selected));
+                pacedSubmitted++;
+                SubmitResult result = submission.result();
+                if (result == SubmitResult.BACKPRESSURED) {
+                    backpressured.set(selected, 1);
+                    pendingAdmissions.incrementAndGet();
+                    if (diagnostics != null) {
+                        diagnostics.recordBackpressure();
+                    }
+                    int socketIndex = selected;
+                    submission.admitted().whenComplete((ignored, error) -> {
+                        if (error != null) {
+                            failure.compareAndSet(null,
+                                PerfMultiAsyncSendLoop.completionCause(error));
+                        } else {
+                            pacedAdmissions.record(sendDue);
+                        }
+                        backpressured.set(socketIndex, 0);
+                        pendingAdmissions.decrementAndGet();
+                    });
+                } else if (result == SubmitResult.OK) {
+                    pacedAdmissions.record(sendDue);
+                } else {
+                    throw new IllegalStateException("async request returned " + result);
+                }
+                completionPoller.poll(0);
+            }
+            long pacedDrainEnd = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(
+                Math.max(1_000, requestTimeoutMs * 4));
+            while ((outstanding.get() > 0 || pendingAdmissions.get() > 0)
+                   && failure.get() == null && System.nanoTime() < pacedDrainEnd) {
+                completionPoller.poll(remainingTimeoutMs(pacedDrainEnd));
+            }
+            if (outstanding.get() != 0 || pendingAdmissions.get() != 0
+                || failure.get() != null) {
+                throw new IllegalStateException("multi socket reqrep paced phase failed",
+                    failure.get());
+            }
+            PerfMultiPacing.printDiagnostics(config, activeAccepted.get(), schedule.rate(),
+                pacedAdmissions.accepted.get(), pacedAdmissions.late.get(), completedActive,
+                completions.pacedReceived.get(), latencySeconds);
         }
         // Diagnostic only: the aggregate never sees this line. A timed-out
         // request is dropped from the measurement, so the count states how
@@ -312,9 +456,62 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
+        PerfMultiPacing.requireSamples(metrics);
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.
+    }
+
+    static final class CompletionMetrics {
+        private final PerfUtil.Metrics metrics;
+        private final int size;
+        private final long activeEnd;
+        private final long latencyNs;
+        private final AtomicLong pacedReceived = new AtomicLong();
+        private volatile long sampleStart;
+
+        CompletionMetrics(PerfUtil.Metrics metrics, int size, long activeEnd,
+                          long latencyNs) {
+            this.metrics = metrics;
+            this.size = size;
+            this.activeEnd = activeEnd;
+            this.latencyNs = latencyNs;
+        }
+
+        long startPaced(long epoch) {
+            long start = epoch + PerfMultiPacing.SETTLE_NS;
+            sampleStart = start;
+            return start + latencyNs;
+        }
+
+        void recordCompletion(Message payload, long receivedAt) {
+            int phase = PerfUtil.headerPhase(payload, size);
+            if (phase == PHASE_ACTIVE && receivedAt < activeEnd) {
+                metrics.recordEvent();
+            } else if (phase == PHASE_LATENCY) {
+                long sentAt = PerfUtil.decodeHeader(payload, size, receivedAt).sentTsNanos();
+                long start = sampleStart;
+                long end = start + latencyNs;
+                if (receivedAt >= start && receivedAt < end) {
+                    pacedReceived.incrementAndGet();
+                }
+                if (sentAt >= start && sentAt < end && receivedAt >= sentAt) {
+                    metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
+                }
+            }
+        }
+    }
+
+    private static final class PacedAdmissions {
+        private final AtomicLong accepted = new AtomicLong();
+        private final AtomicLong late = new AtomicLong();
+
+        void record(long due) {
+            if (PerfMultiPacing.isLate(System.nanoTime(), due)) {
+                late.incrementAndGet();
+            }
+            accepted.incrementAndGet();
+        }
     }
 
     /**
@@ -467,6 +664,6 @@ final class PerfMultiSocketReqRep {
             return 0;
         }
         return (int) Math.min(Integer.MAX_VALUE,
-            (remainingNs + 999_999L) / 1_000_000L);
+            (remainingNs + NS_PER_MS - 1) / NS_PER_MS);
     }
 }
