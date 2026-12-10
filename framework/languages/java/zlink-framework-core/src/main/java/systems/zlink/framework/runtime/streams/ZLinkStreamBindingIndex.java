@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
-import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -63,19 +63,25 @@ public final class ZLinkStreamBindingIndex {
                     () -> {
                         if (!admissionOpen.getAsBoolean()) return;
                         Binding current = byActor.get(actorId);
-                        // §8.3 step 2: the node-wide generation orders publications across Sessions.
+                        // §8.3 step 2: the node-wide generation orders publications across
+                        // Sessions.
                         if (current == null || bindingGeneration > current.bindingGeneration()) {
                             if (current != null) current.session().actorIds.remove(actorId);
                             actorIds.add(actorId);
                             byActor.put(
                                     actorId,
-                                    new Binding(this, objectGeneration, bindingGeneration, actorSlot));
+                                    new Binding(
+                                            this, objectGeneration, bindingGeneration, actorSlot));
                         } else if (bindingGeneration == current.bindingGeneration()
                                 && current.session() != this) {
                             // Generations are node-wide unique. An ambiguous route has no slot.
                             byActor.put(
                                     actorId,
-                                    new Binding(current.session(), objectGeneration, bindingGeneration, 0));
+                                    new Binding(
+                                            current.session(),
+                                            objectGeneration,
+                                            bindingGeneration,
+                                            0));
                         }
                     });
         }
@@ -125,8 +131,10 @@ public final class ZLinkStreamBindingIndex {
         List<Message> parts = List.of();
         try {
             parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-            return current.session().stream
-                    .sendBoundSessionPushAsync(current.session().sessionRid, current.actorSlot(), parts)
+            return current.session()
+                    .stream
+                    .sendBoundSessionPushAsync(
+                            current.session().sessionRid, current.actorSlot(), parts)
                     .thenApply(ignored -> true);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);

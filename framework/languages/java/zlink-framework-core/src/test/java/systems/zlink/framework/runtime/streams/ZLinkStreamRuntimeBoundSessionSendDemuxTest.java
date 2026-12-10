@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
@@ -88,16 +88,20 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     }
 
     private static void publish(
-            ZLinkStreamBindingIndex index, String session, long generation, AtomicInteger accepted) {
+            ZLinkStreamBindingIndex index,
+            String session,
+            long generation,
+            AtomicInteger accepted) {
         RoutingId sessionRid = RoutingId.from(session);
-        var stream = new ZLinkStreamRuntimeIngressTest.FakeStream() {
-            @Override
-            public CompletionStage<Void> sendBoundSessionPushAsync(
-                    RoutingId peer, int actorSlot, List<Message> parts) {
-                accepted.incrementAndGet();
-                return CompletableFuture.completedFuture(null);
-            }
-        };
+        var stream =
+                new ZLinkStreamRuntimeIngressTest.FakeStream() {
+                    @Override
+                    public CompletionStage<Void> sendBoundSessionPushAsync(
+                            RoutingId peer, int actorSlot, List<Message> parts) {
+                        accepted.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
         var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
         index.forSession(owner, () -> true, stream, sessionRid)
                 .publish("actor-a", 3, generation, 1)
