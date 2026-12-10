@@ -10,10 +10,10 @@ import {
   internalFrameworkErrorKindFromWireReply,
   wireReplyFailureException
 } from '../framework-errors-internal';
-import { createHash } from 'node:crypto';
 import { RequestResult } from '../backend/runtime-values';
 import type { ActorRef, RoutingId, ZLinkActorCreateResult } from '../../contracts';
 import { ZLinkSpotKind } from '../../contracts';
+import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
@@ -36,10 +36,7 @@ import {
   decodeActorAuthorityIdentity,
   encodeActorAuthorityIdentity
 } from '../actors/actor-authority-publication';
-import {
-  decodeLocationCreationContent,
-  encodeLocationCreationContent
-} from './user-spot-creation-coordinator';
+import { readCreationRequest } from '../locations/creation-request-record';
 import {
   decodeCreationOperationTerminalV1,
   encodeCreationOperationTerminalV1,
@@ -48,8 +45,8 @@ import {
 } from '../protocol/service_wire_codec.generated';
 
 const CREATION_TERMINAL_CODEC_CONTEXT = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 1024 * 1024,
-  effectiveCompleteMessageBytes: 1024 * 1024
+  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: CREATION_TERMINAL_ENVELOPE_MAX_BYTES,
+  effectiveCompleteMessageBytes: CREATION_TERMINAL_ENVELOPE_MAX_BYTES
 } as const;
 
 export interface ZLinkActorPlacementTarget {
@@ -171,8 +168,6 @@ export class ZLinkActorPlacementCoordinator {
     const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
     const deadline = createObjectOperationDeadline(remainingMs, 'Actor creation', signal);
     const deadlineMs = performance.now() + remainingMs;
-    const contentReference = encodeLocationCreationContent(requestPayload);
-    const requestSha256 = createHash('sha256').update(requestPayload).digest();
     const excludedHostRuns = new Map<string, bigint>();
     const operationId = randomOperationId();
     try {
@@ -235,12 +230,7 @@ export class ZLinkActorPlacementCoordinator {
         const reserved = await this.options.store.reserve(
           {
             key: { kind: 'actor', globalId: actorId },
-            intent: {
-              stableType,
-              requestContentReference: contentReference,
-              requestSha256,
-              requestEncodedSize: BigInt(requestPayload.byteLength)
-            },
+            intent: { stableType, requestBytes: requestPayload },
             target: reservationTarget(target),
             creatingPayload,
             capacity: { actors: 1, spots: 0 }
@@ -438,15 +428,20 @@ export class ZLinkActorPlacementCoordinator {
       return actorResult('existing', identity.actor);
     }
     const pending = current.pendingCreation!;
-    const requestPayload = decodeLocationCreationContent(
-      pending.requestContentReference,
-      pending.requestSha256,
-      pending.requestEncodedSize
-    );
     let local: Awaited<ReturnType<typeof materialize>>;
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
     try {
-      local = await materialize(requestPayload, current, signal);
+      const requestPayload = await readCreationRequest(this.options.store, pending, signal);
+      local =
+        requestPayload === undefined
+          ? {
+              result: 'failed',
+              error: createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                'Actor creation request failed integrity validation.'
+              )
+            }
+          : await materialize(requestPayload, current, signal);
       if (local.result === 'failed') {
         completion = await this.options.store.completeCreation(
           {

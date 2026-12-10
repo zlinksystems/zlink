@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   createActive,
   reserveRequest,
@@ -81,6 +82,15 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new AbortController().signal
 );
 
+function instanceReservationIntent(spotId: string) {
+  return {
+    stableType: 'room',
+    requestContentReference: `request:${spotId}`,
+    requestSha256: Buffer.alloc(32, 1),
+    requestEncodedSize: 10n
+  };
+}
+
 for (const backend of ['provider', 'memory'] as const) {
   for (const kind of ['user_spot', 'instance_spot'] as const) {
     for (const scenario of [
@@ -161,9 +171,12 @@ for (const backend of ['provider', 'memory'] as const) {
           );
         };
         await configure(old);
+        const spotId = `ended-${kind}-${scenario}`;
+        const base = reserveRequest(spotId, target('node-a', 'owner-a'));
         const request = {
-          ...reserveRequest(`ended-${kind}-${scenario}`, target('node-a', 'owner-a')),
-          key: { kind, globalId: `ended-${kind}-${scenario}` },
+          ...base,
+          key: { kind, globalId: spotId },
+          intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
           capacity: {
             actors: 0,
             spots: 1,
@@ -215,9 +228,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor' as const, globalId: actorId },
             intent: {
               stableType: 'player',
-              requestContentReference: `request:${actorId}`,
-              requestSha256: Buffer.alloc(32, 2),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 2)
             },
             target: request.target,
             creatingPayload: Buffer.from('creating'),
@@ -318,7 +329,8 @@ for (const backend of ['provider', 'memory'] as const) {
                   key: {
                     ...next.key,
                     kind: kind === 'user_spot' ? ('instance_spot' as const) : ('user_spot' as const)
-                  }
+                  },
+                  intent: kind === 'user_spot' ? instanceReservationIntent(spotId) : base.intent
                 };
           assert.equal((await store.reserve(mismatched)).kind, 'typeMismatch');
           assert.deepEqual(
@@ -670,9 +682,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor' as const, globalId: actorId },
           intent: {
             stableType: 'player',
-            requestContentReference: `request:${actorId}`,
-            requestSha256: Buffer.alloc(32, 2),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 2)
           },
           target: placement(descriptor),
           creatingPayload:
@@ -812,9 +822,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-before-spot-release',
-              requestSha256: Buffer.alloc(32, 4),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 4)
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
@@ -830,9 +838,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-reclaimed',
-              requestSha256: Buffer.alloc(32, 3),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 3)
             },
             target: placement(live),
             creatingPayload: Buffer.from('creating'),
@@ -952,9 +958,7 @@ for (const backend of ['provider', 'memory'] as const) {
               key: { kind: 'actor', globalId: 'member-a' },
               intent: {
                 stableType: 'player',
-                requestContentReference: 'request:member-a-reclaimed',
-                requestSha256: Buffer.alloc(32, 3),
-                requestEncodedSize: 10n
+                requestBytes: Buffer.alloc(10, 3)
               },
               target: placement(live),
               creatingPayload: Buffer.from('creating'),
@@ -1010,9 +1014,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor', globalId: 'member-a' },
           intent: {
             stableType: 'player',
-            requestContentReference: 'request:member-a-again',
-            requestSha256: Buffer.alloc(32, 3),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 3)
           },
           target: placement(live),
           creatingPayload: Buffer.from('creating'),
@@ -2031,6 +2033,7 @@ async function seedStaleInstanceActivation() {
   const request = {
     ...reserveRequest('startup-root', target('node-a', 'owner-a')),
     key: { kind: 'instance_spot' as const, globalId: 'startup-root' },
+    intent: instanceReservationIntent('startup-root'),
     capacity: {
       actors: 0,
       spots: 1,
@@ -2321,8 +2324,8 @@ test('generic reservation is the only Missing to Pending to Active path', async 
   assert.equal(reserved.creating.ownerId, 'owner-a');
   assert.deepEqual(reserved.creating.pendingCreation, {
     reservationId: reserved.reservationId,
-    requestContentReference: 'request:room',
-    requestSha256: Buffer.alloc(32, 1),
+    requestContentReference: 'record-v1',
+    requestSha256: createHash('sha256').update(Buffer.alloc(10, 1)).digest(),
     requestEncodedSize: 10n
   });
 
@@ -2617,9 +2620,11 @@ test('creation terminal codec round-trips taxonomy failures and rejects malforme
 test('initial Actor authority publication stores a schema creation terminal', async () => {
   const store = authority(new Set(['mesh:node-a:1:owner-a:1']));
   const completeCreation = store.completeCreation.bind(store);
+  const requestBytes = Buffer.from([0x00, 0xff]);
   let terminalEnvelope: Uint8Array | undefined;
   let terminalOperation: ZLinkCreationOperationIdentity | undefined;
   store.completeCreation = async (request, signal) => {
+    assert.deepEqual(Buffer.from((await store.readCreationRequest(request.reservationId))!), requestBytes);
     terminalEnvelope = request.completion.terminal.terminalEnvelope;
     terminalOperation = request.completion.terminal.operation;
     return await completeCreation(request, signal);
@@ -2638,7 +2643,8 @@ test('initial Actor authority publication stores a schema creation terminal', as
     owner: owner('owner-a', 1n),
     spotId: 'entry-node-a',
     spotGeneration: 1n,
-    spotKind: ZLinkSpotKind.Entry
+    spotKind: ZLinkSpotKind.Entry,
+    requestBytes
   });
 
   if (terminalEnvelope === undefined) throw new Error('Publication omitted creation terminal.');
@@ -4593,9 +4599,7 @@ async function createReadyMember(
     key: { kind: 'actor' as const, globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: `request:${actorId}`,
-      requestSha256: Buffer.alloc(32, 2),
-      requestEncodedSize: 10n
+      requestBytes: Buffer.alloc(10, 2)
     },
     target: placement,
     creatingPayload: Buffer.from('creating'),

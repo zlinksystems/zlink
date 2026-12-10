@@ -1,5 +1,6 @@
+import { bounds } from './input';
+
 export const MAX_TIME_MS = 9_223_372_036_854n;
-const MAX_PAYLOAD_BYTES = 1_048_576;
 const MAX_REVISION = 9_223_372_036_854_775_807n;
 
 export class StoreFormatError extends Error {
@@ -66,7 +67,7 @@ export function encodeMetadata(value: Metadata): Buffer {
   if (
     !Number.isInteger(value.payloadLength) ||
     value.payloadLength < 0 ||
-    value.payloadLength > MAX_PAYLOAD_BYTES ||
+    value.payloadLength > bounds.ZLINK_PROVIDER_MAX_VALUE_BYTES ||
     (!value.hasExpiry && value.expiresAtMs !== 0n)
   )
     throw new RangeError('Invalid metadata');
@@ -85,7 +86,7 @@ export function decodeMetadata(bytes: Buffer): Metadata {
     expiresAtMs: decodeClock(bytes.subarray(2, 10)),
     payloadLength: bytes.readUInt32BE(10)
   };
-  if ((!value.hasExpiry && value.expiresAtMs !== 0n) || value.payloadLength > MAX_PAYLOAD_BYTES)
+  if ((!value.hasExpiry && value.expiresAtMs !== 0n) || value.payloadLength > bounds.ZLINK_PROVIDER_MAX_VALUE_BYTES)
     throw new StoreFormatError();
   return value;
 }

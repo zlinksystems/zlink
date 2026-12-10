@@ -18,16 +18,17 @@ import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './l
 import { routingIdsEqual } from '../routing-id';
 import {
   AUTHORITY_ENVELOPE_MAX_BYTES,
-  CREATION_INTENT_MAX_BYTES,
   CREATION_TERMINAL_ENVELOPE_MAX_BYTES
 } from '../../contracts/Configuration/InternalDefaults';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 import {
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
+  ZLINK_PROVIDER_MAX_VALUE_BYTES,
   ZLINK_PROVIDER_MAX_WRITE_KEYS
 } from '../../contracts/Locations/Stores';
 import { randomUUID } from 'node:crypto';
+import { describeCreationRequest } from './creation-request-record';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import { SHA256_DIGEST_BYTES } from '../foundation/actor-join-recovery-codec';
@@ -127,6 +128,7 @@ export class ZLinkInMemoryAuthorityStore {
     string,
     'committed' | 'rejected' | 'failed' | 'aborted'
   >();
+  private readonly creationRequests = new Map<string, Uint8Array>();
   private readonly operationTerminals = new Map<string, ZLinkCreationTerminalRecord>();
   private readonly aggregates = new Map<string, AggregateRecord>();
   private readonly capacities = new Map<string, CapacityRecord>();
@@ -387,6 +389,7 @@ export class ZLinkInMemoryAuthorityStore {
       } else {
         this.adjustCapacity('pending', row.snapshot.allocation, -1);
       }
+      this.removeCreationRequest(row.snapshot);
       this.rows.delete(key);
       removed += 1;
     }
@@ -565,6 +568,7 @@ export class ZLinkInMemoryAuthorityStore {
       current.snapshot.allocation,
       -1
     );
+    this.removeCreationRequest(current.snapshot);
     this.rows.delete(key.value);
     for (const memberKey of members) {
       const member = this.rows.get(memberKey)!;
@@ -663,6 +667,7 @@ export class ZLinkInMemoryAuthorityStore {
   ): Promise<ZLinkObjectReserveResult> {
     signal?.throwIfAborted();
     validateReserve(request);
+    const { content, bytes } = describeCreationRequest(request);
     const key = creationKey(request.key);
     const current = this.rows.get(key);
     if (current !== undefined) {
@@ -716,12 +721,7 @@ export class ZLinkInMemoryAuthorityStore {
       ownerId: target.owner.ownerId,
       ownerLeaseGeneration: target.owner.leaseGeneration,
       allocation,
-      pendingCreation: {
-        reservationId,
-        requestContentReference: request.intent.requestContentReference,
-        requestSha256: Buffer.from(request.intent.requestSha256),
-        requestEncodedSize: request.intent.requestEncodedSize
-      }
+      pendingCreation: { reservationId, ...content }
     };
     this.rows.set(key, {
       snapshot,
@@ -730,6 +730,7 @@ export class ZLinkInMemoryAuthorityStore {
         target
       }
     });
+    if (bytes !== undefined) this.creationRequests.set(reservationId, bytes);
     this.adjustCapacity('pending', allocation, 1);
     this.scanRevision++;
     return { kind: 'reserved', reservationId, creating: this.snapshot(snapshot) };
@@ -770,6 +771,7 @@ export class ZLinkInMemoryAuthorityStore {
     this.adjustCapacity('pending', pending, -1);
     const active = { ...pending, state: 'active' as const };
     this.adjustCapacity('active', active, 1);
+    this.removeCreationRequest(row.snapshot);
     const { pendingCreation: _, ...creating } = row.snapshot;
     row.snapshot = {
       ...creating,
@@ -788,8 +790,13 @@ export class ZLinkInMemoryAuthorityStore {
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
     signal?.throwIfAborted();
-    if (request.key.kind !== 'actor') {
-      throw new TypeError('completeCreation is reserved for Actor creation.');
+    if (
+      request.key.kind !== 'actor' &&
+      !(request.key.kind === 'user_spot' && request.completion.kind === 'failed')
+    ) {
+      throw new TypeError(
+        'Creation terminal requires an Actor creation or a failed User Spot request.'
+      );
     }
     if (request.completion.kind === 'created') {
       validatePayload(request.completion.readyPayload);
@@ -822,6 +829,7 @@ export class ZLinkInMemoryAuthorityStore {
     const row = this.rows.get(key);
     if (
       row === undefined ||
+      row.snapshot.allocation.objectKind !== request.key.kind ||
       row.snapshot.allocation.state !== 'reserved' ||
       row.creation?.reservationId !== request.reservationId ||
       row.snapshot.storeVersion.value !== request.expectedStoreVersion ||
@@ -853,6 +861,7 @@ export class ZLinkInMemoryAuthorityStore {
     const pending = row.snapshot.allocation;
     this.adjustCapacity('pending', pending, -1);
     let ready: ZLinkAuthoritySnapshot | undefined;
+    this.removeCreationRequest(row.snapshot);
     if (request.completion.kind === 'created') {
       const active = { ...pending, state: 'active' as const };
       this.adjustCapacity('active', active, 1);
@@ -877,6 +886,21 @@ export class ZLinkInMemoryAuthorityStore {
     return request.completion.kind === 'created'
       ? { kind: 'created', ready: ready!, terminal }
       : { kind: request.completion.kind, terminal };
+  }
+
+  async readCreationRequest(
+    reservationId: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array | undefined> {
+    signal?.throwIfAborted();
+    const bytes = this.creationRequests.get(reservationId);
+    return bytes === undefined ? undefined : Buffer.from(bytes);
+  }
+
+  private removeCreationRequest(snapshot: StoredSnapshot): void {
+    if (snapshot.allocation.objectKind !== 'instance_spot' && snapshot.pendingCreation !== undefined) {
+      this.creationRequests.delete(snapshot.pendingCreation.reservationId);
+    }
   }
 
   async readCreationTerminal(
@@ -925,6 +949,7 @@ export class ZLinkInMemoryAuthorityStore {
       return { kind: 'stale' };
     }
     this.adjustCapacity('pending', row.snapshot.allocation, -1);
+    this.removeCreationRequest(row.snapshot);
     this.rows.delete(key);
     this.creationTerminals.set(request.reservationId, 'aborted');
     this.scanRevision++;
@@ -1330,15 +1355,18 @@ export function validateAuthorityMutation(mutation: ZLinkAuthorityMutation): voi
 function validateReserve(request: ZLinkObjectReserveRequest): void {
   requireText(request.key.globalId, 'object global ID');
   requireText(request.intent.stableType, 'stable type');
-  requireText(request.intent.requestContentReference, 'creation content reference');
   validatePayload(request.creatingPayload);
   validateCapacityVector(request.capacity);
-  if (
-    request.intent.requestSha256.byteLength !== SHA256_DIGEST_BYTES ||
-    request.intent.requestEncodedSize < 0n ||
-    request.intent.requestEncodedSize > BigInt(CREATION_INTENT_MAX_BYTES)
-  ) {
-    throw new TypeError('Object creation content receipt is invalid.');
+  const { intent } = request;
+  if (!('requestBytes' in intent)) {
+    requireText(intent.requestContentReference, 'creation content reference');
+    if (
+      intent.requestSha256.byteLength !== SHA256_DIGEST_BYTES ||
+      intent.requestEncodedSize < 0n ||
+      intent.requestEncodedSize > BigInt(ZLINK_PROVIDER_MAX_VALUE_BYTES)
+    ) {
+      throw new TypeError('Object creation content receipt is invalid.');
+    }
   }
 }
 

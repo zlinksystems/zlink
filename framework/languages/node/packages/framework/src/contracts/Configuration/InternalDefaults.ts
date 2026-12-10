@@ -25,7 +25,6 @@ export function defaultWorkerMaxThreads(): number {
 export const ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES = 4096;
 
 export const AUTHORITY_ENVELOPE_MAX_BYTES = 1024 * 1024;
-export const CREATION_INTENT_MAX_BYTES = 1024 * 1024;
 export const CREATION_TERMINAL_ENVELOPE_MAX_BYTES = 1024 * 1024;
 
 export const DEFAULT_STREAM_HEARTBEAT_INTERVAL_MS = 1_000;

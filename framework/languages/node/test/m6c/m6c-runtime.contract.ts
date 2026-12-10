@@ -1344,9 +1344,7 @@ async function createActorAuthority(
     key: spotKey,
     intent: {
       stableType: 'room',
-      requestContentReference: 'request:room-a',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1, 1)
     },
     target,
     creatingPayload: Buffer.of(1),
@@ -1392,9 +1390,7 @@ async function createActorAuthority(
     key: { kind: 'actor', globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: `request:${actorId}`,
-      requestSha256: Buffer.alloc(32, 2),
-      requestEncodedSize: BigInt(payload(1n).byteLength)
+      requestBytes: payload(1n)
     },
     target,
     creatingPayload: payload(1n),

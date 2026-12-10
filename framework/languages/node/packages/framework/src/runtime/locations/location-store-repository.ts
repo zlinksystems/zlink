@@ -104,6 +104,7 @@ import { ZLinkConfigurationException } from '../../contracts/Configuration/Confi
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { describeCreationRequest } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
@@ -1870,6 +1871,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
         { kind: 'delete', key: rowKey }
       ];
+      addCreationRequestDelete(mutations, snapshot);
       const owners = new Map<string, ZLinkStoreReadResult>([[snapshot.ownerId, lease]]);
       for (const [ownerId, observation] of memberObservation.owners)
         owners.set(ownerId, observation);
@@ -1988,6 +1990,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkObjectReserveResult> {
     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
     const reservationId = randomUUID();
+    const { content, bytes } = describeCreationRequest(request);
     let reclaimVersion: string | undefined;
     let capacityConflict = false;
     for (;;) {
@@ -2068,31 +2071,27 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ownerId: request.target.owner.ownerId,
           ownerLeaseGeneration: request.target.owner.leaseGeneration,
           allocation,
-          pendingCreation: {
-            reservationId,
-            requestContentReference: request.intent.requestContentReference,
-            requestSha256: Buffer.from(request.intent.requestSha256),
-            requestEncodedSize: request.intent.requestEncodedSize
-          }
+          pendingCreation: { reservationId, ...content }
         }
       };
-      const result = await this.provider.write(
-        {
-          conditions: [
-            { kind: 'missing', key: rowKey },
-            versionCondition(descriptorKey, descriptorRead),
-            leaseValueCondition(leaseKey, request.target.owner),
-            ...limits,
-            ...generations.conditions
-          ],
-          mutations: [
-            { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(record) },
-            ...generations.mutations,
-            ...capacityMutations({ ...allocation, pending: 1 })
-          ]
-        },
-        signal
-      );
+      const conditions: ZLinkStoreCondition[] = [
+        { kind: 'missing', key: rowKey },
+        versionCondition(descriptorKey, descriptorRead),
+        leaseValueCondition(leaseKey, request.target.owner),
+        ...limits,
+        ...generations.conditions
+      ];
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(record) },
+        ...generations.mutations,
+        ...capacityMutations({ ...allocation, pending: 1 })
+      ];
+      if (bytes !== undefined) {
+        const requestKey = creationRequestKey(reservationId);
+        conditions.push({ kind: 'missing', key: requestKey });
+        mutations.push({ kind: 'put', key: requestKey, bytes });
+      }
+      const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
         capacityConflict = true;
         continue;
@@ -2165,6 +2164,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           pendingCreation: undefined
         }
       };
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) },
+        ...capacityMutations({ ...record.snapshot.allocation, pending: -1, active: 1 })
+      ];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2172,10 +2176,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             versionCondition(descriptorKey, descriptorRead),
             leaseValueCondition(leaseKey, request.target.owner)
           ],
-          mutations: [
-            { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) },
-            ...capacityMutations({ ...record.snapshot.allocation, pending: -1, active: 1 })
-          ]
+          mutations
         },
         signal
       );
@@ -2227,6 +2228,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       ]);
       if (liveTargetDescriptor(descriptorRead, leaseRead, request.target) === undefined)
         return { kind: 'stale' };
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'delete', key: rowKey },
+        ...capacityMutations({ ...record.snapshot.allocation, pending: -1 })
+      ];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2237,10 +2243,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               leaseGeneration: record.snapshot.ownerLeaseGeneration
             })
           ],
-          mutations: [
-            { kind: 'delete', key: rowKey },
-            ...capacityMutations({ ...record.snapshot.allocation, pending: -1 })
-          ]
+          mutations
         },
         signal
       );
@@ -2262,8 +2265,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     request: ZLinkObjectCreationCompleteRequest,
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
-    if (request.key.kind !== 'actor') {
-      throw new TypeError('completeCreation is reserved for Actor creation.');
+    if (
+      request.key.kind !== 'actor' &&
+      !(request.key.kind === 'user_spot' && request.completion.kind === 'failed')
+    ) {
+      throw new TypeError(
+        'Creation terminal requires an Actor creation or a failed User Spot request.'
+      );
     }
     const terminal = createTerminalRecord(request, this.nowProvider());
     const rowKey = authorityKey(encodeAuthorityKey(request.key.kind, request.key.globalId).value);
@@ -2289,6 +2297,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (current.kind === 'missing') return { kind: 'stale' };
       const record = decodeAuthorityRecord(current.value.bytes);
       if (
+        record.snapshot.allocation.objectKind !== request.key.kind ||
         record.snapshot.pendingCreation?.reservationId !== request.reservationId ||
         current.value.version.value !== request.expectedStoreVersion ||
         record.snapshot.allocation.state !== 'reserved' ||
@@ -2331,11 +2340,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             )
           : [];
       if (!Array.isArray(membershipConditions)) return { kind: 'stale' };
-      const mutations =
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] =
         request.completion.kind === 'created'
           ? [
               {
-                kind: 'put' as const,
+                kind: 'put',
                 key: rowKey,
                 bytes: encodeAuthorityRecord({
                   terminal: 'committed',
@@ -2348,7 +2357,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
                 } satisfies AuthorityRecord)
               }
             ]
-          : [{ kind: 'delete' as const, key: rowKey }];
+          : [{ kind: 'delete', key: rowKey }];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2404,6 +2414,16 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         terminal: publishedTerminal
       };
     }
+  }
+
+  override async readCreationRequest(
+    reservationId: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array | undefined> {
+    return this.observeStore('read', async () => {
+      const result = await this.provider.read(creationRequestKey(reservationId), signal);
+      return result.kind === 'found' ? result.value.bytes : undefined;
+    });
   }
 
   override async readCreationTerminal(
@@ -4514,6 +4534,23 @@ function aggregateParticipantPayloadKey(fence: ZLinkAggregateFence, index: numbe
     `${PREFIX}aggregate-participant:${encodeURIComponent(fence.aggregateId.value)}:` +
       `${fence.aggregateGeneration}:${index}:authority`
   );
+}
+
+// Providers apply the same namespace to creation request and authority keys.
+function creationRequestKey(reservationId: string): ZLinkStoreKey {
+  return storeKey(`creation-request:${reservationId}`);
+}
+
+function addCreationRequestDelete(
+  mutations: ZLinkStoreWriteRequest['mutations'][number][],
+  snapshot: AuthorityRecord['snapshot']
+): void {
+  if (snapshot.allocation.objectKind !== 'instance_spot' && snapshot.pendingCreation !== undefined) {
+    mutations.push({
+      kind: 'delete',
+      key: creationRequestKey(snapshot.pendingCreation.reservationId)
+    });
+  }
 }
 
 function creationTerminalKey(operation: ZLinkCreationOperationIdentity) {

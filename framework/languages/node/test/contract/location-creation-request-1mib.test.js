@@ -7,11 +7,16 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
-const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
+const {
+  aggregateDescriptor,
+  userSpotReserveRequest
+} = require('./helpers/location-aggregate-fixture');
 const frameworkInternal = require('../../packages/framework/dist/internal');
 const redisLocations = require('../../packages/framework-locations-redis/dist');
 const etcdLocations = require('../../packages/framework-locations-etcd/dist');
-const { encodeAuthorityKey } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  encodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const etcdAdmin = require('../../packages/framework-locations-etcd/dist/admin');
 const {
   ZLinkInMemoryLocationStore
@@ -19,6 +24,22 @@ const {
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+
+const {
+  ZLinkActorPlacementCoordinator
+} = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
+const {
+  ZLinkUserSpotCreationCoordinator
+} = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
+const {
+  internalFrameworkErrorKind,
+  internalFrameworkWireReply
+} = require('../../packages/framework/dist/runtime/framework-errors-internal');
+const {
+  decodeCreationOperationTerminalV1,
+  enumWireFrameworkErrorCode,
+  enumWireRequestTerminalResult
+} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
 
 const { ZLINK_PROVIDER_MAX_VALUE_BYTES } = frameworkInternal;
 
@@ -28,9 +49,7 @@ function maxRequestFixture() {
   assert.equal(bytes.byteLength, ZLINK_PROVIDER_MAX_VALUE_BYTES);
   return {
     bytes,
-    reference: `inline-v1:${bytes.toString('base64url')}`,
-    sha256: createHash('sha256').update(bytes).digest(),
-    size: BigInt(bytes.byteLength)
+    sha256: createHash('sha256').update(bytes).digest()
   };
 }
 
@@ -44,8 +63,7 @@ function repositoryOver(provider) {
   );
 }
 
-async function reserveMaxRequestActor(store) {
-  const request = maxRequestFixture();
+async function creationTarget(store, spotKind = 'user_spot') {
   const owner = await store.claimOwnerLease('owner-a', 60_000);
   assert.equal(owner.kind, 'claimed');
   const target = {
@@ -56,27 +74,53 @@ async function reserveMaxRequestActor(store) {
   };
   const descriptor = aggregateDescriptor(target, 1);
   descriptor.populationCapacity.actors.limit = 1;
+  descriptor.populationCapacity.spotTypes[0].objectKind = spotKind;
+  descriptor.objectCapabilities[0].objectKind = spotKind;
   descriptor.objectCapabilities = [
-    { objectKind: 'actor', stableType: 'player', policy: 'snapshot', hasSnapshotAdapter: true, limit: 0 }
+    ...descriptor.objectCapabilities,
+    {
+      objectKind: 'actor',
+      stableType: 'player',
+      policy: 'snapshot',
+      hasSnapshotAdapter: true,
+      limit: 0
+    }
   ];
   assert.equal(
     (await store.updateMeshNode(descriptor, frameworkInternal.ZLinkLocationWriteIntent.NewClaim))
       .status,
     frameworkInternal.ZLinkLocationWriteStatus.Stored
   );
-  const key = { kind: 'actor', globalId: 'actor-1mib-request' };
-  const reserved = await store.reserve({
-    key,
+  return target;
+}
+
+function actorRequest(target, bytes) {
+  return {
+    key: { kind: 'actor', globalId: 'actor-creation-request' },
     intent: {
       stableType: 'player',
-      requestContentReference: request.reference,
-      requestSha256: request.sha256,
-      requestEncodedSize: request.size
+      requestBytes: bytes
     },
     target,
     creatingPayload: Buffer.from('creating'),
     capacity: { actors: 1, spots: 0 }
-  });
+  };
+}
+
+function transition(request, reserved) {
+  return {
+    key: request.key,
+    reservationId: reserved.reservationId,
+    expectedStoreVersion: reserved.creating.storeVersion.value,
+    target: request.target
+  };
+}
+
+async function reserveMaxRequestActor(store, provider) {
+  const request = maxRequestFixture();
+  const placement = actorRequest(await creationTarget(store), request.bytes);
+  const { key } = placement;
+  const reserved = await store.reserve(placement);
   // The 1 MiB request must be storable: reserve is expected to succeed.
   assert.equal(reserved.kind, 'reserved');
   const snapshot = await store.readAuthority(encodeAuthorityKey(key.kind, key.globalId));
@@ -89,27 +133,30 @@ async function reserveMaxRequestActor(store) {
   assert.deepEqual(stored, request.bytes);
   assert.equal(BigInt(stored.byteLength), snapshot.pendingCreation.requestEncodedSize);
   assert.deepEqual(createHash('sha256').update(stored).digest(), request.sha256);
-  // Actor creation completes through completeCreation (commit is rejected for Actors).
-  const terminalEnvelope = Buffer.from(
-    fs.readFileSync(path.resolve(__dirname, 'fixtures/creation-terminal-node.hex'), 'utf8').trim(),
-    'hex'
-  );
+  if (provider !== undefined) {
+    const row = await provider.read({ value: `creation-request:${reserved.reservationId}` });
+    assert.equal(row.kind, 'found');
+    assert.deepEqual(Buffer.from(row.value.bytes), request.bytes);
+    assert.equal(row.value.expiresAt, undefined);
+  }
   const committed = await store.completeCreation({
-    key,
-    reservationId: reserved.reservationId,
-    expectedStoreVersion: reserved.creating.storeVersion.value,
-    target,
+    ...transition(placement, reserved),
     completion: {
       kind: 'created',
       readyPayload: Buffer.from('ready'),
       terminal: {
+        ...terminalPublication(),
         operation: {
           sourceNodeRid: { toHex: () => '00ff10', toString: () => 'source-node' },
           sourceNodeGeneration: 7n,
           operationId: { high: 0x1n, low: 0xabcdefn }
         },
-        terminalEnvelope,
-        operationDeadline: new Date(Date.now() + 60_000)
+        terminalEnvelope: Buffer.from(
+          fs
+            .readFileSync(path.resolve(__dirname, 'fixtures/creation-terminal-node.hex'), 'utf8')
+            .trim(),
+          'hex'
+        )
       }
     }
   });
@@ -118,6 +165,7 @@ async function reserveMaxRequestActor(store) {
   assert.equal(ready.kind, 'snapshot');
   assert.equal(ready.allocation.state, 'active');
   assert.equal(ready.pendingCreation, undefined);
+  await assertNoCreationRequests(store, reserved, provider);
 }
 
 test('1 MiB creation request authority record: in-memory authority store', async () => {
@@ -125,7 +173,8 @@ test('1 MiB creation request authority record: in-memory authority store', async
 });
 
 test('1 MiB creation request authority record: in-memory provider', async () => {
-  await reserveMaxRequestActor(repositoryOver(new ZLinkInMemoryProviderLocationStore()));
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  await reserveMaxRequestActor(repositoryOver(provider), provider);
 });
 
 test('1 MiB creation request authority record: redis provider', async (t) => {
@@ -137,7 +186,7 @@ test('1 MiB creation request authority record: redis provider', async (t) => {
     keyPrefix: prefix
   });
   try {
-    await reserveMaxRequestActor(repositoryOver(provider));
+    await reserveMaxRequestActor(repositoryOver(provider), provider);
   } finally {
     await provider.dispose();
     let cursor = '0';
@@ -154,7 +203,10 @@ test(
   '1 MiB creation request authority record: etcd provider',
   { skip: process.env.ZLINK_ETCD_TEST_ENDPOINT === undefined },
   async () => {
-    const endpoint = `http://${process.env.ZLINK_ETCD_TEST_ENDPOINT}`;
+    const configuredEndpoint = process.env.ZLINK_ETCD_TEST_ENDPOINT;
+    const endpoint = configuredEndpoint.includes('://')
+      ? configuredEndpoint
+      : `http://${configuredEndpoint}`;
     const namespace = `creation-1mib-${process.pid}-${Date.now()}`;
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zlink-etcd-1mib-'));
     const config = path.join(directory, 'etcd.json');
@@ -167,10 +219,290 @@ test(
         namespace,
         operationTimeoutMs: 10_000
       });
-      await reserveMaxRequestActor(repositoryOver(provider));
+      await reserveMaxRequestActor(repositoryOver(provider), provider);
     } finally {
       if (provider !== undefined) await provider.dispose();
       fs.rmSync(directory, { recursive: true, force: true });
     }
   }
 );
+
+function terminalPublication() {
+  return {
+    operation: {
+      sourceNodeRid: 'source-node',
+      sourceNodeGeneration: 7n,
+      operationId: { high: 0x1n, low: 0xabcdefn }
+    },
+    operationDeadline: new Date(Date.now() + 60_000)
+  };
+}
+
+async function assertNoCreationRequests(store, reserved, provider) {
+  assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
+  if (provider !== undefined) {
+    const scan = await provider.scan({ prefix: 'creation-request:', limit: 100 });
+    assert.equal(scan.kind, 'page');
+    assert.deepEqual(
+      scan.value.items.map(({ key }) => key.value),
+      []
+    );
+    assert.equal(scan.value.nextCursor, undefined);
+  }
+}
+
+function creationCommand(request, reserved, publication) {
+  const { key, target, intent, capacity } = request;
+  return {
+    actorId: key.globalId,
+    spotId: key.globalId,
+    stableType: intent.stableType,
+    correlation: 1n,
+    operation: publication.operation.operationId,
+    sourceNodeRid: publication.operation.sourceNodeRid,
+    sourceNodeGeneration: publication.operation.sourceNodeGeneration,
+    deadlineUnixMs: BigInt(publication.operationDeadline.getTime()),
+    reservation: {
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value,
+      objectGeneration: reserved.creating.objectGeneration,
+      authorityOwnerGeneration: reserved.creating.authorityOwnerGeneration,
+      targetNodeRid: target.nodeRid,
+      targetNodeGeneration: target.nodeLifecycleGeneration,
+      targetOwnerId: target.owner.ownerId,
+      targetOwnerLeaseGeneration: target.owner.leaseGeneration,
+      pendingCapacityDelta: key.kind === 'actor' ? capacity.actors : capacity.spots
+    }
+  };
+}
+
+for (const kind of ['actor', 'user_spot']) {
+  for (const damage of ['missing', 'length', 'sha256', 'reference']) {
+    test(`${kind} creation records FAILED on ${damage} without running the factory`, async () => {
+      const provider = new ZLinkInMemoryProviderLocationStore();
+      const store = repositoryOver(provider);
+      const target = await creationTarget(store);
+      const request =
+        kind === 'actor'
+          ? actorRequest(target, Buffer.from([0x00, 0xff]))
+          : userSpotReserveRequest('creation-request-spot', target);
+      const reserved = await store.reserve(request);
+      assert.equal(reserved.kind, 'reserved');
+      let commandReservation = reserved;
+      if (damage === 'reference') {
+        const rowKey = {
+          value: `authority\0${kind === 'actor' ? 'actor' : 'spot'}\0${request.key.globalId}`
+        };
+        const row = await provider.read(rowKey);
+        assert.equal(row.kind, 'found');
+        const record = JSON.parse(Buffer.from(row.value.bytes).toString());
+        record.pendingCreation.requestContentReference = 'unsupported-reference';
+        const write = await provider.write({
+          conditions: [{ kind: 'version', key: rowKey, expected: row.value.version }],
+          mutations: [{ kind: 'put', key: rowKey, bytes: Buffer.from(JSON.stringify(record)) }]
+        });
+        assert.equal(write.kind, 'applied');
+        commandReservation = {
+          ...reserved,
+          creating: { ...reserved.creating, storeVersion: write.putVersions[0].version }
+        };
+      } else {
+        const requestKey = { value: `creation-request:${reserved.reservationId}` };
+        const write = await provider.write({
+          conditions: [],
+          mutations: [
+            damage === 'missing'
+              ? { kind: 'delete', key: requestKey }
+              : {
+                  kind: 'put',
+                  key: requestKey,
+                  bytes: Buffer.alloc(
+                    request.intent.requestBytes.length + (damage === 'length' ? 1 : 0),
+                    42
+                  )
+                }
+          ]
+        });
+        assert.equal(write.kind, 'applied');
+      }
+      const publication = terminalPublication();
+      const command = creationCommand(request, commandReservation, publication);
+      const coordinator =
+        kind === 'actor'
+          ? new ZLinkActorPlacementCoordinator({ store })
+          : new ZLinkUserSpotCreationCoordinator({ store });
+      const expectedFailure = kind === 'actor' ? 'actorCreateFailed' : 'spotCreateFailed';
+      let factoryCalls = 0;
+      const invoke = () =>
+        coordinator.handleRemoteCreate(
+          command,
+          async () => {
+            factoryCalls += 1;
+          },
+          ...(kind === 'actor' ? [new AbortController().signal] : [])
+        );
+      await assert.rejects(
+        invoke,
+        (error) => internalFrameworkErrorKind(error) === expectedFailure
+      );
+      assert.equal(factoryCalls, 0);
+
+      const terminal = await store.readCreationTerminal(publication.operation);
+      assert.equal(terminal.kind, 'found');
+      const decoded = decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+        effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
+        effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
+      });
+      const expectedReply = internalFrameworkWireReply(expectedFailure);
+      assert.equal(
+        enumWireRequestTerminalResult(decoded.terminalResult),
+        expectedReply.terminalResult
+      );
+      assert.equal(enumWireFrameworkErrorCode(decoded.failureCode), expectedReply.failureCode);
+      assert.equal(decoded.hasCreation, 'false');
+      assert.equal(
+        (await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId))).kind,
+        'missing'
+      );
+      await assertNoCreationRequests(store, reserved, provider);
+      if (kind === 'user_spot') {
+        await assert.rejects(
+          invoke,
+          (error) => internalFrameworkErrorKind(error) === expectedFailure
+        );
+        assert.equal(factoryCalls, 0);
+      }
+    });
+  }
+}
+
+for (const backend of ['authority', 'provider']) {
+  for (const action of ['commit', 'reject', 'abort', 'stale reclaim', 'owner removal']) {
+    test(`${backend} removes creation request on ${action}`, async () => {
+      const provider =
+        backend === 'provider' ? new ZLinkInMemoryProviderLocationStore() : undefined;
+      const store =
+        provider === undefined ? new ZLinkInMemoryLocationStore() : repositoryOver(provider);
+      const target = await creationTarget(store);
+      const request =
+        action === 'reject'
+          ? actorRequest(target, Buffer.from([0x00, 0xff]))
+          : userSpotReserveRequest('creation-request-spot', target);
+      const reserved = await store.reserve(request);
+      assert.equal(reserved.kind, 'reserved');
+      assert.deepEqual(
+        Buffer.from(await store.readCreationRequest(reserved.reservationId)),
+        request.intent.requestBytes
+      );
+      const completion = transition(request, reserved);
+      switch (action) {
+        case 'commit':
+          assert.equal(
+            (await store.commit({ ...completion, readyPayload: Buffer.from('ready') })).kind,
+            'committed'
+          );
+          break;
+        case 'reject': {
+          const coordinator = new ZLinkActorPlacementCoordinator({ store });
+          const result = await coordinator.handleRemoteCreate(
+            creationCommand(request, reserved, terminalPublication()),
+            async () => ({ result: 'rejected' }),
+            new AbortController().signal
+          );
+          assert.equal(result.tail.createResult, 'rejected');
+          break;
+        }
+        case 'abort':
+          assert.equal((await store.abort(completion)).kind, 'aborted');
+          break;
+        case 'stale reclaim': {
+          const authorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
+          assert.equal(
+            await store.removeMeshNode(
+              { meshName: target.meshName, rid: target.nodeRid },
+              target.owner
+            ),
+            frameworkInternal.ZLinkLocationWriteStatus.Stored
+          );
+          assert.equal(
+            await store.releaseEndedReservation(authorityKey, completion.expectedStoreVersion),
+            true
+          );
+          break;
+        }
+        case 'owner removal':
+          assert.equal(await store.removeAllByOwner(target.owner), 1n);
+          break;
+      }
+      await assertNoCreationRequests(store, reserved, provider);
+    });
+  }
+}
+
+test('reservation batch writes the exact creation request key with Missing and Put', async (t) => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const store = repositoryOver(provider);
+  const target = await creationTarget(store);
+  const request = actorRequest(target, Buffer.from([0x00, 0xff]));
+  const write = t.mock.method(provider, 'write');
+  const reservation = await store.reserve(request);
+  assert.equal(reservation.kind, 'reserved');
+  assert.equal(write.mock.callCount(), 1);
+  const [batch] = write.mock.calls[0].arguments;
+  const requestKey = { value: `creation-request:${reservation.reservationId}` };
+  assert.deepEqual(
+    batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request:')),
+    [{ kind: 'missing', key: requestKey }]
+  );
+  assert.deepEqual(
+    batch.mutations.filter(({ key }) => key.value.startsWith('creation-request:')),
+    [{ kind: 'put', key: requestKey, bytes: request.intent.requestBytes }]
+  );
+  const [authority] = batch.mutations.filter(({ key }) => key.value.startsWith('authority\0'));
+  assert.equal(authority.kind, 'put');
+  assert.equal(
+    JSON.parse(Buffer.from(authority.bytes).toString()).pendingCreation.reservationId,
+    reservation.reservationId
+  );
+});
+
+test('Instance Spot cold activation keeps its Relocation Store reference', async (t) => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const store = repositoryOver(provider);
+  const target = await creationTarget(store, 'instance_spot');
+  const base = userSpotReserveRequest('cold-activating-spot', target);
+  const receipt = {
+    requestContentReference: 'relocation:activation-recovery',
+    requestSha256: createHash('sha256').update('activation-recovery').digest(),
+    requestEncodedSize: BigInt(Buffer.byteLength('activation-recovery'))
+  };
+  const request = {
+    ...base,
+    key: { ...base.key, kind: 'instance_spot' },
+    intent: { stableType: base.intent.stableType, ...receipt },
+    capacity: {
+      ...base.capacity,
+      spotType: { ...base.capacity.spotType, objectKind: 'instance_spot' }
+    }
+  };
+  const write = t.mock.method(provider, 'write');
+  const reserved = await store.reserve(request);
+  assert.equal(reserved.kind, 'reserved');
+  assert.deepEqual(reserved.creating.pendingCreation, {
+    reservationId: reserved.reservationId,
+    ...receipt
+  });
+  await assertNoCreationRequests(store, reserved, provider);
+  assert.equal((await store.abort(transition(request, reserved))).kind, 'aborted');
+  for (const call of write.mock.calls) {
+    const [batch] = call.arguments;
+    assert.deepEqual(
+      batch.conditions.filter(({ key }) => key?.value.startsWith('creation-request:')),
+      []
+    );
+    assert.deepEqual(
+      batch.mutations.filter(({ key }) => key.value.startsWith('creation-request:')),
+      []
+    );
+  }
+});

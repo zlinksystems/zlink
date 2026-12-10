@@ -46,9 +46,7 @@ async function createReadyActor(repository, actorId, stableType, target, readyPa
     key,
     intent: {
       stableType,
-      requestContentReference: actorId,
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1, 1)
     },
     target,
     creatingPayload: Buffer.from('creating'),

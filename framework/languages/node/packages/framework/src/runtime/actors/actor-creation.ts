@@ -206,6 +206,7 @@ export class ZLinkActorCreationCoordinator {
             actorType,
             toFrameworkActorRef(actorRef, meshName),
             nativeActorNode.status().lifecycleGeneration,
+            createRequest.nativeRequest?.data() ?? Buffer.alloc(0),
             signal
           );
         }

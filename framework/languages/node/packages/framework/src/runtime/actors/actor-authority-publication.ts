@@ -1,5 +1,4 @@
 import { routingIdsEqual } from '../routing-id';
-import { createHash } from 'node:crypto';
 import type { ActorRef } from '../../contracts';
 import { ZLinkSpotKind } from '../../contracts';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
@@ -36,12 +35,11 @@ export interface ZLinkActorAuthorityIdentity {
  */
 export async function publishInitialActorAuthority(
   store: ZLinkObjectCreationStore,
-  identity: ZLinkActorAuthorityIdentity,
+  identity: ZLinkActorAuthorityIdentity & { readonly requestBytes?: Uint8Array },
   signal?: AbortSignal
 ): Promise<ZLinkAuthoritySnapshot> {
   const creatingPayload = encodeActorAuthorityIdentity({ ...identity, state: 'creating' });
   const readyPayload = encodeActorAuthorityIdentity({ ...identity, state: 'ready' });
-  const digest = createHash('sha256').update(readyPayload).digest();
   const target = {
     meshName: identity.meshName,
     nodeRid: identity.actor.nodeRid,
@@ -51,12 +49,7 @@ export async function publishInitialActorAuthority(
   const reserved = await store.reserve(
     {
       key: { kind: 'actor', globalId: identity.actor.actorId },
-      intent: {
-        stableType: identity.actorType,
-        requestContentReference: `sha256:${digest.toString('hex')}`,
-        requestSha256: digest,
-        requestEncodedSize: BigInt(readyPayload.byteLength)
-      },
+      intent: { stableType: identity.actorType, requestBytes: identity.requestBytes ?? Buffer.alloc(0) },
       target,
       creatingPayload,
       capacity: { actors: 1, spots: 0 }

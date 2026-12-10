@@ -221,6 +221,13 @@ export class ZLinkInMemoryLocationStore
     return this.authority.completeCreation(request, signal);
   }
 
+  async readCreationRequest(
+    reservationId: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array | undefined> {
+    return this.authority.readCreationRequest(reservationId, signal);
+  }
+
   async readCreationTerminal(
     operation: ZLinkCreationOperationIdentity,
     signal?: AbortSignal

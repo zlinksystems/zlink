@@ -86,7 +86,7 @@ test('owner lease claim preserves an error before a late provider commit', async
 
 for (const invalid of [
   { bytes: Uint8Array.of(2), retentionMs: 0 },
-  { bytes: new Uint8Array(1024 * 1024 + 1) }
+  { bytes: new Uint8Array(internal.ZLINK_PROVIDER_MAX_VALUE_BYTES + 1) }
 ]) {
   test(`invalid Store batch leaves all values and versions unchanged (${invalid.retentionMs ?? 'size'})`, async () => {
     const store = new internal.ZLinkInMemoryProviderLocationStore();
@@ -172,7 +172,7 @@ test('in-memory Store limits each encoded scan page and preserves the snapshot',
     await store.write({
       conditions: [],
       mutations: [
-        { kind: 'put', key: { value: `page/${index}` }, bytes: new Uint8Array(1024 * 1024) }
+        { kind: 'put', key: { value: `page/${index}` }, bytes: new Uint8Array(internal.ZLINK_PROVIDER_MAX_VALUE_BYTES) }
       ]
     });
   }
