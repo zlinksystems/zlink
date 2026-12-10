@@ -26,7 +26,7 @@
 
 | 항목 | 기준 |
 |------|------|
-| 측정 모델 | time-based, 패턴별 phase: ready → active. active에서 throughput과 latency를 함께 측정한다 |
+| 측정 모델 | time-based, 패턴별 phase: ready → active → paced latency(§5.1). throughput은 active에서, latency는 paced latency phase에서만 측정한다 |
 | throughput | `recv_count / duration_seconds` — echo 패턴: `ops/s`, one-way 패턴: `msg/s` |
 | latency | paced latency phase(§5.1)에서 수신된 메시지의 내장 timestamp(header) 기반 집계다 |
 | 대표값 | median (runs > 1) |
