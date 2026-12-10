@@ -2,7 +2,6 @@
 #pragma once
 
 #include "runtime/execution/state_lane.hpp"
-#include <atomic>
 #include <cassert>
 #include <limits>
 
@@ -11,6 +10,7 @@
 
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/spots/actor_handoff_identity.hpp"
 #include "runtime/spots/message_follow_suppression_registry.hpp"
 
 #include <chrono>
@@ -149,6 +149,7 @@ struct handoff_packet_t
     std::map<std::string, std::string> metadata;
     bool is_request = false;
     std::shared_ptr<runtime::serial_application_record_t> application_record;
+    handoff_identity_t identity;
 };
 
 /* These framework-owned metadata keys preserve the routing context needed by
@@ -156,18 +157,6 @@ struct handoff_packet_t
  * public context projection filters the __zlink namespace. */
 inline constexpr char actor_request_id_key[] = "__zlink.actorRequestId";
 
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-inline std::atomic_uint actor_handoff_metadata_writes{0};
-#endif
-
-inline constexpr std::string_view actor_handoff_source_node_key = "__zlink.actorHandoffSourceNode";
-/* The node that parked the request and holds its pending handoff entry (the
- * original reply token). The handoff terminal must return HERE — the source
- * node key above names the original requester, which only coincides with the
- * parking node when the requester was local to the current owner. A terminal
- * sent to a remote requester finds no pending entry and the reply is lost. */
-inline constexpr std::string_view actor_handoff_parking_node_key =
-  "__zlink.actorHandoffParkingNode";
 inline constexpr std::string_view actor_handoff_route_actor_id_key =
   "__zlink.actorHandoffRouteActorId";
 inline constexpr std::string_view actor_handoff_route_object_generation_key =
@@ -181,11 +170,6 @@ inline constexpr std::string_view actor_handoff_route_authority_generation_key =
 inline constexpr std::string_view actor_handoff_route_lease_generation_key =
   "__zlink.actorHandoffRouteLeaseGeneration";
 inline constexpr std::string_view actor_handoff_hop_count_key = "__zlink.actorHandoffHopCount";
-inline constexpr std::string_view actor_handoff_operation_high_key =
-  "__zlink.actorHandoffOperationHigh";
-inline constexpr std::string_view actor_handoff_operation_low_key =
-  "__zlink.actorHandoffOperationLow";
-inline constexpr std::string_view actor_handoff_reply_route_key = "__zlink.actorHandoffReplyRoute";
 inline constexpr std::string_view actor_handoff_deadline_key = "__zlink.actorHandoffDeadline";
 
 struct actor_move_completion_t

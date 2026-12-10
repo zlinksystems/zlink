@@ -598,8 +598,7 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     node->actor_generations.emplace (actor_key, 1);
     node->actor_types_by_id.emplace ("seal-dedup-actor", "player");
     std::atomic_uint32_t executions{0};
-    runtime::protocol::wire_operation_id_t delivered_operation;
-    std::uint64_t delivered_reply_route = 0;
+    std::shared_ptr<runtime::serial_application_record_t> delivered_record;
     spot->handlers.push_back (
       spot_handler_descriptor_t{spot_handler_kind_t::actor_request, "SessionIdentityRequest", "",
                                 std::type_index (typeid (int)), std::type_index (typeid (void)),
@@ -608,11 +607,9 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
       [&] (void *, void *, service_provider_t &, serializer_registry_t &,
            const zlink::message_t &payload,
            const spot_inbound_message_t &metadata) -> task_t<zlink::message_t> {
-          delivered_operation = runtime::protocol::wire_operation_id_t{
-            std::stoull (metadata.values.at (std::string (actor_handoff_operation_high_key))),
-            std::stoull (metadata.values.at (std::string (actor_handoff_operation_low_key)))};
-          delivered_reply_route =
-            std::stoull (metadata.values.at (std::string (actor_handoff_reply_route_key)));
+          EXPECT_FALSE (metadata.contains (actor_handoff_operation_high_key));
+          EXPECT_FALSE (metadata.contains (actor_handoff_operation_low_key));
+          EXPECT_FALSE (metadata.contains (actor_handoff_reply_route_key));
           executions.fetch_add (1, std::memory_order_relaxed);
           co_return payload;
       });
@@ -717,6 +714,7 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
               EXPECT_EQ (*record.actor_route, accepted_body->target);
           {
               std::lock_guard lock (received_mutex);
+              delivered_record = record.application_record;
               received_actor_route = accepted_body->target;
               received_source = record.source_node_rid;
               received_session = record.source_session_rid;
@@ -789,8 +787,8 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     ASSERT_TRUE (second) << (second.error () ? second.error ()->what () : "");
     EXPECT_EQ (second.value ().decode<std::string> (), "second-session-result");
     EXPECT_EQ (executions.load (std::memory_order_relaxed), 2u);
-    const auto original = delivered_operation;
-    const auto original_reply_route = delivered_reply_route;
+    protocol::wire_operation_id_t original;
+    std::uint64_t original_reply_route = 0;
     std::optional<protocol::actor_route_fence_t> original_route;
     std::optional<zlink::routing_id_t> original_source;
     std::optional<zlink::routing_id_t> original_session;
@@ -803,6 +801,13 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
         original_session = received_session;
         original_binding_generation = received_binding_generation;
         original_session_sequence = received_session_sequence;
+        ASSERT_TRUE (delivered_record && delivered_record->actor_handoff_identity);
+        const auto &identity = *delivered_record->actor_handoff_identity;
+        ASSERT_TRUE (identity.can_settle ());
+        EXPECT_EQ (identity.source_owner_node, original_source);
+        EXPECT_EQ (identity.parking_node, source_state->routing_id);
+        original = identity.request->operation;
+        original_reply_route = identity.request->reply_route_id;
         EXPECT_EQ (original, received_operation);
         EXPECT_EQ (original_reply_route, received_reply_route);
     }
@@ -901,6 +906,13 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     ASSERT_TRUE (low_result.value ());
     EXPECT_EQ (low_result.value ()->parse_json<std::string> (), "other-low-result");
     EXPECT_EQ (executions.load (std::memory_order_relaxed), 4u);
+    for (const auto operation : {protocol::wire_operation_id_t{0, 0xc161},
+                                 protocol::wire_operation_id_t{0xc161, 0}}) {
+        const auto one_word = replay (operation, "one-word-operation");
+        ASSERT_TRUE (one_word && one_word.value ());
+        EXPECT_EQ (one_word.value ()->parse_json<std::string> (), "one-word-operation");
+    }
+    EXPECT_EQ (executions.load (std::memory_order_relaxed), 6u);
 }
 
 // An Actor that just relocated to this node is bound with its new exact route

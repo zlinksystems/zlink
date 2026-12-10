@@ -318,6 +318,9 @@ task_t<void> spot_node_runtime_t::seal_actor_application_suffix (const actor_ref
                                                     : header.value ().metadata.values ();
               packet.is_request = kind == runtime::protocol::frozen_record_kind_t::actor_request;
           });
+        packet.identity = record->actor_handoff_identity
+                            ? *record->actor_handoff_identity
+                            : read_handoff_identity (packet.metadata);
         packet.application_record = std::move (record);
         preserved.push_back (std::move (packet));
     }
@@ -571,10 +574,7 @@ task_t<void> spot_node_runtime_t::fast_fail_reconcile_backlog_core (
         for (auto &packet : backlog) {
             if (!packet.is_request)
                 continue;
-            spot_inbound_message_t metadata;
-            metadata.content_type = std::move (packet.content_type);
-            metadata.values = std::move (packet.metadata);
-            const auto terminal_route = handoff_terminal_route (metadata.values);
+            const auto terminal_route = handoff_terminal_route (packet.identity, packet.metadata);
             if (!terminal_route)
                 continue;
             const auto failure = result_t<zlink::message_t>::failure (

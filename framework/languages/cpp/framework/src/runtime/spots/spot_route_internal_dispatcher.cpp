@@ -448,7 +448,8 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
         for (auto &packet : request.handoff_backlog) {
             handoff_backlog.push_back (handoff_packet_t{
               std::move (packet.packet_name_value), std::move (packet.payload),
-              std::move (packet.content_type), std::move (packet.metadata), packet.is_request});
+              std::move (packet.content_type), std::move (packet.metadata), packet.is_request,
+              {}, std::move (packet.identity)});
         }
         struct activate_core_transfer_t
         {

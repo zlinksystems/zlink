@@ -3,6 +3,7 @@
 
 #include <zlink/framework/contracts/spots/spot.hpp>
 #include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/spots/actor_handoff_identity.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 
@@ -231,6 +232,9 @@ struct serial_application_record_t
         }
         return std::get<frozen_t> (_storage);
     }
+    // Retained across invocation materialization and same-node suffix replay.
+    // The original application header and canonical journal keep their existing encoding.
+    std::optional<detail::handoff_identity_t> actor_handoff_identity;
     std::shared_ptr<serial_application_target_t> target;
     serial_application_admission_t admission;
     std::function<void (result_t<void>)> retire_invocation;

@@ -4,6 +4,8 @@
 
 #include "runtime/spots/spot_route_packets.hpp"
 
+#include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/spots/actor_transfer_coordinator.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <nlohmann/json.hpp>
@@ -240,14 +242,75 @@ void from_json (const nlohmann::json &json, spot_actor_admission_route_reply_t &
     value.payload = decode_base64_field (json, packet_field::payload);
 }
 
+void write_handoff_identity (handoff_metadata_t &metadata, const handoff_identity_t &identity)
+{
+    if (!identity.project_to_wire)
+        return;
+    const auto stamp = [&] (std::string_view key, std::string value) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        actor_handoff_metadata_writes.fetch_add (1, std::memory_order_relaxed);
+#endif
+        metadata.insert_or_assign (std::string (key), std::move (value));
+    };
+    stamp (actor_handoff_source_node_key, identity.source_owner_node->to_hex ());
+    stamp (actor_handoff_parking_node_key, identity.parking_node->to_hex ());
+    stamp (actor_handoff_operation_high_key, std::to_string (identity.request->operation.high));
+    stamp (actor_handoff_operation_low_key, std::to_string (identity.request->operation.low));
+    stamp (actor_handoff_reply_route_key, std::to_string (identity.request->reply_route_id));
+}
+
+void stamp_handoff_actor_route (handoff_metadata_t &metadata,
+                                const runtime::protocol::actor_route_fence_t &route,
+                                std::optional<std::uint64_t> hop_count)
+{
+    metadata[std::string (actor_handoff_route_actor_id_key)] = route.actor_id;
+    metadata[std::string (actor_handoff_route_object_generation_key)] =
+      std::to_string (route.object_generation);
+    metadata[std::string (actor_handoff_route_target_node_key)] =
+      zlink::routing_id_t::from (route.target_node_routing_id).to_hex ();
+    metadata[std::string (actor_handoff_route_target_node_generation_key)] =
+      std::to_string (route.target_node_generation);
+    metadata[std::string (actor_handoff_route_authority_generation_key)] =
+      std::to_string (route.authority_owner_generation);
+    metadata[std::string (actor_handoff_route_lease_generation_key)] =
+      std::to_string (route.owner_lease_generation);
+    if (hop_count)
+        metadata[std::string (actor_handoff_hop_count_key)] = std::to_string (*hop_count);
+}
+
+runtime::messaging::message_parts_t encode_legacy_handoff_terminal (
+  runtime::messaging::envelope_header_t header,
+  const handoff_identity_t &identity,
+  const runtime::protocol::actor_route_fence_t &source_fence,
+  const result_t<zlink::message_t> &terminal)
+{
+    handoff_metadata_t metadata;
+    write_handoff_identity (metadata, identity);
+    if (!source_fence.actor_id.empty ())
+        stamp_handoff_actor_route (metadata, source_fence);
+    metadata.insert_or_assign ("__zlink.actorHandoffTerminalSuccess", terminal ? "1" : "0");
+    if (!terminal) {
+        metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorKind",
+                                   std::to_string (static_cast<int> (terminal.error_kind ())));
+        metadata.insert_or_assign ("__zlink.actorHandoffTerminalErrorMessage",
+                                   terminal.error () ? terminal.error ()->what ()
+                                                     : "Actor handoff request failed");
+    }
+    header.metadata = std::move (metadata);
+    auto body = terminal ? terminal.value ().copy () : zlink::message_t{};
+    return runtime::messaging::envelope_codec_t{}.encode_raw_body_parts (header, std::move (body));
+}
+
 void to_json (nlohmann::json &json, const spot_actor_handoff_packet_t &value)
 {
+    auto metadata = value.metadata;
+    write_handoff_identity (metadata, value.identity);
     json = nlohmann::json{
       {packet_field::packetName, value.packet_name_value},
       {packet_field::payload, zlink::framework::detail::base64_encode (
                                 std::as_bytes (std::span<const std::uint8_t> (value.payload)))},
       {packet_field::contentType, value.content_type},
-      {packet_field::metadata, value.metadata},
+      {packet_field::metadata, metadata},
       {packet_field::isRequest, value.is_request}};
 }
 
@@ -258,6 +321,7 @@ void from_json (const nlohmann::json &json, spot_actor_handoff_packet_t &value)
     value.content_type = json.value (packet_field::contentType, "");
     value.metadata = json.value (packet_field::metadata, std::map<std::string, std::string>{});
     value.is_request = json.value (packet_field::isRequest, false);
+    value.identity = read_handoff_identity (value.metadata);
 }
 
 void to_json (nlohmann::json &json, const spot_actor_commit_route_request_t &value)
@@ -548,7 +612,8 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
   std::string_view packet_name,
   const zlink::message_t &payload,
   const spot_inbound_message_t &metadata,
-  std::optional<runtime::protocol::actor_route_fence_t> target_fence)
+  std::optional<runtime::protocol::actor_route_fence_t> target_fence,
+  const handoff_identity_t *identity)
 {
     std::uint8_t message_follow_hop_count = 0;
     if (const auto hop = metadata.find (runtime::protocol::message_follow_hop_count_metadata_key)) {
@@ -568,6 +633,9 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
             || target_fence->owner_lease_generation == 0)) {
         throw std::invalid_argument ("Actor packet target fence does not match the target Actor");
     }
+    auto wire_metadata = metadata.values;
+    if (identity)
+        write_handoff_identity (wire_metadata, *identity);
     return spot_actor_packet_route_request_t{
       .actor_node_rid = std::string (actor_ref.node_rid ().value ()),
       .actor_type =
@@ -582,7 +650,7 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
       .packet_name_value = std::string (packet_name),
       .content_type = metadata.content_type,
       .message_follow_hop_count = message_follow_hop_count,
-      .metadata = metadata.values,
+      .metadata = std::move (wire_metadata),
       .payload = payload.to_bytes ()};
 }
 

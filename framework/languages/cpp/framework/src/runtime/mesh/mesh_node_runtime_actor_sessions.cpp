@@ -243,18 +243,12 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
                 && !header.correlation_id.empty ()) {
                 metadata.values.insert_or_assign ("__zlink.actorRequestId", header.correlation_id);
             }
+            std::optional<handoff_identity_t> outgoing_identity;
             if (header.kind == runtime::messaging::message_kind_t::request
                 && (original_operation.high != 0 || original_operation.low != 0)) {
-                metadata.values[std::string (detail::actor_handoff_source_node_key)] =
-                  source_node.to_hex ();
-                metadata.values[std::string (detail::actor_handoff_parking_node_key)] =
-                  local_routing_id->to_hex ();
-                metadata.values[std::string (detail::actor_handoff_operation_high_key)] =
-                  std::to_string (original_operation.high);
-                metadata.values[std::string (detail::actor_handoff_operation_low_key)] =
-                  std::to_string (original_operation.low);
-                metadata.values[std::string (detail::actor_handoff_reply_route_key)] =
-                  std::to_string (original_reply_route_id);
+                outgoing_identity = handoff_identity_t{
+                  source_node, *local_routing_id,
+                  handoff_identity_t::request_t{original_operation, original_reply_route_id}, true};
             }
             metadata.values[std::string (message_follow_path_key)] =
               std::move (follow_path.value ().encoded);
@@ -271,7 +265,8 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
             request_header.deadline = header.deadline;
             auto request = make_spot_actor_packet_route_request (
               follow_target.actor, follow_target.route.spot_id, header.message_name, payload,
-              metadata, follow_target.target_fence);
+              metadata, follow_target.target_fence,
+              outgoing_identity ? &*outgoing_identity : nullptr);
             auto request_parts =
               codec.encode_envelope_parts (request_header, request, *_serializers);
             const auto target_generation = co_await spot_runtime.resolve_spot_generation (

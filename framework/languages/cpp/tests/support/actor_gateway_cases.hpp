@@ -119,6 +119,7 @@ int actor_native_terminal_cause (std::string_view cause,
                                  zlink::framework::message_flow_log_mode_t mode,
                                  bool meter);
 int stable_actor_request_skips_handoff_metadata_writes ();
+int native_handoff_terminal_races ();
 int local_relay_failure_returns_without_waiting_for_handoff_deadline ();
 int local_relay_preserves_handoff_request_route (bool has_original_operation,
                                                  bool expire_native = false,

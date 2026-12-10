@@ -264,19 +264,9 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                     fail_handoff_backlog (_state, std::move (discarded));
                     continue;
                 }
-                const auto handoff_source =
-                  handoff_routing_id (packet.metadata, actor_handoff_source_node_key);
                 const auto handoff_route = handoff_actor_route (packet.metadata);
                 const auto handoff_hop = handoff_u64 (packet.metadata, actor_handoff_hop_count_key);
-                const auto handoff_operation_high =
-                  handoff_u64 (packet.metadata, actor_handoff_operation_high_key);
-                const auto handoff_operation_low =
-                  handoff_u64 (packet.metadata, actor_handoff_operation_low_key);
-                const auto handoff_reply_route =
-                  handoff_u64 (packet.metadata, actor_handoff_reply_route_key);
-                const bool preserves_terminal_route = handoff_source && handoff_operation_high
-                                                      && handoff_operation_low
-                                                      && handoff_reply_route;
+                const bool preserves_terminal_route = packet.identity.can_forward ();
                 const bool preserves_stale_route =
                   handoff_route && handoff_hop && *handoff_hop <= 8;
                 runtime::messaging::envelope_header_t header;
@@ -285,6 +275,7 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                 header.channel_name = "actor";
                 header.message_name = std::move (packet.packet_name);
                 header.content_type = std::move (packet.content_type);
+                write_handoff_identity (packet.metadata, packet.identity);
                 header.metadata = std::move (packet.metadata);
                 if (const auto deadline =
                       header.metadata.find (std::string (actor_handoff_deadline_key));
@@ -302,16 +293,15 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                     const auto reply = co_await late_handoff_relay (
                       source_actor, header, zlink::message_t::from (std::move (packet.payload)),
                       std::chrono::seconds (30),
-                      preserves_terminal_route ? *handoff_source
+                      preserves_terminal_route ? *packet.identity.source_owner_node
                                                : zlink::routing_id_t::from (std::uint32_t{0}),
                       preserves_stale_route ? *handoff_route
                                             : runtime::protocol::actor_route_fence_t{},
                       preserves_stale_route ? static_cast<std::uint8_t> (*handoff_hop) : 0,
                       preserves_terminal_route
-                        ? runtime::protocol::wire_operation_id_t{*handoff_operation_high,
-                                                                 *handoff_operation_low}
+                        ? packet.identity.request->operation
                         : runtime::protocol::wire_operation_id_t{},
-                      preserves_terminal_route ? *handoff_reply_route : 0);
+                      preserves_terminal_route ? packet.identity.request->reply_route_id : 0);
                     relayed = true;
                     if (packet.is_request && reply)
                         terminal = result_t<zlink::message_t>::success (*reply);
@@ -329,7 +319,7 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                 }
                 if (packet.is_request && terminal) {
                     (void) co_await send_handoff_terminal (
-                      _state, handoff_terminal_route (header.metadata.values ()), *terminal);
+                      _state, handoff_terminal_route (packet.identity, header.metadata.values ()), *terminal);
                 }
             }
             if (replay.completed) {
