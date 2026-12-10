@@ -95,17 +95,36 @@ test('etcd calls classify status and description together and preserve the error
   assert.equal(CHANNEL_OPTIONS['grpc.max_receive_message_length'], 8 * 1024 * 1024);
 });
 
-test('only a rejected authentication RPC is replayed once, within the original deadline', async () => {
+test('only a rejected authentication RPC is replayed once, within the original deadline', async (context) => {
+  const grpc = require('@grpc/grpc-js');
   const { EtcdClient } = require('../../packages/framework-locations-etcd/dist/internal/client');
+  const calls = [];
+  const makeUnaryRequest = grpc.Client.prototype.makeUnaryRequest;
+  // Capture the absolute deadline before gRPC encodes it as a relative timeout.
+  context.mock.method(
+    grpc.Client.prototype,
+    'makeUnaryRequest',
+    function (method, serialize, deserialize, request, metadata, options, callback) {
+      calls.push({ method, deadline: Number(options?.deadline) });
+      return makeUnaryRequest.call(
+        this,
+        method,
+        serialize,
+        deserialize,
+        request,
+        metadata,
+        options,
+        callback
+      );
+    }
+  );
   let authCalls = 0;
   let writes = 0;
   let rejectAgain = false;
-  const deadlines = [];
   const server = await fakeServer({
     Auth: {
       authenticate(call, callback) {
         authCalls++;
-        deadlines.push(Number(call.getDeadline()));
         assert.equal(call.request.name, 'test-user');
         callback(null, { token: `token-${authCalls}` });
       }
@@ -113,7 +132,6 @@ test('only a rejected authentication RPC is replayed once, within the original d
     KV: {
       txn(call, callback) {
         writes++;
-        deadlines.push(Number(call.getDeadline()));
         assert.deepEqual(call.metadata.get('token'), [`token-${authCalls}`]);
         if (writes === 1 || rejectAgain)
           callback({ code: 16, details: 'etcdserver: invalid auth token' });
@@ -133,23 +151,32 @@ test('only a rejected authentication RPC is replayed once, within the original d
   });
   try {
     const operation = client.operation();
+    const deadline = operation.deadline.getTime();
     const result = await client.rpc('KV', 'txn', {}, operation);
     assert.equal(result.header.revision, '9007199254740993');
     assert.equal(result.header.cluster_id, '18446744073709551615');
     assert.equal(authCalls, 2);
     assert.equal(writes, 2);
-    for (const deadline of deadlines)
-      assert.ok(
-        Math.abs(deadline - operation.deadline.getTime()) < 30,
-        `deadline changed: ${deadline}`
-      );
     rejectAgain = true;
+    const rejectedOperation = client.operation();
+    const rejectedDeadline = rejectedOperation.deadline.getTime();
     await assert.rejects(
-      client.rpc('KV', 'txn', {}, client.operation()),
+      client.rpc('KV', 'txn', {}, rejectedOperation),
       (error) => error.kind === 'auth'
     );
     assert.equal(authCalls, 3);
     assert.equal(writes, 4, 'the second authentication rejection ends the operation');
+    const authenticate = '/etcdserverpb.Auth/Authenticate';
+    const txn = '/etcdserverpb.KV/Txn';
+    assert.deepEqual(calls, [
+      { method: authenticate, deadline },
+      { method: txn, deadline },
+      { method: authenticate, deadline },
+      { method: txn, deadline },
+      { method: txn, deadline: rejectedDeadline },
+      { method: authenticate, deadline: rejectedDeadline },
+      { method: txn, deadline: rejectedDeadline }
+    ]);
   } finally {
     client.close();
     server.close();
