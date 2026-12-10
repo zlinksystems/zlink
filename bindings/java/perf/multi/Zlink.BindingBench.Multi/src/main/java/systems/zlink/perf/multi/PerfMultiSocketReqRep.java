@@ -2,6 +2,9 @@
 
 package systems.zlink.perf.multi;
 
+import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
+import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.eventing.MonitorEventType;
@@ -36,6 +39,9 @@ final class PerfMultiSocketReqRep {
         "SERVER".getBytes(StandardCharsets.UTF_8));
     /** C reference perf_aux_poll_wait_ms() (perf_multi_poll.hpp:39). */
     private static final int AUX_POLL_WAIT_MS = 100;
+    private static final long NS_PER_SECOND = 1_000_000_000L;
+    private static final long LATENCY_SETTLE_NS = 500_000_000L;
+    private static final double TARGET_RATE_FRACTION = 0.8d;
     /**
      * Opt-in submit instrumentation. Off by default so measured runs keep the
      * plain submission and completion callbacks.
@@ -191,8 +197,13 @@ final class PerfMultiSocketReqRep {
             clients.size());
         RequestPayloadTemplates payloadTemplates =
             new RequestPayloadTemplates(config.size(), clients.size());
-        long activeEnd = System.nanoTime()
+        long activeStart = System.nanoTime();
+        long activeEnd = activeStart
             + config.durationSeconds() * 1_000_000_000L;
+        int latencySeconds = PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS",
+            config.durationSeconds());
+        AtomicLong pacedEpoch = new AtomicLong();
+        AtomicLong activeReplies = new AtomicLong();
         int requestTimeoutMs = resolveRequestTimeoutMs();
         Duration timeout = Duration.ofMillis(requestTimeoutMs);
         int clientCount = clients.size();
@@ -202,10 +213,23 @@ final class PerfMultiSocketReqRep {
                 long receivedAt = System.nanoTime();
                 Message payload = error == null
                     ? PerfUtil.measurementPayload(parts) : null;
+                int messagePhase = payload == null ? -1
+                    : PerfUtil.headerPhase(payload, config.size());
                 if (error == null && payload != null
-                    && receivedAt < activeEnd) {
-                    PerfUtil.recordActiveLatency(metrics, payload,
-                        config.size(), true, receivedAt);
+                    && messagePhase == PHASE_ACTIVE && receivedAt < activeEnd) {
+                    metrics.recordEvent();
+                    activeReplies.incrementAndGet();
+                } else if (error == null && payload != null
+                    && messagePhase == PHASE_LATENCY) {
+                    long sentAt = PerfUtil.decodeHeader(payload, config.size(),
+                        receivedAt).sentTsNanos();
+                    long epoch = pacedEpoch.get();
+                    long sampleStart = epoch + LATENCY_SETTLE_NS;
+                    long sampleEnd = sampleStart + latencySeconds * NS_PER_SECOND;
+                    if (sentAt >= sampleStart && sentAt < sampleEnd
+                        && receivedAt >= sentAt) {
+                        metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
+                    }
                 } else if (error != null) {
                     Throwable cause = PerfMultiAsyncSendLoop.completionCause(
                         error);
@@ -302,6 +326,74 @@ final class PerfMultiSocketReqRep {
                     diagnostics.report(config, System.err);
                 }
                 throw new IllegalStateException("multi socket reqrep failed",
+                    failure.get());
+            }
+            long completedActive = activeReplies.get();
+            if (completedActive <= 0) {
+                throw new IllegalStateException("multi socket reqrep had no active replies");
+            }
+            long epoch = System.nanoTime();
+            pacedEpoch.set(epoch);
+            double rate = completedActive / (double) config.durationSeconds()
+                * TARGET_RATE_FRACTION;
+            long pacedEnd = epoch + LATENCY_SETTLE_NS
+                + latencySeconds * NS_PER_SECOND;
+            int nextSender = 0;
+            long pacedSubmitted = 0;
+            while (System.nanoTime() < pacedEnd && failure.get() == null) {
+                long now = System.nanoTime();
+                long sendDue = epoch + (long) (pacedSubmitted
+                    * NS_PER_SECOND / rate);
+                if (now < sendDue) {
+                    completionPoller.poll((int) Math.min(50,
+                        Math.max(0, (sendDue - now) / 1_000_000L)));
+                    continue;
+                }
+                int selected = -1;
+                for (int attempt = 0; attempt < clients.size(); attempt++) {
+                    int candidate = (nextSender + attempt) % clients.size();
+                    if (backpressured.get(candidate) == 0) {
+                        selected = candidate;
+                        nextSender = (candidate + 1) % clients.size();
+                        break;
+                    }
+                }
+                if (selected < 0) {
+                    completionPoller.poll(1);
+                    continue;
+                }
+                payloadTemplates.prepare(selected, (byte) PHASE_LATENCY,
+                    System.nanoTime());
+                RequestSubmission submission = submit(clients.get(selected),
+                    routedClients, payloadTemplates.copyForSubmit(selected),
+                    timeout, outstanding, diagnostics == null ? completion
+                        : diagnostics.beforeSubmit(selected));
+                pacedSubmitted++;
+                if (submission.result() == SubmitResult.BACKPRESSURED) {
+                    backpressured.set(selected, 1);
+                    pendingAdmissions.incrementAndGet();
+                    int socketIndex = selected;
+                    submission.admitted().whenComplete((ignored, error) -> {
+                        if (error != null) failure.compareAndSet(null,
+                            PerfMultiAsyncSendLoop.completionCause(error));
+                        backpressured.set(socketIndex, 0);
+                        pendingAdmissions.decrementAndGet();
+                    });
+                } else if (submission.result() != SubmitResult.OK) {
+                    throw new IllegalStateException("async request returned "
+                        + submission.result());
+                }
+                completionPoller.poll(0);
+            }
+            long pacedDrainEnd = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(
+                Math.max(1_000, requestTimeoutMs * 4));
+            while ((outstanding.get() > 0 || pendingAdmissions.get() > 0)
+                   && failure.get() == null && System.nanoTime() < pacedDrainEnd) {
+                completionPoller.poll(remainingTimeoutMs(pacedDrainEnd));
+            }
+            if (outstanding.get() != 0 || pendingAdmissions.get() != 0
+                || failure.get() != null) {
+                throw new IllegalStateException("multi socket reqrep paced phase failed",
                     failure.get());
             }
         }

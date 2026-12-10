@@ -30,4 +30,18 @@ class PerfMultiSocketReqRepSourceGuardTest {
         assertFalse(source.contains("admission" + "Window"));
         assertFalse(source.contains("is" + "Done()"));
     }
+
+    @Test
+    void reqrepKeepsActiveThroughputSeparateFromPacedLatency()
+        throws IOException {
+        String source = Files.readString(SOURCE, StandardCharsets.UTF_8);
+
+        assertFalse(source.contains("recordActiveLatency(metrics, payload"));
+        assertTrue(source.contains("metrics.recordEvent();"));
+        assertTrue(source.contains("messagePhase == PHASE_LATENCY"));
+        assertTrue(source.contains("TARGET_RATE_FRACTION"));
+        assertTrue(source.contains("LATENCY_SETTLE_NS"));
+        assertTrue(source.contains("metrics.recordLatencySampleNanos"));
+        assertTrue(source.contains("pacedSubmitted++"));
+    }
 }
