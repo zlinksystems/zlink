@@ -1607,6 +1607,26 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     // 04-session/02-session-actor-binding §5 and §8.1: ingress only decodes and
     // orders the record; the Session owner's binding lane decides admission.
+    // 04-session/02-session-actor-binding.en.md:331-336: the one part of an unreliable (0x10)
+    // push must be a STREAM frame whose header does not set the payload compressed flag.
+    // A part that is not a decodable STREAM frame is not that one frame, so it is the same
+    // protocol error; decode failures are answered here and never leave the ingress path.
+    private static bool IsUncompressedStreamFrame(Message part)
+    {
+        if (!ZLinkStreamFrameCodec.TryDecode(part.AsReadOnlySpan(), out var header, out _))
+            return false;
+        try
+        {
+            return !ZLinkStreamHeaderCodec
+                .Decode(header.ToArray())
+                .Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed);
+        }
+        catch (ZlinkStreamException)
+        {
+            return false;
+        }
+    }
+
     private bool ProcessBoundSessionSend(
         RoutingId sourceRid,
         ReadOnlySpan<byte> head,
@@ -1645,19 +1665,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         // parts concatenated.
         if (
             (record.Flags & (byte)ServiceWireConstants.Flag.Unreliable) != 0
-            && (
-                payloadParts.Length != 1
-                || (
-                    ZLinkStreamFrameCodec.TryDecode(
-                        payloadParts[0].AsReadOnlySpan(),
-                        out var streamHeader,
-                        out _
-                    )
-                    && ZLinkStreamHeaderCodec
-                        .Decode(streamHeader.ToArray())
-                        .Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed)
-                )
-            )
+            && (payloadParts.Length != 1 || !IsUncompressedStreamFrame(payloadParts[0]))
         )
         {
             ZLinkMessageParts.DisposeAll(payloadParts);

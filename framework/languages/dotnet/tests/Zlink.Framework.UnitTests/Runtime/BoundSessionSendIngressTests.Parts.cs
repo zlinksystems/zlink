@@ -94,6 +94,42 @@ public sealed partial class BoundSessionSendIngressTests
         Assert.Equal(new byte[] { 9 }, Assert.Single(arrived));
     }
 
+    public static TheoryData<string> UndecodableStreamFrames => new() { "not-a-frame", "bad-header" };
+
+    // 02-session-actor-binding.en.md:331-336: a part that is not a decodable STREAM frame is
+    // not the one frame an unreliable push carries, so it is a protocol error, and a header
+    // decode failure stays inside ingress (the next record is still delivered).
+    [Theory]
+    [MemberData(nameof(UndecodableStreamFrames))]
+    public async Task Unreliable_record_with_undecodable_stream_frame_is_a_protocol_error(
+        string shape
+    )
+    {
+        await using var fixture = await RawIngressFixture.StartAsync();
+        var arrived = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnBoundSessionSend(
+            (_, _, frame) =>
+            {
+                arrived.Enqueue(frame);
+                next.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        var before = fixture.ProtocolErrors;
+        byte[] part = shape == "not-a-frame"
+            ? [0xff, 0xff, 0xff, 0xff, 0x01]
+            : ZLinkStreamFrameCodec.Encode(new byte[] { 0x00, 0x00, 0x00, 0x00 }, [1]);
+
+        await fixture.SendPartsAsync(GoldenHead("canonical", "unreliableChannel0"), part);
+        await fixture.WaitProtocolErrorsAsync(before + 1);
+        await fixture.SendPartsAsync(GoldenHead("canonical", "reliable"), [9]);
+        await next.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(before + 1, fixture.ProtocolErrors);
+        Assert.Equal(new byte[] { 9 }, Assert.Single(arrived));
+    }
+
     [Fact]
     public async Task Reliable_record_with_compressed_stream_frame_is_accepted()
     {
