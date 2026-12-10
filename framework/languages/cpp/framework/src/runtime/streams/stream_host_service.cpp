@@ -277,8 +277,9 @@ stream_host_service_t::listener_t::listener_t (
           meter.CreateDoubleUpDownCounter ("zlink.stream.connections.active", "", "{connection}");
         _closed_metric =
           meter.CreateDoubleCounter ("zlink.stream.connections.closed", "", "{connection}");
-        _unreliable_drop_metric =
-          meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
+        if (stream_uses_udp (_endpoint))
+            _unreliable_drop_metric =
+              meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
         if (_active_metric)
             _active_metric->Add (0, {{"transport", _metric_transport}});
     }
