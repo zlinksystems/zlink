@@ -240,7 +240,15 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
             if (clock::now () >= *drain_deadline) {
                 // Account for admissions already ready at the deadline.
                 zlink::poll_event_t event;
-                poller.wait (&event, 1, std::chrono::milliseconds::zero ());
+                try {
+                    poller.wait (&event, 1, std::chrono::milliseconds::zero ());
+                }
+                catch (const zlink::binding_error_t &error) {
+                    if (error.internal_errno () != EINTR) {
+                        debug_send_failure (error.internal_errno ());
+                        return false;
+                    }
+                }
                 drain_timed_out = ctx_->pending_admissions () != 0;
                 break;
             }
