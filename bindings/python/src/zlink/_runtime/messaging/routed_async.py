@@ -490,7 +490,8 @@ class _SendEntry(_CompletionEntry):
             native_parts = self.payload
             self.payload = None
             self.target = None
-        if native_parts is not None:
+        # Native staging releases its slots when the last reference is dropped.
+        if isinstance(native_parts, (ctypes.Array, list)):
             for native in native_parts:
                 lib().zlink_msg_close(ctypes.byref(native))
 
@@ -895,6 +896,7 @@ class CompletionOwner:
     def _attempt_send(self, entry):
         with self._lock:
             if self._shutdown or entry.settled:
+                entry._release_payload()
                 return None
             initial_attempt = self._entries.get(entry.context) is not entry
             abandoned = not initial_attempt and entry.abandoned
