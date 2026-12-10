@@ -117,6 +117,34 @@ public sealed class ObjectWireTests
     }
 
     [Fact]
+    public async Task StoredUnreliableSampleExpiresWhenAnotherObjectAdvancesRetentionBoundary()
+    {
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, int>(() => 0);
+        client.Attach(connector, "match");
+        var first = new NetworkSyncObjectId(7);
+        var second = new NetworkSyncObjectId(8);
+
+        await transport.ReceiveObjects(Packet(3, 0, [new SnapshotRecord(7, "11"u8.ToArray())]));
+        Assert.True(client.Objects.TryGet(first, out var initial));
+        Assert.Equal(11, initial.To);
+
+        // The default 100 ms interpolation delay is two 50 ms ticks.
+        await transport.ReceiveObjects(Packet(5, 0, [new SnapshotRecord(8, "12"u8.ToArray())]));
+        Assert.True(client.Objects.TryGet(first, out _));
+        await transport.ReceiveObjects(Packet(6, 0, [new SnapshotRecord(8, "13"u8.ToArray())]));
+        Assert.True(client.Objects.TryGet(second, out var latest));
+        Assert.Equal(13, latest.To);
+        Assert.False(client.Objects.TryGet(first, out _));
+
+        await transport.ReceiveObjects(Packet(6, 1, [new SnapshotRecord(7, "14"u8.ToArray())]));
+        Assert.True(client.Objects.TryGet(first, out var refreshed));
+        Assert.True(refreshed.IsHolding);
+        Assert.Equal(14, refreshed.From);
+        Assert.Equal(14, refreshed.To);
+    }
+
+    [Fact]
     public async Task RemovedObjectHistoryStaysWithinInterpolationWindow()
     {
         var (connector, transport) = TestConnector.Create();
