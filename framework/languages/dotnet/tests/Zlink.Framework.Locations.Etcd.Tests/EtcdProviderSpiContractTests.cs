@@ -11,20 +11,30 @@ public sealed class EtcdProviderSpiContractTests
         server.Clock();
         await using var store = server.CreateStore();
         using var cancellation = new CancellationTokenSource();
-        var clock = Task.Run(async () =>
-        {
-            ulong now = 1000;
-            while (!cancellation.IsCancellationRequested)
+        var clock = Task.Run(
+            async () =>
             {
-                await Task.Delay(500, cancellation.Token);
-                server.Clock(now += 500);
-            }
-        }, cancellation.Token);
-        try { await ProviderSpiContract.LocationAsync(store); }
+                ulong now = 1000;
+                while (!cancellation.IsCancellationRequested)
+                {
+                    await Task.Delay(500, cancellation.Token);
+                    server.Clock(now += 500);
+                }
+            },
+            cancellation.Token
+        );
+        try
+        {
+            await ProviderSpiContract.LocationAsync(store);
+        }
         finally
         {
             cancellation.Cancel();
-            try { await clock; } catch (OperationCanceledException) { }
+            try
+            {
+                await clock;
+            }
+            catch (OperationCanceledException) { }
         }
     }
 }
