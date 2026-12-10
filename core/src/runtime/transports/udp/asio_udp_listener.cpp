@@ -4,6 +4,7 @@
 
 #include "transports/udp/asio_udp_listener.hpp"
 #include "transports/udp/udp_stream_peer.hpp"
+#include "sockets/stream/unreliable_channel_queue.hpp"
 
 #include "core/io_thread.hpp"
 #include "core/msg.hpp"
@@ -111,7 +112,7 @@ class udp_stream_engine_t final : public i_engine
             delete this;
             return;
         }
-        _session->set_peer_max_message_bytes (zlink_udp::MaxPayloadBytes);
+        _session->set_peer_max_message_bytes (zlink::unreliable::MaxPayloadBytes);
         try {
             _session->engine_ready ();
         } catch (const std::bad_alloc &) {
@@ -149,7 +150,10 @@ class udp_stream_engine_t final : public i_engine
     bool restart_input () override { return true; }
     void restart_output () override {}
     const endpoint_uri_pair_t &get_endpoint () const override { return _endpoint; }
-    std::shared_ptr<udp_stream_peer_t> udp_stream_peer () const override { return _peer; }
+    std::shared_ptr<stream_unreliable_outbox_t> unreliable_outbox () const override
+    {
+        return _peer;
+    }
 
     void service ()
     {
@@ -252,12 +256,12 @@ class udp_stream_engine_t final : public i_engine
     {
         auto &server = *_listener._server;
         while (auto *message = server.ReceiveMessage (_index, 1)) {
-            zlink_udp::UnreliableFrame frame;
+            zlink::unreliable::UnreliableFrame frame;
             bool valid = false;
             if (zlink_udp::IsPayloadMessage (message)) {
                 const auto bytes = zlink_udp::PayloadBytes (message);
                 try {
-                    valid = bytes.second <= zlink_udp::InlinePayloadBytes
+                    valid = bytes.second <= zlink::unreliable::InlinePayloadBytes
                             && _incoming.ReceiveUnreliable (
                               bytes.first, bytes.second, frame);
                 } catch (const std::bad_alloc &) {
@@ -331,7 +335,7 @@ class udp_stream_engine_t final : public i_engine
     msg_t _pending_in;
     msg_t _pending_out;
     bool _pipe_drained = false;
-    zlink_udp::ChannelLayer _incoming{zlink_udp::ChannelClockMilliseconds};
+    zlink::unreliable::ChannelLayer _incoming{zlink::unreliable::ChannelClockMilliseconds};
 };
 
 asio_udp_listener_t::asio_udp_listener_t (io_thread_t *io_thread_,

@@ -67,7 +67,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         );
         Assert.Equal(
             ZLinkSerialPostAdmission.Accepted,
-            session.EnqueueConnected("local", "remote")
+            session.EnqueueConnected("tcp://local", "remote")
         );
         var admission = new ZLinkAuthenticationAdmission(
             new ZLinkAuthenticationAdmissionOptions("Login", 1, TimeSpan.Zero)

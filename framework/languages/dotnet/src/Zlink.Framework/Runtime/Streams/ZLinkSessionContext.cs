@@ -63,6 +63,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public string? LocalAddr => _stream.LocalAddr;
 
+    /// <summary>The Core-backed stream, which knows its unreliable route; null for other streams.</summary>
+    internal ZLinkManagedStream? ManagedStream => _stream as ZLinkManagedStream;
+
     public string? RemoteAddr => _stream.RemoteAddr;
 
     public IZLinkSessionClient Client => _client;

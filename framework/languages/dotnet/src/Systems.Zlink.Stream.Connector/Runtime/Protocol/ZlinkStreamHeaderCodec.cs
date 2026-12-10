@@ -19,6 +19,9 @@ internal sealed class ZlinkStreamHeaderCodec
     private const int KindOffset = sizeof(byte);
     private const int CodecOffset = KindOffset + sizeof(byte);
     private const int FlagsOffset = CodecOffset + sizeof(byte);
+
+    // Unreliable (kind 6) puts channel u8 | binding_generation u16 right after flags (§4.2).
+    private const int UnreliableFixedSize = sizeof(byte) + sizeof(ushort);
     private const int MaxMetadataPayloadSize = 1024;
 
     private const ZlinkStreamHeaderFlags KnownFlags =
@@ -31,6 +34,55 @@ internal sealed class ZlinkStreamHeaderCodec
 
     public ReadOnlyMemory<byte> Encode(ZlinkStreamHeader header) =>
         Encode(header, header.CorrelationId.AsSpan());
+
+    /// <summary>
+    ///     Turns a <c>Send</c> header model into the <c>Unreliable</c> (kind 6) header model with
+    ///     the given channel and binding generation, keeping every other field (stream-connector
+    ///     spec §4.2, §5.1). Callers on a TCP, TLS, WS or IPC connection build the header this way
+    ///     before its single <see cref="Encode(ZlinkStreamHeader)" />; nothing re-encodes bytes.
+    /// </summary>
+    internal static ZlinkStreamHeader AsUnreliable(
+        ZlinkStreamHeader send,
+        byte channel,
+        ushort bindingGeneration
+    )
+    {
+        if (send.Kind != ZlinkStreamMessageKind.Send)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "Only a Send packet can be sent unreliably."
+            );
+        return send with
+        {
+            Kind = ZlinkStreamMessageKind.Unreliable,
+            Channel = channel,
+            BindingGeneration = bindingGeneration,
+        };
+    }
+
+    /// <summary>
+    ///     True when an encoded header's kind byte is <c>Unreliable</c> (kind 6). It reads only the
+    ///     kind byte; a header too short to carry one is left to <see cref="Decode" />.
+    /// </summary>
+    internal static bool IsUnreliableKind(ReadOnlySpan<byte> header) =>
+        header.Length > KindOffset && header[KindOffset] == (byte)ZlinkStreamMessageKind.Unreliable;
+
+    /// <summary>
+    ///     UDP carries only <c>Send</c> plus the Core unreliable prefix, so an <c>Unreliable</c>
+    ///     (kind 6) packet received on a UDP connection is a decode error (stream-connector spec
+    ///     §5.1). The connector and the server both apply this one rule.
+    /// </summary>
+    internal static void RejectUnreliableOnDatagram(ZlinkStreamMessageKind kind)
+    {
+        if (kind == ZlinkStreamMessageKind.Unreliable)
+            throw UnreliableOnDatagramError();
+    }
+
+    internal static ZlinkStreamException UnreliableOnDatagramError() =>
+        ZlinkStreamConnector.Error(
+            ZlinkStreamErrorCode.FrameDecodeFailed,
+            "An Unreliable packet received on a UDP connection is a decode error."
+        );
 
     internal ReadOnlyMemory<byte> Encode(ZlinkStreamHeader header, ReadOnlySpan<char> correlationId)
     {
@@ -71,6 +123,13 @@ internal sealed class ZlinkStreamHeaderCodec
             );
 
         var flags = header.Flags;
+        ValidateUnreliable(
+            header.Kind,
+            flags | (hasRequestSeq ? ZlinkStreamHeaderFlags.HasRequestSeq : 0),
+            hasActorSlot,
+            header.BindingGeneration,
+            ZlinkStreamErrorCode.ValidationFailed
+        );
         ValidateHeaderSemantics(
             header.Kind,
             header.Codec,
@@ -107,8 +166,10 @@ internal sealed class ZlinkStreamHeaderCodec
                 $"Metadata payload exceeds fixed limit ({MaxMetadataPayloadSize})."
             );
 
+        var isUnreliable = header.Kind == ZlinkStreamMessageKind.Unreliable;
         var size =
             FixedPrefixSize
+            + (isUnreliable ? UnreliableFixedSize : 0)
             + (hasRequestSeq ? sizeof(ulong) : 0)
             + sizeof(byte)
             + nameLength
@@ -122,6 +183,16 @@ internal sealed class ZlinkStreamHeaderCodec
         buffer[offset++] = (byte)header.Kind;
         buffer[offset++] = (byte)header.Codec;
         buffer[offset++] = (byte)flags;
+
+        if (isUnreliable)
+        {
+            buffer[offset++] = header.Channel;
+            BinaryPrimitives.WriteUInt16BigEndian(
+                buffer.AsSpan(offset, sizeof(ushort)),
+                header.BindingGeneration
+            );
+            offset += sizeof(ushort);
+        }
 
         if (hasRequestSeq)
         {
@@ -202,6 +273,22 @@ internal sealed class ZlinkStreamHeaderCodec
         ValidateEnum(kind, codec, flags);
 
         var offset = FixedPrefixSize;
+        byte channel = 0;
+        ushort bindingGeneration = 0;
+        if (kind == ZlinkStreamMessageKind.Unreliable)
+        {
+            if (span.Length - offset < UnreliableFixedSize + sizeof(byte))
+                throw ZlinkStreamConnector.Error(
+                    ZlinkStreamErrorCode.FrameDecodeFailed,
+                    "Unreliable header fixed fields are incomplete."
+                );
+            channel = span[offset++];
+            bindingGeneration = BinaryPrimitives.ReadUInt16BigEndian(
+                span.Slice(offset, sizeof(ushort))
+            );
+            offset += sizeof(ushort);
+        }
+
         ZlinkStreamRequestSeq? requestSeq = null;
         if (flags.HasFlag(ZlinkStreamHeaderFlags.HasRequestSeq))
         {
@@ -338,6 +425,13 @@ internal sealed class ZlinkStreamHeaderCodec
             );
 
         ValidatePacketName(kind, name, ZlinkStreamErrorCode.FrameDecodeFailed);
+        ValidateUnreliable(
+            kind,
+            flags,
+            actorSlot is not null,
+            bindingGeneration,
+            ZlinkStreamErrorCode.FrameDecodeFailed
+        );
         ValidateHeaderSemantics(
             kind,
             codec,
@@ -358,7 +452,9 @@ internal sealed class ZlinkStreamHeaderCodec
             correlationId,
             flowId,
             flowOrigin,
-            actorSlot
+            actorSlot,
+            channel,
+            bindingGeneration
         );
     }
 
@@ -440,6 +536,40 @@ internal sealed class ZlinkStreamHeaderCodec
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.FrameDecodeFailed,
                 "Unknown stream header flag."
+            );
+    }
+
+    // Unreliable (kind 6) rules, stream-connector spec §4.3 and §4.5: no request seq, no
+    // compression, and binding_generation is nonzero exactly when has-actor-slot is set.
+    private static void ValidateUnreliable(
+        ZlinkStreamMessageKind kind,
+        ZlinkStreamHeaderFlags flags,
+        bool hasActorSlot,
+        ushort bindingGeneration,
+        ZlinkStreamErrorCode errorCode
+    )
+    {
+        if (kind != ZlinkStreamMessageKind.Unreliable)
+            return;
+
+        if ((flags & ZlinkStreamHeaderFlags.HasRequestSeq) != 0)
+            throw ZlinkStreamConnector.Error(
+                errorCode,
+                "Unreliable packet must not contain a request sequence."
+            );
+
+        if ((flags & ZlinkStreamHeaderFlags.PayloadCompressed) != 0)
+            throw ZlinkStreamConnector.Error(
+                errorCode,
+                "Unreliable packet must not be compressed."
+            );
+
+        if (hasActorSlot != (bindingGeneration != 0))
+            throw ZlinkStreamConnector.Error(
+                errorCode,
+                hasActorSlot
+                    ? "Unreliable packet with an actor slot must carry a binding generation."
+                    : "Unreliable packet without an actor slot must carry binding generation 0."
             );
     }
 

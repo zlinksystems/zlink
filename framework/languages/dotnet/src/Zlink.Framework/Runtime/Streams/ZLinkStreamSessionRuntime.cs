@@ -696,7 +696,20 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        Stream.UpdateAddresses(localAddr, remoteAddr);
+        try
+        {
+            Stream.UpdateAddresses(localAddr, remoteAddr);
+        }
+        catch (InvalidOperationException unknownTransport)
+        {
+            // Core reported a connection whose transport sets no unreliable route: close it
+            // rather than run it without one.
+            TryScheduleTerminal(
+                ZlinkStreamCloseReason.TransportError,
+                () => CloseForTransportErrorAsync(unknownTransport)
+            );
+            throw;
+        }
         if (Interlocked.Exchange(ref _connected, 1) != 0)
             return;
 
@@ -718,6 +731,16 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         {
             if (!await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false))
                 return;
+            // Kind 6 without the UDP prefix is caught here, once the connection's route is known.
+            if (
+                unreliable is { FromUnreliableKind: true }
+                && Stream.KnownRoute == ZLinkStreamRoute.Datagram
+            )
+            {
+                await CloseForProtocolErrorAsync(ZlinkStreamHeaderCodec.UnreliableOnDatagramError())
+                    .ConfigureAwait(false);
+                return;
+            }
             using var currentFlow = ZLinkFlowContext.Enter(
                 decoded.FlowId,
                 decoded.FlowOrigin is { } streamOrigin

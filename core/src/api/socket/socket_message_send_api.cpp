@@ -394,7 +394,6 @@ zlink_submit_result_t zlink_stream_send_unreliable (
         errno = EFAULT;
         return ZLINK_SUBMIT_INVALID_HANDLE;
     }
-#ifdef ZLINK_HAVE_UDP
     try {
         return zlink::submit_result_internal::from_rc (
           static_cast<zlink::stream_t *> (handle.socket)->send_unreliable (
@@ -404,16 +403,6 @@ zlink_submit_result_t zlink_stream_send_unreliable (
         errno = ENOMEM;
         return ZLINK_SUBMIT_OUT_OF_MEMORY;
     }
-#else
-    LIBZLINK_UNUSED (target_rid_);
-    LIBZLINK_UNUSED (channel_);
-    LIBZLINK_UNUSED (binding_generation_);
-    LIBZLINK_UNUSED (header_length_);
-    LIBZLINK_UNUSED (body_);
-    LIBZLINK_UNUSED (body_size_);
-    errno = ENOTSUP;
-    return ZLINK_SUBMIT_NOT_SUPPORTED;
-#endif
 }
 
 zlink_submit_result_t zlink_publish (

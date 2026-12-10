@@ -205,7 +205,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             );
             Assert.Equal(
                 ZLinkSerialPostAdmission.Accepted,
-                fixture.Session.EnqueueConnected("local", "remote")
+                fixture.Session.EnqueueConnected("tcp://local", "remote")
             );
             fixture.BindRetiredSessionActor("actor-a");
 
@@ -229,7 +229,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
         Assert.Equal(
             ZLinkSerialPostAdmission.Accepted,
-            fixture.Session.EnqueueConnected("local", "remote")
+            fixture.Session.EnqueueConnected("tcp://local", "remote")
         );
         fixture.BindRetiredSessionActor("actor-a");
 

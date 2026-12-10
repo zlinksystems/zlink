@@ -9,7 +9,10 @@ public interface IZLinkBoundSession
 
 public interface IZLinkBoundSessionSendCall : IZLinkMetadataCall<IZLinkBoundSessionSendCall>
 {
-    /// <summary>Uses the logical unreliable channel when sending to a local UDP session.</summary>
+    /// <summary>
+    ///     Uses the logical unreliable channel when sending to a local session, on every STREAM
+    ///     connection. A send relayed to a session on another node stays reliable.
+    /// </summary>
     IZLinkBoundSessionSendCall Unreliable(byte channel);
 
     ValueTask Async();

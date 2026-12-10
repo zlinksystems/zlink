@@ -207,6 +207,22 @@ outcome command (std::uint8_t id,
                   return codec::encode_actorJoin_28_frames (value, context);
               },
               frames);
+        case 36: {
+            if (frames.size () != 1)
+                return {false, codec::error_code::constraint};
+            // The shared command 36 vectors carry only the header.
+            codec::reader_t reader{frames.front ()};
+            codec::boundSessionSend_36_t value{};
+            const auto decoded = codec::decode_head_boundSessionSend_36 (reader, value);
+            if (decoded != codec::error_code::ok)
+                return {false, decoded};
+            codec::writer_t writer{};
+            const auto encoded = codec::encode_head_boundSessionSend_36 (writer, value);
+            if (encoded != codec::error_code::ok)
+                return {false, encoded, true};
+            const auto matches = writer.data == frames.front ();
+            return {matches, matches ? codec::error_code::ok : codec::error_code::constraint, true};
+        }
         case 47:
             return exact_frames (codec::decode_userSpotCreate_47_frames (frames),
                                  codec::encode_userSpotCreate_47_frames, frames);
@@ -755,7 +771,7 @@ int main ()
                 : (input.size () == 1
                      ? type (surface.at ("type").get<std::string> (), input.front (), context)
                      : outcome{false, codec::error_code::trailing});
-            if (result.accepted != expected) {
+            if (expected ? !result.accepted : result.accepted || result.decoded) {
                 std::cerr << kind << ':' << surface.at ("format").get<std::string> () << ':'
                           << item.at ("name").get<std::string> ()
                           << ": operation=fixture, expected " << (expected ? "accept" : "reject")

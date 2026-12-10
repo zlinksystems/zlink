@@ -1,5 +1,5 @@
 #pragma once
-#include "../channel/channel.hpp"
+#include "../../src/runtime/sockets/stream/unreliable_channel_queue.hpp"
 #include "yojimbo.h"
 #include "netcode.h"
 #include "reliable.h"
@@ -13,7 +13,7 @@
 #include <new>
 
 namespace zlink_udp {
-static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
+static const uint32_t MaxWireBytes = zlink::unreliable::MaxPayloadBytes + static_cast<uint32_t>(zlink::unreliable::ChannelLayer::PrefixBytes);
 static constexpr int BlockFragmentBytes = 1024;
 
 // Two send rounds let reliable blocks use a 1 Mbps link at a 16 ms tick.
@@ -101,9 +101,9 @@ YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
 inline int PayloadType(int channel, size_t size) {
-    if (size > MaxPayloadBytes) return -1;
-    if (channel != 0 && size > InlinePayloadBytes) return -1;
-    return channel == 0 && size > InlinePayloadBytes ? PayloadBlockMessageType : PayloadMessageType;
+    if (size > zlink::unreliable::MaxPayloadBytes) return -1;
+    if (channel != 0 && size > zlink::unreliable::InlinePayloadBytes) return -1;
+    return channel == 0 && size > zlink::unreliable::InlinePayloadBytes ? PayloadBlockMessageType : PayloadMessageType;
 }
 inline bool IsPayloadMessage(const yojimbo::Message *message) {
     return message && (message->GetType() == PayloadMessageType ||
@@ -221,7 +221,7 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     // Keep block fragments in one datagram when their reliable header fits in netcode.
     c.fragmentPacketsAbove = NETCODE_MAX_PACKET_SIZE - RELIABLE_MAX_PACKET_HEADER_BYTES;
     c.maxPacketFragments = 2;
-    c.channel[0].maxBlockSize = MaxPayloadBytes;
+    c.channel[0].maxBlockSize = zlink::unreliable::MaxPayloadBytes;
     c.channel[0].blockFragmentSize = BlockFragmentBytes;
     c.networkSimulator = false; return c;
 }

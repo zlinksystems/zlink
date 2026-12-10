@@ -10,7 +10,7 @@
 namespace zlink
 {
 class io_thread_t;
-class udp_stream_peer_t;
+class stream_unreliable_outbox_t;
 
 //  Abstract interface to be implemented by various engines.
 
@@ -51,12 +51,11 @@ struct i_engine
 
     virtual const endpoint_uri_pair_t &get_endpoint () const = 0;
 
-#ifdef ZLINK_HAVE_UDP
-    virtual std::shared_ptr<udp_stream_peer_t> udp_stream_peer () const
+    //  STREAM connections that accept zlink_stream_send_unreliable.
+    virtual std::shared_ptr<stream_unreliable_outbox_t> unreliable_outbox () const
     {
         return {};
     }
-#endif
 
     //  ZMP active DEALER/ROUTER sessions defer READY until their socket owner
     //  has fixed the endpoint's lane topology. Other engines ignore this hook.

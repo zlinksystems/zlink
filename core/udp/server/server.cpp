@@ -1,6 +1,6 @@
 #include "fast_tick.hpp"
 #include "message.hpp"
-#include "../channel/channel.hpp"
+#include "../../src/runtime/sockets/stream/unreliable_channel_queue.hpp"
 #include "receive_buffer_warning.hpp"
 #include "netcode.h"
 #include <boost/asio.hpp>
@@ -196,13 +196,13 @@ private:
     }
 
     void UpdateClient(int i) {
-        if(!incoming_[i]) incoming_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
-        if(!outgoing_[i]) outgoing_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
+        if(!incoming_[i]) incoming_[i].reset(new zlink::unreliable::ChannelLayer([] { return zlink::unreliable::ChannelClockMilliseconds(); }));
+        if(!outgoing_[i]) outgoing_[i].reset(new zlink::unreliable::ChannelLayer([] { return zlink::unreliable::ChannelClockMilliseconds(); }));
         EchoReliable(i);
         while(auto *base=server_.ReceiveMessage(i,1)) {
             if (!zlink_udp::IsPayloadMessage(base)) { server_.ReleaseMessage(i,base); continue; }
             auto [payload, payload_size] = zlink_udp::PayloadBytes(base);
-            zlink_udp::UnreliableFrame frame;
+            zlink::unreliable::UnreliableFrame frame;
             if(incoming_[i]->ReceiveUnreliable(payload,payload_size,0,frame)) {
                 if (frame.body.size() >= sizeof(uint64_t)) {
                     uint64_t sent_us=0; std::memcpy(&sent_us,frame.body.data(),sizeof sent_us);
@@ -279,7 +279,7 @@ private:
     zlink_udp::FastTickPolicy fast_tick_;
     std::array<uint8_t,yojimbo::MaxAdapterPacketBytes + 1> buffer_{}; udp::endpoint from_;
     std::array<ReliablePeer,yojimbo::MaxClients> reliable_{};
-    std::array<std::unique_ptr<zlink_udp::ChannelLayer>,yojimbo::MaxClients> incoming_{}, outgoing_{};
+    std::array<std::unique_ptr<zlink::unreliable::ChannelLayer>,yojimbo::MaxClients> incoming_{}, outgoing_{};
     std::array<uint64_t,yojimbo::MaxClients> latest_state_sent_us_{};
     zlink_udp::Adapter adapter_; zlink_udp::FastTickServer server_; uint16_t port_; bool started_=false, stopped_=false, io_failed_=false;
     bool amplification_probe_=false;
