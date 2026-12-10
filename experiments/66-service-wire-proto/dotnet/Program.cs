@@ -5,6 +5,10 @@ using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 if (args.Length is not (1 or 3) || (args.Length == 3 && args[1] != "--measure"))
     throw new ArgumentException("usage: Harness fixtures.tsv [--measure iterations]");
+var order = Environment.GetEnvironmentVariable("WIRE_COMPARE_ORDER");
+if (order is not (null or "legacy-first" or "protobuf-first"))
+    throw new ArgumentException("WIRE_COMPARE_ORDER must be legacy-first or protobuf-first");
+var protobufFirst = order == "protobuf-first";
 var measure = args.Length == 3;
 var iterations = measure ? int.Parse(args[2]) : 100;
 if (iterations < 100)
@@ -53,10 +57,18 @@ foreach (var row in File.ReadLines(args[0]))
         if (!protobufEncoded.AsSpan().SequenceEqual(protobuf) || !protobufValue.Equals(DecodeProto(protobufEncoded)))
             throw new InvalidDataException($"{label} protobuf round trip");
 
-        Loop(label + " legacy encode", () => encodeLegacy(legacyValue, context));
-        Loop(label + " legacy decode", () => decodeLegacy(legacyEncoded, context));
-        Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
-        Loop(label + " protobuf decode", () => DecodeProto(protobufEncoded));
+        void LegacyOperations()
+        {
+            Loop(label + " legacy encode", () => encodeLegacy(legacyValue, context));
+            Loop(label + " legacy decode", () => decodeLegacy(legacyEncoded, context));
+        }
+        void ProtobufOperations()
+        {
+            Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
+            Loop(label + " protobuf decode", () => DecodeProto(protobufEncoded));
+        }
+        if (protobufFirst) { ProtobufOperations(); LegacyOperations(); }
+        else { LegacyOperations(); ProtobufOperations(); }
 
         byte[] EncodeProto(TProto value)
         {

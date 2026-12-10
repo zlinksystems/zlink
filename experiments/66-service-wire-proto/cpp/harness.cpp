@@ -7,6 +7,7 @@
 #include <charconv>
 #include <chrono>
 #include <fstream>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -97,10 +98,20 @@ void check(const std::string& label, std::uint8_t id, const Frames& legacy,
         !google::protobuf::util::MessageDifferencer::Equals(protobuf_value, decode_proto(protobuf_encoded)))
         throw std::runtime_error(label + " protobuf round trip");
 
-    loop(label + " legacy encode", measure, iterations, [&] { return encode(legacy_value); });
-    loop(label + " legacy decode", measure, iterations, [&] { return decode(legacy_encoded); });
-    loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
-    loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_encoded); });
+    const char* order = std::getenv("WIRE_COMPARE_ORDER");
+    const bool protobuf_first = order && std::string_view(order) == "protobuf-first";
+    if (order && std::string_view(order) != "legacy-first" && !protobuf_first)
+        throw std::invalid_argument("WIRE_COMPARE_ORDER must be legacy-first or protobuf-first");
+    const auto legacy_operations = [&] {
+        loop(label + " legacy encode", measure, iterations, [&] { return encode(legacy_value); });
+        loop(label + " legacy decode", measure, iterations, [&] { return decode(legacy_encoded); });
+    };
+    const auto protobuf_operations = [&] {
+        loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
+        loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_encoded); });
+    };
+    if (protobuf_first) { protobuf_operations(); legacy_operations(); }
+    else { legacy_operations(); protobuf_operations(); }
 }
 }
 

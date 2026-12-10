@@ -20,6 +20,10 @@ const fixturePath = path.join(__dirname, '..', 'fixtures.tsv');
 const args = process.argv.slice(2);
 const verifyFixtures = args[0] !== '--write-fixtures';
 const measure = args[0] === '--measure';
+const order = process.env.WIRE_COMPARE_ORDER;
+assert(order === undefined || order === 'legacy-first' || order === 'protobuf-first',
+  'WIRE_COMPARE_ORDER must be legacy-first or protobuf-first');
+const protobufFirst = order === 'protobuf-first';
 assert(args.length === 0 || (!verifyFixtures && args.length === 1) || (measure && args.length === 2),
   'usage: node node/harness.cjs [--write-fixtures | --measure iterations]');
 const iterations = measure ? Number(args[1]) : 100;
@@ -33,14 +37,15 @@ function benchmark(label, encode, decode, value, encoded) {
       decode(encoded);
     }
   }
-  let start = performance.now();
-  for (let i = 0; i < iterations; i++) sink = encode(value);
-  const encodeUs = (performance.now() - start) * 1000 / iterations;
-  assert(sink);
-  start = performance.now();
-  for (let i = 0; i < iterations; i++) sink = decode(encoded);
-  const decodeUs = (performance.now() - start) * 1000 / iterations;
-  assert(sink);
+  const time = operation => {
+    const start = performance.now();
+    for (let i = 0; i < iterations; i++) sink = operation();
+    const elapsed = (performance.now() - start) * 1000 / iterations;
+    assert(sink);
+    return elapsed;
+  };
+  const encodeUs = time(() => encode(value));
+  const decodeUs = time(() => decode(encoded));
   if (measure) {
     console.log(label, 'encode', encodeUs.toFixed(3));
     console.log(label, 'decode', decodeUs.toFixed(3));
@@ -91,9 +96,11 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
       protoFrame.toString('hex'), overhead].join('\t'));
 
     if (verifyFixtures) {
-      benchmark(`${command} ${set} legacy`, value => encodeLegacy(value, context),
+      const legacyRun = () => benchmark(`${command} ${set} legacy`, value => encodeLegacy(value, context),
         frames => decodeLegacy(frames, context), legacyValue, legacyFrames);
-      benchmark(`${command} ${set} protobuf`, encodeProto, decodeProto, protobufValue, protoFrame);
+      const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeProto, protobufValue, protoFrame);
+      if (protobufFirst) { protobufRun(); legacyRun(); }
+      else { legacyRun(); protobufRun(); }
       console.log(command, set, legacyFrames.reduce((sum, frame) => sum + frame.length, 0), protoFrame.length);
     }
   }
