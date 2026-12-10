@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Zlink.NetworkSync.Server;
 
 public readonly record struct NetworkSyncObjectId(uint Value);
@@ -54,6 +56,9 @@ public readonly ref struct NetworkSyncObjectView<TObject>
         value = captured.Value;
         return found;
     }
+
+    public NetworkSyncCells Cells(float cellSize, Func<TObject, Vector3> position) =>
+        throw new NotSupportedException();
 
     public Enumerator GetEnumerator() => new(_objects.GetEnumerator());
 
