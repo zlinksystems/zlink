@@ -651,7 +651,9 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider"
+        "dotnet-provider",
+        "postgresql-standby",
+        "member-kill-resume"
       ],
       "requiresStoreManager": false
     },
@@ -683,7 +685,8 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider"
+        "dotnet-provider",
+        "postgresql-standby"
       ],
       "requiresStoreManager": false
     },
@@ -699,7 +702,8 @@
         "postgresql-18",
         "provider-adapter",
         "dotnet-provider",
-        "peer-partition-heal"
+        "peer-partition-heal",
+        "postgresql-standby"
       ],
       "requiresStoreManager": false
     },
@@ -775,7 +779,8 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider"
+        "dotnet-provider",
+        "four-language-adapters"
       ],
       "requiresStoreManager": false
     },
@@ -790,7 +795,8 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider"
+        "dotnet-provider",
+        "four-language-adapters"
       ],
       "requiresStoreManager": false
     },
@@ -805,7 +811,8 @@
       "infrastructure": [
         "postgresql-18",
         "provider-adapter",
-        "dotnet-provider"
+        "dotnet-provider",
+        "four-language-adapters"
       ],
       "requiresStoreManager": false
     },
