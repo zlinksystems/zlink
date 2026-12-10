@@ -71,10 +71,10 @@ void app_state_t::framework_assembly_t::register_transport_services (
         client_server_runtime =
           std::make_shared<runtime::client_server::client_server_location_runtime_t> (
             _state->zlink.message_bus (), channel_snapshot, location_runtime,
-            store ? &store->get () : nullptr,
-            store ? &store->get () : nullptr, provider, _state->serializers, _state->handlers,
-            read_framework_state, (options.*_client_server_advertise_hosts) (),
-            _state->listener_statuses, _state->application_job_queue, server_owners);
+            store ? &store->get () : nullptr, store ? &store->get () : nullptr, provider,
+            _state->serializers, _state->handlers, read_framework_state,
+            (options.*_client_server_advertise_hosts) (), _state->listener_statuses,
+            _state->application_job_queue, server_owners);
         _state->services.add_factory<client_server_runtime_t> (
           [owner = std::weak_ptr (client_server_runtime)] (service_provider_t &) {
               return std::static_pointer_cast<client_server_runtime_t> (

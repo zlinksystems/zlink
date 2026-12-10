@@ -197,13 +197,15 @@ void verify_manual_client_server_drain (bool server_has_store)
             options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
         options.handlers ().group ("drain").add<drain_request_handler_t> ();
         options.add_client_server_channel (server_channel)
-          .server ().listen ().add_handler_group ("drain");
+          .server ()
+          .listen ()
+          .add_handler_group ("drain");
     });
     auto server_services = server.advanced ().services ().build_provider ();
     running_manual_client_server_app_t running_server (server);
     const auto &framework = server_services.get_required<framework_runtime_t> ();
-    const auto endpoint = framework.listener_status (listener_kind_t::client_server,
-                                                     server_channel).endpoint;
+    const auto endpoint =
+      framework.listener_status (listener_kind_t::client_server, server_channel).endpoint;
     auto client = app_t::create ();
     client.add_zlink_framework ([endpoint] (zlink_framework_options_t &options) {
         options.add_client_server_channel (server_channel).client ().connect (endpoint);

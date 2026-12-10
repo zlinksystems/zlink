@@ -84,10 +84,10 @@ extern "C" void *__wrap_zlink_socket (void *context, zlink_socket_type_t type)
         stream_worker = true;
     return socket;
 }
-extern "C" void *__real_zlink_socket_monitor_open (
-  void *, const zlink_socket_monitor_open_options_t *);
-extern "C" void *__wrap_zlink_socket_monitor_open (
-  void *socket, const zlink_socket_monitor_open_options_t *options)
+extern "C" void *__real_zlink_socket_monitor_open (void *,
+                                                   const zlink_socket_monitor_open_options_t *);
+extern "C" void *
+__wrap_zlink_socket_monitor_open (void *socket, const zlink_socket_monitor_open_options_t *options)
 {
     auto *monitor = __real_zlink_socket_monitor_open (socket, options);
     if (manual_server_close) {
@@ -325,7 +325,8 @@ void verify_manual_server_monitor_close_order (int failures)
         assert (!observation.router_closed && !observation.poller_destroyed);
     }
     server.stop ();
-    assert (observation.monitor_closed && observation.router_closed && observation.poller_destroyed);
+    assert (observation.monitor_closed && observation.router_closed
+            && observation.poller_destroyed);
     manual_server_close = nullptr;
 }
 
@@ -371,7 +372,8 @@ void verify_server_registry_retained_close ()
     const auto second = restart.get ();
     assert (second && second != first);
     registry->finish_stop (channel.name);
-    assert (observation.monitor_closed && observation.router_closed && observation.poller_destroyed);
+    assert (observation.monitor_closed && observation.router_closed
+            && observation.poller_destroyed);
     manual_server_close = nullptr;
 }
 
@@ -403,7 +405,8 @@ void verify_store_server_registry_start_retry ()
         assert (false && "Store Server start should fail with an exhausted descriptor revision");
     }
     catch (const std::overflow_error &error) {
-        assert (std::string_view (error.what ()) == "ClientServer descriptor revision is exhausted");
+        assert (std::string_view (error.what ())
+                == "ClientServer descriptor revision is exhausted");
     }
     const auto closes_after_failure = socket_attempts;
     assert (!registry->published (channel.name));
@@ -432,9 +435,10 @@ int main (int argc, char **argv)
     }
     if (owner == "manual-server-monitor-close" || owner == "manual-server-monitor-close-once"
         || owner == "manual-server-monitor-close-repeated") {
-        verify_manual_server_monitor_close_order (
-          owner == "manual-server-monitor-close" ? 0
-          : owner == "manual-server-monitor-close-once" ? 1 : 2);
+        verify_manual_server_monitor_close_order (owner == "manual-server-monitor-close" ? 0
+                                                  : owner == "manual-server-monitor-close-once"
+                                                    ? 1
+                                                    : 2);
         return 0;
     }
     if (owner == "host-pending-delay") {
