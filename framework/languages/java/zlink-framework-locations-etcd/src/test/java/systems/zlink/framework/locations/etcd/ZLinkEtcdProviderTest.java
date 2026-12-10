@@ -177,8 +177,12 @@ class ZLinkEtcdProviderTest {
                     first.options()
                             .setOperationTimeout(timeout)
                             .setEndpoints(List.of(first.endpoint(), second.endpoint()));
-            try (var store = new ZLinkEtcdLocationStore(options)) {
-                EtcdTestServer.prepareChannel(store, WAIT_SECONDS);
+            var probe =
+                    new EtcdTestServer.TxnDeadlineProbe(
+                            URI.create(first.endpoint()).getAuthority());
+            var client = new EtcdClient(options, List.of(probe));
+            try (var store = new ZLinkEtcdLocationStore(options, client)) {
+                EtcdTestServer.prepareChannel(client, WAIT_SECONDS);
                 int before = first.txnCalls.get();
                 assertEquals(0, second.txnCalls.get());
                 var key =
@@ -186,7 +190,7 @@ class ZLinkEtcdProviderTest {
                                 options.namespace(),
                                 'm',
                                 EtcdEncoding.validateKey(KEY.value(), false));
-                var rpcDeadline = EtcdTestServer.observeFirstTxnDeadline(store);
+                var rpcDeadline = probe.observe();
                 var caller = Thread.currentThread();
                 var checks = new ArrayList<Deadline>();
                 try (var hold = first.withholdReadResponse(key)) {

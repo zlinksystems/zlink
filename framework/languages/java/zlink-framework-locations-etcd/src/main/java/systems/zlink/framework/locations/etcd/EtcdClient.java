@@ -103,6 +103,10 @@ final class EtcdClient implements AutoCloseable {
     final long timeoutNanos;
 
     EtcdClient(ZLinkEtcdLocationOptions options) {
+        this(options, List.of());
+    }
+
+    EtcdClient(ZLinkEtcdLocationOptions options, List<ClientInterceptor> interceptors) {
         if (options == null) throw new IllegalArgumentException("Store options are required.");
         var ns = EtcdEncoding.utf8(options.namespace());
         if (ns.isEmpty() || ns.size() > 64 || options.namespace().indexOf(0) >= 0)
@@ -174,7 +178,8 @@ final class EtcdClient implements AutoCloseable {
                                         uri.getPort() == -1 ? (secure ? 443 : 80) : uri.getPort())
                                 .disableRetry()
                                 .disableServiceConfigLookUp()
-                                .maxInboundMessageSize(MAX_RECEIVE_MESSAGE_BYTES);
+                                .maxInboundMessageSize(MAX_RECEIVE_MESSAGE_BYTES)
+                                .intercept(interceptors);
                 if (secure) builder.sslContext(tls);
                 else builder.usePlaintext();
                 channels.add(builder.build());

@@ -5,13 +5,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import org.postgresql.Driver;
 import org.postgresql.PGProperty;
 
+import systems.zlink.framework.locationprovider.internal.StoreLifetimeTestAccess;
 import systems.zlink.framework.locationprovider.internal.ZLinkStoreOperationLifetime;
 import systems.zlink.framework.locations.contract.WriteResponseProxy;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Field;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
@@ -24,7 +24,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class PostgresqlTestDatabase implements AutoCloseable {
@@ -166,17 +165,12 @@ final class PostgresqlTestDatabase implements AutoCloseable {
     }
 
     static final class Admission {
+        private final PostgresqlStore store;
         private final ZLinkStoreOperationLifetime lifetime;
-        private final Field closed;
-        private final ThreadPoolExecutor workers;
 
-        Admission(ZLinkPostgresqlLocationStore locationStore) throws ReflectiveOperationException {
-            var store = field(ZLinkPostgresqlLocationStore.class, "store").get(locationStore);
-            lifetime =
-                    (ZLinkStoreOperationLifetime)
-                            field(PostgresqlStore.class, "lifetime").get(store);
-            closed = field(ZLinkStoreOperationLifetime.class, "closed");
-            workers = (ThreadPoolExecutor) field(PostgresqlStore.class, "workers").get(store);
+        Admission(ZLinkPostgresqlLocationStore locationStore) {
+            store = locationStore.storeForTest();
+            lifetime = store.lifetimeForTest();
         }
 
         CompletableFuture<Void> holdResponse(CompletableFuture<Void> response) {
@@ -184,25 +178,17 @@ final class PostgresqlTestDatabase implements AutoCloseable {
         }
 
         long workerSubmissions() {
-            return workers.getTaskCount();
+            return store.workerSubmissionCountForTest();
         }
 
         void awaitClosed(Future<?> pending, Future<?> closing) throws Exception {
             long deadline = System.nanoTime() + WAIT.toNanos();
             do {
-                synchronized (lifetime) {
-                    if (closed.get(lifetime) != null) return;
-                }
+                if (StoreLifetimeTestAccess.isClosed(lifetime)) return;
                 if (pending.isDone() || closing.isDone()) break;
                 Thread.sleep(1);
             } while (System.nanoTime() - deadline < 0);
             throw new AssertionError("PostgreSQL admission did not close with the write pending");
-        }
-
-        private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
-            var field = owner.getDeclaredField(name);
-            field.setAccessible(true);
-            return field;
         }
     }
 

@@ -39,6 +39,10 @@ public final class ZLinkPostgresqlLocationStore implements ZLinkLocationStore, A
                         : lockNumber;
     }
 
+    PostgresqlStore storeForTest() {
+        return store;
+    }
+
     @Override
     public CompletionStage<ZLinkStoreReadResult> read(
             ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {

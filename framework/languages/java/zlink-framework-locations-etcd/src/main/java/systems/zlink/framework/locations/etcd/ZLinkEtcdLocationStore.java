@@ -33,7 +33,11 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     () -> CompletableFuture.runAsync(this::release, Thread::startVirtualThread));
 
     public ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions options) {
-        client = new EtcdClient(options);
+        this(options, new EtcdClient(options));
+    }
+
+    ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions options, EtcdClient client) {
+        this.client = client;
         namespace = options.namespace();
         clock = EtcdEncoding.key(namespace, 'c', ByteString.EMPTY);
     }

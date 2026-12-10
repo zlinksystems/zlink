@@ -102,6 +102,14 @@ final class PostgresqlStore {
                                         () -> release(clearSnapshots), Thread::startVirtualThread));
     }
 
+    ZLinkStoreOperationLifetime lifetimeForTest() {
+        return lifetime;
+    }
+
+    long workerSubmissionCountForTest() {
+        return workers.getTaskCount();
+    }
+
     private static String text(String value, int maximum) {
         validateUtf8(value, maximum, false);
         if (value.indexOf(0) >= 0)

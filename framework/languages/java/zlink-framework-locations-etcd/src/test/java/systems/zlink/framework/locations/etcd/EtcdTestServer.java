@@ -3,10 +3,11 @@ package systems.zlink.framework.locations.etcd;
 import com.google.protobuf.ByteString;
 
 import io.grpc.CallOptions;
+import io.grpc.Channel;
 import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
 import io.grpc.Context;
 import io.grpc.Deadline;
-import io.grpc.ManagedChannel;
 import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.Status;
@@ -103,74 +104,38 @@ final class EtcdTestServer implements AutoCloseable {
         return new WriteResponseProxy("localhost", server.getPort(), false);
     }
 
-    private static EtcdClient client(ZLinkEtcdLocationStore store) throws Exception {
-        var field = ZLinkEtcdLocationStore.class.getDeclaredField("client");
-        field.setAccessible(true);
-        return (EtcdClient) field.get(store);
-    }
-
     // Prepare the Store's own channel without spending the read's operation budget.
-    static void prepareChannel(ZLinkEtcdLocationStore store, int waitSeconds) throws Exception {
-        var client = client(store);
+    static void prepareChannel(EtcdClient client, int waitSeconds) throws Exception {
         try (var warmup =
                 new EtcdClient.Operation(TimeUnit.SECONDS.toNanos(waitSeconds), null, null)) {
             client.txn(TxnRequest.getDefaultInstance(), warmup).get(waitSeconds, TimeUnit.SECONDS);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    static CompletableFuture<Deadline> observeFirstTxnDeadline(ZLinkEtcdLocationStore store)
-            throws Exception {
-        var field = EtcdClient.class.getDeclaredField("channels");
-        field.setAccessible(true);
-        var channels = (List<ManagedChannel>) field.get(client(store));
-        var received = new CompletableFuture<Deadline>();
-        var channel = channels.getFirst();
-        channels.set(
-                0,
-                new ManagedChannel() {
-                    @Override
-                    public <Q, R> ClientCall<Q, R> newCall(
-                            MethodDescriptor<Q, R> method, CallOptions options) {
-                        if (method == KVGrpc.getTxnMethod())
-                            received.complete(options.getDeadline());
-                        return channel.newCall(method, options);
-                    }
+    static final class TxnDeadlineProbe implements ClientInterceptor {
+        private final String authority;
+        private volatile CompletableFuture<Deadline> received;
 
-                    @Override
-                    public String authority() {
-                        return channel.authority();
-                    }
+        TxnDeadlineProbe(String authority) {
+            this.authority = authority;
+        }
 
-                    @Override
-                    public ManagedChannel shutdown() {
-                        channel.shutdown();
-                        return this;
-                    }
+        CompletableFuture<Deadline> observe() {
+            var result = new CompletableFuture<Deadline>();
+            received = result;
+            return result;
+        }
 
-                    @Override
-                    public boolean isShutdown() {
-                        return channel.isShutdown();
-                    }
-
-                    @Override
-                    public boolean isTerminated() {
-                        return channel.isTerminated();
-                    }
-
-                    @Override
-                    public ManagedChannel shutdownNow() {
-                        channel.shutdownNow();
-                        return this;
-                    }
-
-                    @Override
-                    public boolean awaitTermination(long timeout, TimeUnit unit)
-                            throws InterruptedException {
-                        return channel.awaitTermination(timeout, unit);
-                    }
-                });
-        return received;
+        @Override
+        public <Q, R> ClientCall<Q, R> interceptCall(
+                MethodDescriptor<Q, R> method, CallOptions options, Channel channel) {
+            var result = received;
+            if (result != null
+                    && method == KVGrpc.getTxnMethod()
+                    && authority.equals(channel.authority()))
+                result.complete(options.getDeadline());
+            return channel.newCall(method, options);
+        }
     }
 
     final class ReadResponseHold implements AutoCloseable {

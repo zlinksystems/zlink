@@ -53,6 +53,10 @@ public final class ZLinkStoreOperationLifetime {
         return result;
     }
 
+    synchronized boolean isClosedForTest() {
+        return closed != null;
+    }
+
     public void close() {
         var completion = closeAsync();
         if (!completing.isBound()) completion.toCompletableFuture().join();
