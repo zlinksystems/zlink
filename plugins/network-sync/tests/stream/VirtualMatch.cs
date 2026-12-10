@@ -156,6 +156,22 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         public List<NetworkSyncPongV1> Pongs { get; } = [];
         public Dictionary<ulong, InputFeedback> Feedback { get; } = new();
 
+        private ZlinkStreamConnectionState _connectionState = ZlinkStreamConnectionState.Connected;
+
+        public async ValueTask<NetworkSyncObjectSample<int>?> DrawAsync(NetworkSyncClient<int, int, int> client)
+        {
+            _connectionState = ZlinkStreamConnectionState.Reconnecting;
+            try
+            {
+                var frame = await client.Advance(TimeSpan.Zero, 0);
+                return frame.HasState && client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample) ? sample : null;
+            }
+            finally
+            {
+                _connectionState = ZlinkStreamConnectionState.Connected;
+            }
+        }
+
         public IZlinkStreamConnector Connector()
         {
             var options = new ZlinkStreamConnectorOptions
@@ -166,7 +182,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
             return TestProxy.Create<IZlinkStreamConnector>((method, args) => method.Name switch
             {
                 "get_Options" => options,
-                "get_State" => ZlinkStreamConnectionState.Connected,
+                "get_State" => _connectionState,
                 nameof(IZlinkStreamConnector.On) => On((string)args[0]!,
                     (Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>)args[1]!),
                 nameof(IZlinkStreamConnector.OnConnectionStateChanged) => OnConnectionStateChanged(

@@ -1,8 +1,6 @@
 #nullable enable
 using System;
-using System.Linq;
 using System.Text.Json.Serialization;
-using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync.FpsDemo
 {
@@ -17,12 +15,19 @@ namespace Zlink.NetworkSync.FpsDemo
 
     internal enum MatchPhase { Waiting, Playing, Finished }
 
-    internal sealed class RoomView
+    internal sealed class RoomSyncObject
     {
-        public RoomView(PlayerView[] players, MatchPhase phase, string? winner) =>
-            (Players, Phase, Winner) = (players, phase, winner);
+        public RoomSyncObject(RoomSyncStatus? room = null, PlayerView? player = null) =>
+            (Room, Player) = (room, player);
 
-        public PlayerView[] Players { get; }
+        public RoomSyncStatus? Room { get; }
+        public PlayerView? Player { get; }
+    }
+
+    internal sealed class RoomSyncStatus
+    {
+        public RoomSyncStatus(MatchPhase phase, string? winner) => (Phase, Winner) = (phase, winner);
+
         public MatchPhase Phase { get; }
         public string? Winner { get; }
     }
@@ -37,7 +42,7 @@ namespace Zlink.NetworkSync.FpsDemo
         public int Hp { get; }
     }
 
-    internal sealed class DemoPredictor : INetworkSyncPredictor<Point, Point, RoomView>
+    internal sealed class DemoPredictor : INetworkSyncPredictor<Point, Point, RoomSyncObject>
     {
         internal const double UnitsPerTick = 0.25;
         internal const double MatchTolerance = 0.01;
@@ -52,11 +57,10 @@ namespace Zlink.NetworkSync.FpsDemo
             return bytes;
         }
 
-        public void Restore(NetworkSyncObjectId id, RoomView? server)
+        public void Restore(NetworkSyncObjectId id, RoomSyncObject? server)
         {
-            if (server is null) return;
-            var player = server.Players.FirstOrDefault(candidate => candidate.PlayerId == PlayerId);
-            if (player is not null) Position = player.Position;
+            if (server?.Player is { } player && player.PlayerId == PlayerId)
+                Position = player.Position;
         }
 
         internal string PlayerId { get; }
@@ -74,11 +78,10 @@ namespace Zlink.NetworkSync.FpsDemo
                 Position.Y, Position.Z + input.Z / length * UnitsPerTick);
         }
 
-        public bool Matches(NetworkSyncObjectId id, RoomView? server, byte[] predicted)
+        public bool Matches(NetworkSyncObjectId id, RoomSyncObject? server, byte[] predicted)
         {
-            if (server is null) return false;
-            var player = server.Players.FirstOrDefault(candidate => candidate.PlayerId == PlayerId);
-            if (player is null || predicted.Length != sizeof(double) * 3) return false;
+            if (server?.Player is not { } player || player.PlayerId != PlayerId) return true;
+            if (predicted.Length != sizeof(double) * 3) return false;
             var x = BitConverter.ToDouble(predicted, 0);
             var y = BitConverter.ToDouble(predicted, sizeof(double));
             var z = BitConverter.ToDouble(predicted, sizeof(double) * 2);

@@ -85,6 +85,10 @@ public sealed record RoomView(
     string? Winner
 );
 
+public sealed record RoomSyncStatus(MatchPhase Phase, string? Winner);
+
+public sealed record RoomSyncObject(RoomSyncStatus? Room = null, PlayerView? Player = null);
+
 public sealed record ShotResult(string Outcome, string? TargetId, long Sequence);
 
 public sealed record ShotRejected(string Reason, int RetryAfterMs = 0);

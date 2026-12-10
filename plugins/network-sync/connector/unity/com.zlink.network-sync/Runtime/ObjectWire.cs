@@ -50,8 +50,11 @@ namespace Zlink.NetworkSync.Wire
     {
         public const string PacketName = "NetworkSyncObjectsV2";
         public const string Json = "application/json";
-        private const string Protobuf = "application/x-protobuf";
-        private const string MessagePack = "application/x-msgpack";
+        public const string Protobuf = "application/x-protobuf";
+        public const string MessagePack = "application/x-msgpack";
+        // Typed JSON input omits the discriminator for JSON game values.
+        public static string? InputContentType(string valueContentType) => valueContentType == Json ? null : valueContentType;
+
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
         [Flags]

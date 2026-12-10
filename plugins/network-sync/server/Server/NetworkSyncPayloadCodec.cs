@@ -2,6 +2,7 @@ using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs.Protobuf;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync.Server;
 
@@ -15,7 +16,7 @@ internal abstract class NetworkSyncPayloadCodec
 
     public static NetworkSyncPayloadCodec Resolve(string? contentType)
     {
-        if (string.Equals(contentType, NetworkSyncOptions.JsonCodec, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(contentType, ObjectWire.Json, StringComparison.OrdinalIgnoreCase))
             return Json;
 
         foreach (var codec in BuiltInCodecs)
@@ -35,7 +36,7 @@ internal abstract class NetworkSyncPayloadCodec
 
     private sealed class JsonPayloadCodec : NetworkSyncPayloadCodec
     {
-        public override string WireContentType => NetworkSyncOptions.JsonCodec;
+        public override string WireContentType => ObjectWire.Json;
         public override byte[] Encode<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options);
     }
 

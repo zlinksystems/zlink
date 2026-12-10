@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync
 {
@@ -13,7 +14,7 @@ namespace Zlink.NetworkSync
         {
             public static readonly PayloadCodec Json = new JsonPayloadCodec();
 
-            public abstract string? WireContentType { get; }
+            public abstract string WireContentType { get; }
 
             public abstract T DecodeObject<T>(byte[] bytes);
 
@@ -35,7 +36,7 @@ namespace Zlink.NetworkSync
 
         private sealed class JsonPayloadCodec : PayloadCodec
         {
-            public override string? WireContentType => null;
+            public override string WireContentType => ObjectWire.Json;
 
             public override T DecodeObject<T>(byte[] bytes) =>
                 JsonSerializer.Deserialize<T>(bytes, ZlinkStreamJsonCodec.SerializerOptions)!;
@@ -89,7 +90,7 @@ namespace Zlink.NetworkSync
                 {
                     Input = binaryInput,
                     Actions = binaryActions,
-                    PayloadCodec = WireContentType,
+                    PayloadCodec = ObjectWire.InputContentType(WireContentType),
                 };
             }
         }

@@ -80,7 +80,7 @@ namespace Zlink.NetworkSync
                 _removed[id] = tick;
                 if (_visible.Remove(id))
                     _events.Add((id, false));
-                return true;
+                return exists;
             }
 
             _removed.Remove(id);

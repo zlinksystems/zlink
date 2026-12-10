@@ -14,7 +14,20 @@ The snapshot anchor, fragment index, object records, reliable removals and first
 | `i64` | Signed canonical decimal string without a plus sign or negative zero |
 | `string`, `bool`, `T[]` | JSON string, boolean or array of T |
 
-When `payload_codec` is absent or null, the input and action values use JSON. With `application/x-protobuf` or `application/x-msgpack` they carry padded base64 from that codec. The same codec applies to every game value in a packet. The ingress limit applies to the complete JSON payload. `fraction_q16` represents an interpolation fraction divided by 65,536.
+When `payload_codec` is absent or null, the input and action values use JSON. With `application/x-protobuf` or `application/x-msgpack` they carry padded base64 from that codec. The same codec applies to every game value in a packet. The ingress limit applies to the complete JSON payload.
+
+`fraction_q16` stores the floor of the view interpolation ratio multiplied by 65,536, capped at 65,535 and stored as an unsigned 16-bit integer. Divide the value by 65,536 when reading it.
+
+The server maps input acceptance results to `InputDisposition` as follows.
+
+| Server result | Wire value |
+|---|---|
+| `Accepted` | `Accepted` |
+| `Late` | `Late` |
+| `DuplicateTick`, `DuplicateAction` | `Duplicate` |
+| `WrongMatch`, `WrongEpoch`, `UnknownActor`, `InvalidSize`, `RateLimited`, `InvalidTick`, `TooFarAhead` | `Rejected` |
+
+`action_id` increases for each Actor within an epoch. An ID at or below the last accepted ID is `Duplicate`. An Actor that leaves and rejoins starts a new sequence, as does a new epoch.
 
 `snapshot_us` is the interval between snapshot opportunities. The server announces the ceiling of 1,000,000 divided by the snapshot rate. The client uses 50,000 microseconds when the field is absent. [Timeline anchor](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor)
 

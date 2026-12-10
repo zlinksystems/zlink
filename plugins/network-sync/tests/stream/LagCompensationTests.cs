@@ -20,6 +20,7 @@ public sealed class LagCompensationTests
         var (match, spot, client, shooter) = await StartAsync(profile);
         using (client)
         {
+            await client.Advance(TimeSpan.Zero, 0);
             ulong tick = 0;
             var fired = false;
             for (ulong at = 10_000; at <= 2_000_000 && !fired; at += 10_000)
@@ -27,12 +28,12 @@ public sealed class LagCompensationTests
                 while (match.TickDeadline(tick + 1) <= at)
                     await match.TickAsync(match.TickDeadline(++tick));
                 await match.AdvanceAsync(at);
-                await client.Update();
-                if (client.TryGetInterpolation(out var pair) && pair.FromTick < pair.ToTick)
+                if (await shooter.DrawAsync(client) is { IsHolding: false } pair)
                 {
                     var rendered = pair.From + (pair.To - pair.From) * pair.Ratio;
                     var aim = Math.Round(rendered);
-                    Assert.True(await client.SendInputAsync(0, [(int)aim]));
+                    client.Fire((int)aim);
+                    await client.Advance(TimeSpan.Zero, 0);
                     fired = true;
                 }
             }

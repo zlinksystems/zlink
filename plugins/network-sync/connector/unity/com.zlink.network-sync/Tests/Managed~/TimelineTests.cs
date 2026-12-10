@@ -24,84 +24,84 @@ public sealed class TimelineTests : IDisposable
     {
         await PrepareAsync();
         _now = 124_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal((42UL, 47UL), (pair.FromTick, pair.ToTick));
         Assert.Equal(0.5, pair.Ratio, 8);
         Assert.False(pair.IsHolding);
 
         _now = 248_999;
-        Assert.True(_client.TryGetInterpolation(out pair));
+        pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.True(pair.IsHolding);
         Assert.Equal(47UL, pair.FromTick);
         _now++;
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
     }
 
     [Fact]
     public async Task WrongMatchAndExpiredEchoCannotSeedClock()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await SnapshotAsync(42);
         await SnapshotAsync(47);
         await PongAsync(match: "another");
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
         await PongAsync(t1: 1);
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
 
         _now = 2_000_000;
         await PongAsync();
-        Assert.False(_client.TryGetInterpolation(out _));
-        await _client.Update();
+        Assert.Null(await DrawAsync());
+        await _client.Advance(TimeSpan.Zero, 0);
         _now += 1000;
         await PongAsync(t1: 2_000_000, probe: 1);
         _now = 2_124_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal(0.5, pair.Ratio, 8);
     }
 
     [Fact]
     public async Task NonPositiveRttCannotBeReplayedLater()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await PongAsync(hold: 1000);
         await SnapshotAsync(42);
         await SnapshotAsync(47);
         _now = 124_000;
         await PongAsync(hold: 1000);
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
     }
 
     [Fact]
     public async Task PendingOlderProbeCannotMoveClockAfterNewerEcho()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 250_000;
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now += 1000;
         await PongAsync(t1: 250_000, probe: 1);
         await PongAsync(tick: 87);
         await SnapshotAsync(42);
         await SnapshotAsync(47);
         _now += 123_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal(0.5, pair.Ratio, 8);
     }
 
     [Fact]
     public async Task ACurrentProbeFromALowerEpochCannotSeedClock()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await SnapshotAsync(42, epoch: 2);
         await SnapshotAsync(47, epoch: 2);
         await PongAsync(epoch: 1);
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
 
         await PongAsync(epoch: 2);
         _now += 123_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal(0.5, pair.Ratio, 8);
     }
 
@@ -114,7 +114,7 @@ public sealed class TimelineTests : IDisposable
         await SnapshotAsync(90, epoch: 1);
         await SnapshotAsync(91, epoch: 3, match: "another");
         await PongAsync(epoch: 3, tick: 92);
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal((42UL, 47UL), (pair.FromTick, pair.ToTick));
         Assert.Equal(0.5, pair.Ratio, 8);
     }
@@ -122,27 +122,27 @@ public sealed class TimelineTests : IDisposable
     [Fact]
     public async Task WaitsForTwoDistinctSnapshotsInTheCurrentEpoch()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await PongAsync();
         await SnapshotAsync(42);
         await SnapshotAsync(42);
         _now = 124_000;
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Null(await DrawAsync());
         await SnapshotAsync(47);
-        Assert.True(_client.TryGetInterpolation(out _));
+        Assert.NotNull(await DrawAsync());
 
         await SnapshotAsync(0, epoch: 2);
         await SnapshotAsync(51, epoch: 1);
-        Assert.False(_client.TryGetInterpolation(out _));
-        Assert.False(await _client.SendInputAsync(5));
+        Assert.Null(await DrawAsync());
+        Assert.False(await AdvanceInputAsync(5, TimeSpan.Zero));
 
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now += 1000;
         await PongAsync(epoch: 2, tick: 0, probe: 1, t1: 124_000);
         await SnapshotAsync(5, epoch: 2);
         _now += 123_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal((0UL, 5UL), (pair.FromTick, pair.ToTick));
     }
 
@@ -151,7 +151,7 @@ public sealed class TimelineTests : IDisposable
     {
         await PrepareAsync(hold: 800);
         _now = 58_700;
-        Assert.True(await _client.SendInputAsync(5, new[] { 20, 21 }));
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero, 20, 21));
         var first = Assert.IsType<JsonObject>(DecodeLastInput());
         Assert.Equal("49", (string?)first["target_tick"]);
 
@@ -159,52 +159,52 @@ public sealed class TimelineTests : IDisposable
         Assert.Null(first["actions"]![0]!["view"]);
         Assert.Equal("0", (string?)first["actions"]![0]!["action_id"]);
         Assert.Equal("1", (string?)first["actions"]![1]!["action_id"]);
-        Assert.False(await _client.SendInputAsync(5, new[] { 22 }));
+        Assert.False(await AdvanceInputAsync(5, TimeSpan.Zero));
 
         _now += 10_000;
-        Assert.True(await _client.SendInputAsync(6, new[] { 22 }));
+        Assert.True(await AdvanceInputAsync(6, TimeSpan.FromMilliseconds(10.5), 22));
         Assert.Equal("2", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
         var sentCount = _transport.Sent.Count;
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         Assert.Equal(sentCount, _transport.Sent.Count);
 
         await SnapshotAsync(0, epoch: 2);
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now += 1000;
         await PongAsync(epoch: 2, tick: 0, probe: 1, t1: 68_700);
         await SnapshotAsync(5, epoch: 2);
-        Assert.True(await _client.SendInputAsync(7, new[] { 23 }));
+        Assert.True(await AdvanceInputAsync(7, TimeSpan.Zero, 23));
         Assert.Equal("0", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
     }
 
     [Fact]
     public async Task ReconnectedClientContinuesActionIdsFromTheFirstSnapshot()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await PongAsync();
         await SnapshotAsync(42, lastActionId: 5);
         await SnapshotAsync(47, lastActionId: 5);
         _now = 58_700;
 
-        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero, 20));
         Assert.Equal("6", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
     }
 
     [Fact]
     public async Task ReconnectedClientDoesNotMoveActionIdsBackForALowerSnapshotValue()
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await PongAsync();
         await SnapshotAsync(42, lastActionId: 5);
         await SnapshotAsync(47, lastActionId: 5);
         _now = 58_700;
-        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero, 20));
 
         _now += 10_000;
         await SnapshotAsync(48, lastActionId: 2);
-        Assert.True(await _client.SendInputAsync(6, new[] { 21 }));
+        Assert.True(await AdvanceInputAsync(6, TimeSpan.FromMilliseconds(10.5), 21));
         Assert.Equal("7", (string?)DecodeLastInput()["actions"]![0]!["action_id"]);
     }
 
@@ -213,9 +213,9 @@ public sealed class TimelineTests : IDisposable
     {
         await PrepareAsync();
         _now = 124_000;
-        Assert.True(_client.TryGetInterpolation(out var pair));
+        var pair = Assert.IsType<NetworkSyncObjectSample<JsonNode>>(await DrawAsync());
         Assert.Equal((42UL, 47UL), (pair.FromTick, pair.ToTick));
-        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero, 20));
 
         var action = DecodeLastInput()["actions"]![0]!;
         Assert.Equal("42", (string?)action["view"]!["from_tick"]);
@@ -228,8 +228,8 @@ public sealed class TimelineTests : IDisposable
     {
         await PrepareAsync();
         _now = 250_000;
-        Assert.False(_client.TryGetInterpolation(out _));
-        Assert.True(await _client.SendInputAsync(5, new[] { 20 }));
+        Assert.Null(await DrawAsync());
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero, 20));
         var lastAction = DecodeLastInput()["actions"]![0]!.AsObject();
         Assert.True(lastAction.ContainsKey("view"));
         Assert.Null(lastAction["view"]);
@@ -242,7 +242,7 @@ public sealed class TimelineTests : IDisposable
     {
         await PrepareAsync(hold: 800);
         _now = 58_700;
-        Assert.True(await _client.SendInputAsync(5));
+        Assert.True(await AdvanceInputAsync(5, TimeSpan.Zero));
 
         _now = 59_700;
         await SnapshotAsync(48);
@@ -257,7 +257,7 @@ public sealed class TimelineTests : IDisposable
         await _transport.ReceiveObjects(snapshot.ToJsonString());
 
         _now = 66_500;
-        Assert.True(await _client.SendInputAsync(6));
+        Assert.True(await AdvanceInputAsync(6, TimeSpan.FromMilliseconds(10.5)));
         Assert.Equal(expectedTarget, (string?)DecodeLastInput()["target_tick"]);
     }
 
@@ -268,14 +268,40 @@ public sealed class TimelineTests : IDisposable
         Assert.Equal(2, _transport.Subscriptions);
         _client.Dispose();
         Assert.Equal(0, _transport.Subscriptions);
-        Assert.False(_client.TryGetInterpolation(out _));
+        Assert.Empty(_client.Objects);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => _client.Advance(TimeSpan.Zero, 0).AsTask());
     }
 
     public void Dispose() => _client.Dispose();
 
+    private async ValueTask<NetworkSyncObjectSample<JsonNode>?> DrawAsync()
+    {
+        // Draw while the test transport is unable to submit input.
+        _transport.State = ZlinkStreamConnectionState.Reconnecting;
+        try
+        {
+            var frame = await _client.Advance(TimeSpan.Zero, 0);
+            return frame.HasState && _client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample)
+                ? sample : null;
+        }
+        finally
+        {
+            _transport.State = ZlinkStreamConnectionState.Connected;
+        }
+    }
+
+    private async ValueTask<bool> AdvanceInputAsync(int input, TimeSpan elapsed, params int[] actions)
+    {
+        var before = _transport.Sent.Count(item => item.Name == NetworkSyncPackets.Input);
+        foreach (var action in actions)
+            _client.Fire(action);
+        await _client.Advance(elapsed, input);
+        return _transport.Sent.Count(item => item.Name == NetworkSyncPackets.Input) > before;
+    }
+
     private async Task PrepareAsync(ulong epoch = 1, ulong hold = 5)
     {
-        await _client.Update();
+        await _client.Advance(TimeSpan.Zero, 0);
         _now = 1000;
         await PongAsync(epoch: epoch, hold: hold);
         await SnapshotAsync(42, epoch);

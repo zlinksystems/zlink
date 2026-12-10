@@ -240,7 +240,8 @@ selection is in `server/MyGame.Match/Domain/RoomState.cs`.
 From the ZLink checkout, run the standalone scenario with
 `./run-e2e.sh --local --scenario network-sync` or
 `pwsh -NoProfile -File ./run-e2e.ps1 -Local -Scenario network-sync`.
-A checkout build finds the server plugin source and the protocol decoder used by
-the E2E scenario. To enable the server profile in a copy of the template, use
-the pinned `Zlink.NetworkSync.Server` package and set `EnableNetworkSync=true` when
-running the scripts.
+The scenario uses the public network-sync client to read each player object
+and the room status. A checkout build references the server and client projects.
+A copy of the template uses the pinned `Zlink.NetworkSync.Server` and
+`Zlink.NetworkSync` packages. Set `EnableNetworkSync=true` when running the
+scripts in a copy.

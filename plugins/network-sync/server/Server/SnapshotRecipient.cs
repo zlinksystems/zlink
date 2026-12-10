@@ -15,13 +15,13 @@ internal sealed class SnapshotRecipient(
     string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs)
 {
     private IZLinkBoundSession? _session = initialSession;
-    private readonly SnapshotObjectSelector _selector = new();
+    private SnapshotObjectSelector _selector = new();
     private readonly List<Candidate> _candidates = [];
     private CancellationTokenSource _retired = new();
     private Task<Result>? _tail;
     private readonly Queue<PendingSelection> _selections = new();
     private bool _needsFull = true;
-    private int _lastAcceptedBytes;
+    private int _largestAcceptedBytes;
     private PayloadRejectionWarnings _inputWarnings;
 
     public bool IsRetired { get; private set; }
@@ -44,9 +44,7 @@ internal sealed class SnapshotRecipient(
         Rewind.ResetEpoch(epoch);
         RecordAppliedInput(null, false);
         Feedback = null;
-        _selections.Clear();
-        _selector.Clear();
-        _needsFull = true;
+        ResetSelection();
     }
 
     public void Rebind(IZLinkBoundSession? session)
@@ -55,9 +53,16 @@ internal sealed class SnapshotRecipient(
         _retired = new();
         _session = session;
         _inputWarnings = default;
-        _selector.Clear();
+        ResetSelection();
+    }
+
+    private void ResetSelection()
+    {
+        _selections.Clear();
+        // Pending work can still be using the previous selector's queue.
+        _selector = new();
         _needsFull = true;
-        _lastAcceptedBytes = 0;
+        _largestAcceptedBytes = 0;
     }
 
     public bool NeedsBinding => _session is null;
@@ -90,7 +95,7 @@ internal sealed class SnapshotRecipient(
         }
     }
 
-    // Only the Spot turn updates game-facing state. Async work receives immutable packet data.
+    // Only the Spot turn updates recipient state. The pending send owns its ranked queue until completion.
     public void Observe()
     {
         while (_selections.TryPeek(out var selection) && selection.Work.IsCompleted)
@@ -100,7 +105,7 @@ internal sealed class SnapshotRecipient(
             if (selection.Submitted is { } submitted)
             {
                 if (!selection.Full)
-                    _lastAcceptedBytes = result.AcceptedBytes;
+                    _largestAcceptedBytes = result.AcceptedBytes;
                 foreach (var candidate in submitted)
                     candidate.Complete();
             }
@@ -108,6 +113,7 @@ internal sealed class SnapshotRecipient(
                 Rewind.RecordSent(selection.Tick.Epoch, selection.Tick.Tick, selection.Timestamp);
             else if (selection.Full)
                 _session = null;
+            // 05 §4: clear input feedback when fragment zero is accepted.
             if (!result.FirstAccepted && Feedback is null && _selections.Count == 0)
                 Feedback = selection.Feedback;
         }
@@ -160,8 +166,8 @@ internal sealed class SnapshotRecipient(
             }
             else
             {
-                _tail = fragmenter.SendPeriodicAsync(SnapshotObjectSelector.Rank(_candidates), fragments,
-                    _lastAcceptedBytes, submitted, stop);
+                _tail = fragmenter.SendPeriodicAsync(_selector.Rank(_candidates), fragments,
+                    _largestAcceptedBytes, submitted, stop);
             }
             _candidates.Clear();
         }

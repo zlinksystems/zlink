@@ -52,7 +52,7 @@ public sealed class DemoPredictionTests
         var predictor = new DemoPredictor("local");
         var transport = TestTransport.Create();
         ulong now = 0;
-        using var client = new NetworkSyncClient<Point, Point, RoomView>(() => now);
+        using var client = new NetworkSyncClient<Point, Point, RoomSyncObject>(() => now);
         var rejected = new List<Exception>();
         client.SnapshotRejected += rejected.Add;
         client.Attach(transport.Connector, "demo-match");
@@ -66,6 +66,7 @@ public sealed class DemoPredictionTests
 
         Assert.Empty(rejected);
         Assert.Equal(DemoPredictor.UnitsPerTick, transport.PositionAtInput.X, 6);
+        await client.Advance(TimeSpan.Zero, default);
         Assert.Equal(0, predictor.Position.X, 6);
         Assert.True(transport.SnapshotCount > 2);
     }
@@ -163,8 +164,8 @@ public sealed class DemoPredictionTests
             MatchId = "demo-match", Epoch = 1, Tick = tick, TickUs = 50_000,
             Records = new[]
             {
-                new SnapshotRecord(0, JsonSerializer.SerializeToUtf8Bytes(
-                    new RoomView([new PlayerView("local", new Point(0, 0, 0), 100)], MatchPhase.Playing, null),
+                new SnapshotRecord(1, JsonSerializer.SerializeToUtf8Bytes(
+                    new RoomSyncObject(player: new PlayerView("local", new Point(0, 0, 0), 100)),
                     ZlinkStreamJsonCodec.SerializerOptions)),
             },
         };

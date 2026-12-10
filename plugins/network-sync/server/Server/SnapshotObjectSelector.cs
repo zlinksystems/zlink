@@ -7,8 +7,7 @@ internal sealed class SnapshotObjectSelector
 {
     private readonly Dictionary<NetworkSyncObjectId, Score> _scores = [];
     private readonly List<NetworkSyncObjectId> _exits = [];
-
-    public void Clear() => _scores.Clear();
+    private readonly PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> _ranked = new();
 
     public IReadOnlyList<NetworkSyncObjectId> Update<TObject>(
         Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured,
@@ -41,28 +40,36 @@ internal sealed class SnapshotObjectSelector
     private void Observe<TObject>(NetworkSyncObjectId id, CapturedObject<TObject> item, float weight,
         List<Candidate> candidates, bool select)
     {
-        var isNew = !_scores.TryGetValue(id, out var score);
-        if (isNew)
+        if (!_scores.TryGetValue(id, out var score))
         {
             score = new Score();
             _scores.Add(id, score);
         }
-        score!.Total += (double)item.Priority * weight;
+        score.Total += (double)item.Priority * weight;
         if (select)
-            candidates.Add(new Candidate(new SnapshotRecord(id.Value, item.Encoded), score, score.Total, isNew));
+            candidates.Add(new Candidate(new SnapshotRecord(id.Value, item.Encoded), score, score.Total));
     }
 
     internal sealed class Score
     {
         public double Total;
+        public bool IsNew = true;
     }
 
-    public static PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> Rank(List<Candidate> candidates) =>
-        new(candidates.Select(static item => (item, (!item.IsNew, -item.Points, item.Record.Id))));
+    public PriorityQueue<Candidate, (bool Existing, double NegativePoints, uint Id)> Rank(List<Candidate> candidates)
+    {
+        _ranked.Clear();
+        _ranked.EnqueueRange(candidates.Select(static item => (item, (!item.Score.IsNew, -item.Points, item.Record.Id))));
+        return _ranked;
+    }
 
-    internal readonly record struct Candidate(SnapshotRecord Record, Score Score, double Points, bool IsNew)
+    internal readonly record struct Candidate(SnapshotRecord Record, Score Score, double Points)
     {
         // The completion belongs to the same score entry even when visibility has since changed.
-        public void Complete() => Score.Total -= Points;
+        public void Complete()
+        {
+            Score.Total -= Points;
+            Score.IsNew = false;
+        }
     }
 }

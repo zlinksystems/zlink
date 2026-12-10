@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Zlink
 using System.Text.Json.Nodes;
+using System.Text.Json;
+using Zlink.NetworkSync.Wire;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Xunit;
 
@@ -229,15 +231,14 @@ public sealed class PredictionTests
         client.Attach(connector, "match-1");
         var sim = new FakeSimulation();
         client.WithPrediction(sim);
-        await client.Update();
+        await client.Advance(TimeSpan.Zero, 0);
         now = 1000;
         await transport.Receive("NetworkSyncPongV1", Pong(5));
         await transport.ReceiveObjects(Snapshot(5, 10));
         await transport.ReceiveObjects(Snapshot(6, 10));
-        Assert.Equal(10, sim.State);
-
-        Assert.True(await client.SendInputAsync(2));
-        Assert.True(await client.SendInputAsync(3));
+        Assert.True((await client.Advance(TimeSpan.Zero, 2)).HasState);
+        now += 10_000;
+        await client.Advance(TimeSpan.FromMilliseconds(10.5), 3);
         var sent = transport.Sent
             .Where(item => item.Name == "NetworkSyncInputV1")
             .Select(item => item.Payload.FromJson<JsonNode>()!["target_tick"]!.GetValue<string>())
@@ -247,16 +248,77 @@ public sealed class PredictionTests
         Assert.Equal(15, sim.State);
         Assert.False(client.RequiresResynchronization);
         now = 1_000_000;
-        Assert.True(await client.SendInputAsync(4));
-        Assert.False(client.RequiresResynchronization);
-        Assert.True(client.TryGetPredictionTickInterval(out _, out _));
-        Assert.True(client.RequiresResynchronization);
+        Assert.True((await client.Advance(TimeSpan.FromMilliseconds(10.5), 4)).RequiresResynchronization);
 
         await transport.ReceiveObjects(Snapshot(20, 40));
-        Assert.True(client.TryGetPredictionTickInterval(out var restartTick, out _));
-        Assert.True(await client.SendInputAsync(4));
-        Assert.Equal(restartTick, sim.Ticks[^1].Item1);
-        Assert.Equal(restartTick.ToString(), transport.Sent[^1].Payload.FromJson<JsonNode>()!["target_tick"]!.GetValue<string>());
+        await client.Advance(TimeSpan.FromMilliseconds(10.5), 4);
+        var restartTick = sim.Ticks[^1].Item1;
+        Assert.True(restartTick > 20);
+        Assert.Equal(restartTick.ToString(),
+            transport.Sent[^1].Payload.FromJson<JsonNode>()!["target_tick"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ReconcilesAnOpportunityOnceAndRestoresOnlyMismatchedObjects()
+    {
+        var (connector, transport) = TestConnector.Create();
+        ulong now = 0;
+        var sim = new TwoObjectPrediction();
+        using var client = new NetworkSyncClient<int, int, string>(() => now).WithPrediction(sim);
+        client.Attach(connector, "match-1");
+        await client.Advance(TimeSpan.Zero, 0);
+        now = 1000;
+        await transport.Receive("NetworkSyncPongV1", Pong(5));
+        await Fragment(5, 0, 1, "initial");
+        await Fragment(5, 1, 2, "steady");
+        await Fragment(6, 0, 1, "initial");
+        await client.Advance(TimeSpan.Zero, 0);
+        var target = Assert.Single(sim.Ticks).Tick;
+        now += 10_000;
+        await client.Advance(TimeSpan.FromMilliseconds(10.5), 0);
+        sim.Restored.Clear();
+
+        await Fragment(target, 1, 2, "steady");
+        await Fragment(target, 0, 1, "corrected");
+        await transport.ReceiveObjects(new ObjectPacket
+        {
+            MatchId = "match-1", Epoch = 1, Tick = target, TickUs = 10_000, Index = 2,
+            Removed = new uint[] { 99 },
+        });
+        await client.Advance(TimeSpan.Zero, 0);
+        Assert.Equal(new (uint, string?)[] { (1u, "corrected") }, sim.Restored);
+        Assert.Equal(new uint[] { 2, 1 }, sim.Compared);
+        Assert.Single(sim.Ticks, tick => tick.IsReplay);
+
+        // Same-tick records arriving after Advance remain usable for interpolation.
+        await Fragment(target, 3, 3, "late");
+        await client.Advance(TimeSpan.Zero, 0);
+        Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(3), out var sample));
+        Assert.Equal("late", sample.To);
+        Assert.Single(sim.Restored);
+        Assert.Single(sim.Ticks, tick => tick.IsReplay);
+
+        ValueTask Fragment(ulong tick, ushort index, uint id, string value) =>
+            transport.ReceiveObjects(new ObjectPacket
+            {
+                MatchId = "match-1", Epoch = 1, Tick = tick, TickUs = 10_000, Index = index,
+                Records = new[] { new SnapshotRecord(id, JsonSerializer.SerializeToUtf8Bytes(value)) },
+            });
+    }
+
+    private sealed class TwoObjectPrediction : INetworkSyncPredictor<int, int, string>
+    {
+        public List<(ulong Tick, bool IsReplay)> Ticks { get; } = new();
+        public List<(uint Id, string? Value)> Restored { get; } = new();
+        public List<uint> Compared { get; } = new();
+        public byte[] Save() => [];
+        public void Restore(NetworkSyncObjectId id, string? value) => Restored.Add((id.Value, value));
+        public void RunTick(in NetworkSyncPredictionTick<int, int> tick) => Ticks.Add((tick.Tick, tick.IsReplay));
+        public bool Matches(NetworkSyncObjectId id, string? value, byte[] predicted)
+        {
+            Compared.Add(id.Value);
+            return id.Value == 2 && value == "steady";
+        }
     }
 
     private static string Pong(ulong tick) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"probe_id":"0","t1_us":"0","hold_us":"5"}""";
