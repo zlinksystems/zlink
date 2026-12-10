@@ -57,7 +57,8 @@ final class ZLinkNodeDirectBeforeHandshakeTest {
         var timeout = Duration.ofSeconds(5);
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
-        targetOptions.addRouteMesh(mesh)
+        targetOptions
+                .addRouteMesh(mesh)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(targetRid)
                 .addRouteRequestHandler(Echo.class, Probe.class, Probe.class);
@@ -68,36 +69,51 @@ final class ZLinkNodeDirectBeforeHandshakeTest {
                 var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)) {
             String endpoint = target.listenerStatus(ZLinkListenerKind.ROUTE_MESH, mesh).endpoint();
             var targetNode = ZLinkFrameworkRuntimeTestAccess.meshNode(target, mesh);
-            var sourceNode = (ZLinkJavaRawMeshNode)
-                    ZLinkFrameworkRuntimeTestAccess.meshNode(source, mesh);
-            sourceNode.observePeerAdmissionExpectation(
+            var sourceNode =
+                    (ZLinkJavaRawMeshNode) ZLinkFrameworkRuntimeTestAccess.meshNode(source, mesh);
+            sourceNode
+                    .observePeerAdmissionExpectation(
                             targetRid,
                             endpoint,
                             targetNode.lifecycleGeneration(),
                             ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
                             ZLinkMeshNodeObjectRole.SERVER)
-                    .toCompletableFuture().join();
+                    .toCompletableFuture()
+                    .join();
             assertTrue(sourceNode.peers().isEmpty());
             var operations = sourceNode.operationRegistry();
             assertEquals(0, operations.pendingCount());
 
-            var request = source.route().requestToNode(mesh, targetRid, new Probe("waiting"))
-                    .timeout(timeout).submit(Probe.class);
+            var request =
+                    source.route()
+                            .requestToNode(mesh, targetRid, new Probe("waiting"))
+                            .timeout(timeout)
+                            .submit(Probe.class);
             var completion = request.toCompletableFuture();
             if (connectBeforeDeadline) {
                 long guard = System.nanoTime() + timeout.toNanos();
                 while (operations.pendingCount() == 0 && !completion.isDone()) {
-                    assertTrue(System.nanoTime() < guard, "request did not reach its operation owner");
+                    assertTrue(
+                            System.nanoTime() < guard, "request did not reach its operation owner");
                     Thread.sleep(1);
                 }
-                assertFalse(request.admitted().toCompletableFuture().isDone() && !completion.isDone());
+                assertFalse(
+                        request.admitted().toCompletableFuture().isDone() && !completion.isDone());
                 sourceNode.connectPeer(endpoint, targetRid);
-                assertEquals(new Probe("waiting"), completion.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
+                assertEquals(
+                        new Probe("waiting"),
+                        completion.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
             } else {
                 // Submit and Completion §§5 and 9 include the admission wait in the deadline.
-                var failure = assertThrows(ExecutionException.class,
-                        () -> completion.get(timeout.multipliedBy(2).toMillis(), TimeUnit.MILLISECONDS));
-                assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                var failure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () ->
+                                        completion.get(
+                                                timeout.multipliedBy(2).toMillis(),
+                                                TimeUnit.MILLISECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                         assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             }
             assertEquals(0, operations.pendingCount());
