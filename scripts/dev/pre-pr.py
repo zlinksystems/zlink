@@ -303,7 +303,7 @@ def cpp(temp):
 def java(temp, selected, results):
     if "java" in selected:
         redis_required()
-        with node_workspace(temp) as (root, git_env):
+        with node_workspace(temp) as root:
             version = next(step["with"]["node-version"] for step in
                            workflow("framework-java")["jobs"]["framework-java"]["steps"]
                            if step.get("uses") == "actions/setup-node@v5")
@@ -311,12 +311,12 @@ def java(temp, selected, results):
             if path is None:
                 results["java"] = "fail"
                 return
-            git_env.update(PATH=path, NODE_OPTIONS="")
-            node_job = Job(root, temp, "framework-node", "framework-node", env=git_env)
+            job_env = {"PATH": path, "NODE_OPTIONS": ""}
+            node_job = Job(root, temp, "framework-node", "framework-node", env=job_env)
             if not node_job.run(*NODE_COMMON[1:-1]):
                 results["java"] = "fail"
                 return
-            java_checks(Job(root, temp, "framework-java", "framework-java", env=git_env),
+            java_checks(Job(root, temp, "framework-java", "framework-java", env=job_env),
                         selected, results)
     else:
         java_checks(Job(ROOT, temp, "framework-java", "framework-java"), selected, results)
@@ -402,28 +402,26 @@ def node_workspace(temp):
     # CI pins package.json/lock and regenerates a tracked WebGL bundle. Give each
     # matrix entry the equivalent of its own checkout without touching source files.
     root = temp / "node"
-    root.mkdir()
-    index = temp / "node-index"
-    git_dir = os.fsdecode(git_output("rev-parse", "--absolute-git-dir")).strip()
-    env = {**os.environ, "GIT_DIR": git_dir, "GIT_WORK_TREE": str(root),
-           "GIT_INDEX_FILE": str(index)}
-    command("git", "read-tree", "HEAD", env=env)
-    command("git", "checkout-index", "--all", env=env, cwd=root)
-    changes = git_output("diff", "HEAD", "--name-only", "--no-renames", "-z")
-    for item in filter(None, changes.split(b"\0")):
-        relative = Path(os.fsdecode(item))
-        source = ROOT / relative
-        destination = root / relative
-        if destination.is_symlink() or destination.is_file():
-            destination.unlink()
-        if source.is_symlink() or source.is_file():
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination, follow_symlinks=False)
+    # node() reuses this path for each matrix entry; if an earlier remove failed, its
+    # registration is still here. Drop only that entry, never other worktrees (prune would).
+    registered = git_output("worktree", "list", "--porcelain", "-z").split(b"\0")
+    if f"worktree {root}".encode() in registered:
+        command("git", "worktree", "remove", "--force", str(root))
+    command("git", "worktree", "add", "--detach", str(root), "HEAD")
     try:
-        yield root, {key: env[key] for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        changes = git_output("diff", "HEAD", "--name-only", "--no-renames", "-z")
+        for item in filter(None, changes.split(b"\0")):
+            relative = Path(os.fsdecode(item))
+            source = ROOT / relative
+            destination = root / relative
+            if destination.is_symlink() or destination.is_file():
+                destination.unlink()
+            if source.is_symlink() or source.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination, follow_symlinks=False)
+        yield root
     finally:
-        shutil.rmtree(root)
-        index.unlink()
+        command("git", "worktree", "remove", "--force", str(root))
 
 
 def node_path(version):
@@ -450,10 +448,10 @@ def node(temp):
             ok = False
             continue
         env = {"PATH": path, "NODE_OPTIONS": "--experimental-websocket" if version == "20" else ""}
-        with node_workspace(temp) as (root, git_env):
+        with node_workspace(temp) as root:
             env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ.get(
                 "PLAYWRIGHT_BROWSERS_PATH", str(ROOT / "framework/languages/node/.cache/ms-playwright"))
-            job = Job(root, temp, "framework-node", "framework-node", env={**env, **git_env})
+            job = Job(root, temp, "framework-node", "framework-node", env=env)
             if version == "22":
                 cross_env = env
             matrix_ok = job.run(*NODE_COMMON, NODE_DRIFT, *(NODE_EXTRA if version == "22" else ()))
@@ -463,7 +461,7 @@ def node(temp):
                 if not (sdk / "upstream/emscripten/emcc").is_file():
                     print(f"pre-pr: emsdk 3.1.38 is required at {sdk}", file=sys.stderr)
                     matrix_ok = False
-                elif not install_chromium(root, executable, {**os.environ, **env, **git_env}):
+                elif not install_chromium(root, executable, {**os.environ, **env}):
                     print("pre-pr: installing Chromium for the browser E2E failed", file=sys.stderr)
                     matrix_ok = False
                 else:
@@ -471,8 +469,8 @@ def node(temp):
             ok = matrix_ok and ok
 
     if ok:
-        with node_workspace(temp) as (root, git_env):
-            job = Job(root, temp, "framework-node", "framework-node-cross-language", env={**cross_env, **git_env})
+        with node_workspace(temp) as root:
+            job = Job(root, temp, "framework-node", "framework-node-cross-language", env=cross_env)
             ok = job.run(*NODE_CROSS)
     return ok
 
