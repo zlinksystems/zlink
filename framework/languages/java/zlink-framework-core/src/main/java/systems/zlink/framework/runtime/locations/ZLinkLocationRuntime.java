@@ -814,9 +814,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         !owner.equals(ownerToken) || ownerAdmissionDeadlineNanos == 0L
                                 ? Optional.empty()
                                 : Optional.of(
-                                        Instant.now().plusNanos(
-                                                ownerAdmissionDeadlineNanos
-                                                        - monotonicNow.getAsLong())));
+                                        Instant.now()
+                                                .plusNanos(
+                                                        ownerAdmissionDeadlineNanos
+                                                                - monotonicNow.getAsLong())));
     }
 
     public boolean acceptsSessionOwnerLease(

@@ -473,7 +473,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         var locationStore = new ZLinkInMemoryLocationStore();
         var relocationStore = new InMemoryRelocationStore();
         var missingAuthority = new MissingAuthorityReadGate();
-        var missingDeadline = notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
+        var missingDeadline =
+                notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
         Duration sourceRetention =
                 switch (scenario) {
                     case NORMAL -> Duration.ofMillis(100);
@@ -1323,7 +1324,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 if (missingDeadline != null) {
                     missingDeadline.expire(sourceCleanup);
                 }
-                if (notice == MissingNotice.BEFORE_MISSING || notice == MissingNotice.AFTER_MISSING) {
+                if (notice == MissingNotice.BEFORE_MISSING
+                        || notice == MissingNotice.AFTER_MISSING) {
                     sourceCleanup.get(4, TimeUnit.SECONDS);
                     LEAVE_ENTERED.get().get(4, TimeUnit.SECONDS);
                     assertNotNull(duplicateNotice);
@@ -1340,9 +1342,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     var cleanupFailure =
                             assertThrows(
                                     java.util.concurrent.ExecutionException.class,
-                                    () -> sourceCleanup.get(
-                                            notice == MissingNotice.NO_SOURCE_LIFECYCLE ? 1 : 4,
-                                            TimeUnit.SECONDS));
+                                    () ->
+                                            sourceCleanup.get(
+                                                    notice == MissingNotice.NO_SOURCE_LIFECYCLE
+                                                            ? 1
+                                                            : 4,
+                                                    TimeUnit.SECONDS));
                     if (notice == MissingNotice.STOP) {
                         assertInstanceOf(
                                 ZLinkAuthorityUnsettledAtStopException.class,
@@ -1351,14 +1356,16 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         assertEquals(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 assertInstanceOf(
-                                                ZLinkFrameworkException.class, cleanupFailure.getCause())
+                                                ZLinkFrameworkException.class,
+                                                cleanupFailure.getCause())
                                         .kind());
                     }
                     if (notice == MissingNotice.AFTER_DEADLINE
                             || notice == MissingNotice.STOP
                             || notice == MissingNotice.NO_SOURCE_LIFECYCLE) {
                         link.submitMissingNotice(notice, senderGeneration)
-                                .toCompletableFuture().get(4, TimeUnit.SECONDS);
+                                .toCompletableFuture()
+                                .get(4, TimeUnit.SECONDS);
                     }
                     assertEquals(0, EVENTS.stream().filter("source.leave"::equals).count());
                 }
@@ -2159,16 +2166,24 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
         boolean controlsDeadline() {
             return switch (this) {
-                case WRONG_SENDER, WRONG_LIFECYCLE, WRONG_OBJECT_GENERATION,
-                        WRONG_OWNER_GENERATION, AFTER_DEADLINE -> true;
+                case WRONG_SENDER,
+                        WRONG_LIFECYCLE,
+                        WRONG_OBJECT_GENERATION,
+                        WRONG_OWNER_GENERATION,
+                        AFTER_DEADLINE ->
+                        true;
                 default -> false;
             };
         }
 
         boolean sendAfterMissing() {
             return switch (this) {
-                case AFTER_MISSING, WRONG_SENDER, WRONG_LIFECYCLE, WRONG_OBJECT_GENERATION,
-                        WRONG_OWNER_GENERATION -> true;
+                case AFTER_MISSING,
+                        WRONG_SENDER,
+                        WRONG_LIFECYCLE,
+                        WRONG_OBJECT_GENERATION,
+                        WRONG_OWNER_GENERATION ->
+                        true;
                 default -> false;
             };
         }
@@ -2228,7 +2243,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                         && key.equals(arguments[0])
                                         && EVENTS.contains("canonical.ready")) {
                                     reads.incrementAndGet();
-                                    var delayed = release.thenCompose(ignored -> repository.read(key, OPEN));
+                                    var delayed =
+                                            release.thenCompose(
+                                                    ignored -> repository.read(key, OPEN));
                                     started.complete(null);
                                     return delayed;
                                 }
@@ -2643,7 +2660,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                     invokeSourceLeft(lastLeft);
                                                     yield CompletableFuture.completedFuture(null);
                                                 }
-                                                case DROP -> CompletableFuture.completedFuture(null);
+                                                case DROP ->
+                                                        CompletableFuture.completedFuture(null);
                                                 case FAILED_FUTURE ->
                                                         CompletableFuture.failedFuture(
                                                                 new IllegalStateException(
@@ -2674,19 +2692,23 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             var left = lastLeft;
             var actor = left.actor();
             if (notice == MissingNotice.WRONG_OBJECT_GENERATION) {
-                actor = new ZLinkServiceM6BWireCodec.ActorIdentity(
-                        actor.actorId(), actor.generation() + 1);
+                actor =
+                        new ZLinkServiceM6BWireCodec.ActorIdentity(
+                                actor.actorId(), actor.generation() + 1);
             }
-            var received = new ZLinkServiceM6BWireCodec.ActorLeft(
-                    actor,
-                    left.previousSpotId(),
-                    left.previousSpotGeneration(),
-                    notice == MissingNotice.WRONG_OWNER_GENERATION
-                            ? sourceAuthority.authorityOwnerGeneration()
-                            : left.currentAuthorityOwnerGeneration());
+            var received =
+                    new ZLinkServiceM6BWireCodec.ActorLeft(
+                            actor,
+                            left.previousSpotId(),
+                            left.previousSpotGeneration(),
+                            notice == MissingNotice.WRONG_OWNER_GENERATION
+                                    ? sourceAuthority.authorityOwnerGeneration()
+                                    : left.currentAuthorityOwnerGeneration());
             var sender = notice == MissingNotice.WRONG_SENDER ? SOURCE_RID : TARGET_RID;
-            long generation = notice == MissingNotice.WRONG_LIFECYCLE
-                    ? senderGeneration + 1 : senderGeneration;
+            long generation =
+                    notice == MissingNotice.WRONG_LIFECYCLE
+                            ? senderGeneration + 1
+                            : senderGeneration;
             invokeSourceLeft(sender, generation, received);
             return invokeSourceLeft(sender, generation, received);
         }

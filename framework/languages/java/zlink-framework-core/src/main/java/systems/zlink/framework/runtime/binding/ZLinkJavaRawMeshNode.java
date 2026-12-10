@@ -6586,8 +6586,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             if (command == ServiceWireConstants.COMMAND_ACTOR_LEFT) {
-                dispatchActorLeft(
-                        inbound, record.currentSource.descriptor().lifecycleGeneration());
+                dispatchActorLeft(inbound, record.currentSource.descriptor().lifecycleGeneration());
                 return;
             }
             if (isCanonicalRelocationControl(command)) {
@@ -7123,8 +7122,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         });
     }
 
-    private void dispatchActorLeft(
-            ZLinkJavaRawServicePort.Inbound inbound, long senderGeneration) {
+    private void dispatchActorLeft(ZLinkJavaRawServicePort.Inbound inbound, long senderGeneration) {
         if (inbound.requestSequence() != null || inbound.frames().size() != 1) {
             return;
         }

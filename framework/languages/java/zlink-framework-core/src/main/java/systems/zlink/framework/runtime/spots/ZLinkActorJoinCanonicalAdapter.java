@@ -296,11 +296,13 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                     leaveSourceMembership(attempt)
                             .thenCompose(
                                     leave ->
-                                            attempt.receipt().close().thenRun(
-                                                    () -> {
-                                                        attempt.committed().complete(leave);
-                                                        armAuthorityLossCleanup(attempt);
-                                                    }));
+                                            attempt.receipt()
+                                                    .close()
+                                                    .thenRun(
+                                                            () -> {
+                                                                attempt.committed().complete(leave);
+                                                                armAuthorityLossCleanup(attempt);
+                                                            }));
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
             case SOURCE_PRESERVED ->
@@ -354,7 +356,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
      * section 14).
      */
     private <T> CompletionStage<T> releaseFailedSettlement(SourceAttempt attempt, Throwable cause) {
-        return attempt.receipt().close()
+        return attempt.receipt()
+                .close()
                 .thenCompose(
                         ignored -> {
                             sources.remove(attempt.goal().sourceActor().actorId(), attempt);
@@ -914,9 +917,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     private CompletionStage<Void> handleActorLeft(
-            RoutingId senderRid,
-            long senderGeneration,
-            ZLinkServiceM6BWireCodec.ActorLeft left) {
+            RoutingId senderRid, long senderGeneration, ZLinkServiceM6BWireCodec.ActorLeft left) {
         SourceAttempt attempt = sources.get(left.actor().actorId());
         if (attempt == null) return CompletableFuture.completedFuture(null);
         var request = attempt.prepared().stageRequest();
@@ -929,7 +930,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         <= attempt.prepared().sourceAuthorityOwnerGeneration()) {
             return CompletableFuture.completedFuture(null);
         }
-        return attempt.receipt().receive()
+        return attempt.receipt()
+                .receive()
                 .thenCompose(ignored -> attempt.committed())
                 .thenCompose(leave -> notifySourceLeft(attempt, leave));
     }

@@ -138,7 +138,14 @@ final class ZLinkRelocationHandOff {
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics) {
         return runToReady(
-                client, request, relayCapturedIngress, timeout, restoreDeadline, metrics, null, null);
+                client,
+                request,
+                relayCapturedIngress,
+                timeout,
+                restoreDeadline,
+                metrics,
+                null,
+                null);
     }
 
     static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(

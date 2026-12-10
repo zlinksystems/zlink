@@ -793,8 +793,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 if (replace && resendFailure == null)
                                     attempt.batch().resubmitted(route.selectedGeneration());
                                 delayScheduler.schedule(
-                                        STORE_RETRY_DELAY,
-                                        () -> settleSource(attempt, run));
+                                        STORE_RETRY_DELAY, () -> settleSource(attempt, run));
                             });
                 });
     }
@@ -823,12 +822,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                     String expected = sourcePreserveStoreVersion(attempt, current);
                                     if (expected.equals(current.storeVersion())) {
                                         return preserveSource(
-                                                key,
-                                                attempt,
-                                                expected,
-                                                current,
-                                                relocation,
-                                                run);
+                                                key, attempt, expected, current, relocation, run);
                                     }
                                 }
                             }
@@ -938,10 +932,12 @@ final class ZLinkCanonicalRelocationStateMachine
                             Instant arrived = observation.arrivedAt();
                             if (arrived != null
                                     && attempt.cutover() != null
-                                    && (!arrived.isAfter(missingAt) || arrived.isBefore(deadline))) {
+                                    && (!arrived.isAfter(missingAt)
+                                            || arrived.isBefore(deadline))) {
                                 return CompletableFuture.completedFuture(
-                                        Optional.of(new AuthoritySettlement(
-                                                Settlement.TARGET_COMMITTED, null)));
+                                        Optional.of(
+                                                new AuthoritySettlement(
+                                                        Settlement.TARGET_COMMITTED, null)));
                             }
                             if (!now.isBefore(deadline) || observation.wake() == null) {
                                 return CompletableFuture.completedFuture(expired);
@@ -951,9 +947,11 @@ final class ZLinkCanonicalRelocationStateMachine
                             delayScheduler.schedule(
                                     remaining.isNegative() ? Duration.ZERO : remaining,
                                     () -> deadlineWake.complete(null));
-                            var wake = arrived == null
-                                    ? CompletableFuture.anyOf(run.result, deadlineWake, observation.wake())
-                                    : CompletableFuture.anyOf(run.result, deadlineWake);
+                            var wake =
+                                    arrived == null
+                                            ? CompletableFuture.anyOf(
+                                                    run.result, deadlineWake, observation.wake())
+                                            : CompletableFuture.anyOf(run.result, deadlineWake);
                             return wake.thenCompose(
                                     ignored -> settleMissingSource(attempt, missingAt, run));
                         });
