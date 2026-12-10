@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Npgsql;
 using Xunit;
+using Zlink.Framework.Tests;
 
 namespace Zlink.Framework.Locations.Postgresql.Tests;
 
