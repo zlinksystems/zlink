@@ -14,6 +14,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -60,7 +61,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkInlineCreationContentCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
@@ -1484,7 +1484,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 "zlink.user-spot-create",
                                 LEGACY_JSON_CONTENT_TYPE,
                                 applicationBytes));
-        if (envelope.length > 1024 * 1024) {
+        if (envelope.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("User Spot creation request exceeds 1 MiB"));
         }
@@ -1780,9 +1780,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkPlacementObjectKind.USER_SPOT,
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId),
                 stableType,
-                ZLinkInlineCreationContentCodec.encode(envelope),
-                sha256(envelope),
-                envelope.length,
+                envelope,
                 target,
                 lifecycleGeneration,
                 owner,

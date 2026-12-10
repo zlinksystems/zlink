@@ -2,31 +2,49 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR;
+import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
+import systems.zlink.framework.spots.ZLinkSpot;
+import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
+import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -107,6 +125,182 @@ final class ZLinkActorCreationDescriptorConflictTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(InvalidRequest.class)
+    void actorDoesNotRunFactoryForInvalidCreationRequest(InvalidRequest invalid) throws Exception {
+        invalidCreationRequestFails(invalid, true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(InvalidRequest.class)
+    void userSpotDoesNotRunFactoryForInvalidCreationRequest(InvalidRequest invalid)
+            throws Exception {
+        invalidCreationRequestFails(invalid, false);
+    }
+
+    private static void invalidCreationRequestFails(InvalidRequest invalid, boolean actor)
+            throws Exception {
+        FACTORY_CALLS.set(0);
+        var store = new InvalidRequestStore(invalid);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        var rid = RoutingId.from("invalid-request");
+        var mesh = options.addRouteMesh("invalid-request");
+        mesh.listen("inproc://invalid-request-" + System.nanoTime()).setRoutingId(rid);
+        var objects = mesh.objects().server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                "player", Player.class, Factory.class, factory -> factory.disableRelocation());
+        objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var result =
+                    actor
+                            ? runtime.actorManager().create("player-1", "player").submit()
+                            : runtime.spotManager().create("room").submit();
+            var failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> result.toCompletableFuture().get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(0, FACTORY_CALLS.get());
+            assertEquals(1, store.invalidations.get());
+
+            var terminals = store.records("creation-terminal\0");
+            assertEquals(1, terminals.size());
+            var terminal =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    terminals.getFirst().value().bytes(), "invalid-request", rid);
+            assertEquals(
+                    (actor ? RequestResult.PROTOCOL_ERROR : RequestResult.INTERNAL_ERROR).value(),
+                    terminal.terminalResult());
+            assertEquals(
+                    actor
+                            ? FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR
+                            : FRAMEWORK_ERROR_SPOT_CREATE_FAILED,
+                    terminal.failureCode());
+            assertNull(terminal.creation());
+            assertNull(terminal.applicationPayloadFrame());
+            assertEquals(0, store.records("creation-request:").size());
+        }
+    }
+
+    private enum InvalidRequest {
+        MISSING,
+        SIZE,
+        SHA256
+    }
+
+    private static final class InvalidRequestStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final InvalidRequest invalid;
+        private final AtomicInteger invalidations = new AtomicInteger();
+
+        InvalidRequestStore(InvalidRequest invalid) {
+            this.invalid = invalid;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return inner.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            var requestRecord =
+                    request.mutations().stream()
+                            .filter(ZLinkStorePut.class::isInstance)
+                            .filter(
+                                    mutation ->
+                                            mutation.key().value().startsWith("creation-request:"))
+                            .findFirst()
+                            .orElse(null);
+            if (requestRecord == null) {
+                return inner.write(request, cancellation);
+            }
+
+            var mutations = new ArrayList<>(request.mutations());
+            if (invalid == InvalidRequest.MISSING) {
+                mutations.remove(requestRecord);
+            } else {
+                for (int index = 0; index < mutations.size(); index++) {
+                    if (mutations.get(index) instanceof ZLinkStorePut authority
+                            && authority.key().value().startsWith("authority\0")) {
+                        mutations.set(index, corruptMetadata(authority));
+                        break;
+                    }
+                }
+            }
+            return inner.write(
+                            new ZLinkStoreWriteRequest(request.conditions(), mutations),
+                            cancellation)
+                    .thenApply(
+                            result -> {
+                                assertInstanceOf(ZLinkStoreWriteApplied.class, result);
+                                invalidations.incrementAndGet();
+                                return result;
+                            });
+        }
+
+        private ZLinkStorePut corruptMetadata(ZLinkStorePut authority) {
+            // Keep the application envelope valid and leave the other integrity check satisfied.
+            var mapper = new ObjectMapper();
+            try {
+                var record = (ObjectNode) mapper.readTree(authority.bytes());
+                var pending = (ObjectNode) record.path("pendingCreation");
+                if (invalid == InvalidRequest.SIZE) {
+                    pending.put(
+                            "requestEncodedSize", pending.path("requestEncodedSize").asInt() + 1);
+                } else {
+                    String digest = pending.path("requestSha256").asText();
+                    pending.put(
+                            "requestSha256",
+                            (digest.charAt(0) == '0' ? "1" : "0") + digest.substring(1));
+                }
+                return new ZLinkStorePut(
+                        authority.key(), mapper.writeValueAsBytes(record), authority.retention());
+            } catch (IOException failure) {
+                throw new AssertionError(failure);
+            }
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return inner.scan(request, cancellation);
+        }
+
+        List<ZLinkStoreScanItem> records(String prefix) throws Exception {
+            return assertInstanceOf(
+                            ZLinkStoreScanPageResult.class,
+                            scan(new ZLinkStoreScanRequest(prefix, null, 10), () -> false)
+                                    .toCompletableFuture()
+                                    .get())
+                    .value()
+                    .items();
+        }
+    }
+
+    public record Room(ZLinkSpotContext context) implements ZLinkSpot<ZLinkActor> {
+        public Room {
+            FACTORY_CALLS.incrementAndGet();
+        }
+
+        public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        public CompletionStage<Void> onLeaveActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     private static final class DescriptorRepublishStore implements ZLinkLocationStore {
         private static final String CREATION_TERMINAL_PREFIX = "creation-terminal\0";
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
@@ -132,7 +326,12 @@ final class ZLinkActorCreationDescriptorConflictTest {
                                                                     .startsWith(
                                                                             CREATION_TERMINAL_PREFIX))
                             && request.mutations().stream()
-                                    .noneMatch(ZLinkStoreDelete.class::isInstance);
+                                    .noneMatch(
+                                            mutation ->
+                                                    mutation instanceof ZLinkStoreDelete delete
+                                                            && delete.key()
+                                                                    .value()
+                                                                    .startsWith("authority\0"));
             if (ready && republished.compareAndSet(false, true)) {
                 var descriptorCondition =
                         request.conditions().stream()

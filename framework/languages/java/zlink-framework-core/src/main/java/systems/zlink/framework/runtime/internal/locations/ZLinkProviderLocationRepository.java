@@ -370,6 +370,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<Optional<byte[]>> readCreationRequest(
+            String reservationId, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () -> authority.readCreationRequest(reservationId, cancellation));
+    }
+
+    @Override
     public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
             ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation) {
         return observeStore(

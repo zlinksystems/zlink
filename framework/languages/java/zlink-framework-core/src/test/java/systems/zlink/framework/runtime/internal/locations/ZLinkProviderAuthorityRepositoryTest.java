@@ -22,6 +22,7 @@ import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
@@ -190,9 +191,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             kind,
                             key,
                             "room",
-                            "inline:test",
-                            new byte[32],
-                            1,
+                            kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                    ? new byte[0]
+                                    : new byte[1],
+                            kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                    ? new ZLinkObjectReservationRequest.InstanceActivationContent(
+                                            "inline:test", new byte[32], 1)
+                                    : null,
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             1,
                             owner,
@@ -374,8 +379,13 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         json.readTree(encodedAuthorityRecord());
         seed.putObject("pendingCreation")
                 .put("reservationId", "pending-reservation")
-                .put("requestContentReference", "inline-v1:AA")
-                .put("requestSha256", "0".repeat(64))
+                .put("requestContentReference", "record-v1")
+                .put(
+                        "requestSha256",
+                        HexFormat.of()
+                                .formatHex(
+                                        java.security.MessageDigest.getInstance("SHA-256")
+                                                .digest(new byte[] {0})))
                 .put("requestEncodedSize", 1);
         var fixture =
                 preparedFixture(
@@ -384,6 +394,19 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         7,
                         ZLinkAuthorityGenerationTransition.PRESERVE,
                         json.writeValueAsBytes(seed));
+        var requestKey = new ZLinkStoreKey("creation-request:pending-reservation");
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                fixture.store()
+                        .write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(new ZLinkStoreMissingCondition(requestKey)),
+                                        List.of(
+                                                new ZLinkStorePut(
+                                                        requestKey, new byte[] {0}, null))),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
         var key = fixture.request().participants().getFirst().authorityKey();
         var before =
                 assertInstanceOf(
@@ -416,6 +439,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkAuthoritySnapshot.class,
                         fixture.repository().read(key, () -> false).toCompletableFuture().join());
         assertTrue(committed.pendingCreation().isEmpty(), "commit must clear pending creation");
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.store().read(requestKey, () -> false).toCompletableFuture().join());
     }
 
     @Test
@@ -1085,9 +1111,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         "player",
-                        "inline:test",
-                        new byte[32],
-                        1,
+                        new byte[1],
                         new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                         descriptor.lifecycleGeneration(),
                         owner,
@@ -1202,9 +1226,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         scenario.equals("typeMismatch") ? "different" : "player",
-                        "inline:new",
-                        new byte[32],
-                        1,
+                        new byte[1],
                         new ZLinkMeshNodeDescriptorKey(
                                 nextDescriptor.meshName(), nextDescriptor.rid()),
                         nextDescriptor.lifecycleGeneration(),
@@ -4699,9 +4721,20 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         kind,
                                                         key,
                                                         type,
-                                                        "inline-v1:test",
-                                                        new byte[32],
-                                                        4,
+                                                        kind
+                                                                        == ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT
+                                                                ? new byte[0]
+                                                                : new byte[4],
+                                                        kind
+                                                                        == ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT
+                                                                ? new ZLinkObjectReservationRequest
+                                                                        .InstanceActivationContent(
+                                                                        "test-root",
+                                                                        new byte[32],
+                                                                        4)
+                                                                : null,
                                                         sourceDescriptor,
                                                         source.lifecycleGeneration(),
                                                         sourceOwner,
@@ -5041,9 +5074,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 ZLinkPlacementObjectKind.USER_SPOT,
                 authorityKey,
                 "room",
-                "inline-v1:test",
-                new byte[32],
-                4,
+                new byte[4],
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -5245,9 +5276,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "actor",
-                                                        "inline:test",
-                                                        new byte[32],
-                                                        1,
+                                                        new byte[1],
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "game", RoutingId.from("node-a")),
                                                         1,

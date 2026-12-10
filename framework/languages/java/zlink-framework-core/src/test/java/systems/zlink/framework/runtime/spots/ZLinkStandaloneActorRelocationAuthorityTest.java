@@ -97,9 +97,7 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
                                                         ZLinkAuthorityKeyCodec.actor(
                                                                 "pending-actor"),
                                                         before.allocation().stableType(),
-                                                        "creation-root",
                                                         new byte[32],
-                                                        32,
                                                         targetKey,
                                                         oldGeneration,
                                                         owner,

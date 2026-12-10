@@ -32,8 +32,6 @@ import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -56,7 +54,6 @@ public final class ZLinkActorCreationCoordinator
                 ZLinkInternalMeshNode.ActorCreateOperationHandler {
     private static final long CONFLICT_RETRY_DELAY_MILLIS = 10;
     private static final ZLinkStoreCancellation OPEN = () -> false;
-    private static final Duration TERMINAL_RETENTION = Duration.ofMinutes(5);
 
     private final String meshName;
     private final ZLinkInternalMeshNode node;
@@ -287,9 +284,7 @@ public final class ZLinkActorCreationCoordinator
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         actorType,
-                        ZLinkInlineCreationContentCodec.encode(requestEnvelope),
-                        sha256(requestEnvelope),
-                        requestEnvelope.length,
+                        requestEnvelope,
                         new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                         target.lifecycleGeneration(),
                         new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration()),
@@ -602,49 +597,55 @@ public final class ZLinkActorCreationCoordinator
                                                 Map.of()));
                             }
                             var pending = snapshot.pendingCreation().orElseThrow();
-                            ZLinkMessage createRequest;
-                            try {
-                                byte[] stored =
-                                        ZLinkInlineCreationContentCodec.decode(
-                                                pending.requestContentReference(),
-                                                pending.requestSha256(),
-                                                pending.requestEncodedSize());
-                                var application = payloads.decodeApplicationPayload(stored);
-                                createRequest =
-                                        ZLinkMessage.fromEncoded(
-                                                ZLinkEncodedPayload.from(application.payload()),
-                                                serializer);
-                            } catch (IllegalArgumentException invalid) {
-                                return failReserved(
-                                        request,
-                                        operation,
-                                        reservation,
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                                "Actor create payload is invalid",
-                                                invalid));
-                            }
-                            return actors.createReservedActor(
-                                            request.intent().actorId(),
-                                            request.intent().stableType(),
-                                            createRequest,
-                                            snapshot.objectGeneration(),
-                                            snapshot.authorityOwnerGeneration())
+                            return ZLinkCreationRequest.read(locations, pending, OPEN)
                                     .thenCompose(
-                                            result ->
-                                                    completeTarget(
+                                            stored -> {
+                                                ZLinkMessage createRequest;
+                                                try {
+                                                    var application =
+                                                            payloads.decodeApplicationPayload(
+                                                                    stored.orElseThrow(
+                                                                            () ->
+                                                                                    new IllegalArgumentException(
+                                                                                            "Invalid creation request record")));
+                                                    createRequest =
+                                                            ZLinkMessage.fromEncoded(
+                                                                    ZLinkEncodedPayload.from(
+                                                                            application.payload()),
+                                                                    serializer);
+                                                } catch (IllegalArgumentException invalid) {
+                                                    return failReserved(
                                                             request,
                                                             operation,
-                                                            snapshot,
                                                             reservation,
-                                                            result))
-                                    .exceptionallyCompose(
-                                            failure ->
-                                                    failReserved(
-                                                            request,
-                                                            operation,
-                                                            reservation,
-                                                            failure));
+                                                            new ZLinkFrameworkException(
+                                                                    ZLinkFrameworkErrorKind
+                                                                            .PROTOCOL_ERROR,
+                                                                    "Actor create payload is invalid",
+                                                                    invalid));
+                                                }
+                                                return actors.createReservedActor(
+                                                                request.intent().actorId(),
+                                                                request.intent().stableType(),
+                                                                createRequest,
+                                                                snapshot.objectGeneration(),
+                                                                snapshot.authorityOwnerGeneration())
+                                                        .thenCompose(
+                                                                result ->
+                                                                        completeTarget(
+                                                                                request,
+                                                                                operation,
+                                                                                snapshot,
+                                                                                reservation,
+                                                                                result))
+                                                        .exceptionallyCompose(
+                                                                failure ->
+                                                                        failReserved(
+                                                                                request,
+                                                                                operation,
+                                                                                reservation,
+                                                                                failure));
+                                            });
                         });
     }
 
@@ -866,7 +867,10 @@ public final class ZLinkActorCreationCoordinator
                 reservation,
                 state,
                 envelope,
-                Instant.ofEpochMilli(Math.addExact(deadlineUnixMs, TERMINAL_RETENTION.toMillis())));
+                Instant.ofEpochMilli(
+                        Math.addExact(
+                                deadlineUnixMs,
+                                ZLinkCreationOperationTerminal.RETENTION.toMillis())));
     }
 
     private CompletionStage<ZLinkActorCreateResult> completedResult(
@@ -1079,14 +1083,6 @@ public final class ZLinkActorCreationCoordinator
                 () -> null,
                 ZLinkExecutionSubmission.delayedExecutor(
                         CONFLICT_RETRY_DELAY_MILLIS, TimeUnit.MILLISECONDS));
-    }
-
-    private static byte[] sha256(byte[] value) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(value);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
     }
 
     private static ZLinkFrameworkException unavailable(String message) {

@@ -612,7 +612,10 @@ class ZLinkEtcdProviderTest {
             var tooLarge = new ArrayList<ZLinkStoreMutation>();
             for (int i = 0; i < 4; i++)
                 tooLarge.add(
-                        new ZLinkStorePut(new ZLinkStoreKey("k" + i), new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES], null));
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey("k" + i),
+                                new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES],
+                                null));
             assertFailure(
                     IllegalArgumentException.class,
                     () ->
@@ -637,27 +640,40 @@ class ZLinkEtcdProviderTest {
             var authorityKey = new ZLinkStoreKey("authority-one-mib");
             var requestKey = new ZLinkStoreKey("creation-request:reservation-one-mib");
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            byte[] authority = mapper.writeValueAsBytes(mapper.createObjectNode().set(
-                    "pendingCreation",
-                    mapper.createObjectNode()
-                            .put("reservationId", "reservation-one-mib")
-                            .put("requestContentReference", "record-v1")
-                            .put("requestEncodedSize", content.length)
-                            .put("requestSha256", HexFormat.of().formatHex(digest.digest(content)))));
-            var batch = new ZLinkStoreWriteRequest(
-                    List.of(new ZLinkStoreMissingCondition(authorityKey),
-                            new ZLinkStoreMissingCondition(requestKey)),
-                    List.of(new ZLinkStorePut(authorityKey, authority, null),
-                            new ZLinkStorePut(requestKey, content, null)));
+            byte[] authority =
+                    mapper.writeValueAsBytes(
+                            mapper.createObjectNode()
+                                    .set(
+                                            "pendingCreation",
+                                            mapper.createObjectNode()
+                                                    .put("reservationId", "reservation-one-mib")
+                                                    .put("requestContentReference", "record-v1")
+                                                    .put("requestEncodedSize", content.length)
+                                                    .put(
+                                                            "requestSha256",
+                                                            HexFormat.of()
+                                                                    .formatHex(
+                                                                            digest.digest(
+                                                                                    content)))));
+            var batch =
+                    new ZLinkStoreWriteRequest(
+                            List.of(
+                                    new ZLinkStoreMissingCondition(authorityKey),
+                                    new ZLinkStoreMissingCondition(requestKey)),
+                            List.of(
+                                    new ZLinkStorePut(authorityKey, authority, null),
+                                    new ZLinkStorePut(requestKey, content, null)));
             assertInstanceOf(ZLinkStoreWriteApplied.class, await(store.write(batch, NEVER)));
 
-            var pending = mapper.readTree(found(store, authorityKey.value()).value().bytes())
-                    .path("pendingCreation");
+            var pending =
+                    mapper.readTree(found(store, authorityKey.value()).value().bytes())
+                            .path("pendingCreation");
             assertEquals("record-v1", pending.path("requestContentReference").asText());
             var stored = found(store, requestKey.value()).value();
             assertArrayEquals(content, stored.bytes());
             assertEquals(stored.bytes().length, pending.path("requestEncodedSize").asInt());
-            assertEquals(HexFormat.of().formatHex(digest.digest(stored.bytes())),
+            assertEquals(
+                    HexFormat.of().formatHex(digest.digest(stored.bytes())),
                     pending.path("requestSha256").asText());
             assertNull(stored.expiresAt());
         }

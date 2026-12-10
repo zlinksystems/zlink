@@ -21,7 +21,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.locations.ZLinkInlineCreationContentCodec;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -433,11 +432,8 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                             ZLinkPlacementObjectKind.ACTOR,
                             ZLinkAuthorityKeyCodec.actor("one-mib-live"),
                             "player",
-                            ZLinkInlineCreationContentCodec.encode(content),
-                            sha256,
-                            content.length,
-                            new ZLinkMeshNodeDescriptorKey(
-                                    descriptor.meshName(), descriptor.rid()),
+                            content,
+                            new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
                             owner,
                             new byte[] {1},
@@ -461,7 +457,10 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             var record =
                     assertInstanceOf(
                                     ZLinkStoreReadFound.class,
-                                    handle.store().read(recordKey, () -> false).toCompletableFuture().get())
+                                    handle.store()
+                                            .read(recordKey, () -> false)
+                                            .toCompletableFuture()
+                                            .get())
                             .value();
             org.junit.jupiter.api.Assertions.assertArrayEquals(content, record.bytes());
             assertEquals(
@@ -747,9 +746,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.USER_SPOT,
                 key,
                 "room",
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -763,9 +760,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 key,
                 "player",
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -800,9 +795,7 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 authorityKey,
                 stableType,
-                "creation-root",
                 new byte[32],
-                32,
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,

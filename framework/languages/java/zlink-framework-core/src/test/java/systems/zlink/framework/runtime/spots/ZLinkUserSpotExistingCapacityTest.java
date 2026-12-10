@@ -185,9 +185,7 @@ final class ZLinkUserSpotExistingCapacityTest {
                                                             ZLinkPlacementObjectKind.USER_SPOT,
                                                             key,
                                                             "room",
-                                                            "inline-v1:test",
-                                                            new byte[32],
-                                                            4,
+                                                            new byte[4],
                                                             new ZLinkMeshNodeDescriptorKey(
                                                                     oldDescriptor.meshName(),
                                                                     oldDescriptor.rid()),

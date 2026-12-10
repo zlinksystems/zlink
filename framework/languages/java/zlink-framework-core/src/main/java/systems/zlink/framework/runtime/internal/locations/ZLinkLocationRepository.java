@@ -158,6 +158,9 @@ public interface ZLinkLocationRepository {
             ZLinkCreationOperationTerminal terminal,
             ZLinkStoreCancellation cancellation);
 
+    CompletionStage<Optional<byte[]>> readCreationRequest(
+            String reservationId, ZLinkStoreCancellation cancellation);
+
     CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
             ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation);
 

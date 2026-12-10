@@ -40,7 +40,7 @@ final class ZLinkProviderCreationDescriptorTest {
         apply(fixture, transition);
         var conditions = fixture.provider.writes.getFirst().conditions();
         boolean reserves = transition.equals("Reserve");
-        assertEquals(reserves ? 6 : 3, conditions.size());
+        assertEquals(reserves ? 7 : 3, conditions.size());
         assertEquals(
                 reserves ? List.of(reservationLimit(fixture)) : List.of(),
                 conditions.stream()
@@ -128,9 +128,8 @@ final class ZLinkProviderCreationDescriptorTest {
                         candidate.objectKind(),
                         candidate.authorityKey(),
                         candidate.stableType(),
-                        candidate.creationIntentReference(),
-                        candidate.creationIntentHash(),
-                        candidate.creationIntentEncodedSize(),
+                        candidate.creationRequest(),
+                        candidate.instanceActivation(),
                         candidate.targetDescriptor(),
                         nextGeneration,
                         candidate.targetOwner(),
