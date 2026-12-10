@@ -245,6 +245,11 @@ Store instance의 수명은 Framework가 인수한다. Framework는 dependent ru
 중단되거나 transport 오류가 발생하면 commit 여부가 불확실할 수 있다. Framework는 Location Store의
 직접 read와 version 또는 Relocation Store의 Framework-issued reference로 결과를 재조정한다.
 
+입력 범위 위반과 동일 key 중복은 `TypeError` 또는 `RangeError`이고, 호출 전·중의 중단은 `AbortSignal`의
+reason(기본 `AbortError`)이다. Conflict, Missing, Expired와 AlreadyStored는 닫힌 정상 결과다. 그 밖의 Store 호출
+오류는 Framework가 provider failure로 분류한다(Java `IllegalArgumentException`·`CancellationException`, .NET
+`ArgumentException`·`OperationCanceledException`이 아닌 예외와 같은 경계).
+
 ## 4. Redis extension
 
 ```ts
