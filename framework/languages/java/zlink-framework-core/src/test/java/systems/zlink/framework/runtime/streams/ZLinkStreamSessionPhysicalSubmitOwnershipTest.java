@@ -88,6 +88,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
                                                     (method, arguments) -> {
                                                         if (method.getName().equals("sendAsync")) {
                                                             submits.incrementAndGet();
+                                            return CompletableFuture.completedFuture(null);
                                                         }
                                                         return defaultValue(method.getReturnType());
                                                     })),
@@ -96,7 +97,18 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
                                     Map.of(),
                                     false,
                                     ZLinkStreamCodec.JSON,
-                                    null)
+                                    new ZLinkStreamCompressionCodec() {
+                                        @Override
+                                        public byte[] compress(byte[] payload) {
+                                            return payload;
+                                        }
+
+                                        @Override
+                                        public byte[] decompress(
+                                                byte[] payload, int maxDecompressedSize) {
+                                            return payload;
+                                        }
+                                    })
                             .unreliable(channel)
                             .compress();
 
