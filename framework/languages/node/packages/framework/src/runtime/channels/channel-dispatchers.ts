@@ -140,6 +140,10 @@ export class ZLinkChannelRequestDispatcher {
     return this.options.dispatchErrors.flow.flowCreationEnabled();
   }
 
+  inspectHeader(parts: readonly Message[]): ZLinkChannelEnvelopeHeader | undefined {
+    return tryDecodeChannelHeader(parts, this.flowEnabled());
+  }
+
   async dispatch(
     received: {
       parts: readonly Message[];

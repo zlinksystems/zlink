@@ -94,9 +94,9 @@ interface ZLinkMultipartSubmitOperation extends ZLinkMultipartOperation<ZLinkMul
 
 type ZLinkMultipartReplyOperation = ZLinkMultipartSubmitOperation;
 
-interface ZLinkChannelRequestDispatchLoop {
-  /** Spec 27 §4: with tracing Off, inbound flow fields are neither validated nor carried forward. */
-  flowEnabled?(): boolean;
+interface ZLinkChannelRequestDispatchLoop<THeader> {
+  // The ingress adapter selects the wire format and passes the parsed header to its dispatcher.
+  inspectHeader?(parts: readonly Message[], replyToken: unknown | null): THeader | undefined;
   dispatch(
     received: {
       readonly parts: readonly Message[];
@@ -109,7 +109,7 @@ interface ZLinkChannelRequestDispatchLoop {
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal?: AbortSignal,
-    decodedHeader?: ZLinkChannelEnvelopeHeader,
+    decodedHeader?: THeader,
     receivedAt?: Date
   ): Promise<boolean | void>;
 }
@@ -246,7 +246,7 @@ class ZLinkRawReceiveReservationPool {
   }
 }
 
-export class ZLinkChannelReceiveLoop {
+export class ZLinkChannelReceiveLoop<THeader = ZLinkChannelEnvelopeHeader> {
   //  The loop awaits between the two reads and stop() can land in that gap.
   //  Reading through a method keeps the second check honest; a field read stays
   //  narrowed to false across the await and is treated as dead code.
@@ -266,7 +266,7 @@ export class ZLinkChannelReceiveLoop {
     private readonly router: ZLinkBackendRouterSocket & {
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
-    private readonly dispatcher: ZLinkChannelRequestDispatchLoop,
+    private readonly dispatcher: ZLinkChannelRequestDispatchLoop<THeader>,
     private readonly spotRouteBridge: ZLinkBackendSpotRouteBridge | undefined,
     private readonly infrastructureHandler: ZLinkChannelInfrastructureHandler | undefined,
     private readonly poller: ZLinkBackendReadablePoller,
@@ -340,7 +340,7 @@ export class ZLinkChannelReceiveLoop {
               }
               const receivedAt = this.receivedAtClock();
               const receivedBytes = messageBytes(received.parts);
-              let classification: ReturnType<ZLinkChannelReceiveLoop['classify']>;
+              let classification: ReturnType<ZLinkChannelReceiveLoop<THeader>['classify']>;
               try {
                 classification = this.classify(received);
               } catch (error) {
@@ -413,7 +413,7 @@ export class ZLinkChannelReceiveLoop {
       close(): void;
     },
     signal?: AbortSignal,
-    decodedHeader?: ZLinkChannelEnvelopeHeader,
+    decodedHeader?: THeader,
     infrastructureChecked = false,
     releaseRawReceive?: () => void,
     receivedAt: Date = this.receivedAtClock()
@@ -452,13 +452,13 @@ export class ZLinkChannelReceiveLoop {
     replyToken: unknown | null;
   }):
     | { readonly kind: 'consumed'; readonly closeReceived: boolean }
-    | { readonly kind: 'application'; readonly decodedHeader?: ZLinkChannelEnvelopeHeader } {
+    | { readonly kind: 'application'; readonly decodedHeader?: THeader } {
     if (this.infrastructureHandler?.(received, this.router) === true) {
       return { kind: 'consumed', closeReceived: true };
     }
-    const decodedHeader = tryDecodeChannelHeader(
+    const decodedHeader = this.dispatcher.inspectHeader?.(
       received.parts,
-      this.dispatcher.flowEnabled?.() ?? true
+      received.replyToken
     );
     if (
       decodedHeader === undefined &&
