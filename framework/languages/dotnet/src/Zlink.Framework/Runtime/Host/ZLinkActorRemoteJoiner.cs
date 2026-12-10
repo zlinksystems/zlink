@@ -1162,10 +1162,14 @@ internal sealed class ZLinkActorRemoteJoiner(
                             (
                                 leave,
                                 () => actorSessionManager.ObserveSourceMembershipReceiptAsync(leave),
-                                () => runtime.LocationLifecycle!.GetOwnerAdmissionDeadlineAsync(
-                                    sourceOwner,
-                                    registration.TimeProvider
-                                ),
+                                // No Location lifecycle means no owner admission lease, so settlement
+                                // treats the source as lease-expired instead of waiting for evidence.
+                                () => runtime.LocationLifecycle is { } lifecycle
+                                    ? lifecycle.GetOwnerAdmissionDeadlineAsync(
+                                        sourceOwner,
+                                        registration.TimeProvider
+                                    )
+                                    : ValueTask.FromResult<TimeSpan?>(null),
                                 registration.TimeProvider
                             )
                         )
@@ -1201,7 +1205,11 @@ internal sealed class ZLinkActorRemoteJoiner(
                     admission.Snapshot.NodeGeneration,
                     actorAuthorityOwnerGeneration,
                     settlement.Snapshot?.AuthorityOwnerGeneration,
-                    checked((ulong)runtime.LocationLifecycle!.OwnerToken.LeaseGeneration),
+                    // The Follow fence names the owner lease the source held for this
+                    // relocation (the token settlement checked), like the retire path
+                    // (ZLinkSpotRetireScheduler: activeInventory.SourceOwner), so a missing
+                    // or since-renewed Location lifecycle cannot change it.
+                    checked((ulong)sourceOwner.LeaseGeneration),
                     admission.Snapshot.OwnerLeaseGeneration,
                     registration.Locations.Options.MessageFollowDuration,
                     registration.Locations.Options.RelocationCutoverWaitTimeout
