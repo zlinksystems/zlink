@@ -1,37 +1,41 @@
 {
   "schema": 1,
   "package": "zlink-core",
-  "version": "1.23.0",
+  "version": "1.30.0",
   "abiMajor": 0,
   "runtime": {
-    "path": "lib/libzlink.so.1.23.0",
-    "sha256": "6f496304ef6e1287f57234567231bbd2b76ad2392f99e816001417d01215bf01",
+    "path": "lib/libzlink.so.1.30.0",
+    "sha256": "2c4ebc1b0e40f47d2a78be72521b540742b2f2498b439b11ba6aeacf0bd9711b",
     "soname": "libzlink.so.0"
   },
   "source": {
-    "revision": "79567d379162e67476ba13e18cfe0f69925e63c9",
+    "revision": "4da0735f25e26b0aadc25e4f79f47b97d7879743",
     "dirty": false
   },
   "release": {
-    "tag": "core/v1.23.0",
-    "checksumsSha256": "accc015231e245037ee0696fc9018ea475aafc05c869d3d76350b6065dc1ac58"
+    "tag": "core/v1.30.0",
+    "checksumsSha256": "5d4ba8a51993995f54a55646adc0756249dc9e01c884cb5bac6d14435efd2f96"
   },
   "files": [
     {
       "path": "include/zlink_enum.h",
-      "sha256": "a5ced2274716178033726f874a1bee0bd3b98cb7b0c3b062209a252f98ff83ac"
+      "sha256": "62751236a19408900816d09731548de32245a146440653d115f6ae652fc0acc4"
     },
     {
       "path": "include/zlink_errno.h",
       "sha256": "aad14ff78cd7a890b660163387290070ab60b6bcea9c6627ceb64094013b3faa"
     },
     {
+      "path": "include/zlink_udp_client.h",
+      "sha256": "07611d274d23f08374d1f6c16dcea5dc982e6313bfb34f1864a173bf25cb414d"
+    },
+    {
       "path": "include/zlink.h",
-      "sha256": "ee25639d7cf4e6467f7a0ab313ab9a24c9403a2c95fbbdd65fb8df1ee1b77cb1"
+      "sha256": "22cb085558a52694d5b98eff41f920657efac63b377b7ce6932c15cc1ea4817c"
     },
     {
       "path": "include/zlink/common.h",
-      "sha256": "ef753d85ccc013d064376fc373fb2aec3e7587e71832307e1f8d644ca1729200"
+      "sha256": "9edd639ea635c67ef88425233b925a34854d8e3d6ae045d6957a10961cbbe45a"
     },
     {
       "path": "include/zlink/core/api.h",
@@ -47,39 +51,43 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "71dd16c3eb5a3e6f8ba049cb4c2c21b9dd1d30391a52841fec779646c77953c1"
+      "sha256": "673bf07e5f5dd1a364e933cdd46e61aaf67afcea0ee64f1e1b870103ef36c67d"
     },
     {
       "path": "lib/cmake/zlink/zlinkConfig.cmake",
-      "sha256": "0b613155a60cb4b380adfd638d34b18836b758bbaa56cd4ca7300f537f719e37"
+      "sha256": "83beb8e070bf757aa5c73d6a5b9ea1868428644c778aec8656263c22603ab889"
     },
     {
       "path": "lib/cmake/zlink/zlinkConfigVersion.cmake",
-      "sha256": "3a548064f6a4b5d995ba890c74cfcad093540b204274006401781834931534e4"
+      "sha256": "1046a89a8a24a744edefcf38984520d6262f3c0eeca981938ac6966825331fd7"
     },
     {
       "path": "lib/cmake/zlink/zlinkTargets-release.cmake",
-      "sha256": "69495f302c7799c1a0be4c190c3a3de39cd38545cf1ddcca0c8a3c77e4947ebc"
+      "sha256": "a24619867d76f5de9eaf08bab60c1c7d3ad006e027358e8b2abfb7c0e867f4c4"
     },
     {
       "path": "lib/cmake/zlink/zlinkTargets.cmake",
-      "sha256": "2aec2ae58bbf1f3d7d72ac67b34e21b413bbedb8c62a6209d942e1b0920c9a80"
+      "sha256": "873d405ffb357d0ebc9ebbd618292c4839c3bc818a8461cf58bcac11189a10a2"
+    },
+    {
+      "path": "lib/libzlink_udp_client.so",
+      "sha256": "3526d984de72106d1b9ef9064072d4eafe69930ca47483e8b5c5fd1190841e0d"
     },
     {
       "path": "lib/libzlink.a",
-      "sha256": "72fa6a5c1da6aab42d2edc65a3d6bcd0849b6fd0f3d6207f6f74fa3f268b1447"
+      "sha256": "f25453165c1259fc55fc46541b1ac1088e9352df5d9f0867cd61a9ed248db32b"
     },
     {
-      "path": "lib/libzlink.so.1.23.0",
-      "sha256": "6f496304ef6e1287f57234567231bbd2b76ad2392f99e816001417d01215bf01"
+      "path": "lib/libzlink.so.1.30.0",
+      "sha256": "2c4ebc1b0e40f47d2a78be72521b540742b2f2498b439b11ba6aeacf0bd9711b"
     },
     {
       "path": "share/zlink/release-checksums.txt",
-      "sha256": "accc015231e245037ee0696fc9018ea475aafc05c869d3d76350b6065dc1ac58"
+      "sha256": "5d4ba8a51993995f54a55646adc0756249dc9e01c884cb5bac6d14435efd2f96"
     },
     {
       "path": "share/zlink/release-provenance.txt",
-      "sha256": "53c5a7bd9a54258f3b086591126c7dec1d1bb937fdf8c751cef0dbb06233a3e9"
+      "sha256": "b5206f82535f1255a40181034f3aea9fed9c21182d8c45b7e0be0b404d75377f"
     }
   ]
 }

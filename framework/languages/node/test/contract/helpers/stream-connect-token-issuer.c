@@ -31,6 +31,11 @@ static napi_value issue_token(napi_env env, napi_callback_info info)
     int32_t status = zlink_udp_issue_connect_token(
         protocol_id, client_id, addresses, 1, user_data, data_length,
         lifetime, key, key_length, bytes, sizeof bytes, &length);
+    if (status == ZLINK_UDP_ISSUE_INVALID_ARGUMENT) {
+        napi_throw_error(env, "ERR_UDP_ISSUE_INVALID_ARGUMENT", "Core test issuer rejected the arguments.");
+        return NULL;
+    }
+
     napi_value result;
     if (status != ZLINK_UDP_ISSUE_OK || length != sizeof bytes
         || napi_create_buffer_copy(env, length, bytes, NULL, &result) != napi_ok) {

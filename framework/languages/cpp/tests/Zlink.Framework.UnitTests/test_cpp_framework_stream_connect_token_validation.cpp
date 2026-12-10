@@ -14,6 +14,25 @@ namespace zlink::framework::test::stream_connect_tokens
 
 void validation ()
 {
+    // Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+    // core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
+    constexpr auto max_lifetime = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS;
+    const std::uint8_t issuer_key[ZLINK_UDP_TOKEN_KEY_BYTES]{1};
+    const char *issuer_address = spot_address;
+    std::uint8_t issued_token[ZLINK_UDP_CONNECT_TOKEN_BYTES];
+    std::size_t issued_size = 0;
+    const auto issue_with_lifetime = [&] (std::uint32_t lifetime) {
+        return zlink_udp_issue_connect_token (
+          protocol_id, client_id, &issuer_address, 1, nullptr, 0, lifetime, issuer_key,
+          sizeof issuer_key, issued_token, sizeof issued_token, &issued_size);
+    };
+    require (issue_with_lifetime (max_lifetime) == ZLINK_UDP_ISSUE_OK
+               && issued_size == sizeof issued_token,
+             "issuer accepts the maximum lifetime");
+    require (issue_with_lifetime (max_lifetime + 1) == ZLINK_UDP_ISSUE_INVALID_ARGUMENT
+               && issued_size == 0,
+             "issuer rejects a lifetime above the maximum");
+
     const auto foreign_key = issue (3);
     const auto foreign_spot = issue (1, other_spot);
     const auto expired = issue (1, spot_address, -2s, 1);
