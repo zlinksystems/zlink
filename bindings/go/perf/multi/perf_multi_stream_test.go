@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,115 +48,249 @@ func TestMultiStreamRouteDispatchIsolatesBlockedRoute(t *testing.T) {
 	routeA := zlink.NewRoutingIDString("route-a")
 	routeB := zlink.NewRoutingIDString("route-b")
 	releaseA := make(chan struct{})
-	routeBSubmitted := make(chan struct{}, 1)
-
-	var mu sync.Mutex
-	counts := make(map[zlink.RoutingID]int)
+	submitted := make(chan string, 2)
 	dispatch := newMultiStreamRouteDispatchWithSubmit(
-		func(source zlink.RoutingID, _ *zlink.Message) (bool, error) {
+		func(source zlink.RoutingID, packet *zlink.Message) (zlink.SendSubmission, error) {
+			submitted <- string(packet.Data())
 			if source.Equal(routeA) {
-				<-releaseA
+				return testSendSubmission{result: zlink.SubmitBackpressured, release: releaseA}, nil
 			}
-			mu.Lock()
-			counts[source]++
-			mu.Unlock()
-			if source.Equal(routeB) {
-				select {
-				case routeBSubmitted <- struct{}{}:
-				default:
-				}
-			}
-			return true, nil
+			return testSendSubmission{result: zlink.SubmitOK}, nil
 		},
 	)
-
-	const queuedOnA = 128
-	for i := 0; i < queuedOnA; i++ {
-		packet, err := zlink.NewMessage([]byte("a"))
-		if err != nil {
-			t.Fatalf("NewMessage(route A): %v", err)
+	defer func() {
+		close(releaseA)
+		if err := dispatch.stop(); err != nil {
+			t.Error(err)
 		}
-		dispatch.enqueue(routeA, packet)
+	}()
+	dispatch.enqueue(routeA, newMultiStreamTestPacket(t, "a"))
+	if got := awaitMultiStreamTest(t, submitted); got != "a" {
+		t.Fatalf("first submission = %q, want a", got)
 	}
-	packetB, err := zlink.NewMessage([]byte("b"))
-	if err != nil {
-		t.Fatalf("NewMessage(route B): %v", err)
-	}
-	dispatch.enqueue(routeB, packetB)
-
-	select {
-	case <-routeBSubmitted:
-	case <-time.After(time.Second):
-		t.Fatal("route B did not progress while route A was blocked")
-	}
-
-	close(releaseA)
-	if err := dispatch.stop(); err != nil {
-		t.Fatalf("stop(): %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if counts[routeA] != queuedOnA {
-		t.Fatalf("route A submitted %d packets, want %d", counts[routeA], queuedOnA)
-	}
-	if counts[routeB] != 1 {
-		t.Fatalf("route B submitted %d packets, want 1", counts[routeB])
+	dispatch.enqueue(routeB, newMultiStreamTestPacket(t, "b"))
+	if got := awaitMultiStreamTest(t, submitted); got != "b" {
+		t.Fatalf("submission while route A is blocked = %q, want b", got)
 	}
 }
 
 func TestMultiStreamRouteDispatchDropsOnlyStaleRoute(t *testing.T) {
 	routeA := zlink.NewRoutingIDString("stale-route")
 	routeB := zlink.NewRoutingIDString("live-route")
-	releaseA := make(chan struct{})
-	routeBSubmitted := make(chan struct{}, 1)
-	var routeACalls atomic.Int64
-	var routeBCalls atomic.Int64
-
+	submitted := make(chan string, 2)
 	dispatch := newMultiStreamRouteDispatchWithSubmit(
-		func(source zlink.RoutingID, _ *zlink.Message) (bool, error) {
+		func(source zlink.RoutingID, packet *zlink.Message) (zlink.SendSubmission, error) {
+			submitted <- string(packet.Data())
 			if source.Equal(routeA) {
-				<-releaseA
-				routeACalls.Add(1)
-				return false, &zlink.SubmitError{Result: zlink.SubmitNotFound}
+				return nil, &zlink.SubmitError{Result: zlink.SubmitNotFound}
 			}
-			routeBCalls.Add(1)
-			routeBSubmitted <- struct{}{}
-			return true, nil
+			return testSendSubmission{result: zlink.SubmitOK}, nil
 		},
 	)
+	dispatch.enqueue(routeA, newMultiStreamTestPacket(t, "stale"))
+	dispatch.enqueue(routeB, newMultiStreamTestPacket(t, "live"))
 
-	const queuedOnA = 64
-	for i := 0; i < queuedOnA; i++ {
-		packet, err := zlink.NewMessage([]byte("stale"))
-		if err != nil {
-			t.Fatalf("NewMessage(stale route): %v", err)
-		}
-		dispatch.enqueue(routeA, packet)
-	}
-	packetB, err := zlink.NewMessage([]byte("live"))
-	if err != nil {
-		t.Fatalf("NewMessage(live route): %v", err)
-	}
-	dispatch.enqueue(routeB, packetB)
-
-	select {
-	case <-routeBSubmitted:
-	case <-time.After(time.Second):
-		t.Fatal("live route did not progress while stale route was blocked")
-	}
-	close(releaseA)
 	if err := dispatch.stop(); err != nil {
 		t.Fatalf("stop(): %v", err)
 	}
-	if got := routeACalls.Load(); got != 1 {
-		t.Fatalf("stale route submitted %d packets, want only the head packet", got)
+	counts := make(map[string]int)
+	for len(submitted) != 0 {
+		counts[<-submitted]++
 	}
-	if got := routeBCalls.Load(); got != 1 {
-		t.Fatalf("live route submitted %d packets, want 1", got)
+	if counts["stale"] != 1 || counts["live"] != 1 {
+		t.Fatalf("submissions = %v, want one per route", counts)
 	}
+}
+
+func TestMultiStreamRouteDispatchFailsCellOnSecondPendingPacket(t *testing.T) {
+	route := zlink.NewRoutingIDString("overflow")
+	submitting := make(chan string, 2)
+	release := make(chan struct{})
+	dispatch := newMultiStreamRouteDispatchWithSubmit(
+		func(_ zlink.RoutingID, packet *zlink.Message) (zlink.SendSubmission, error) {
+			submitting <- string(packet.Data())
+			return testSendSubmission{result: zlink.SubmitBackpressured, release: release}, nil
+		},
+	)
+	dispatch.enqueue(route, newMultiStreamTestPacket(t, "first"))
+	if got := awaitMultiStreamTest(t, submitting); got != "first" {
+		t.Fatalf("first submission = %q, want first", got)
+	}
+	second := newMultiStreamTestPacket(t, "second")
+	dispatch.enqueue(route, second)
+	close(release)
+	err := dispatch.stop()
+	if err == nil || !strings.Contains(err.Error(), "client contract violation") {
+		t.Fatalf("stop() = %v, want client contract violation for the occupied route", err)
+	}
+	if got := awaitMultiStreamTest(t, dispatch.errors); got != err {
+		t.Fatalf("active error = %v, want drain error %v", got, err)
+	}
+	if len(submitting) != 0 || second.Size() != 0 {
+		t.Fatal("rejected packet was submitted or still owns its payload")
+	}
+}
+
+type multiStreamTestAdmission struct {
+	admitted   chan struct{}
+	senderWait chan struct{}
+	wakeSender chan struct{}
+}
+
+func (s multiStreamTestAdmission) Result() zlink.SubmitResult { return zlink.SubmitBackpressured }
+
+func (s multiStreamTestAdmission) Admitted(ctx context.Context) error {
+	if ctx.Done() == nil {
+		close(s.senderWait)
+		<-s.wakeSender
+	}
+	return (testSendSubmission{release: s.admitted}).Admitted(ctx)
+}
+
+func TestMultiStreamRouteDispatchReusesSlotAfterWritable(t *testing.T) {
+	route := zlink.NewRoutingIDString("retry")
+	admission := multiStreamTestAdmission{
+		admitted:   make(chan struct{}),
+		senderWait: make(chan struct{}),
+		wakeSender: make(chan struct{}),
+	}
+	submitted := make(chan string, 2)
+	dispatch := newMultiStreamRouteDispatchWithSubmit(
+		func(_ zlink.RoutingID, packet *zlink.Message) (zlink.SendSubmission, error) {
+			payload := string(packet.Data())
+			submitted <- payload
+			if payload == "retain for WRITABLE" {
+				// The binding owns a copy or the moved payload while backpressured.
+				return admission, nil
+			}
+			return testSendSubmission{result: zlink.SubmitOK}, nil
+		},
+	)
+
+	dispatch.enqueue(route, newMultiStreamTestPacket(t, "retain for WRITABLE"))
+	awaitMultiStreamTest(t, admission.senderWait)
+	// Model the binding accepting its retained retry in the receive poller.
+	// Keep the sender asleep to exercise admission observation at enqueue.
+	close(admission.admitted)
+	dispatch.enqueue(route, newMultiStreamTestPacket(t, "next echo"))
+	close(admission.wakeSender)
+	if err := dispatch.stop(); err != nil {
+		t.Fatalf("stop() after admission: %v", err)
+	}
+	if len(submitted) != 2 || <-submitted != "retain for WRITABLE" || <-submitted != "next echo" {
+		t.Fatal("server did not submit each packet once in route order")
+	}
+}
+
+func TestMultiStreamEchoServerOneOutstandingPerConnection(t *testing.T) {
+	ctx, err := zlink.NewContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+	server, err := ctx.StreamSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := server.SetReceiveMode(zlink.StreamReceivePacket); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Bind("tcp://127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := server.LastEndpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, senderErrors := startMultiStreamEchoServer(server)
+	defer func() {
+		if err := stop(); err != nil {
+			t.Errorf("stop(): %v", err)
+		}
+	}()
+
+	const clients = 2
+	results := make(chan error, clients)
+	for id := range clients {
+		go func() {
+			conn, err := net.DialTimeout("tcp", strings.TrimPrefix(endpoint, "tcp://"), time.Second)
+			if err != nil {
+				results <- err
+				return
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				results <- err
+				return
+			}
+			for i := range 100 {
+				payload := []byte(fmt.Sprintf("client %d packet %d", id, i))
+				frame := make([]byte, 7+len(payload))
+				binary.BigEndian.PutUint16(frame[:2], 1)
+				binary.BigEndian.PutUint32(frame[2:6], uint32(len(payload)))
+				frame[6] = byte(id)
+				copy(frame[7:], payload)
+				if _, err := conn.Write(frame); err != nil {
+					results <- err
+					return
+				}
+				echo := make([]byte, len(frame))
+				if _, err := io.ReadFull(conn, echo); err != nil {
+					results <- err
+					return
+				}
+				if !bytes.Equal(echo, frame) {
+					results <- fmt.Errorf("echo = %x, want %x", echo, frame)
+					return
+				}
+			}
+			// Closing only the write half lets the server finish the route.
+			// The next read must see EOF, so a trailing duplicate also fails.
+			if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+				results <- err
+				return
+			}
+			var extra [1]byte
+			n, err := conn.Read(extra[:])
+			if n != 0 || err != io.EOF {
+				results <- fmt.Errorf("read after 100 echoes = (%d, %v), want EOF", n, err)
+				return
+			}
+			results <- nil
+		}()
+	}
+	for range clients {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Error(err)
+			}
+		case err := <-senderErrors:
+			t.Fatalf("echo server: %v", err)
+		case <-time.After(6 * time.Second):
+			t.Fatal("raw clients did not finish")
+		}
+	}
+}
+
+func newMultiStreamTestPacket(t *testing.T, payload string) *zlink.Message {
+	t.Helper()
+	packet, err := zlink.NewMessage([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return packet
+}
+
+func awaitMultiStreamTest[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
 	select {
-	case err := <-dispatch.errors:
-		t.Fatalf("stale route surfaced as fatal error: %v", err)
-	default:
+	case v := <-ch:
+		return v
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for route event")
+		var zero T
+		return zero
 	}
 }
