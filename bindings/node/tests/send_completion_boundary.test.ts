@@ -24,11 +24,12 @@ test('native completion recv closes an unclaimed late completion exactly once', 
   router.bind('inproc://late-completion-cleanup');
   dealer.connect('inproc://late-completion-cleanup');
   try {
+    const requestTimeoutMs = 1_000;
     const submitted = native.socketSubmitRequest(
       dealer._native,
       null,
       Buffer.from('late'),
-      1_000,
+      requestTimeoutMs,
       zlink.SendFlags.DontWait,
       999n
     );
@@ -38,8 +39,11 @@ test('native completion recv closes an unclaimed late completion exactly once', 
     assert.equal(router.recv(request), true);
     request.reply().message('ignored').submit();
 
+    // The completion is due by the request's own timeout at the latest; a fixed
+    // number of loop turns missed it on a loaded host.
     let completion = null;
-    for (let attempt = 0; attempt < 100 && !completion; attempt += 1) {
+    const deadline = performance.now() + requestTimeoutMs;
+    while (!completion && performance.now() < deadline) {
       completion = native.socketCompletionRecv(dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe);
       if (!completion) await new Promise((resolve) => setImmediate(resolve));
     }
