@@ -546,14 +546,15 @@ public sealed class ActivationReadyTests
                     "ready",
                     async (_, _, executionToken) =>
                         await runInTurnAsync(
-                            _ =>
-                            {
-                                Interlocked.Increment(ref calls);
-                                delivered.TrySetResult(tick);
-                                return ValueTask.FromResult(true);
-                            },
-                            executionToken
-                        ).ConfigureAwait(false),
+                                _ =>
+                                {
+                                    Interlocked.Increment(ref calls);
+                                    delivered.TrySetResult(tick);
+                                    return ValueTask.FromResult(true);
+                                },
+                                executionToken
+                            )
+                            .ConfigureAwait(false),
                     0,
                     ct
                 );

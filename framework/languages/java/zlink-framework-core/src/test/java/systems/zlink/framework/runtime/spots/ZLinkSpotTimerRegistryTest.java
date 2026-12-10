@@ -1001,15 +1001,15 @@ final class ZLinkSpotTimerRegistryTest {
         try (serial;
                 var scheduler = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
                 var registry =
-                    new ZLinkSpotTimerRegistry(
-                            "spot",
-                            scheduler,
-                            new ZLinkHandlerInstanceOwner(
-                                    ignored -> new BlockingTimerHandler(started, handler)),
-                            List.of(),
-                            "timer-terminal",
-                            (name, operation) -> queue.enqueue(operation, null),
-                            lane)) {
+                        new ZLinkSpotTimerRegistry(
+                                "spot",
+                                scheduler,
+                                new ZLinkHandlerInstanceOwner(
+                                        ignored -> new BlockingTimerHandler(started, handler)),
+                                List.of(),
+                                "timer-terminal",
+                                (name, operation) -> queue.enqueue(operation, null),
+                                lane)) {
             registry.setSpot(new TestSpot());
             var timer =
                     registry.add(
@@ -1038,7 +1038,8 @@ final class ZLinkSpotTimerRegistryTest {
                                         assertAll(
                                                 () ->
                                                         assertTrue(
-                                                                disposed, "timer disposed at next turn"),
+                                                                disposed,
+                                                                "timer disposed at next turn"),
                                                 () ->
                                                         assertTrue(
                                                                 terminal.isDone(),

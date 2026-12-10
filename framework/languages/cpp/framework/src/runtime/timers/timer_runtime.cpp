@@ -337,8 +337,8 @@ void timer_runtime_t::post_fire_count (
           task, [state, complete = std::move (complete), admission = std::move (admission)] (
                   const result_t<timer_tick_t> &dispatch) mutable {
               auto finish = [complete = std::move (complete), admission = std::move (admission),
-                             handler_failure = dispatch.exception ()] (
-                              const result_t<void> &cleanup) mutable {
+                             handler_failure =
+                               dispatch.exception ()] (const result_t<void> &cleanup) mutable {
                   admission.reset ();
                   if (cleanup) {
                       complete ([] {});

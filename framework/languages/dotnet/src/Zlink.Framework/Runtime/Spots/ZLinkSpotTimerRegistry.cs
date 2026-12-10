@@ -141,7 +141,8 @@ internal sealed class ZLinkSpotTimerRegistry(
                         null
                     ),
                     stopToken,
-                    (tick, runInTurnAsync, ct) => dispatchAsync(descriptor, tick, runInTurnAsync, ct),
+                    (tick, runInTurnAsync, ct) =>
+                        dispatchAsync(descriptor, tick, runInTurnAsync, ct),
                     (tick, error, stopped, ct) =>
                         reportFailureAsync(descriptor, tick, error, stopped, ct),
                     () =>
@@ -307,7 +308,8 @@ internal sealed class ZLinkSpotTimerRegistry(
                     var timer = new ZLinkTimer(
                         snapshot.Timer,
                         stopToken,
-                        (tick, runInTurnAsync, ct) => dispatchAsync(descriptor, tick, runInTurnAsync, ct),
+                        (tick, runInTurnAsync, ct) =>
+                            dispatchAsync(descriptor, tick, runInTurnAsync, ct),
                         (tick, error, stopped, ct) =>
                             reportFailureAsync(descriptor, tick, error, stopped, ct),
                         () =>

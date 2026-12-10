@@ -204,8 +204,8 @@ class SpotTimerTerminal : public SpotTimerGeneration
     {
         using namespace fw::runtime;
         state->serial_queue = std::make_shared<serial_execution_queue_t> (
-          scheduler, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
-          serial_lane_policy_t::spot_wide ());
+          scheduler, serial_execution_queue_options_t{},
+          serial_execution_queue_t::error_handler_t{}, serial_lane_policy_t::spot_wide ());
     }
 
     bool post_lifecycle_turn (std::function<void ()> work)
@@ -277,8 +277,8 @@ TEST_F (SpotTimerTerminal, CancelledTimerIsTerminalBeforeTheNextSpotTurn)
     std::promise<void> release_cleanup;
     auto released = release_cleanup.get_future ().share ();
     ASSERT_TRUE (timer_state->native_timer->cancel ());
-    timer_state->native_timer = std::make_unique<timer_cleanup_resource_t> (
-      [cleanup_entered, released] {
+    timer_state->native_timer =
+      std::make_unique<timer_cleanup_resource_t> ([cleanup_entered, released] {
           cleanup_entered->set_value ();
           released.wait ();
       });
@@ -288,7 +288,8 @@ TEST_F (SpotTimerTerminal, CancelledTimerIsTerminalBeforeTheNextSpotTurn)
     fw::test::scope_exit_t unblock ([&] { release_cleanup.set_value (); });
 
     spot->on_first_old_callback = [&] {
-        first_cancel = std::async (std::launch::async, [timer] () mutable { return timer.cancel (); });
+        first_cancel =
+          std::async (std::launch::async, [timer] () mutable { return timer.cancel (); });
         ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
         EXPECT_TRUE (timer.is_disposed ());
         auto pending = std::make_shared<fw::task_t<void>> (timer.cancel ());

@@ -517,10 +517,17 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             executionMode: ZLinkUserSpotExecutionMode.SpotWide
         );
         await using var scheduler = new ZLinkTimerScheduler(time);
-        await using var registry = new ZLinkSpotTimerRegistry(static () => false, scheduler: scheduler);
+        await using var registry = new ZLinkSpotTimerRegistry(
+            static () => false,
+            scheduler: scheduler
+        );
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseDispatch = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var handlerFailure = new InvalidOperationException("timer handler failed");
         var reportedFailure = new TaskCompletionSource<(Exception Error, bool Stopped)>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -541,16 +548,17 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                         descriptor.Name,
                         async (_, _, executionToken) =>
                             await runInTurnAsync(
-                                async _ =>
-                                {
-                                    started.SetResult();
-                                    await releaseHandler.Task.ConfigureAwait(false);
-                                    if (failHandler)
-                                        throw handlerFailure;
-                                    return true;
-                                },
-                                executionToken
-                            ).ConfigureAwait(false),
+                                    async _ =>
+                                    {
+                                        started.SetResult();
+                                        await releaseHandler.Task.ConfigureAwait(false);
+                                        if (failHandler)
+                                            throw handlerFailure;
+                                        return true;
+                                    },
+                                    executionToken
+                                )
+                                .ConfigureAwait(false),
                         0,
                         ct
                     );
@@ -585,16 +593,18 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
             }
 
             (bool Disposed, bool CancelDone, bool? PendingCancelDone) observed = default;
-            var nextTurn = executor.ExecuteLifecycleAsync(
-                (_, _) =>
-                {
-                    var disposed = timer.IsDisposed;
-                    var pendingCancelDone = pendingCancel?.IsCompleted;
-                    observed = (disposed, timer.CancelAsync().IsCompleted, pendingCancelDone);
-                    return ValueTask.CompletedTask;
-                },
-                CancellationToken.None
-            ).AsTask();
+            var nextTurn = executor
+                .ExecuteLifecycleAsync(
+                    (_, _) =>
+                    {
+                        var disposed = timer.IsDisposed;
+                        var pendingCancelDone = pendingCancel?.IsCompleted;
+                        observed = (disposed, timer.CancelAsync().IsCompleted, pendingCancelDone);
+                        return ValueTask.CompletedTask;
+                    },
+                    CancellationToken.None
+                )
+                .AsTask();
             Assert.False(nextTurn.IsCompleted, "timer callback still owns the Spot turn");
 
             releaseHandler.SetResult();
@@ -949,13 +959,14 @@ public sealed class TimerLifecycleTests(Xunit.Abstractions.ITestOutputHelper out
                         "spot-seal-target",
                         async (_, _, executionToken) =>
                             delivered = await runInTurnAsync(
-                                _ =>
-                                {
-                                    Interlocked.Increment(ref sourceRuns);
-                                    return ValueTask.FromResult(true);
-                                },
-                                executionToken
-                            ).ConfigureAwait(false),
+                                    _ =>
+                                    {
+                                        Interlocked.Increment(ref sourceRuns);
+                                        return ValueTask.FromResult(true);
+                                    },
+                                    executionToken
+                                )
+                                .ConfigureAwait(false),
                         0,
                         ct
                     );

@@ -100,15 +100,16 @@ internal sealed partial class ZLinkEntrySpotActivation
                     RunOnLineAsync(
                         async (activation, innerCt) =>
                             delivered = await runInTurnAsync(
-                                async handlerCt =>
-                                {
-                                    await activation._invoker
-                                        .InvokeTimerAsync(descriptor, tick, handlerCt)
-                                        .ConfigureAwait(false);
-                                    return true;
-                                },
-                                innerCt
-                            ).ConfigureAwait(false),
+                                    async handlerCt =>
+                                    {
+                                        await activation
+                                            ._invoker.InvokeTimerAsync(descriptor, tick, handlerCt)
+                                            .ConfigureAwait(false);
+                                        return true;
+                                    },
+                                    innerCt
+                                )
+                                .ConfigureAwait(false),
                         ct
                     ),
                 payloadBytes: 0,

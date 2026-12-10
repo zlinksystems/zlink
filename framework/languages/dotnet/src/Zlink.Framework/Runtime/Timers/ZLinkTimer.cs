@@ -24,8 +24,19 @@ internal delegate ValueTask<bool> ZLinkTimerTurn(
 internal sealed class ZLinkTimer : IZLinkTimer
 {
     private readonly ZLinkTimerOptions _options;
-    private readonly Func<ZLinkTimerTick, ZLinkTimerTurn, CancellationToken, ValueTask<bool>> _dispatchAsync;
-    private readonly Func<ZLinkTimerTick, Exception, bool, CancellationToken, ValueTask> _reportFailureAsync;
+    private readonly Func<
+        ZLinkTimerTick,
+        ZLinkTimerTurn,
+        CancellationToken,
+        ValueTask<bool>
+    > _dispatchAsync;
+    private readonly Func<
+        ZLinkTimerTick,
+        Exception,
+        bool,
+        CancellationToken,
+        ValueTask
+    > _reportFailureAsync;
     private readonly Func<IDisposable>? _enterTickScope;
     private readonly ZLinkStateLane _lane = new();
     private readonly ZLinkTimerScheduler _scheduler;
@@ -252,7 +263,9 @@ internal sealed class ZLinkTimer : IZLinkTimer
     {
         try
         {
-            StartFinalization(await _lane.RunAsync(TryBeginCancellationOnLane).ConfigureAwait(false));
+            StartFinalization(
+                await _lane.RunAsync(TryBeginCancellationOnLane).ConfigureAwait(false)
+            );
         }
         catch (Exception exception)
         {
@@ -387,7 +400,15 @@ internal sealed class ZLinkTimer : IZLinkTimer
         ValueTask<bool> RunInTurnAsync(
             Func<CancellationToken, ValueTask<bool>> invokeAsync,
             CancellationToken executionToken
-        ) => RunTickAsync(prepared.Dispatch, tick, invokeAsync, stopToken, executionToken, inTurn: true);
+        ) =>
+            RunTickAsync(
+                prepared.Dispatch,
+                tick,
+                invokeAsync,
+                stopToken,
+                executionToken,
+                inTurn: true
+            );
     }
 
     private async ValueTask<bool> RunTickAsync(
@@ -419,9 +440,12 @@ internal sealed class ZLinkTimer : IZLinkTimer
         if (!inTurn && !dispatch.TryOwnCompletion())
             return delivered;
 
-        var reportFailure = handlerFailure is not null
-            && (handlerFailure is not OperationCanceledException
-                || (!stopToken.IsCancellationRequested && !executionToken.IsCancellationRequested));
+        var reportFailure =
+            handlerFailure is not null
+            && (
+                handlerFailure is not OperationCanceledException
+                || (!stopToken.IsCancellationRequested && !executionToken.IsCancellationRequested)
+            );
         var stopOnFailure = reportFailure && _options.StopOnUnhandledException;
         delivered |= reportFailure;
         try
@@ -448,7 +472,12 @@ internal sealed class ZLinkTimer : IZLinkTimer
                 {
                     // Observers run after the dispatch signal, so a timer
                     // failure observer can cancel this generation.
-                    await _reportFailureAsync(tick, handlerFailure!, stopOnFailure, CancellationToken.None)
+                    await _reportFailureAsync(
+                            tick,
+                            handlerFailure!,
+                            stopOnFailure,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
                 }
                 catch (Exception reportFailureError)
@@ -465,7 +494,11 @@ internal sealed class ZLinkTimer : IZLinkTimer
         return delivered;
     }
 
-    private (SchedulerSchedule? Schedule, Task? Terminal, bool StartFinalization) CompleteDispatchOnLane(
+    private (
+        SchedulerSchedule? Schedule,
+        Task? Terminal,
+        bool StartFinalization
+    ) CompleteDispatchOnLane(
         PendingDispatch dispatch,
         ZLinkTimerTick tick,
         bool delivered,
@@ -532,11 +565,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
                 _lastScheduledIndex + 1,
                 (ulong)Math.Max(1, elapsedTicks / _period.Ticks)
             );
-            scheduledIndex = SelectScheduledIndex(
-                _options,
-                _lastScheduledIndex,
-                dueIndex
-            );
+            scheduledIndex = SelectScheduledIndex(_options, _lastScheduledIndex, dueIndex);
         }
 
         var deliveryIndex = _deliveryIndex + 1;
@@ -586,7 +615,8 @@ internal sealed class ZLinkTimer : IZLinkTimer
     {
         private int _completionOwned;
 
-        public PendingDispatch() : base(TaskCreationOptions.RunContinuationsAsynchronously) { }
+        public PendingDispatch()
+            : base(TaskCreationOptions.RunContinuationsAsynchronously) { }
 
         internal bool TryOwnCompletion() => Interlocked.Exchange(ref _completionOwned, 1) == 0;
 
