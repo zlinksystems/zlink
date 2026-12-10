@@ -4,545 +4,545 @@
 binaries:
   "1.27.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.27.0/libzlink-linux-x64.tar.gz"
       sha256: "255846ac743a8bc169f714a647411d11e09d10dd17d3a6d6482275be7c93e55d"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.27.0/libzlink-linux-arm64.tar.gz"
       sha256: "6cfd8b28f3c5b2cd6702f9e6408e254f947dcd324ff903274557c016e3815f9c"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.27.0/libzlink-macos-arm64.tar.gz"
       sha256: "fbc2c40ac45f0962e8203be16ea226322bcbc82f1be898797230d27fdb03f877"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.27.0/libzlink-windows-x64.tar.gz"
       sha256: "3e551121d95ac67217d3f22e018a474978151ee2be0a39fb85edaea9ace92956"
   "1.26.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.26.0/libzlink-linux-x64.tar.gz"
       sha256: "43673022820ae9e626ca3478952500b121063386f96bf9d5827153a67b831b85"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.26.0/libzlink-linux-arm64.tar.gz"
       sha256: "fc56e44a32b370c76b33e6a9e48becb1c27d23e079243c9640bd5ec68a7c9d9c"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.26.0/libzlink-macos-arm64.tar.gz"
       sha256: "4bd3d070eeabfa1ec8af9cf7a705bed4609b1066bd9a65e62cd12c9660e0c76b"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.26.0/libzlink-windows-x64.tar.gz"
       sha256: "b1d1e35a137f3afd90b2ff8e10b8633611110843919a8ad76a348565d9bd313a"
   "1.25.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.25.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.25.0/libzlink-linux-x64.tar.gz"
       sha256: "0f09f56538fbc2fc47e1381bc8a9a61d639925a23c5c6d78bc68f8ba00bd9852"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.25.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.25.0/libzlink-linux-arm64.tar.gz"
       sha256: "f5386a8a3a8cb77445c7c0d0b99471ddaecc575f814d2dc2d656169bd88f056d"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.25.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.25.0/libzlink-macos-arm64.tar.gz"
       sha256: "c2440648b6bf28f2d96391e0dd2bb660d2b12585e76bf6b917995bd6e5db58d9"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.25.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.25.0/libzlink-windows-x64.tar.gz"
       sha256: "a9cd892667a60b413cf182fad6a9af788ebab5425aaa44c543e5aa93edde6d94"
   "1.24.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.24.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.24.0/libzlink-linux-x64.tar.gz"
       sha256: "856e5cf92d55ceeb41f15b9dfcf72aa86cd13a1b686de691d999a26e28abbfbb"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.24.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.24.0/libzlink-linux-arm64.tar.gz"
       sha256: "a5029f05788d161d40cddb8f8e4af0c7fd45f23efbd0bc18d94fb6840670599e"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.24.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.24.0/libzlink-macos-arm64.tar.gz"
       sha256: "450eb65e2f89fffd75cefb92f4f8ad8d166b6d3060f37614f2e3f28362864145"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.24.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.24.0/libzlink-windows-x64.tar.gz"
       sha256: "8e8594890861a995ed5fc376088b92da8048432aa2f1dc4f3745c93fc7db60ac"
   "1.23.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.23.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.23.0/libzlink-linux-x64.tar.gz"
       sha256: "3f7def6f36e4e0b86fbf6eb95437afcb2f97a4846a2d5eb768834e811ce55d31"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.23.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.23.0/libzlink-linux-arm64.tar.gz"
       sha256: "41a8a50bc1d6bf6da1cdb7493a6516af2c2553b6f55ba3abdd56afa6e9bbda55"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.23.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.23.0/libzlink-macos-arm64.tar.gz"
       sha256: "cb6aa044d5d54d0d33da6d99158c76b18229f723207bca157e0f5233bf611f36"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.23.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.23.0/libzlink-windows-x64.tar.gz"
       sha256: "907e04b0a044715e68939f9c506214ac7e7701b95f7acde1fcd67049067ec2d7"
   "1.22.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.22.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.22.0/libzlink-linux-x64.tar.gz"
       sha256: "d0e4d05c98f837554b47ad00c958c99da38bd71c99f164984fa046b7f4cef76f"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.22.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.22.0/libzlink-linux-arm64.tar.gz"
       sha256: "041559d164f7508dd3e5f961a6175e3b57007f0e1de66919d73b7891e772e0ad"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.22.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.22.0/libzlink-macos-arm64.tar.gz"
       sha256: "88f873182d9b8c55c12a431000b66bb73042218cdaa72dd1cb0d7805b596192f"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.22.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.22.0/libzlink-windows-x64.tar.gz"
       sha256: "f38b6c9b0c9042f330f9b3504a99dd73cb0957e6f95f2ee92bb7e7ef0729f9e9"
   "1.21.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.21.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.21.0/libzlink-linux-x64.tar.gz"
       sha256: "64616e7b61b6dc5c70bd1ea4c9c250ba8abfe0981f2d5e39971a56c7b254472a"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.21.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.21.0/libzlink-linux-arm64.tar.gz"
       sha256: "f66ace8f623ed8b84ad20ed8a6a5277c62e5c4c278fcc2c57b635a5619003205"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.21.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.21.0/libzlink-macos-arm64.tar.gz"
       sha256: "b8d367f6111111034db716f5b79cdd407e3964afbd2fdb5797cf18c491b87627"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.21.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.21.0/libzlink-windows-x64.tar.gz"
       sha256: "50295b4991a7921c71410a23a042edc0a480a7c0f38acd0a729cf31d18f6bc74"
   "1.20.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.20.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.20.0/libzlink-linux-x64.tar.gz"
       sha256: "e10d8fb863c2be329846c2f741edfb5dfc753b866380216debee6a858d4f9902"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.20.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.20.0/libzlink-linux-arm64.tar.gz"
       sha256: "ab2add08013afd75dbf7bd10ac63598485778abee4aae3b7ab3d10131313edb6"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.20.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.20.0/libzlink-macos-arm64.tar.gz"
       sha256: "4ac59b314c5a44c7af71f8f2d08d210f7dd466bdd991e7ae7cf41abe61b18315"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.20.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.20.0/libzlink-windows-x64.tar.gz"
       sha256: "ff10b5050bbcddb96d779a326e5b277dde46c7a589a9a66e5c4f4c008c4d4e2c"
   "1.19.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.19.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.19.0/libzlink-linux-x64.tar.gz"
       sha256: "ec96379ec51f8c21e6ee1c73089a7106f055403e851482ff220452720e9d772e"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.19.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.19.0/libzlink-linux-arm64.tar.gz"
       sha256: "a41ca715ab4ac41be9c407bf85b8db60277b09f16ef231a02f9a8f10194eed79"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.19.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.19.0/libzlink-macos-arm64.tar.gz"
       sha256: "f23beb74011a5da8fd2cfd04093851cfa8e035977d977e951e99c5e60581facf"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.19.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.19.0/libzlink-windows-x64.tar.gz"
       sha256: "569745a872a021760b52202c204d35426b6f038979e8aab0eb7d57909369812e"
   "1.18.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.18.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.18.0/libzlink-linux-x64.tar.gz"
       sha256: "d180c00e123e3ab03c430efea2d6328699447d53312b01db81dba31af6dc819c"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.18.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.18.0/libzlink-linux-arm64.tar.gz"
       sha256: "cc1460b366a04059ab88ae38c7b3f79938609cdbf01afe2b44a2677f5a5dac05"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.18.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.18.0/libzlink-macos-arm64.tar.gz"
       sha256: "f5370f05dd052f7fd06529f9e080d62f0f3cc72179950d9d17e7031082740a86"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.18.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.18.0/libzlink-windows-x64.tar.gz"
       sha256: "851ac29a836ca3ed4dca7a5f4902cd23ea6f6d44e81e257aa344f115ab6a57b1"
   "1.17.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.17.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.17.0/libzlink-linux-x64.tar.gz"
       sha256: "d3a56543ceb1b6438c797d9454c99a36d8433f3efb77c2017acf56e473c264a8"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.17.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.17.0/libzlink-linux-arm64.tar.gz"
       sha256: "d3bc183df9ab46c0f7ab84238fc2c0a3b3302d69477d7227427e8c952fd84662"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.17.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.17.0/libzlink-macos-arm64.tar.gz"
       sha256: "b8e2ac1534216586e01ecfaeb4046ab403d07c5fcfb08adbd996752d74168b83"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.17.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.17.0/libzlink-windows-x64.tar.gz"
       sha256: "9f7647e91d150171e14da0cb9464cc10da1a5c5dae7befeb4f4ba955a4e98369"
   "1.16.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.16.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.16.0/libzlink-linux-x64.tar.gz"
       sha256: "36bec0c04074c24362ac4d5fd8496cffbb88eadd501794e524b74f1ecfdda7af"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.16.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.16.0/libzlink-linux-arm64.tar.gz"
       sha256: "863e95053ee0614d4f6a5569f310ee996cd67b0fc75456a82ad47ba863cd11d3"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.16.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.16.0/libzlink-macos-arm64.tar.gz"
       sha256: "a45ea2cb6b5e4e9dce2ecab2580932d4e99a0d24e7dcc02d7a14154af9ca86a5"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.16.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.16.0/libzlink-windows-x64.tar.gz"
       sha256: "d6e0214b9f0d6a2fbd3db1cd78b9fc070121574bf7023eeddf9840ed96104018"
   "1.15.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.15.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.15.0/libzlink-linux-x64.tar.gz"
       sha256: "1e92ebd654fc7419484eb2ac827ee4700ec55eb8dd76681cf44aa977dddfdbb3"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.15.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.15.0/libzlink-linux-arm64.tar.gz"
       sha256: "18399d7f9dc7df1610db0f767d7553fc4056345398d4449016c01780f726430f"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.15.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.15.0/libzlink-macos-arm64.tar.gz"
       sha256: "bfb97a5998ba145bd36e590e3b736684c86822372cb11522abc597eae5e07e22"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.15.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.15.0/libzlink-windows-x64.tar.gz"
       sha256: "da93e11c5d20c3e0d448c73158e4a98a7ebaf6d5ce728e04af944bae4bb0a6c8"
   "1.14.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.14.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.14.0/libzlink-linux-x64.tar.gz"
       sha256: "6583f96ea252973d9aa9294bec96a543e367dbf55fb88a13b9e344a198cc4704"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.14.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.14.0/libzlink-linux-arm64.tar.gz"
       sha256: "ba38425969f2f411fcf9396c44c0dc8cd48d73363c48639c234242427c99175a"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.14.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.14.0/libzlink-macos-arm64.tar.gz"
       sha256: "0c385c9facbdf300ef15f8e3d945aa1b0d39a9dc01775fa26563f3203ade0df9"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.14.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.14.0/libzlink-windows-x64.tar.gz"
       sha256: "e56a1201ea90fb06beb203882c36bc7e75aa00229246db116a91a3378b3c8efb"
   "1.13.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.13.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.13.0/libzlink-linux-x64.tar.gz"
       sha256: "1019ce76a56a4be396380f274bfec8abda9a444b8058770c93e4503dd20f60b9"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.13.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.13.0/libzlink-linux-arm64.tar.gz"
       sha256: "eef7e9b33fb2d581f0b7aad1379df353c97986671b4342f70b3136872d4c2065"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.13.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.13.0/libzlink-macos-arm64.tar.gz"
       sha256: "a0cd45e0c0c1d9b74b2465e9764b1cc5aff325e1533dd9ae2e84830a9c810c3b"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.13.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.13.0/libzlink-windows-x64.tar.gz"
       sha256: "d29cc82fbfee093dd174af786781f3d1f090815f9cb4e4ec3a7d6d1769305ebf"
   "1.12.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.12.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.12.0/libzlink-linux-x64.tar.gz"
       sha256: "900e626a545c044ed5e132fd0055ba86fbe811a24fdded10455f12ee3557a559"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.12.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.12.0/libzlink-linux-arm64.tar.gz"
       sha256: "7774c160f5e43baf8d241d954be9a53ce3dd12daa863b60ecec8a36846b711df"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.12.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.12.0/libzlink-macos-arm64.tar.gz"
       sha256: "a0279b828be2a64533e1f5a7aaccbaa439dda5972fcc7df0e672b1b5245e4cc6"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.12.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.12.0/libzlink-windows-x64.tar.gz"
       sha256: "c3c592f0276994247c95a59e2b0e9bef16a3bbb16d43ac6822a9d6732d7cb280"
   "1.11.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.11.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.11.0/libzlink-linux-x64.tar.gz"
       sha256: "a59302722b78be57a7563ed205bc6db63e5510fb14e0538d886a8a05603d5c2d"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.11.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.11.0/libzlink-linux-arm64.tar.gz"
       sha256: "b3815c11e8c2f7e82595ed8ce753d81674d8d4a8779fa31ba82ea24070ee8cc2"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.11.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.11.0/libzlink-macos-arm64.tar.gz"
       sha256: "5d6c5c430853b555c0aa8e688591a941116433b78504dff6af04143aad553f91"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.11.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.11.0/libzlink-windows-x64.tar.gz"
       sha256: "cf079bd2b6b082246ca3f93e354d60f3de7d8486f114720ada0de5a94306ada4"
   "1.10.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.10.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.10.0/libzlink-linux-x64.tar.gz"
       sha256: "342234424f2e6bad585762f8d34731f81fd49d89c1b03e774bc0701c34fa4ea9"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.10.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.10.0/libzlink-linux-arm64.tar.gz"
       sha256: "72d8bc1854b7dd6d27ccfe86a165030b96ae559e0d60cabc4721e69280c4ec14"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.10.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.10.0/libzlink-macos-arm64.tar.gz"
       sha256: "112567a97fd40dd4642bb5bbf1fcb18bbf29da3cf90e4c590ff7a201a4671723"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.10.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.10.0/libzlink-windows-x64.tar.gz"
       sha256: "12db38cc38715cfb45bfd1bf9b7290ed084dcd231cc4bc36f2152567eb2f22b7"
   "1.9.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.9.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.9.0/libzlink-linux-x64.tar.gz"
       sha256: "3fd30fb4e326d17ca2da8d297743592bedc8e4d750f34ac290c0a17672e51b55"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.9.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.9.0/libzlink-linux-arm64.tar.gz"
       sha256: "4d3f2a216135a23ce2579469cf2d22a6f211769eea83bf38c0a8e686a5c011f7"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.9.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.9.0/libzlink-macos-arm64.tar.gz"
       sha256: "30c80def07bda5e78c503b6d37dae4ee13ba4a0ec7e6066c162dade7eea2f1cf"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.9.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.9.0/libzlink-windows-x64.tar.gz"
       sha256: "b4782b176e1ce2400b9044bd2c061c717acbc306f7cce69d022b030b61250eb6"
   "1.8.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.8.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.8.0/libzlink-linux-x64.tar.gz"
       sha256: "b1f016beede2a0c8873338a0dd0ddb86b3c96656223d21caf2b7ace47668c224"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.8.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.8.0/libzlink-linux-arm64.tar.gz"
       sha256: "993a92d674c0b13794348e22ea479452fe79b429a1cc92b95a4816ce5c1eeb80"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.8.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.8.0/libzlink-macos-arm64.tar.gz"
       sha256: "58c1f33e4c23664fea5d99ea19cc01de49b47eda1d7a7133d3d770075fe4d5e2"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.8.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.8.0/libzlink-windows-x64.tar.gz"
       sha256: "bcfe05cfab618a3d17f7675575db5cbd4ab47d213849cda9b0748fe797205df9"
   "1.7.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.7.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.7.0/libzlink-linux-x64.tar.gz"
       sha256: "4cc0949f48767aea74f531b180ea3b7206669f322e09dac20b23711489cca503"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.7.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.7.0/libzlink-linux-arm64.tar.gz"
       sha256: "b97ef7c98d62e1ac1cfb42c5ba91f709b93633a01d641afa060795dc982b6225"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.7.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.7.0/libzlink-macos-arm64.tar.gz"
       sha256: "cf6d7f3cb065699a1fbf4eef8d12bacb8d646e38997ffd8ff1549cb45a49f019"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.7.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.7.0/libzlink-windows-x64.tar.gz"
       sha256: "f2e8f562daa1b82cb8594160a6e7a2d86fa2e549f694d585d0e3121f4d6059ad"
   "1.6.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.6.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.6.0/libzlink-linux-x64.tar.gz"
       sha256: "da81d74a0364e01ac01be377eccc6645248a87687c504b96422a76dbabaa7338"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.6.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.6.0/libzlink-linux-arm64.tar.gz"
       sha256: "00a26a0f9cb03a1336c019f05ecb4a68e06b887cd8adb501c228f8abce3007ff"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.6.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.6.0/libzlink-macos-arm64.tar.gz"
       sha256: "21b430f023f3e66f312d15be21ae6ef0c234721371b9a5c649b4e30316a99a96"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.6.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.6.0/libzlink-windows-x64.tar.gz"
       sha256: "f1fc8c4b6fa68ee88efb22bae068dd0c0bc4a3f4f5dddb31f7d19c3761cd9ede"
   "1.5.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.5.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.5.0/libzlink-linux-x64.tar.gz"
       sha256: "576c3334ba00b0bebdb9b04bceec6b81ab009718bfa2b2bf6fc3c7dc97dfa0ec"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.5.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.5.0/libzlink-linux-arm64.tar.gz"
       sha256: "e4a7d3734dfcb56d5bb051b9f343fea4dc6bdaa0663ccc910445db797984c660"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.5.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.5.0/libzlink-macos-arm64.tar.gz"
       sha256: "4c61c7754392ab68d8fd106b8ae41c71cb512a4dc98445751175c5fdcb981f99"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.5.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.5.0/libzlink-windows-x64.tar.gz"
       sha256: "2ca775881414cc8f0319b1398eaf87a87c321d73de4b313042cc2e99a742c8b7"
   "1.4.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.4.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.4.0/libzlink-linux-x64.tar.gz"
       sha256: "a16aabd9804a263da7521c7d02c69059098c30892d421dfdf10c8224ab9badf4"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.4.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.4.0/libzlink-linux-arm64.tar.gz"
       sha256: "2083acc0de2da8df1a381a7c0a768d07cae68ae6f8bebc5684c366eaafac7e65"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.4.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.4.0/libzlink-macos-arm64.tar.gz"
       sha256: "d18a503272aad4d1eb00d0b87f11c22ba1c60b7777e3d957b725b2acc0abb524"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.4.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.4.0/libzlink-windows-x64.tar.gz"
       sha256: "619649c460f06e3b0167b3aee567e0c8420e7a01e466ccbf5f0c962a5fa94fde"
   "1.3.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.3.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.3.0/libzlink-linux-x64.tar.gz"
       sha256: "b31ba807457884f9678fd2d6d76684705afa12f705c212efb0ab8a43e0db9c63"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.3.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.3.0/libzlink-linux-arm64.tar.gz"
       sha256: "de147bf847717fd9c04ec578a52f1a7469ab55ded0fcd423c1fbc33747e8e3d1"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.3.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.3.0/libzlink-macos-arm64.tar.gz"
       sha256: "f74e2c208a0b4544434a8b19021dfce06916e63e8886423ab8c2f73ca37edd20"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.3.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.3.0/libzlink-windows-x64.tar.gz"
       sha256: "6f9f020c323c22c6e4accdcc125c38182f69efad2071f76dbf8f7be0e7f9f489"
   "1.2.0":
     linux-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.0/libzlink-linux-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.0/libzlink-linux-x64.tar.gz"
       sha256: "7d30cf3b5b888d3f72eef9f1ee498e43e2beab3a56fba713e2a8132676933c70"
     linux-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.0/libzlink-linux-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.0/libzlink-linux-arm64.tar.gz"
       sha256: "be5804cdfd86eda5c9bfe4b438223deb0695fcda0a0d7516a8d55f0a0a646b37"
     macos-arm64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.0/libzlink-macos-arm64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.0/libzlink-macos-arm64.tar.gz"
       sha256: "e4659c08482eabedb38c21d4e4308cb7442bb51bcb96f369f7b032983b4616d3"
     windows-x64:
-      url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.0/libzlink-windows-x64.tar.gz"
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.0/libzlink-windows-x64.tar.gz"
       sha256: "acd5614c43ca431fbd528cbe726d36d86ce62ee5758be671ebfe3d34637d9046"
 
 sources:
   "1.27.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.27.0/zlink-1.27.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.27.0/zlink-1.27.0-source.tar.gz"
     sha256: "5b47e820bd8b67e1284546bdebf2b0506f34d8138c60538d565bb962c7098d4b"
   "1.26.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.26.0/zlink-1.26.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.26.0/zlink-1.26.0-source.tar.gz"
     sha256: "ef517f7ed270e0061675664acc5ce7f6b3630f5454de5a0c79598e3419ca7452"
   "1.25.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.25.0/zlink-1.25.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.25.0/zlink-1.25.0-source.tar.gz"
     sha256: "2b575405e578aed22914f11598dd8247a548db1ce5b967e247f05cc380729166"
   "1.24.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.24.0/zlink-1.24.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.24.0/zlink-1.24.0-source.tar.gz"
     sha256: "621e092cc3928f3fc55f0f034b5b16d708b640b39c308a1bb1c7b2c289eab466"
   "1.23.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.23.0/zlink-1.23.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.23.0/zlink-1.23.0-source.tar.gz"
     sha256: "e4bf3330d07b12cb116d679520b90c93d702720adcc683e0b28c03381946282c"
   "1.22.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.22.0/zlink-1.22.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.22.0/zlink-1.22.0-source.tar.gz"
     sha256: "003dbecc142835a8837b61ea1fcc2446596ea558b9df0412cdf6abf6c79f9627"
   "1.21.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.21.0/zlink-1.21.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.21.0/zlink-1.21.0-source.tar.gz"
     sha256: "3304f232b0d86bd27bd61c26276cc31954b1e0d354937d08876612e82c5e5bd5"
   "1.20.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.20.0/zlink-1.20.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.20.0/zlink-1.20.0-source.tar.gz"
     sha256: "b5132240dc884d810d4d4f82340de015c3004ec1920826ad5dd894eba89882e4"
   "1.19.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.19.0/zlink-1.19.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.19.0/zlink-1.19.0-source.tar.gz"
     sha256: "6c8d0e21a1038c51f82c6ed329b2265df966c3f6ba07df1547607ec8203073ce"
   "1.18.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.18.0/zlink-1.18.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.18.0/zlink-1.18.0-source.tar.gz"
     sha256: "5d49af54d926955192bbb33325fee3473d5c98029c4fd12a5404ad67185640cf"
   "1.17.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.17.0/zlink-1.17.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.17.0/zlink-1.17.0-source.tar.gz"
     sha256: "d25278ad837fe6342d5dcdea93ec80126985f2ce56f199fdc4cdceae41d4d516"
   "1.16.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.16.0/zlink-1.16.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.16.0/zlink-1.16.0-source.tar.gz"
     sha256: "b776dd8beb5159c79fc6eddb6925cfb353ae4c8496f371aa9a796e1e0e535474"
   "1.15.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.15.0/zlink-1.15.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.15.0/zlink-1.15.0-source.tar.gz"
     sha256: "5d936fe61f420708813d8885f026b425a1faf8d64030b0a8a88556450a97e26b"
   "1.14.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.14.0/zlink-1.14.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.14.0/zlink-1.14.0-source.tar.gz"
     sha256: "504aef996f6f5565e85d7e83a98eea0b93d2031a0def4673512dd9f54ef47e7f"
   "1.13.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.13.0/zlink-1.13.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.13.0/zlink-1.13.0-source.tar.gz"
     sha256: "7e2dece0aaf8483892e038b8bbca2873f5f20ac912f4dafa6e8698bc53f83d96"
   "1.12.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.12.0/zlink-1.12.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.12.0/zlink-1.12.0-source.tar.gz"
     sha256: "0448fd4abb84bb7b94055142fce9992cfa55a2984b3484430e9d969d296a783a"
   "1.11.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.11.0/zlink-1.11.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.11.0/zlink-1.11.0-source.tar.gz"
     sha256: "2e0adb3dcf4ce9e0911a1033a8d9eecdaea875a7a4bd4185a2c8cf18878c1258"
   "1.10.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.10.0/zlink-1.10.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.10.0/zlink-1.10.0-source.tar.gz"
     sha256: "eb4f62fc024b70d5c0535dcfb174310c04b9961d03cbbc98d08a18a99e9f616b"
   "1.9.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.9.0/zlink-1.9.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.9.0/zlink-1.9.0-source.tar.gz"
     sha256: "feeacf54d32f7412940c8192ee507d0ddc655c1e9fe0f49b602109fac60efc2a"
   "1.8.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.8.0/zlink-1.8.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.8.0/zlink-1.8.0-source.tar.gz"
     sha256: "658e1a82e574410e36f8680039d25b7b654a55e50e5ac4802b0802924c22e602"
   "1.7.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.7.0/zlink-1.7.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.7.0/zlink-1.7.0-source.tar.gz"
     sha256: "1486fdcaf5f9326c671f8b96de6e76ddc365996f0f4339c9a3e0a1af24d19ef9"
   "1.6.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.6.0/zlink-1.6.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.6.0/zlink-1.6.0-source.tar.gz"
     sha256: "19601d994795b96ea6ae17d19f0f98c8dc24ac22baab08dfde5b436cafc95b4c"
   "1.5.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.5.0/zlink-1.5.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.5.0/zlink-1.5.0-source.tar.gz"
     sha256: "e28fc67a0aff841597ab7dd0899f4b17f629b2051b175f79816c9816023887fa"
   "1.3.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.3.0/zlink-1.3.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.3.0/zlink-1.3.0-source.tar.gz"
     sha256: "d025c1a12f2d3bca1827e9ce378420cd4f1594c3bb3b5115d76d899863ed613b"
   "1.2.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.2.0/zlink-1.2.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.2.0/zlink-1.2.0-source.tar.gz"
     sha256: "cb1b7c3c7c7d1d73afe5416e25d9f83ebee76e092934d60ad3e9e569498c7413"
   "1.1.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.1.0/zlink-1.1.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.1.0/zlink-1.1.0-source.tar.gz"
     sha256: "f7dfda147fc1d11eb11eef13d3425194e958864120870a01ae3aa3953524a2b4"
   "0.18.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v0.18.0/zlink-0.18.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v0.18.0/zlink-0.18.0-source.tar.gz"
     sha256: "2eb43b77c12c04d75ccc05c4b29427b6355e0ab4d95876997dee8adf1a153a87"
   "0.17.5":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v0.17.5/zlink-0.17.5-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v0.17.5/zlink-0.17.5-source.tar.gz"
     sha256: "1bf3aa615ecf0976635deca47b9d7f227f6cc98622f0a9f411c0d92995b77b54"
   "0.14.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v0.14.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v0.14.0.tar.gz"
     sha256: "105808291be2d32e796882b5abab3e76bd21068c08e019213320f2cffa04a494"
   "0.10.1":
-    url: "https://github.com/zlink-systems/zlink/archive/b788a04c168b5.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/b788a04c168b5.tar.gz"
     sha256: "dd2f7e0d81f54a2767e71739be76de62839a3016f41b7998955d170b2d29b60d"
   "10.0.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v10.0.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v10.0.0.tar.gz"
   "10.0.0-rc.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v10.0.0-rc.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v10.0.0-rc.1.tar.gz"
     sha256: "54c74dc0052c07d2b5d5eb0cbee5a7e3e94b05e15d160b13f73651f0fb81eade"
   "9.0.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v9.0.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v9.0.2.tar.gz"
   "9.0.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v9.0.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v9.0.1.tar.gz"
   "9.0.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v9.0.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v9.0.0.tar.gz"
   "8.6.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.6.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.6.3.tar.gz"
   "8.6.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.6.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.6.2.tar.gz"
   "8.6.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.6.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.6.1.tar.gz"
   "8.6.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.6.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.6.0.tar.gz"
   "8.5.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.5.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.5.2.tar.gz"
   "8.5.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.5.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.5.1.tar.gz"
   "8.5.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.5.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.5.0.tar.gz"
   "8.4.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.4.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.4.3.tar.gz"
   "8.4.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.4.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.4.2.tar.gz"
   "8.4.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.4.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.4.1.tar.gz"
   "8.4.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.4.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.4.0.tar.gz"
   "8.3.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.3.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.3.0.tar.gz"
   "8.2.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.2.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.2.0.tar.gz"
   "8.1.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.1.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.1.0.tar.gz"
   "8.0.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v8.0.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v8.0.0.tar.gz"
   "7.2.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v7.2.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v7.2.0.tar.gz"
   "7.1.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v7.1.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v7.1.0.tar.gz"
   "6.0.4":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v6.0.4.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v6.0.4.tar.gz"
   "6.0.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v6.0.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v6.0.3.tar.gz"
   "6.0.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v6.0.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v6.0.2.tar.gz"
   "6.0.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v6.0.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v6.0.1.tar.gz"
   "5.3.10":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.10.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.10.tar.gz"
   "5.3.9":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.9.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.9.tar.gz"
   "5.3.8":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.8.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.8.tar.gz"
   "5.3.7":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.7.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.7.tar.gz"
   "5.3.6":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.6.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.6.tar.gz"
   "5.3.4":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.4.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.4.tar.gz"
   "5.3.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.3.tar.gz"
   "5.3.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.2.tar.gz"
   "5.3.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.1.tar.gz"
   "5.3.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.3.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.3.0.tar.gz"
   "5.0.30":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.30.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.30.tar.gz"
   "5.0.29":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.29.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.29.tar.gz"
   "5.0.28":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.28.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.28.tar.gz"
   "5.0.27":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.27.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.27.tar.gz"
   "5.0.25":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.25.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.25.tar.gz"
   "5.0.8":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.8.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.8.tar.gz"
   "5.0.7":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.7.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.7.tar.gz"
   "5.0.6":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.6.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.6.tar.gz"
   "5.0.4":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.4.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.4.tar.gz"
   "5.0.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.3.tar.gz"
   "5.0.2":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.2.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.2.tar.gz"
   "5.0.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.1.tar.gz"
   "5.0.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v5.0.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v5.0.0.tar.gz"
   "1.7.3":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v1.7.3.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v1.7.3.tar.gz"
     sha256: "65710e4d4e239cabae246b8076b6be09a72280bdbc867ea8e39460bb2b0e34cd"
   "1.7.1":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/core/v1.7.1.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/core/v1.7.1.tar.gz"
     sha256: "59a43ecc524c7f20bf8f452b4e0ba798a8434341881d3b7bdb586488a335d430"
   "1.4.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/core/v1.4.0/zlink-1.4.0-source.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.4.0/zlink-1.4.0-source.tar.gz"
     sha256: "c814b4bbcad53584e6dedb7516795bd85cab1f0f0118b7ccf315cc2ffcc04321"
   "0.9.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/0.9.0.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/0.9.0.tar.gz"
     sha256: "7f0560d41d201f457ef0158f7e446f2919d9550253afdac522d2202a047716df"
   "0.6.0":
-    url: "https://github.com/zlink-systems/zlink/archive/refs/tags/0.6.tar.gz"
+    url: "https://github.com/zlinksystems/zlink/archive/refs/tags/0.6.tar.gz"
     sha256: "b47939ff13079da894a4366c39a51742f2c27337c5235553f96de4c55f7db896"

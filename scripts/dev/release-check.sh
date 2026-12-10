@@ -152,7 +152,7 @@ mode = sys.argv[5]
 action = sys.argv[6] if len(sys.argv) > 6 else "check"
 dry_run = (sys.argv[7] if len(sys.argv) > 7 else "0") == "1"
 errors = []
-GITHUB_REPO = "zlink-systems/zlink"
+GITHUB_REPO = "zlinksystems/zlink"
 # Overridable only so release-check-test.sh can point write mode at a local
 # fixture server instead of the real GitHub; unset in every real invocation.
 GITHUB_BASE_URL = os.environ.get(

@@ -63,7 +63,7 @@ endif()
 
 if(ZLINK_ARCHIVE_PLATFORM)
     vcpkg_download_distfile(ZLINK_ARCHIVE
-        URLS "https://github.com/zlink-systems/zlink/releases/download/${ZLINK_RELEASE_TAG}/libzlink-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
+        URLS "https://github.com/zlinksystems/zlink/releases/download/${ZLINK_RELEASE_TAG}/libzlink-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
         FILENAME "libzlink-${ZLINK_RELEASE_VERSION}-${ZLINK_ARCHIVE_PLATFORM}.tar.gz"
         SHA512 "${ZLINK_ARCHIVE_SHA512}"
     )
@@ -168,7 +168,7 @@ if(ZLINK_ARCHIVE_PLATFORM)
 else()
     vcpkg_from_github(
         OUT_SOURCE_PATH SOURCE_PATH
-        REPO zlink-systems/zlink
+        REPO zlinksystems/zlink
         REF "${ZLINK_RELEASE_TAG}"
         SHA512 bde89cafb82e10e6c891d4088eab1cf65c5a9146b740d39b761fbdeaa14c3a03625933cb7ed4e5fcf068931aba61a6752bdece6821c7b83759c77199f42ac457
         HEAD_REF main

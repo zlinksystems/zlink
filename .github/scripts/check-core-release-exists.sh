@@ -18,7 +18,7 @@ if ! [[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 expected_tag="core/v${core_version}"
-if ! is_draft="$(gh release view "$expected_tag" --repo zlink-systems/zlink --json isDraft --jq '.isDraft')"; then
+if ! is_draft="$(gh release view "$expected_tag" --repo zlinksystems/zlink --json isDraft --jq '.isDraft')"; then
   echo "::error::Expected published Core release ${expected_tag}, but it does not exist." >&2
   exit 1
 fi
