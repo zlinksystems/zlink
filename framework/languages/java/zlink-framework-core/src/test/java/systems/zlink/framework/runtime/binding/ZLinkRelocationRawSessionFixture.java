@@ -8,8 +8,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
@@ -72,9 +73,12 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
         try (var inbound = peerPort.receiveNow(peer)) {
             assertNotNull(inbound);
             assertEquals(2, inbound.frames().size());
-            var sent =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeBoundSessionSendHeader(inbound.frames().getFirst());
+            assertArrayEquals(
+                    HexFormat.of().parseHex(
+                            "5a4d012400076163746f722d6100000000000000040b7461726765742d6e6f6465"
+                                    + "0000000000000011000000000000000800000000000000170000000000000021"),
+                    inbound.frames().getFirst());
+            var sent = ZLinkBoundSessionPushCodec.decode(inbound.frames()).header();
             assertEquals("actor-a", sent.actor().actor().actorId());
             assertEquals(RoutingId.from("target-node"), sent.actor().actor().nodeRid());
             assertEquals(4, sent.actor().actor().generation());

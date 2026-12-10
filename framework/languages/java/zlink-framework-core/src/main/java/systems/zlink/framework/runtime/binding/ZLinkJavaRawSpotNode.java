@@ -834,14 +834,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
 
     @Override
     public CompletionStage<Void> sendRemoteActorBoundSession(
-            ZLinkBackendActorRef actor, List<Message> parts) {
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
         BindingEntry current = actorBindings.get(actor.actorId());
         if (current == null
                 || !current.binding().remote()
                 || !current.binding().actor().equals(actor)) {
             return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_FOUND));
         }
-        return owner.sendBoundSession(current.binding(), parts);
+        return owner.sendBoundSession(current.binding(), parts, channel);
     }
 
     @Override
@@ -3323,28 +3323,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    boolean acceptBoundSessionPush(
-            RoutingId sourceNodeRid,
-            long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            List<Message> parts) {
-        StreamBinding binding = streamBindings.get(command.actor().actor().actorId());
-        boolean accepted =
-                binding != null
-                        && binding.actor().equals(command.actor().actor())
-                        && binding.bindingGeneration() == command.expectedBindingGeneration()
-                        && binding.authorityOwnerGeneration()
-                                == command.actor().authorityOwnerGeneration()
-                        && command.actor().actor().nodeRid().equals(sourceNodeRid)
-                        && command.actor().targetNodeGeneration() == sourceNodeGeneration
-                        && binding.stream()
-                                .sendBoundSessionPush(
-                                        binding.sessionRid(),
-                                        binding.actorSlot(),
-                                        parts,
-                                        SendFlags.DONT_WAIT);
-        return accepted;
-    }
 
     private CompletionStage<Void> removeStreamBinding(
             RoutingId sessionRid,

@@ -280,28 +280,6 @@ public final class ZLinkServiceM6BWireCodec {
                 boundSession);
     }
 
-    public byte[] encodeBoundSessionSendHeader(
-            ActorRouteFence actor, long expectedBindingGeneration) {
-        Writer writer = prefix(ServiceWireConstants.COMMAND_BOUND_SESSION_SEND, 0);
-        writeActorRoute(writer, actor);
-        writer.nonzero(expectedBindingGeneration, "expectedBindingGeneration");
-        return writer.toByteArray();
-    }
-
-    public BoundSessionSend decodeBoundSessionSendHeader(byte[] frame) {
-        Reader reader = new Reader(frame);
-        Header header = reader.prefix();
-        if (header.command() != ServiceWireConstants.COMMAND_BOUND_SESSION_SEND
-                || header.flags() != 0) {
-            throw protocol("command is not boundSessionSend");
-        }
-        BoundSessionSend result =
-                new BoundSessionSend(
-                        readActorRoute(reader), reader.nonzeroU64("expectedBindingGeneration"));
-        reader.end();
-        return result;
-    }
-
     public byte[] encodeBoundSessionBindHeader(BoundSessionBind binding) {
         Objects.requireNonNull(binding, "binding");
         Writer writer = prefix(ServiceWireConstants.COMMAND_BOUND_SESSION_BIND, 0);
@@ -1745,15 +1723,6 @@ public final class ZLinkServiceM6BWireCodec {
                     || previousSpotGeneration <= 0
                     || currentAuthorityOwnerGeneration <= 0) {
                 throw protocol("Actor Left fence is invalid");
-            }
-        }
-    }
-
-    public record BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration) {
-        public BoundSessionSend {
-            Objects.requireNonNull(actor, "actor");
-            if (expectedBindingGeneration <= 0) {
-                throw protocol("expectedBindingGeneration must be nonzero");
             }
         }
     }

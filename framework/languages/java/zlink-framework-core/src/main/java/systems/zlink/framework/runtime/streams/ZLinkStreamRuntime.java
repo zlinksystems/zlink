@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -42,6 +43,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationA
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -1036,19 +1038,30 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return stateLane
-                .<CompletionStage<Boolean>>runAsync(
-                        () -> {
-                            List<? extends BoundSessionSendOwner> owners =
-                                    sessionStates()
-                                            .map(SessionState::actorRuntime)
-                                            .filter(Objects::nonNull)
-                                            .map(SessionBoundSessionSendOwner::new)
-                                            .toList();
-                            return dispatchBoundSessionSend(
-                                    owners, flow, sourceNodeRid, command, payload);
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        CompletionStage<CompletionStage<Boolean>> ordered;
+        try {
+            ordered = stateLane.runAsync(
+                    () -> {
+                        if (permit != null) permit.close();
+                        List<? extends BoundSessionSendOwner> owners =
+                                sessionStates()
+                                        .filter(state -> state.actorRuntime() != null)
+                                        .map(state -> new SessionBoundSessionSendOwner(
+                                                state.actorRuntime(), state.routingId()))
+                                        .toList();
+                        return dispatchBoundSessionSend(
+                                owners, flow, sourceNodeRid, command, payload);
+                    });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+        return ordered.whenComplete(
+                        (turn, failure) -> {
+                            if (failure != null && permit != null) permit.close();
                         })
                 .thenCompose(Function.identity());
     }
@@ -1057,74 +1070,51 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             List<? extends BoundSessionSendOwner> owners,
             ZLinkMessageFlowTracer flow,
             RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         List<? extends BoundSessionSendOwner> matches =
                 owners.stream().filter(owner -> owner.matches(command)).toList();
-        CompletionStage<Boolean> accepted =
-                matches.size() == 1
-                        ? matches.getFirst().acceptAsync(command, payload)
-                        : CompletableFuture.completedFuture(false);
-        return accepted.thenApply(
-                admitted -> {
-                    if (!admitted) {
-                        traceRejectedBoundSessionSend(flow, sourceNodeRid, command, payload);
+        BoundSessionSendOwner owner = matches.size() == 1 ? matches.getFirst() : null;
+        CompletionStage<Boolean> accepted = owner == null
+                ? CompletableFuture.completedFuture(false)
+                : owner.acceptAsync(command, payload);
+        return accepted.handle(
+                (admitted, failure) -> {
+                    Throwable cause = failure instanceof java.util.concurrent.CompletionException
+                            ? failure.getCause() : failure;
+                    if (cause != null && !(cause instanceof ZlinkSubmitException)) {
+                        throw new java.util.concurrent.CompletionException(cause);
                     }
-                    return admitted;
+                    boolean submitted = Boolean.TRUE.equals(admitted);
+                    if (!submitted && flow != null) {
+                        flow.traceBoundSessionPushDrop(
+                                sourceNodeRid, command.actor().actor().actorId(),
+                                owner == null ? null : owner.sessionRid(), cause);
+                    }
+                    return submitted;
                 });
     }
 
-    //  Session-Actor binding §3 item 4: a push refused as not current is recorded with the
-    //  closed message-flow vocabulary instead of disappearing.
-    private static void traceRejectedBoundSessionSend(
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.DROPPED);
-        if (tracePoint == null) {
-            return;
-        }
-        tracePoint.trace(
-                new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        payload.packetName(),
-                        null,
-                        null,
-                        null,
-                        sourceNodeRid.toString(),
-                        null,
-                        command.actor().actor().actorId(),
-                        null,
-                        ZLinkDispatchErrorReason.STALE_TARGET,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null));
-    }
-
     interface BoundSessionSendOwner {
-        boolean matches(ZLinkServiceM6BWireCodec.BoundSessionSend command);
+        RoutingId sessionRid();
+
+        boolean matches(ZLinkBoundSessionPushCodec.Header command);
 
         CompletionStage<Boolean> acceptAsync(
-                ZLinkServiceM6BWireCodec.BoundSessionSend command,
+                ZLinkBoundSessionPushCodec.Header command,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload);
     }
 
-    private record SessionBoundSessionSendOwner(ZLinkSessionActorsRuntime runtime)
+    private record SessionBoundSessionSendOwner(ZLinkSessionActorsRuntime runtime, RoutingId sessionRid)
             implements BoundSessionSendOwner {
         @Override
-        public boolean matches(ZLinkServiceM6BWireCodec.BoundSessionSend command) {
+        public boolean matches(ZLinkBoundSessionPushCodec.Header command) {
             return runtime.matchesBoundSessionSend(command);
         }
 
         @Override
         public CompletionStage<Boolean> acceptAsync(
-                ZLinkServiceM6BWireCodec.BoundSessionSend command,
+                ZLinkBoundSessionPushCodec.Header command,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
             return runtime.acceptBoundSessionSendAsync(command, payload);
         }

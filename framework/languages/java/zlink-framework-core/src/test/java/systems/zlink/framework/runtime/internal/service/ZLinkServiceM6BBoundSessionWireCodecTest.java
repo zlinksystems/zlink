@@ -119,19 +119,6 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 bind, codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(bind)));
     }
 
-    @Test
-    void command36RoundTripsTheCompleteActorAndBindingFence() {
-        var route = route();
-        byte[] encoded = codec.encodeBoundSessionSendHeader(route, 19);
-        var decoded = codec.decodeBoundSessionSendHeader(encoded);
-
-        assertEquals(route, decoded.actor());
-        assertEquals(19, decoded.expectedBindingGeneration());
-        assertArrayEquals(
-                encoded,
-                codec.encodeBoundSessionSendHeader(
-                        decoded.actor(), decoded.expectedBindingGeneration()));
-    }
 
     @Test
     void command38RoundTripsActiveAndTombstoneTransitions() {
@@ -228,12 +215,6 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                                 null,
                                 route(),
                                 tail));
-
-        byte[] invalidFlags = codec.encodeBoundSessionSendHeader(route(), 1);
-        invalidFlags[4] = 1;
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionSendHeader(invalidFlags));
 
         byte[] truncated =
                 codec.encodeBoundSessionBindHeader(

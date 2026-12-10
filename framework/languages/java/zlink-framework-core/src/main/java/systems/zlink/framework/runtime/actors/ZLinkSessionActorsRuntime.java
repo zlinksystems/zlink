@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
@@ -1351,7 +1352,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      * item 3 and §8.1: ActorId, ObjectGeneration and binding generation are the only admission
      * inputs; the fence's node, authority and lease fields are not compared here.
      */
-    public boolean matchesBoundSessionSend(ZLinkServiceM6BWireCodec.BoundSessionSend command) {
+    public boolean matchesBoundSessionSend(ZLinkBoundSessionPushCodec.Header command) {
         Objects.requireNonNull(command, "command");
         return inStateLane(() -> isCurrentPushBindingLocked(command));
     }
@@ -1398,7 +1399,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      * Session-Actor binding §8.1 seals ingress only; outbound pushes never wait for command 44.
      */
     public CompletionStage<Boolean> acceptBoundSessionSendAsync(
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         Objects.requireNonNull(command, "command");
         Objects.requireNonNull(payload, "payload");
@@ -1409,12 +1410,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                 return CompletableFuture.completedFuture(false);
                             }
                             return submitBoundSessionPush(
-                                    command.actor().actor().actorId(), payload);
+                                    command.actor().actor().actorId(), command.channel(), payload);
                         })
                 .thenCompose(submitted -> submitted);
     }
 
-    private boolean isCurrentPushBindingLocked(ZLinkServiceM6BWireCodec.BoundSessionSend command) {
+    private boolean isCurrentPushBindingLocked(ZLinkBoundSessionPushCodec.Header command) {
         if (relocationStopped) {
             return false;
         }
@@ -1427,29 +1428,19 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
     // Physical admission, completion and disconnect cancellation belong to the backend.
     private CompletionStage<Boolean> submitBoundSessionPush(
-            String actorId, ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+            String actorId, int channel, ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         List<Message> parts = List.of();
         try {
             parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-            return stream.sendBoundSessionPushAsync(sessionRid, actorSlotFor(actorId), parts)
+            var actor = currentBoundActor(actorId);
+            return stream.sendBoundSessionPushAsync(
+                            sessionRid, actor.actorSlot(), parts, channel, actor.udpGeneration())
                     .thenApply(ignored -> true);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         } finally {
             parts.forEach(Message::close);
         }
-    }
-
-    private int actorSlotFor(String actorId) {
-        return bound.stream()
-                .map(ZLinkBoundActor.class::cast)
-                .filter(actor -> actor.actorId().equals(actorId))
-                .findFirst()
-                .orElseThrow(
-                        () ->
-                                new ZLinkConfigurationException(
-                                        "bound Actor is unavailable: " + actorId))
-                .actorSlot();
     }
 
     private boolean sealFenceMatches(
