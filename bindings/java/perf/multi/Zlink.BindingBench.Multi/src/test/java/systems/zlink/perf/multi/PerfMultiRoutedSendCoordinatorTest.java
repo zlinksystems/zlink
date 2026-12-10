@@ -282,6 +282,20 @@ class PerfMultiRoutedSendCoordinatorTest {
     }
 
     @Test
+    void activeDrainReportsTimeoutForOutstandingEchoWithoutPendingAdmission() {
+        var coordinator = coordinator(1, index -> okSubmission(new AtomicInteger()));
+        assertTrue(coordinator.submitRound());
+        assertEquals(0, coordinator.pendingCount());
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> coordinator.awaitPendingWhileReceiving(
+                Duration.ZERO, "test active drain", 0L,
+                waitMillis -> { throw new AssertionError("drain deadline already expired"); }));
+
+        assertEquals("test active drain timed out", failure.getMessage());
+    }
+
+    @Test
     void teardownReportsTimeoutForOutstandingBackpressure() {
         var coordinator = coordinator(1,
             index -> backpressuredSubmission(new CompletableFuture<>()));

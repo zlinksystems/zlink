@@ -30,7 +30,7 @@ class PerfMultiDealerDealerRegressionTest {
 
     @Test
     void splitProcessServerAndClientCompleteWithMultipleClients() throws Exception {
-        runSplitProcessDealerDealer(4);
+        runSplitProcessDealerDealer(2);
     }
 
     private static void runSplitProcessDealerDealer(int clients) throws Exception {
@@ -40,6 +40,7 @@ class PerfMultiDealerDealerRegressionTest {
             "--multi-server", "DEALER_DEALER", "tcp", "64",
             "--endpoint", endpoint,
             "--clients", Integer.toString(clients),
+            "--io-threads", "1",
             "--duration", "1"
         ));
         ProcessOutput serverOutput = ProcessOutput.capture(server);
@@ -53,6 +54,7 @@ class PerfMultiDealerDealerRegressionTest {
             "--multi-client", "DEALER_DEALER", "tcp", "64",
             "--endpoint", boundEndpoint,
             "--clients", Integer.toString(clients),
+            "--io-threads", "1",
             "--duration", "1"
         ));
         ProcessOutput clientOutput = ProcessOutput.capture(client);

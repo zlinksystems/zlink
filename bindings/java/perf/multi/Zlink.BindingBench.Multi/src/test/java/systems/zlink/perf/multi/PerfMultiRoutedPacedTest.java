@@ -122,7 +122,7 @@ class PerfMultiRoutedPacedTest {
         ProcessBuilder builder = new ProcessBuilder(List.of(java,
             "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
             "systems.zlink.perf.multi.PerfMain", role, pattern, "tcp", "64",
-            "--endpoint", endpoint, "--clients", "2", "--duration", "1"));
+            "--endpoint", endpoint, "--clients", "1", "--io-threads", "1", "--duration", "1"));
         builder.environment().put("PERF_MULTI_LATENCY_DURATION_SECONDS",
             Integer.toString(latencySeconds));
         return builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();

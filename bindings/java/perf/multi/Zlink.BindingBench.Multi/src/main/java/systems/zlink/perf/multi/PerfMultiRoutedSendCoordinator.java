@@ -71,23 +71,8 @@ final class PerfMultiRoutedSendCoordinator {
             + submissions.admittedCount() + ",received=" + received
             + ",outstanding=" + (submissions.admittedCount() - received)
             + ",label=" + label);
-        long drainStart = System.nanoTime();
-        long activeReceived = received;
-        long drained = 0L;
-        try {
-            drained = submissions.awaitPendingWhileReceiving(terminalTimeout,
-                label, activeReceived,
-                waitMillis -> pollAndDrain(pollSet, replyDrainer,
-                    waitMillis, true, null));
-        } finally {
-            System.err.println("CLIENT_DRAIN_DETAIL,exit,pending="
-                + submissions.pendingCount() + ",drained=" + drained
-                + ",outstanding="
-                + (submissions.admittedCount() - activeReceived - drained)
-                + ",elapsed_ms="
-                + ((System.nanoTime() - drainStart) / PerfMultiPacing.NS_PER_MS)
-                + ",label=" + label);
-        }
+        submissions.awaitPendingWhileReceiving(terminalTimeout, label, received,
+            waitMillis -> pollAndDrain(pollSet, replyDrainer, waitMillis, true, null));
         submissions.throwIfFailed(label);
         return new PhaseStats(
             submissions.admittedCount() - submissions.postDeadlineActiveAdmissions.get(),
@@ -385,23 +370,28 @@ final class PerfMultiRoutedSendCoordinator {
         long awaitPendingWhileReceiving(Duration timeout, String label,
                                          long activeReceived,
                                          TeardownReceiver receiver) {
-            long deadline = System.nanoTime() + timeout.toNanos();
+            long drainStart = System.nanoTime();
+            long deadline = drainStart + timeout.toNanos();
             long drained = 0L;
-            while (pendingCount() > 0
-                || admittedCount() - activeReceived - drained > 0L) {
-                if (hasFailure()) {
-                    break;
+            try {
+                while (!hasFailure()) {
+                    int pending = pendingCount();
+                    long outstanding = admittedCount() - activeReceived - drained;
+                    if (pending == 0 && outstanding <= 0L) {
+                        break;
+                    }
+                    int waitMillis = pollWaitMillis(deadline);
+                    if (waitMillis == 0) {
+                        throw new IllegalStateException(label + " timed out");
+                    }
+                    drained += receiver.receive(waitMillis);
                 }
-                long remainingNanos = deadline - System.nanoTime();
-                if (remainingNanos <= 0L) {
-                    break;
-                }
-                int waitMillis = (int) Math.min(PerfMultiPacing.MAX_WAIT_MS,
-                    Math.max(1L, remainingNanos / PerfMultiPacing.NS_PER_MS));
-                drained += receiver.receive(waitMillis);
-            }
-            if (pendingCount() > 0 && !hasFailure()) {
-                throw new IllegalStateException(label + " timed out");
+            } finally {
+                System.err.println("CLIENT_DRAIN_DETAIL,exit,pending=" + pendingCount()
+                    + ",drained=" + drained
+                    + ",outstanding=" + (admittedCount() - activeReceived - drained)
+                    + ",elapsed_ms=" + ((System.nanoTime() - drainStart) / PerfMultiPacing.NS_PER_MS)
+                    + ",label=" + label);
             }
             return drained;
         }
