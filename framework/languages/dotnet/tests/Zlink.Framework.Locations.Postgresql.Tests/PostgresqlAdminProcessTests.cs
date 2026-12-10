@@ -17,99 +17,20 @@ public sealed class PostgresqlAdminProcessTests
     // §4.1 (08-location-store-postgresql.ko.md:148-163): one update advances the Store time by at most 1.01 s.
     private const long MaximumClockStepMs = 1010;
 
-    private sealed class Scope : IAsyncDisposable
-    {
-        public string Schema { get; } = "admin_" + Guid.NewGuid().ToString("N");
-        public string Namespace { get; } = "ns_" + Guid.NewGuid().ToString("N");
-        public string DirectoryPath { get; } =
-            Path.Combine(Path.GetTempPath(), "zlink-admin-test-" + Guid.NewGuid().ToString("N"));
-        public string ConfigPath => Path.Combine(DirectoryPath, "config.json");
-
-        public Scope()
-        {
-            Directory.CreateDirectory(DirectoryPath);
-        }
-
-        public async Task WriteConfigAsync(string? connectionString = null)
-        {
-            await File.WriteAllTextAsync(
-                ConfigPath,
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        connectionString = connectionString ?? ConnectionString,
-                        schema = Schema,
-                        @namespace = Namespace,
-                        operationTimeout = 5000,
-                    }
-                )
-            );
-        }
-
-        public async Task<ProcessResult> RunAsync(
-            string command,
-            string? configPath = null,
-            string configFlag = "--config",
-            CancellationToken cancellationToken = default
-        )
-        {
-            var start = new ProcessStartInfo("dotnet")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            start.ArgumentList.Add(
-                Path.Combine(
-                    AppContext.BaseDirectory,
-                    "admin-tool",
-                    "Zlink.Framework.Locations.Postgresql.Admin.dll"
-                )
-            );
-            start.ArgumentList.Add(command);
-            start.ArgumentList.Add(configFlag);
-            start.ArgumentList.Add(configPath ?? ConfigPath);
-            using var process =
-                Process.Start(start)
-                ?? throw new InvalidOperationException("Could not start PostgreSQL admin tool.");
-            var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            return new(process.ExitCode, await stdout, await stderr);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            if (!string.IsNullOrEmpty(ConnectionString))
-            {
-                await using var connection = new NpgsqlConnection(ConnectionString);
-                await connection.OpenAsync();
-                await using var drop = new NpgsqlCommand(
-                    $"DROP SCHEMA IF EXISTS \"{Schema}\" CASCADE",
-                    connection
-                );
-                await drop.ExecuteNonQueryAsync();
-            }
-            Directory.Delete(DirectoryPath, recursive: true);
-        }
-    }
-
-    private sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
-
-    private static Scope NewScope()
+    private static async Task<PostgresqlTestDatabase> NewScope()
     {
         Skip.If(
             string.IsNullOrWhiteSpace(ConnectionString),
             "ZLINK_POSTGRESQL_CONNECTION_STRING is required."
         );
-        return new Scope();
+        return await PostgresqlTestDatabase.CreateAsync(ConnectionString, initialize: false);
     }
 
     // §4.2: init creates absent §3.1 tables and the namespace Store clock, then exits with code 0.
     [SkippableFact]
     public async Task InitCreatesSchemaTablesAndClockAndExitsZero()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         var result = await scope.RunAsync("init");
         Assert.Equal(0, result.ExitCode);
@@ -133,7 +54,7 @@ public sealed class PostgresqlAdminProcessTests
     [SkippableFact]
     public async Task InitRejectsExistingNamespaceWithExitCodeTwo()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
         var result = await scope.RunAsync("init");
@@ -144,7 +65,7 @@ public sealed class PostgresqlAdminProcessTests
     [SkippableFact]
     public async Task RunAdvancesClockWithinPerUpdateBoundAndStopsOnSigintWithZero()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
         await using (var connection = new NpgsqlConnection(ConnectionString))
@@ -194,7 +115,7 @@ public sealed class PostgresqlAdminProcessTests
     [SkippableFact]
     public async Task CleanupDeletesExpiredRowsAndPreservesRowsRenewedImmediatelyBeforeIt()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         await scope.WriteConfigAsync();
         Assert.Equal(0, (await scope.RunAsync("init")).ExitCode);
         await using var connection = new NpgsqlConnection(ConnectionString);
@@ -267,7 +188,7 @@ public sealed class PostgresqlAdminProcessTests
     [SkippableFact]
     public async Task InvalidConfigAndMissingFileExitOne()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         await File.WriteAllTextAsync(scope.ConfigPath, "{");
         Assert.Equal(1, (await scope.RunAsync("init")).ExitCode);
         Assert.Equal(
@@ -283,7 +204,7 @@ public sealed class PostgresqlAdminProcessTests
     [SkippableFact]
     public async Task UnreachableDatabaseExitsFour()
     {
-        await using var scope = NewScope();
+        await using var scope = await NewScope();
         var builder = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             Host = "zlink-admin-unreachable.invalid",
@@ -293,24 +214,9 @@ public sealed class PostgresqlAdminProcessTests
         Assert.Equal(4, (await scope.RunAsync("init")).ExitCode);
     }
 
-    private static Process StartRunProcess(Scope scope)
-    {
-        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false };
-        start.ArgumentList.Add(
-            Path.Combine(
-                AppContext.BaseDirectory,
-                "admin-tool",
-                "Zlink.Framework.Locations.Postgresql.Admin.dll"
-            )
-        );
-        start.ArgumentList.Add("run");
-        start.ArgumentList.Add("--config");
-        start.ArgumentList.Add(scope.ConfigPath);
-        return Process.Start(start)
-            ?? throw new InvalidOperationException("Could not start PostgreSQL admin tool.");
-    }
+    private static Process StartRunProcess(PostgresqlTestDatabase scope) => scope.StartRunProcess();
 
-    private static async Task<long> ReadObservationCountAsync(Scope scope)
+    private static async Task<long> ReadObservationCountAsync(PostgresqlTestDatabase scope)
     {
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync();
@@ -321,7 +227,9 @@ public sealed class PostgresqlAdminProcessTests
         return (long)(await command.ExecuteScalarAsync() ?? 0L);
     }
 
-    private static async Task<List<(long Old, long New)>> ReadClockObservationsAsync(Scope scope)
+    private static async Task<List<(long Old, long New)>> ReadClockObservationsAsync(
+        PostgresqlTestDatabase scope
+    )
     {
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync();
