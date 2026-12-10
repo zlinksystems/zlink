@@ -1,0 +1,64 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const {
+  stringifyFrameworkJsonV1
+} = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
+
+const smallProperties = {
+  id: { type: 'int64' },
+  active: { type: 'boolean' }
+};
+const small = { id: 9n, active: true };
+const rowProperties = {
+  id: { type: 'uint64' },
+  score: { type: 'int32' },
+  label: { type: 'string' },
+  active: { type: 'boolean' },
+  state: { type: 'enum', names: ['Ready'] },
+  data: { type: 'bytes' },
+  note: { type: 'nullable', value: { type: 'string' } },
+  samples: { type: 'array', items: { type: 'number' } },
+  flags: { type: 'record', values: { type: 'boolean' } }
+};
+const rows = Array.from({ length: 256 }, (_, index) => ({
+  id: BigInt(index),
+  score: -index,
+  label: '한글 "row"',
+  active: index % 2 === 0,
+  state: 'Ready',
+  data: Uint8Array.of(1, 2),
+  note: null,
+  samples: [0.25, -1.5],
+  flags: { visible: true }
+}));
+const mixedProperties = {
+  rows: {
+    type: 'array',
+    items: { type: 'object', properties: rowProperties, required: Object.keys(rowProperties) }
+  },
+  padding: { type: 'string' }
+};
+const mixed = { rows, padding: '' };
+mixed.padding = 'x'.repeat(65_536 - Buffer.byteLength(stringifyFrameworkJsonV1(mixed)));
+
+for (const [label, value, properties, size] of [
+  ['small DTO', small, smallProperties, 24],
+  ['64 KiB mixed DTO', mixed, mixedProperties, 65_536]
+]) {
+  test(`typed encode does not call JSON.parse for a ${label}`, (t) => {
+    const schema = { type: 'object', properties, required: Object.keys(properties) };
+    const nativeParse = JSON.parse;
+    const parse = t.mock.method(JSON, 'parse', (...args) => nativeParse(...args));
+    let encoded;
+    try {
+      encoded = stringifyFrameworkJsonV1(value, schema);
+    } finally {
+      t.mock.restoreAll();
+    }
+
+    assert.equal(Buffer.byteLength(encoded), size);
+    const calls = parse.mock.callCount();
+    t.diagnostic(`JSON.parse calls per typed encode: ${calls}`);
+    assert.equal(calls, 0);
+  });
+}

@@ -32,14 +32,12 @@ export function createFrameworkJsonV1Stringifier(encodeBytes: (bytes: Uint8Array
     if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
-    const encoded =
-      replacer === undefined
-        ? JSON.stringify(value, frameworkJsonV1Replacer)
-        : stringifyWithReplacer(value, replacer, encodeBytes);
     if (schema !== undefined) {
-      validateFrameworkJsonV1Value(JSON.parse(encoded), schema, '$', false);
+      return stringifyWithSchema(value, schema, encodeBytes, replacer);
     }
-    return encoded;
+    return replacer === undefined
+      ? JSON.stringify(value, frameworkJsonV1Replacer)
+      : stringifyWithReplacer(value, replacer, encodeBytes);
   };
 }
 
@@ -53,6 +51,223 @@ function stringifyWithReplacer(
     const transformed = replacer.call(this, key, item);
     return frameworkJsonV1Value(transformed, transformed, encodeBytes);
   });
+}
+
+type JsonContainerSchema = Extract<ZLinkJsonSchema, { type: 'object' | 'record' | 'array' }>;
+
+interface JsonEncodeFrame {
+  readonly holder: object;
+  readonly parent: JsonEncodeFrame | undefined;
+  readonly schema: JsonContainerSchema | undefined;
+  readonly path: string;
+  readonly seen: Set<string> | undefined;
+  error: unknown;
+}
+
+function stringifyWithSchema(
+  value: unknown,
+  schema: ZLinkJsonSchema,
+  encodeBytes: (bytes: Uint8Array) => string,
+  replacer: ((this: unknown, key: string, value: unknown) => unknown) | undefined
+): string {
+  let frame: JsonEncodeFrame | undefined;
+  let error: unknown;
+
+  function finishFrame(current: JsonEncodeFrame): JsonEncodeFrame | undefined {
+    // The old object validator reported missing required keys before checking
+    // emitted values. Stringify can only tell us which keys survived on exit.
+    if (current.schema?.type === 'object') {
+      for (const name of current.schema.required) {
+        if (!current.seen!.has(name)) {
+          current.error = requiredPropertyError(current.path, name);
+          break;
+        }
+      }
+    }
+    const parent = current.parent;
+    if (parent === undefined) error = current.error;
+    else parent.error ??= current.error;
+    return parent;
+  }
+
+  const encoded = JSON.stringify(value, function (key, item: unknown) {
+    const transformed = replacer === undefined ? item : replacer.call(this, key, item);
+    const source = replacer === undefined ? this[key] : transformed;
+    const projected = unboxJsonPrimitive(frameworkJsonV1Value(source, transformed, encodeBytes));
+    while (frame !== undefined && frame.holder !== this) frame = finishFrame(frame);
+
+    const raw = isRawJson?.(projected) === true;
+    const omitted =
+      projected === undefined || typeof projected === 'function' || typeof projected === 'symbol';
+    const holderSchema = frame?.schema;
+    let expected: ZLinkJsonSchema | undefined;
+    let path = '$';
+    let failure: unknown;
+    let container: JsonContainerSchema | undefined;
+
+    if (frame === undefined) {
+      expected = schema;
+    } else if (frame.error === undefined || holderSchema?.type === 'object') {
+      switch (holderSchema?.type) {
+        case 'array':
+          path = `${frame.path}[${key}]`;
+          expected = holderSchema.items;
+          break;
+        case 'record':
+          if (!omitted) {
+            path = `${frame.path}.${key}`;
+            expected = holderSchema.values;
+          }
+          break;
+        case 'object':
+          if (!omitted) {
+            frame.seen!.add(key);
+            if (frame.error === undefined) {
+              path = `${frame.path}.${key}`;
+              const property: unknown = holderSchema.properties[key];
+              expected = property as ZLinkJsonSchema | undefined;
+              if (property === undefined && holderSchema.additionalProperties === false) {
+                failure = additionalPropertyError(path);
+              }
+            }
+          }
+          break;
+      }
+    }
+
+    if (expected !== undefined) {
+      const wireValue = raw
+        ? readRawJsonScalar(projected.rawJSON)
+        : jsonWireValue(projected, omitted);
+      try {
+        while (expected.type === 'nullable' && wireValue !== null) expected = expected.value;
+        validateFrameworkJsonV1Value(wireValue, expected, path, false);
+        if (expected.type === 'array' || expected.type === 'record' || expected.type === 'object') {
+          container = expected;
+        }
+      } catch (cause) {
+        failure = cause;
+      }
+    }
+
+    // Keep stringify failures ahead of schema failures, including inside
+    // unknown properties. Only schema diagnostics are deferred.
+    if (typeof projected === 'object' && projected !== null && !raw) {
+      frame = {
+        holder: projected,
+        parent: frame,
+        schema: container,
+        path,
+        seen: container?.type === 'object' ? new Set<string>() : undefined,
+        error: failure
+      };
+    } else if (frame === undefined) {
+      error = failure;
+    } else {
+      frame.error ??= failure;
+    }
+    return projected;
+  }) as string | undefined;
+
+  if (encoded === undefined) throw new SyntaxError('"undefined" is not valid JSON');
+  while (frame !== undefined) frame = finishFrame(frame);
+  if (error !== undefined) throw error;
+  return encoded;
+}
+
+const isRawJson = (
+  JSON as typeof JSON & {
+    isRawJSON?: (value: unknown) => value is { rawJSON: string };
+  }
+).isRawJSON;
+
+function unboxJsonPrimitive(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  // Stringify unboxes these three types after invoking the replacer.
+  if (Symbol.toStringTag in value) {
+    // Custom tags can hide a wrapper brand. The intrinsic valueOf checks do
+    // not read the tag or invoke user coercion.
+    return unboxTaggedJsonPrimitive(value);
+  }
+  switch (Object.prototype.toString.call(value)) {
+    case '[object Number]':
+      try {
+        Number.prototype.valueOf.call(value);
+      } catch {
+        return value;
+      }
+      return +(value as unknown as number);
+    case '[object String]':
+      try {
+        String.prototype.valueOf.call(value);
+      } catch {
+        return value;
+      }
+      return String(value);
+    case '[object Boolean]':
+      try {
+        return Boolean.prototype.valueOf.call(value);
+      } catch {
+        return value;
+      }
+    default:
+      return value;
+  }
+}
+
+function unboxTaggedJsonPrimitive(value: object): unknown {
+  try {
+    Number.prototype.valueOf.call(value);
+  } catch {
+    try {
+      String.prototype.valueOf.call(value);
+    } catch {
+      try {
+        return Boolean.prototype.valueOf.call(value);
+      } catch {
+        return value;
+      }
+    }
+    return String(value);
+  }
+  return +(value as unknown as number);
+}
+
+const JSON_ESCAPE_VALUES: Readonly<Record<string, string>> = {
+  '"': '"',
+  '\\': '\\',
+  '/': '/',
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t'
+};
+
+function jsonWireValue(value: unknown, omitted: boolean): unknown {
+  return omitted || (typeof value === 'number' && !Number.isFinite(value)) ? null : value;
+}
+
+function readRawJsonScalar(text: string): unknown {
+  // The native raw JSON constructor has already checked the scalar syntax.
+  switch (text[0]) {
+    case '"':
+      return text
+        .slice(1, -1)
+        .replace(
+          /\\(?:u([\da-fA-F]{4})|(["\\/bfnrt]))/gu,
+          (_escape, hex: string | undefined, simple: string) =>
+            hex === undefined ? JSON_ESCAPE_VALUES[simple]! : String.fromCharCode(parseInt(hex, 16))
+        );
+    case 'n':
+      return null;
+    case 't':
+      return true;
+    case 'f':
+      return false;
+    default:
+      return Number(text);
+  }
 }
 
 function frameworkJsonV1Value(
@@ -167,11 +382,13 @@ function validateFrameworkJsonV1Value(
         : validateFrameworkJsonV1Value(value, schema.value, path, decode, decodeBytes);
     case 'array':
       if (!Array.isArray(value)) schemaFailure(path, 'an array');
+      if (!decode) return value;
       return (value as unknown[]).map((item, index) =>
         validateFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decode, decodeBytes)
       );
     case 'record': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
+      if (!decode) return value;
       const result: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
         result[name] = validateFrameworkJsonV1Value(
@@ -182,16 +399,17 @@ function validateFrameworkJsonV1Value(
           decodeBytes
         );
       }
-      return decode ? result : value;
+      return result;
     }
     case 'object': {
       if (!isJsonObject(value)) schemaFailure(path, 'an object');
+      if (!decode) return value;
       const input = value as Record<string, unknown>;
       const { properties, required } = schema;
       for (let index = 0; index < required.length; index++) {
         const name = required[index]!;
         if (!Object.prototype.hasOwnProperty.call(input, name)) {
-          throw new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
+          throw requiredPropertyError(path, name);
         }
       }
       const result: Record<string, unknown> = {};
@@ -202,7 +420,7 @@ function validateFrameworkJsonV1Value(
         const propertySchema: unknown = properties[name];
         if (propertySchema === undefined) {
           if (schema.additionalProperties === false) {
-            throw new TypeError(`framework-json-v1 property '${path}.${name}' is not allowed.`);
+            throw additionalPropertyError(`${path}.${name}`);
           }
           continue;
         }
@@ -214,9 +432,17 @@ function validateFrameworkJsonV1Value(
           decodeBytes
         );
       }
-      return decode ? result : value;
+      return result;
     }
   }
+}
+
+function requiredPropertyError(path: string, name: string): TypeError {
+  return new TypeError(`framework-json-v1 required property '${path}.${name}' is missing.`);
+}
+
+function additionalPropertyError(path: string): TypeError {
+  return new TypeError(`framework-json-v1 property '${path}' is not allowed.`);
 }
 
 function validateDecimalInteger(
