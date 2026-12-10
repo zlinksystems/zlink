@@ -272,6 +272,12 @@ call has started, whether the commit was applied may be uncertain. The
 framework reconciles the result with the Location Store's direct read
 and version, or the Relocation Store's framework-issued reference.
 
+Input range violations and duplicate keys are `TypeError` or `RangeError`; an abort before or during the call is
+the `AbortSignal` reason (by default `AbortError`). Conflict, Missing, Expired, and AlreadyStored are closed normal
+results. The framework classifies any other Store call error as a provider failure (the same boundary as Java
+exceptions other than `IllegalArgumentException` and `CancellationException`, and .NET exceptions other than
+`ArgumentException` and `OperationCanceledException`).
+
 ## 4. Redis Extension
 
 ```ts
