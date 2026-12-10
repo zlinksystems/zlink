@@ -218,7 +218,9 @@ and the same bytes. `Delete` reaches the same state even if run again, and `Rene
 change the payload.
 
 Violating an input contract such as reference length, payload size, or retention returns a
-language-specific argument validation error. `Missing`, `AlreadyStored`, and `Conflict` aren't
+language-specific argument validation error. In `Put` and `Renew`, an expiry (provider current time plus
+retention) above 9,223,372,036,854 also violates the input contract (the same limit as the Retention row of
+[Location Store §3](02-location-store-redis.en.md)). `Missing`, `AlreadyStored`, and `Conflict` aren't
 provider failures — they are normal results the caller can handle. Every other provider-specific
 failure must be classifiable by the Framework as a Store failure. Redis command, key layout, and
 script information aren't exposed in the application public API.
