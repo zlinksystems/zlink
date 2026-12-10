@@ -124,8 +124,12 @@ public final class ZLinkStreamFrameCodec {
                 ZLinkStreamHeaderCodec.writeActorSlot(header, slotOffset, slot, output);
             } else {
                 ZLinkStreamHeaderCodec.writeUnreliableActorSlot(
-                        header, slotOffset, slot, unreliable.channel(),
-                        unreliable.bindingGeneration(), output);
+                        header,
+                        slotOffset,
+                        slot,
+                        unreliable.channel(),
+                        unreliable.bindingGeneration(),
+                        output);
             }
             output.put(payload);
             return slotted;

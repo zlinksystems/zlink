@@ -165,9 +165,9 @@ final class ZLinkStreamReceiveDispatcher {
     }
 
     /**
-     * Spec 5.6, same rule as UDP: an unreliable packet is accepted only when its binding
-     * generation equals the slot's current one (0 without a slot). Anything else is dropped and
-     * counted; the connection stays open.
+     * Spec 5.6, same rule as UDP: an unreliable packet is accepted only when its binding generation
+     * equals the slot's current one (0 without a slot). Anything else is dropped and counted; the
+     * connection stays open.
      */
     private boolean acceptUnreliable(ZLinkStreamWireProtocol.Header header) {
         if (ZLinkStreamAdmissionQueue.POSITION.equals(header.name())

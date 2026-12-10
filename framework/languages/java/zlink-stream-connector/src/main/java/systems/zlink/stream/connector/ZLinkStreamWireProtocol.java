@@ -26,6 +26,7 @@ final class ZLinkStreamWireProtocol {
     static final int KIND_RESPONSE = 3;
     static final int KIND_ERROR = 4;
     static final int KIND_CONTROL = 5;
+
     /** Wire kind of an unreliable one-way packet (spec 4.2); a decoded header carries KIND_SEND. */
     static final int KIND_UNRELIABLE = 6;
 
@@ -135,7 +136,8 @@ final class ZLinkStreamWireProtocol {
             requireRemaining(buffer, UNRELIABLE_FIXED_BYTES, "unreliable fields");
             unreliable =
                     new Unreliable(
-                            Byte.toUnsignedInt(buffer.get()), Short.toUnsignedInt(buffer.getShort()));
+                            Byte.toUnsignedInt(buffer.get()),
+                            Short.toUnsignedInt(buffer.getShort()));
             // The rest is a Send header (spec 4.2); the packet goes to the Send handler.
             kind = KIND_SEND;
         }
@@ -481,8 +483,17 @@ final class ZLinkStreamWireProtocol {
                 int flowOrigin,
                 Integer actorSlot) {
             this(
-                    kind, codec, flags, requestSeq, name, metadata, correlationId, flowId,
-                    flowOrigin, actorSlot, null);
+                    kind,
+                    codec,
+                    flags,
+                    requestSeq,
+                    name,
+                    metadata,
+                    correlationId,
+                    flowId,
+                    flowOrigin,
+                    actorSlot,
+                    null);
         }
 
         Header(

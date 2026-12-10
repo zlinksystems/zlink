@@ -510,7 +510,8 @@ final class ZLinkStreamRuntimeIngressTest {
             throws Exception {
         var stream = new FakeStream();
         try (var metrics =
-                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe.install()) {
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
+                        .install()) {
             var runtime = start(stream, 0);
             runtimes.add(runtime);
             stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
@@ -523,9 +524,12 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> completed.get() == 2, "kind 6 records were not released");
             assertEquals(List.of("initial", "fresh"), session.packetNames);
             assertFalse(session.transportClosed.isDone());
-            var drops = metrics.samples.stream()
-                    .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
-                    .toList();
+            var drops =
+                    metrics.samples.stream()
+                            .filter(
+                                    sample ->
+                                            sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .toList();
             assertEquals(
                     List.of("stale_binding"),
                     drops.stream().map(sample -> sample.tags().get("reason")).toList());
@@ -540,7 +544,10 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.enqueue(PEER_A, frame("initial", "{}"));
         var session = TestSession.connected.get(5, TimeUnit.SECONDS);
         var completed = new AtomicInteger();
-        stream.enqueuePacket(PEER_A, unreliableFrame("bad", 3, 0, null), completed,
+        stream.enqueuePacket(
+                PEER_A,
+                unreliableFrame("bad", 3, 0, null),
+                completed,
                 new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 3, true));
         awaitCondition(() -> session.transportClosed.isDone(), "kind 6 over UDP did not close");
         assertEquals(List.of("initial"), session.packetNames);
@@ -555,7 +562,8 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.enqueue(PEER_A, frame("initial", "{}"));
         var session = TestSession.connected.get(5, TimeUnit.SECONDS);
         stream.enqueuePacket(PEER_A, unreliableFrame("bad", 3, 0, null), new AtomicInteger(), null);
-        awaitCondition(() -> session.transportClosed.isDone(), "kind 6 on a UDP route did not close");
+        awaitCondition(
+                () -> session.transportClosed.isDone(), "kind 6 on a UDP route did not close");
         assertEquals(List.of("initial"), session.packetNames);
     }
 
@@ -579,7 +587,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 "the other connection was held back by the late ConnectionReady");
         assertTrue(
                 TestSession.created.stream()
-                        .noneMatch(s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
+                        .noneMatch(
+                                s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
                 "a Session ran before its ConnectionReady");
         readyA.complete(null);
         awaitCondition(

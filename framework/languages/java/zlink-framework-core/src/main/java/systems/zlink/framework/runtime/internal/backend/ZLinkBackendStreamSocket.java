@@ -35,10 +35,12 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
      * without an unreliable path fails the send; there is no reliable fallback.
      */
     default CompletionStage<Void> sendUnreliableAsync(
-            RoutingId rid, ZLinkStreamHeader header, List<Message> parts,
-            int channel, int bindingGeneration) {
-        return CompletableFuture.failedFuture(
-                new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+            RoutingId rid,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            int channel,
+            int bindingGeneration) {
+        return CompletableFuture.failedFuture(new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
     }
 
     /** The connection's unreliable route once Core reported it; empty before that. */
@@ -47,9 +49,9 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     }
 
     /**
-     * Completes when Core's ConnectionReady for this connection has set its route, so the
-     * Session of a connection never runs user code before the route is known. Fails when the
-     * transport is unknown or the wait times out. A backend without routes completes at once.
+     * Completes when Core's ConnectionReady for this connection has set its route, so the Session
+     * of a connection never runs user code before the route is known. Fails when the transport is
+     * unknown or the wait times out. A backend without routes completes at once.
      */
     default CompletionStage<Void> routeReady(RoutingId rid, Duration timeout) {
         return CompletableFuture.completedFuture(null);

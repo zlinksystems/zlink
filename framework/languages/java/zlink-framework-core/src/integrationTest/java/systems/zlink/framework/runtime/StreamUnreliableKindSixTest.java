@@ -71,16 +71,14 @@ final class StreamUnreliableKindSixTest {
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
             DISPATCHED.add(dispatch.packetName());
             switch (dispatch.packetName()) {
-                case "Push" ->
-                        context.client().send(new Pushed("hello")).unreliable(3).submit();
+                case "Push" -> context.client().send(new Pushed("hello")).unreliable(3).submit();
                 case "PushBig" ->
                         context.client()
                                 .send(new Pushed("x".repeat(2000)))
                                 .unreliable(3)
                                 .submit()
                                 .whenComplete(
-                                        (ignored, failure) ->
-                                                BIG_RESULT.get().complete(failure));
+                                        (ignored, failure) -> BIG_RESULT.get().complete(failure));
                 case "Ping" -> context.client().reply("pong").submit();
                 default -> {}
             }
@@ -139,7 +137,9 @@ final class StreamUnreliableKindSixTest {
             byte[] header = frame.headerBytes();
             assertEquals(0xF2, Byte.toUnsignedInt(header[0]));
             assertEquals(3, Byte.toUnsignedInt(header[4]), "channel");
-            assertEquals(0, Byte.toUnsignedInt(header[5]) << 8 | Byte.toUnsignedInt(header[6]),
+            assertEquals(
+                    0,
+                    Byte.toUnsignedInt(header[5]) << 8 | Byte.toUnsignedInt(header[6]),
                     "binding generation");
             assertEquals(
                     "UnreliablePushed",
@@ -161,8 +161,10 @@ final class StreamUnreliableKindSixTest {
 
             // Nothing arrived reliably: the next frame the client reads is the reply to Ping.
             client.getOutputStream()
-                    .write(ZLinkStreamFrameCodec.encode(
-                            StreamSessionTest.requestHeader(5L, "Ping"), new byte[] {'{', '}'}));
+                    .write(
+                            ZLinkStreamFrameCodec.encode(
+                                    StreamSessionTest.requestHeader(5L, "Ping"),
+                                    new byte[] {'{', '}'}));
             client.getOutputStream().flush();
             StreamSessionTest.assertReply(client, 5L, "\"pong\"");
         }
@@ -177,8 +179,10 @@ final class StreamUnreliableKindSixTest {
             // a slot that was never bound: dropped and counted, the connection stays
             client.getOutputStream().write(send("Stale", true, 9, 1, 1));
             client.getOutputStream()
-                    .write(ZLinkStreamFrameCodec.encode(
-                            StreamSessionTest.requestHeader(6L, "Ping"), new byte[] {'{', '}'}));
+                    .write(
+                            ZLinkStreamFrameCodec.encode(
+                                    StreamSessionTest.requestHeader(6L, "Ping"),
+                                    new byte[] {'{', '}'}));
             client.getOutputStream().flush();
             StreamSessionTest.assertReply(client, 6L, "\"pong\"");
             assertEquals("Note", DISPATCHED.poll(1, TimeUnit.SECONDS));

@@ -22,7 +22,8 @@ public record ZLinkStreamHeader(
         Optional<String> flowId,
         Optional<ZLinkFlowOrigin> flowOrigin,
         Optional<Integer> actorSlot,
-        // Present on an unreliable one-way packet carried as wire kind 6 (stream-connector spec 4.2).
+        // Present on an unreliable one-way packet carried as wire kind 6 (stream-connector spec
+        // 4.2).
         // The model kind stays SEND: a received kind 6 packet goes to the Send handler.
         Optional<Unreliable> unreliable) {
     static final int MAX_PACKET_NAME_BYTES = 255;
@@ -36,8 +37,7 @@ public record ZLinkStreamHeader(
                 throw new IllegalArgumentException("STREAM unreliable channel must be 0..255");
             }
             if (bindingGeneration < 0 || bindingGeneration > MAX_BINDING_GENERATION) {
-                throw new IllegalArgumentException(
-                        "STREAM binding generation must be 0..65535");
+                throw new IllegalArgumentException("STREAM binding generation must be 0..65535");
             }
         }
     }
@@ -331,9 +331,8 @@ public record ZLinkStreamHeader(
     }
 
     /**
-     * The kind 6 form of a Send header for one connection that carries unreliable sends as a
-     * packet header (stream-connector spec 4.2, 5.1). Callers build it once, before the single
-     * encode.
+     * The kind 6 form of a Send header for one connection that carries unreliable sends as a packet
+     * header (stream-connector spec 4.2, 5.1). Callers build it once, before the single encode.
      */
     public ZLinkStreamHeader asUnreliable(int channel, int bindingGeneration) {
         if (kind != ZLinkStreamMessageKind.SEND || unreliable.isPresent()) {
@@ -417,8 +416,7 @@ public record ZLinkStreamHeader(
             throw new IllegalArgumentException("Only a Send packet can be sent unreliably.");
         }
         if (flags.contains(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED)) {
-            throw new IllegalArgumentException(
-                    "STREAM unreliable packet must not be compressed");
+            throw new IllegalArgumentException("STREAM unreliable packet must not be compressed");
         }
         if (actorSlot.isPresent() != (unreliable.get().bindingGeneration() != 0)) {
             throw new IllegalArgumentException(

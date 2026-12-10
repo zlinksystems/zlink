@@ -362,7 +362,8 @@ final class ZLinkStreamActorRegistryTest {
                 TcpStreamConnectorTestServer.awaitCondition(
                         () -> connector.actor("player-a").isPresent());
                 List<String> received = new java.util.concurrent.CopyOnWriteArrayList<>();
-                connector.actor("player-a")
+                connector
+                        .actor("player-a")
                         .orElseThrow()
                         .on(
                                 "Pushed",
@@ -380,7 +381,8 @@ final class ZLinkStreamActorRegistryTest {
                         .join();
                 server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body).join(); // accepted
                 server.sendRawAsync(kindSixActorPacket("Pushed", 7, 2), body).join(); // other value
-                server.sendRawAsync(kindSixActorPacket("Pushed", 9, 1), body).join(); // unknown slot
+                server.sendRawAsync(kindSixActorPacket("Pushed", 9, 1), body)
+                        .join(); // unknown slot
                 // a reliable Send after them proves the earlier ones were judged, in order
                 server.sendAsync(actorPacketHeader(7, "Pushed"), body).join();
                 TcpStreamConnectorTestServer.awaitCondition(() -> received.size() == 2);
@@ -396,7 +398,8 @@ final class ZLinkStreamActorRegistryTest {
                         .join();
                 TcpStreamConnectorTestServer.awaitCondition(
                         () -> connector.actor("player-b").isPresent());
-                connector.actor("player-b")
+                connector
+                        .actor("player-b")
                         .orElseThrow()
                         .on(
                                 "Pushed",
@@ -405,7 +408,8 @@ final class ZLinkStreamActorRegistryTest {
                                     message.payload().payload().close();
                                     return CompletableFuture.completedFuture(null);
                                 });
-                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body).join(); // no generation yet
+                server.sendRawAsync(kindSixActorPacket("Pushed", 7, 1), body)
+                        .join(); // no generation yet
                 server.sendAsync(actorPacketHeader(7, "Pushed"), body).join();
                 TcpStreamConnectorTestServer.awaitCondition(() -> received.size() == 3);
                 assertEquals(List.of("seen", "seen", "b"), received);

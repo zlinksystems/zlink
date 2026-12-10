@@ -20,8 +20,10 @@ public final class ZLinkStreamHeaderCodec {
 
     private static final int FLAGS_OFFSET = 3;
     private static final int ACTOR_SLOT_FLAG = ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value();
+
     /** Wire kind byte of an unreliable one-way packet (spec 4.2); the model kind stays SEND. */
     private static final int UNRELIABLE_WIRE_KIND = 6;
+
     private static final int UNRELIABLE_FIXED_BYTES = 3;
 
     private ZLinkStreamHeaderCodec() {}
@@ -60,17 +62,22 @@ public final class ZLinkStreamHeaderCodec {
     }
 
     /**
-     * Writes a bound Actor's Send header as the kind 6 header for one session in a single pass:
-     * the session's actor slot and the channel and binding generation go in together, so nothing
-     * is decoded and encoded a second time (stream-connector spec 4.2, 5.1).
+     * Writes a bound Actor's Send header as the kind 6 header for one session in a single pass: the
+     * session's actor slot and the channel and binding generation go in together, so nothing is
+     * decoded and encoded a second time (stream-connector spec 4.2, 5.1).
      */
     static void writeUnreliableActorSlot(
-            ByteBuffer header, int slotOffset, int slot, int channel, int bindingGeneration,
+            ByteBuffer header,
+            int slotOffset,
+            int slot,
+            int channel,
+            int bindingGeneration,
             ByteBuffer output) {
         ZLinkStreamHeader.Unreliable fixed =
                 new ZLinkStreamHeader.Unreliable(channel, bindingGeneration);
         if (Byte.toUnsignedInt(header.get(1)) != ZLinkStreamMessageKind.SEND.value()
-                || (header.get(FLAGS_OFFSET) & ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED.value()) != 0
+                || (header.get(FLAGS_OFFSET) & ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED.value())
+                        != 0
                 || fixed.bindingGeneration() == 0) {
             throw new IllegalArgumentException(
                     "Only an uncompressed Send packet with a binding generation can be sent"

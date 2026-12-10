@@ -96,8 +96,8 @@ final class ZLinkStreamActorRegistry {
 
     /**
      * Spec 5.6: sets the slot's unreliable binding generation from $zlink.actor.generation. A
-     * length or version mismatch, slot 0, generation 0 or a slot missing from the table is a
-     * decode error. The unbound control removes the slot, which clears its generation.
+     * length or version mismatch, slot 0, generation 0 or a slot missing from the table is a decode
+     * error. The unbound control removes the slot, which clears its generation.
      */
     void generation(byte[] payload) {
         ByteBuffer buffer = ByteBuffer.wrap(payload);

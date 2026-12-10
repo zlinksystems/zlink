@@ -106,8 +106,11 @@ final class ConnectorDispatchTest {
         }
     }
 
-    /** A hand-built kind 6 header (spec 4.2): marker, kind, codec RAW, flags, channel, generation. */
-    private static byte[] kindSix(String name, int flags, int channel, int generation, Integer slot) {
+    /**
+     * A hand-built kind 6 header (spec 4.2): marker, kind, codec RAW, flags, channel, generation.
+     */
+    private static byte[] kindSix(
+            String name, int flags, int channel, int generation, Integer slot) {
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
         java.io.ByteArrayOutputStream header = new java.io.ByteArrayOutputStream();
         header.write(0xF2);
@@ -142,8 +145,10 @@ final class ConnectorDispatchTest {
                             return CompletableFuture.completedFuture(null);
                         });
                 ConnectorTestAwait.await(connector.connect());
-                server.sendRawAsync(kindSix("Pushed", 0, 3, 0, null),
-                        TcpStreamConnectorTestServer.bytes("ok")).join();
+                server.sendRawAsync(
+                                kindSix("Pushed", 0, 3, 0, null),
+                                TcpStreamConnectorTestServer.bytes("ok"))
+                        .join();
                 server.sendAsync(send("Pushed"), TcpStreamConnectorTestServer.bytes("ok")).join();
                 TcpStreamConnectorTestServer.awaitCondition(() -> received.get() == 2);
                 assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());

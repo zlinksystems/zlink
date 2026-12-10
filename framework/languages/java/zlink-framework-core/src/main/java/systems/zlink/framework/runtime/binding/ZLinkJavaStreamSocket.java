@@ -41,11 +41,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -365,8 +365,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             ZLinkStreamRoute route = ZLinkStreamRoute.fromLocalEndpoint(localEndpoint);
             if (!slot.complete(route) && !route.equals(slot.getNow(null))) {
                 return new IllegalStateException(
-                        "STREAM connection " + routingId + " reported a different transport in '"
-                                + localEndpoint + "'.");
+                        "STREAM connection "
+                                + routingId
+                                + " reported a different transport in '"
+                                + localEndpoint
+                                + "'.");
             }
             return null;
         } catch (IllegalStateException unknownTransport) {
@@ -405,8 +408,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      * Reads Core's monitor events. The reader sets a connection's route as soon as its
      * ConnectionReady is read and hands every event to one handler thread through a bounded queue
      * (a full queue stops the reader, so a slow handler still pushes back on the monitor socket).
-     * The handler thread runs everything else about an event in order, including the clean-up of
-     * a DISCONNECTED connection, so it never overtakes the handling of that connection's earlier
+     * The handler thread runs everything else about an event in order, including the clean-up of a
+     * DISCONNECTED connection, so it never overtakes the handling of that connection's earlier
      * ConnectionReady. A handler that blocks (Session construction runs user code there) therefore
      * delays other connections' handlers but not their routes. The method returns after every
      * queued event has been handled.
@@ -653,12 +656,13 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         try {
             // The frame is the bound Actor's Send frame; it takes this session's slot and, on a
             // byte-stream connection, the kind 6 header in the same pass.
-            frame = ZLinkJavaStreamFraming.withActorSlot(
-                    parts,
-                    actorSlot,
-                    onByteStream(rid)
-                            ? new ZLinkStreamHeader.Unreliable(channel, udpGeneration)
-                            : null);
+            frame =
+                    ZLinkJavaStreamFraming.withActorSlot(
+                            parts,
+                            actorSlot,
+                            onByteStream(rid)
+                                    ? new ZLinkStreamHeader.Unreliable(channel, udpGeneration)
+                                    : null);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
@@ -689,16 +693,20 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public CompletionStage<Void> sendUnreliableAsync(
-            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts,
-            int channel, int bindingGeneration) {
+            RoutingId routingId,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            int channel,
+            int bindingGeneration) {
         Message frame;
         try {
             // The header is built once for this connection's route and encoded once.
-            frame = ZLinkJavaStreamFraming.frame(
-                    onByteStream(routingId)
-                            ? header.asUnreliable(channel, bindingGeneration)
-                            : header,
-                    parts);
+            frame =
+                    ZLinkJavaStreamFraming.frame(
+                            onByteStream(routingId)
+                                    ? header.asUnreliable(channel, bindingGeneration)
+                                    : header,
+                            parts);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }

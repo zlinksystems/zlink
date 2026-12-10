@@ -31,6 +31,8 @@ public enum ZLinkStreamRoute {
 
     private static IllegalStateException unknown(String localEndpoint) {
         return new IllegalStateException(
-                "STREAM connection local endpoint '" + localEndpoint + "' names no known transport.");
+                "STREAM connection local endpoint '"
+                        + localEndpoint
+                        + "' names no known transport.");
     }
 }

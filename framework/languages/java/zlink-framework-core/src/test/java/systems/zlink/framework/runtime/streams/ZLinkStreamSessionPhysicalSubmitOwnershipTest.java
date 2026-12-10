@@ -86,9 +86,11 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
                                     context(
                                             stream(
                                                     (method, arguments) -> {
-                                                        if (method.getName().equals("sendUnreliableAsync")) {
+                                                        if (method.getName()
+                                                                .equals("sendUnreliableAsync")) {
                                                             submits.incrementAndGet();
-                                                            return CompletableFuture.completedFuture(null);
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
                                                         }
                                                         return defaultValue(method.getReturnType());
                                                     })),

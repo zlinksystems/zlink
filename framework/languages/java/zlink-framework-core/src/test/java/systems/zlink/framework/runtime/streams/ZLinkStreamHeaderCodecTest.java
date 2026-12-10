@@ -269,14 +269,12 @@ final class ZLinkStreamHeaderCodecTest {
 
     @Test
     void unreliableHeaderPutsChannelAndGenerationRightAfterFlags() {
-        byte[] encoded =
-                ZLinkStreamHeaderCodec.encode(send("A").asUnreliable(200, 0));
+        byte[] encoded = ZLinkStreamHeaderCodec.encode(send("A").asUnreliable(200, 0));
 
         // marker, kind 6, codec, flags, channel u8, binding_generation u16, name_len, name
         assertArrayEquals(
                 new byte[] {
-                    (byte) 0xF2, 6, (byte) ZLinkStreamCodec.RAW.value(), 0,
-                    (byte) 200, 0, 0, 1, 'A'
+                    (byte) 0xF2, 6, (byte) ZLinkStreamCodec.RAW.value(), 0, (byte) 200, 0, 0, 1, 'A'
                 },
                 encoded);
         ZLinkStreamHeader decoded = ZLinkStreamHeaderCodec.decodeOrPlain(encoded);
@@ -302,7 +300,9 @@ final class ZLinkStreamHeaderCodecTest {
     @Test
     void unreliableHeaderRulesFollowSpecSections43And45() {
         // slot without generation, generation without slot
-        assertThrows(IllegalArgumentException.class, () -> send("A").withActorSlot(7).asUnreliable(1, 0));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> send("A").withActorSlot(7).asUnreliable(1, 0));
         assertThrows(IllegalArgumentException.class, () -> send("A").asUnreliable(1, 1));
         // compressed flag
         ZLinkStreamHeader compressed =
@@ -322,14 +322,17 @@ final class ZLinkStreamHeaderCodecTest {
         // decode: request seq flag, compressed flag, slot flag with generation 0, truncated
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkStreamHeaderCodec.decodeOrPlain(
-                        hex("f2 06 00 01 05 00 00 00 00 00 00 00 00 07 01 41")));
+                () ->
+                        ZLinkStreamHeaderCodec.decodeOrPlain(
+                                hex("f2 06 00 01 05 00 00 00 00 00 00 00 00 07 01 41")));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> ZLinkStreamHeaderCodec.decodeOrPlain(hex("f2 06 00 04 05 00 00 01 41")));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkStreamHeaderCodec.decodeOrPlain(hex("f2 06 00 20 05 00 00 01 41 00 07")));
+                () ->
+                        ZLinkStreamHeaderCodec.decodeOrPlain(
+                                hex("f2 06 00 20 05 00 00 01 41 00 07")));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> ZLinkStreamHeaderCodec.decodeOrPlain(hex("f2 06 00 00 05 00")));
@@ -369,8 +372,11 @@ final class ZLinkStreamHeaderCodecTest {
         }
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkStreamFrameCodec.withActorSlot(
-                        java.nio.ByteBuffer.wrap(frame), 9, new ZLinkStreamHeader.Unreliable(5, 0)));
+                () ->
+                        ZLinkStreamFrameCodec.withActorSlot(
+                                java.nio.ByteBuffer.wrap(frame),
+                                9,
+                                new ZLinkStreamHeader.Unreliable(5, 0)));
     }
 
     private static byte[] hex(String value) {

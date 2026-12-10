@@ -1617,7 +1617,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
                 var info = received.udpMessageInfo();
                 boolean corePrefix = info != null && info.unreliable();
-                // A kind 6 packet on a UDP connection is a decode error. With the Core prefix it came
+                // A kind 6 packet on a UDP connection is a decode error. With the Core prefix it
+                // came
                 // over UDP; without it the session judges it once its route is known (see
                 // enqueueSessionPacket).
                 if (corePrefix) {
@@ -2102,10 +2103,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                                 null);
                                                     }
                                                     if (dispatchHeader.unreliable().isPresent()
-                                                            && state.reader.stream.route(routingId).orElse(null)
+                                                            && state.reader
+                                                                            .stream
+                                                                            .route(routingId)
+                                                                            .orElse(null)
                                                                     == ZLinkStreamRoute.DATAGRAM) {
-                                                        // Kind 6 without the Core prefix on a UDP connection
-                                                        // (spec 5.1): a decode error closing the connection.
+                                                        // Kind 6 without the Core prefix on a UDP
+                                                        // connection
+                                                        // (spec 5.1): a decode error closing the
+                                                        // connection.
                                                         try {
                                                             ZLinkStreamHeaderCodec
                                                                     .rejectUnreliableOnDatagram(
