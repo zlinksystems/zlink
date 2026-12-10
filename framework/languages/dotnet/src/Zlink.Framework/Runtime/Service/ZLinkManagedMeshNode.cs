@@ -1645,7 +1645,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         // parts concatenated.
         if (
             (record.Flags & (byte)ServiceWireConstants.Flag.Unreliable) != 0
-            && payloadParts.Length != 1
+            && (
+                payloadParts.Length != 1
+                || (
+                    ZLinkStreamFrameCodec.TryDecode(
+                        payloadParts[0].AsReadOnlySpan(),
+                        out var streamHeader,
+                        out _
+                    )
+                    && ZLinkStreamHeaderCodec
+                        .Decode(streamHeader.ToArray())
+                        .Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed)
+                )
+            )
         )
         {
             ZLinkMessageParts.DisposeAll(payloadParts);

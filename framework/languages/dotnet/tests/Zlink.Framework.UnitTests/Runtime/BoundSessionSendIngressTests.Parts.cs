@@ -1,6 +1,9 @@
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -61,6 +64,71 @@ public sealed partial class BoundSessionSendIngressTests
             await received.Task.WaitAsync(TimeSpan.FromSeconds(5))
         );
         Assert.Equal(before, fixture.ProtocolErrors);
+    }
+
+    [Fact]
+    public async Task Unreliable_record_with_compressed_stream_frame_is_a_protocol_error()
+    {
+        await using var fixture = await RawIngressFixture.StartAsync();
+        var arrived = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.OnBoundSessionSend(
+            (_, _, frame) =>
+            {
+                arrived.Enqueue(frame);
+                next.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        var before = fixture.ProtocolErrors;
+
+        await fixture.SendPartsAsync(
+            GoldenHead("canonical", "unreliableChannel0"),
+            CompressedStreamFrame()
+        );
+        await fixture.WaitProtocolErrorsAsync(before + 1);
+        await fixture.SendPartsAsync(GoldenHead("canonical", "reliable"), [9]);
+        await next.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(before + 1, fixture.ProtocolErrors);
+        Assert.Equal(new byte[] { 9 }, Assert.Single(arrived));
+    }
+
+    [Fact]
+    public async Task Reliable_record_with_compressed_stream_frame_is_accepted()
+    {
+        await using var fixture = await RawIngressFixture.StartAsync();
+        var received = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        fixture.OnBoundSessionSend(
+            (_, _, frame) =>
+            {
+                received.TrySetResult(frame);
+                return ValueTask.CompletedTask;
+            }
+        );
+        var before = fixture.ProtocolErrors;
+        var frame = CompressedStreamFrame();
+
+        await fixture.SendPartsAsync(GoldenHead("canonical", "reliable"), frame);
+
+        Assert.Equal(frame, await received.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(before, fixture.ProtocolErrors);
+    }
+
+    private static byte[] CompressedStreamFrame()
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Unreliable,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.PayloadCompressed,
+            null,
+            null,
+            ZlinkStreamMetadata.Empty
+        );
+        var encodedHeader = new ZlinkStreamHeaderCodec().Encode(header);
+        return ZLinkStreamFrameCodec.Encode(encodedHeader.Span, [1]);
     }
 
     private sealed partial class RawIngressFixture
