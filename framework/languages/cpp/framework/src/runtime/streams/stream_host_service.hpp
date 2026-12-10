@@ -194,20 +194,14 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 struct stream_host_test_connection_t
 {
-    template <typename Connection>
-    stream_host_test_connection_t (const std::shared_ptr<Connection> &connection,
+    stream_host_test_connection_t (const std::shared_ptr<void> &connection,
                                    boost::asio::any_io_executor executor = {},
                                    std::chrono::steady_clock::time_point established_ = {}) :
         owner (connection), liveness_executor (std::move (executor)), established (established_)
     {
-        if constexpr (requires { connection->socket; }) {
-            socket =
-              std::shared_ptr<boost::asio::ip::tcp::socket> (connection, &connection->socket);
-        }
     }
 
     std::weak_ptr<void> owner;
-    std::weak_ptr<boost::asio::ip::tcp::socket> socket;
     boost::asio::any_io_executor liveness_executor;
     std::chrono::steady_clock::time_point established;
 };
