@@ -435,7 +435,8 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
                                  std::string message)
         {
             const auto terminal_route =
-              packet.is_request ? handoff_terminal_route (packet.identity, packet.metadata) : std::nullopt;
+              packet.is_request ? handoff_terminal_route (packet.identity, packet.metadata)
+                                : std::nullopt;
             const auto failure = result_t<zlink::message_t>::failure (kind, std::move (message));
             if (spot_node_runtime_t (node).actor_transfer_marker_enabled (
                   message_flow_result_t::failed)) {
@@ -518,8 +519,9 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
           invocation ? std::move (invocation->second)
                      : spot_inbound_message_t{.content_type = std::move (packet.content_type),
                                               .values = std::move (packet.metadata)};
-        const auto terminal_route =
-          packet.is_request ? handoff_terminal_route (packet.identity, metadata.values) : std::nullopt;
+        const auto terminal_route = packet.is_request
+                                      ? handoff_terminal_route (packet.identity, metadata.values)
+                                      : std::nullopt;
         const auto replay_operation =
           terminal_route ? std::make_optional (terminal_route->operation) : std::nullopt;
         if (replay_operation) {

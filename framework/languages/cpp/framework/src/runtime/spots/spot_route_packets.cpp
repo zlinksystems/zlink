@@ -278,11 +278,11 @@ void stamp_handoff_actor_route (handoff_metadata_t &metadata,
         metadata[std::string (actor_handoff_hop_count_key)] = std::to_string (*hop_count);
 }
 
-runtime::messaging::message_parts_t encode_legacy_handoff_terminal (
-  runtime::messaging::envelope_header_t header,
-  const handoff_identity_t &identity,
-  const runtime::protocol::actor_route_fence_t &source_fence,
-  const result_t<zlink::message_t> &terminal)
+runtime::messaging::message_parts_t
+encode_legacy_handoff_terminal (runtime::messaging::envelope_header_t header,
+                                const handoff_identity_t &identity,
+                                const runtime::protocol::actor_route_fence_t &source_fence,
+                                const result_t<zlink::message_t> &terminal)
 {
     handoff_metadata_t metadata;
     write_handoff_identity (metadata, identity);

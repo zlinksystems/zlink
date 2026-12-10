@@ -298,9 +298,8 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                       preserves_stale_route ? *handoff_route
                                             : runtime::protocol::actor_route_fence_t{},
                       preserves_stale_route ? static_cast<std::uint8_t> (*handoff_hop) : 0,
-                      preserves_terminal_route
-                        ? packet.identity.request->operation
-                        : runtime::protocol::wire_operation_id_t{},
+                      preserves_terminal_route ? packet.identity.request->operation
+                                               : runtime::protocol::wire_operation_id_t{},
                       preserves_terminal_route ? packet.identity.request->reply_route_id : 0);
                     relayed = true;
                     if (packet.is_request && reply)
@@ -319,7 +318,8 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
                 }
                 if (packet.is_request && terminal) {
                     (void) co_await send_handoff_terminal (
-                      _state, handoff_terminal_route (packet.identity, header.metadata.values ()), *terminal);
+                      _state, handoff_terminal_route (packet.identity, header.metadata.values ()),
+                      *terminal);
                 }
             }
             if (replay.completed) {

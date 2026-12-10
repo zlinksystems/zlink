@@ -318,9 +318,8 @@ task_t<void> spot_node_runtime_t::seal_actor_application_suffix (const actor_ref
                                                     : header.value ().metadata.values ();
               packet.is_request = kind == runtime::protocol::frozen_record_kind_t::actor_request;
           });
-        packet.identity = record->actor_handoff_identity
-                            ? *record->actor_handoff_identity
-                            : read_handoff_identity (packet.metadata);
+        packet.identity = record->actor_handoff_identity ? *record->actor_handoff_identity
+                                                         : read_handoff_identity (packet.metadata);
         packet.application_record = std::move (record);
         preserved.push_back (std::move (packet));
     }

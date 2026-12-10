@@ -190,7 +190,8 @@ int stable_actor_request_skips_handoff_metadata_writes ()
 #else
     using namespace zlink::framework::detail;
     auto node = runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
-    node->worker_executor = std::make_shared<runtime::offload_executor_t> (1, "stable-owner-worker");
+    node->worker_executor =
+      std::make_shared<runtime::offload_executor_t> (1, "stable-owner-worker");
     const auto actor = test_actor_ref ("actor-a", "player", "stable-actor", 1);
     spot_node_runtime_t spots (node);
     native_actor_relay_fixture_t fixture (node, actor);
@@ -208,7 +209,8 @@ int stable_actor_request_skips_handoff_metadata_writes ()
     runtime::messaging::envelope_header_t header;
     header.kind = runtime::messaging::message_kind_t::request;
     header.message_name = "StableRequest";
-    const auto inbound = fixture.request_record (zlink::routing_id_t::from ("requester"), {41, 43}, 47);
+    const auto inbound =
+      fixture.request_record (zlink::routing_id_t::from ("requester"), {41, 43}, 47);
     actor_handoff_metadata_writes.store (0, std::memory_order_relaxed);
     if (!fixture.dispatch (spots, inbound, header, "payload")
         || fixture.reply.wait_for (std::chrono::seconds (2)) != std::future_status::ready)
@@ -264,7 +266,13 @@ int local_relay_failure_returns_without_waiting_for_handoff_deadline ()
 
 namespace
 {
-enum class handoff_race_t { cancel, deadline, shutdown, reply };
+enum class handoff_race_t
+{
+    cancel,
+    deadline,
+    shutdown,
+    reply
+};
 
 int run_handoff_terminal_race (handoff_race_t race)
 {
@@ -291,16 +299,16 @@ int run_handoff_terminal_race (handoff_race_t race)
     auto handler_calls = std::make_shared<std::atomic_uint> (0);
     auto handler_entered = std::make_shared<task_completion_source_t<void>> ();
     auto release_reply = std::make_shared<task_completion_source_t<void>> ();
-    install_native_relay_handler (
-      node, actor, fixture.serializers, "RaceRequest",
-      [handler_calls, handler_entered, release_reply] (
-        void *, void *, service_provider_t &, serializer_registry_t &, const zlink::message_t &body,
-        const spot_inbound_message_t &) -> task_t<zlink::message_t> {
-          handler_calls->fetch_add (1, std::memory_order_relaxed);
-          handler_entered->complete (result_t<void>::success ());
-          co_await release_reply->task ();
-          co_return body;
-      });
+    install_native_relay_handler (node, actor, fixture.serializers, "RaceRequest",
+                                  [handler_calls, handler_entered, release_reply] (
+                                    void *, void *, service_provider_t &, serializer_registry_t &,
+                                    const zlink::message_t &body,
+                                    const spot_inbound_message_t &) -> task_t<zlink::message_t> {
+                                      handler_calls->fetch_add (1, std::memory_order_relaxed);
+                                      handler_entered->complete (result_t<void>::success ());
+                                      co_await release_reply->task ();
+                                      co_return body;
+                                  });
     auto queue = spots.actor_application_queue ("race-actor").result ().value ();
     if (!queue)
         return 2;
@@ -314,7 +322,8 @@ int run_handoff_terminal_race (handoff_race_t race)
     runtime::messaging::envelope_header_t header;
     header.kind = runtime::messaging::message_kind_t::request;
     header.message_name = "RaceRequest";
-    auto parts = encode_actor_packet (header, zlink::message_t::from ("race-payload")).take_items ();
+    auto parts =
+      encode_actor_packet (header, zlink::message_t::from ("race-payload")).take_items ();
     host::pending_operation_t pending;
     auto terminal_calls = std::make_shared<std::atomic_uint> (0);
     auto observed = std::make_shared<task_completion_source_t<host::operation_completion_t>> ();
@@ -323,7 +332,8 @@ int run_handoff_terminal_race (handoff_race_t race)
         terminal_calls->fetch_add (1, std::memory_order_relaxed);
         observed->complete (std::move (result));
     });
-    auto submitted = fixture.reply_host->request_to_actor (native_actor.ref (), parts, pending, 30s);
+    auto submitted =
+      fixture.reply_host->request_to_actor (native_actor.ref (), parts, pending, 30s);
     if (const auto outcome = finite_task_result (std::move (submitted), 2s);
         !outcome || !*outcome || outcome->value () != zlink::submit_result_t::ok)
         return 3;
@@ -348,7 +358,8 @@ int run_handoff_terminal_race (handoff_race_t race)
           dispatched = fixture.dispatch_parts (spots, incoming, frames, std::move (entry));
       });
     const auto dispatched_result = finite_task_result (std::move (dispatch), 2s);
-    if (!dispatched_result || !*dispatched_result || !dispatched || observed->task ().await_ready ())
+    if (!dispatched_result || !*dispatched_result || !dispatched
+        || observed->task ().await_ready ())
         return 5;
 
     auto opening = gated_open (spots, actor, release_open->task ());
@@ -381,25 +392,25 @@ int run_handoff_terminal_race (handoff_race_t race)
     if (race == handoff_race_t::cancel) {
         if (!*terminal || terminal->value ().record.operation_id != pending.id)
             return 9;
-        const auto reply = decode_actor_reply (
-          runtime::messaging::message_parts_t (terminal->value ().parts));
+        const auto reply =
+          decode_actor_reply (runtime::messaging::message_parts_t (terminal->value ().parts));
         if (reply || reply.error_kind () != framework_error_kind_t::unavailable)
             return 10;
     } else if (race == handoff_race_t::reply) {
         if (!*terminal || terminal->value ().record.operation_id != pending.id)
             return 9;
-        const auto reply = decode_actor_reply (
-          runtime::messaging::message_parts_t (terminal->value ().parts));
+        const auto reply =
+          decode_actor_reply (runtime::messaging::message_parts_t (terminal->value ().parts));
         const auto expired = finite_task_result (
           fixture.reply_host->transport ().expire_requests (submitted_at + 30s + 1ms), 2s);
-        if (!reply || !reply.value () || reply.value ()->to_string () != "race-payload"
-            || !expired || !*expired || expired->value () != 0)
+        if (!reply || !reply.value () || reply.value ()->to_string () != "race-payload" || !expired
+            || !*expired || expired->value () != 0)
             return 10;
         fixture.reply_host->close ();
     } else if (*terminal
-               || terminal->error_kind () != (race == handoff_race_t::deadline
-                                                ? framework_error_kind_t::deadline_exceeded
-                                                : framework_error_kind_t::shutting_down)) {
+               || terminal->error_kind ()
+                    != (race == handoff_race_t::deadline ? framework_error_kind_t::deadline_exceeded
+                                                         : framework_error_kind_t::shutting_down)) {
         std::cerr << "unexpected handoff race terminal "
                   << static_cast<int> (terminal->error_kind ()) << '\n';
         return 11;
@@ -414,8 +425,8 @@ int run_handoff_terminal_race (handoff_race_t race)
               << " replies=" << reply_count << " permit_returns=" << permit_count << '\n';
     spots.release_native_handles ();
     return opened && *opened && opened->value () && reclaimed && !jobs.try_reserve_supply ()
-               && handler_count == (race == handoff_race_t::cancel ? 0u : 1u)
-               && reply_count == 1 && permit_count == 1
+               && handler_count == (race == handoff_race_t::cancel ? 0u : 1u) && reply_count == 1
+               && permit_count == 1
              ? 0
              : 12;
 }
@@ -456,23 +467,25 @@ void log_handoff_codec_bytes (const detail::handoff_packet_t &packet,
 {
     namespace protocol = runtime::protocol;
     using namespace detail;
-    auto metadata = spot_inbound_message_t{.content_type = packet.content_type,
-                                           .values = packet.metadata};
+    auto metadata =
+      spot_inbound_message_t{.content_type = packet.content_type, .values = packet.metadata};
     metadata.values.insert_or_assign ("__zlink.messageFollowHopCount", "3");
     const auto routed = make_spot_actor_packet_route_request (
       actor, spot_id_t ("source"), packet.packet_name, zlink::message_t::from (packet.payload),
       metadata, source_fence, &packet.identity);
-    const auto follow_json = service_packet_codec_t<spot_actor_packet_route_request_t>::make_serializer ()
-                               .serialize (routed)
-                               .to_string ();
+    const auto follow_json =
+      service_packet_codec_t<spot_actor_packet_route_request_t>::make_serializer ()
+        .serialize (routed)
+        .to_string ();
     log_handoff_bytes ("follow-output", {follow_json.begin (), follow_json.end ()});
 
     spot_actor_commit_route_request_t commit;
-    commit.handoff_backlog.push_back (
-      {packet.packet_name, packet.payload, packet.content_type, packet.metadata, true, packet.identity});
-    const auto backlog_json = service_packet_codec_t<spot_actor_commit_route_request_t>::make_serializer ()
-                                .serialize (commit)
-                                .to_string ();
+    commit.handoff_backlog.push_back ({packet.packet_name, packet.payload, packet.content_type,
+                                       packet.metadata, true, packet.identity});
+    const auto backlog_json =
+      service_packet_codec_t<spot_actor_commit_route_request_t>::make_serializer ()
+        .serialize (commit)
+        .to_string ();
     log_handoff_bytes ("handoff-backlog-json", {backlog_json.begin (), backlog_json.end ()});
 
     runtime::messaging::envelope_header_t terminal;
@@ -480,16 +493,18 @@ void log_handoff_codec_bytes (const detail::handoff_packet_t &packet,
     terminal.channel_name = "node";
     terminal.message_name = "__zlink.actorHandoffTerminal";
     terminal.deadline = "2030-01-02T03:04:05Z";
-    log_handoff_parts ("legacy-terminal", encode_legacy_handoff_terminal (
-      std::move (terminal), packet.identity, source_fence,
-      result_t<zlink::message_t>::success (zlink::message_t::from ("reply"))));
+    log_handoff_parts ("legacy-terminal",
+                       encode_legacy_handoff_terminal (
+                         std::move (terminal), packet.identity, source_fence,
+                         result_t<zlink::message_t>::success (zlink::message_t::from ("reply"))));
 
     runtime::messaging::envelope_header_t original;
     original.kind = runtime::messaging::message_kind_t::request;
     original.message_name = packet.packet_name;
     original.content_type = packet.content_type;
     original.metadata.insert_or_assign ("app", "opaque");
-    auto parts = encode_actor_packet (original, zlink::message_t::from (packet.payload)).take_items ();
+    auto parts =
+      encode_actor_packet (original, zlink::message_t::from (packet.payload)).take_items ();
     protocol::actor_message_header_t transport;
     transport.operation = {41, 43};
     transport.correlation = 47;
@@ -501,7 +516,8 @@ void log_handoff_codec_bytes (const detail::handoff_packet_t &packet,
       transport, {"owner", 1, zlink::routing_id_t::from ("upstream-node").to_bytes (), 1},
       protocol::application_payload_t::from_parts (std::move (parts)), true);
     log_handoff_bytes ("serial-journal", protocol::encode_frozen_application_record (
-                                          *serial.payload ()->application_record).canonical_bytes);
+                                           *serial.payload ()->application_record)
+                                           .canonical_bytes);
 }
 } // namespace
 
@@ -610,14 +626,15 @@ int local_relay_preserves_handoff_request_route (bool has_original_operation,
         return 2;
     const auto &identity = backlog.front ().identity;
     const auto &metadata = backlog.front ().metadata;
-    if (!identity.can_settle ()
-        || identity.source_owner_node != record.source_node_rid
+    if (!identity.can_settle () || identity.source_owner_node != record.source_node_rid
         || identity.parking_node != zlink::routing_id_t::from ("actor-a")
         || identity.request->operation
-             != runtime::protocol::wire_operation_id_t{record.operation_id.high, record.operation_id.low}
+             != runtime::protocol::wire_operation_id_t{record.operation_id.high,
+                                                       record.operation_id.low}
         || identity.request->reply_route_id != record.reply_route_id
         || (has_original_operation
-            && (metadata.at (std::string (actor_handoff_route_actor_id_key)) != source_fence.actor_id
+            && (metadata.at (std::string (actor_handoff_route_actor_id_key))
+                  != source_fence.actor_id
                 || metadata.at (std::string (actor_handoff_route_lease_generation_key)) != "5"
                 || metadata.at (std::string (actor_handoff_hop_count_key)) != "3")))
         return 3;
@@ -649,20 +666,23 @@ int local_relay_preserves_handoff_request_route (bool has_original_operation,
         auto replay_preserved_route = std::make_shared<std::atomic_bool> (false);
         auto replay_preserved_identity = std::make_shared<std::atomic_bool> (false);
         spots.on_actor_message_follow (
-          [replay_preserved_route, replay_preserved_identity, source, source_fence, log_codec_bytes] (
-            const actor_ref_t &, const runtime::messaging::envelope_header_t &replay_header,
-            const zlink::message_t &body, std::chrono::milliseconds,
-            const zlink::routing_id_t &requester,
-            const runtime::protocol::actor_route_fence_t &route, std::uint8_t hop,
-            const runtime::protocol::wire_operation_id_t &operation,
-            std::uint64_t reply_id) -> task_t<std::optional<zlink::message_t>> {
-              if (log_codec_bytes && replay_header.kind == runtime::messaging::message_kind_t::request) {
+          [replay_preserved_route, replay_preserved_identity, source, source_fence,
+           log_codec_bytes] (const actor_ref_t &,
+                             const runtime::messaging::envelope_header_t &replay_header,
+                             const zlink::message_t &body, std::chrono::milliseconds,
+                             const zlink::routing_id_t &requester,
+                             const runtime::protocol::actor_route_fence_t &route, std::uint8_t hop,
+                             const runtime::protocol::wire_operation_id_t &operation,
+                             std::uint64_t reply_id) -> task_t<std::optional<zlink::message_t>> {
+              if (log_codec_bytes
+                  && replay_header.kind == runtime::messaging::message_kind_t::request) {
                   replay_preserved_identity->store (
                     requester == source && route == source_fence && hop == 3
                       && operation == runtime::protocol::wire_operation_id_t{41, 43}
                       && reply_id == 47,
                     std::memory_order_release);
-                  log_handoff_parts ("late-actor-header", encode_actor_packet (replay_header, body));
+                  log_handoff_parts ("late-actor-header",
+                                     encode_actor_packet (replay_header, body));
                   co_return result_t<std::optional<zlink::message_t>>::success (std::nullopt);
               }
               replay_preserved_route->store (replay_header.message_name == "LocalRelaySendProbe"

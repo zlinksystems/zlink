@@ -29,11 +29,11 @@ void stamp_handoff_actor_route (handoff_metadata_t &metadata,
                                 const runtime::protocol::actor_route_fence_t &route,
                                 std::optional<std::uint64_t> hop_count = std::nullopt);
 
-runtime::messaging::message_parts_t encode_legacy_handoff_terminal (
-  runtime::messaging::envelope_header_t header,
-  const handoff_identity_t &identity,
-  const runtime::protocol::actor_route_fence_t &source_fence,
-  const result_t<zlink::message_t> &terminal);
+runtime::messaging::message_parts_t
+encode_legacy_handoff_terminal (runtime::messaging::envelope_header_t header,
+                                const handoff_identity_t &identity,
+                                const runtime::protocol::actor_route_fence_t &source_fence,
+                                const result_t<zlink::message_t> &terminal);
 
 struct spot_actor_admission_route_request_t
 {

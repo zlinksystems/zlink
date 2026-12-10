@@ -101,8 +101,8 @@ std::string actor_request_dedup_key (std::string_view actor_key,
 std::optional<std::uint64_t> handoff_u64 (const std::map<std::string, std::string> &metadata,
                                           std::string_view key);
 
-std::optional<handoff_terminal_route_t>
-handoff_terminal_route (const handoff_identity_t &identity, const handoff_metadata_t &metadata);
+std::optional<handoff_terminal_route_t> handoff_terminal_route (const handoff_identity_t &identity,
+                                                                const handoff_metadata_t &metadata);
 
 void settle_pending_handoff_request (
   detail::spot_node_builder_state_t::pending_handoff_request_t pending,

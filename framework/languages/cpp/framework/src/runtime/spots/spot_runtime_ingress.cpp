@@ -119,14 +119,15 @@ namespace
 {
 bool valid_handoff_rid (const zlink::routing_id_t &rid) noexcept
 {
-    return std::any_of (rid.data (), rid.data () + rid.size (), [] (auto byte) { return byte != 0; });
+    return std::any_of (rid.data (), rid.data () + rid.size (),
+                        [] (auto byte) { return byte != 0; });
 }
 } // namespace
 
 const zlink::routing_id_t *handoff_identity_t::requester () const noexcept
 {
     return source_owner_node && valid_handoff_rid (*source_owner_node) ? &*source_owner_node
-                                                                      : nullptr;
+                                                                       : nullptr;
 }
 
 bool handoff_identity_t::can_forward () const noexcept
@@ -154,8 +155,8 @@ handoff_identity_t read_handoff_identity (const handoff_metadata_t &metadata)
     return identity;
 }
 
-std::optional<handoff_terminal_route_t>
-handoff_terminal_route (const handoff_identity_t &identity, const handoff_metadata_t &metadata)
+std::optional<handoff_terminal_route_t> handoff_terminal_route (const handoff_identity_t &identity,
+                                                                const handoff_metadata_t &metadata)
 {
     if (!identity.can_settle ())
         return std::nullopt;
@@ -270,9 +271,9 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                       event.correlation_id = corr->second;
               });
         }
-        auto terminal =
-          settle_handoff_packet (state, std::move (packet.application_record), packet.is_request,
-                                 handoff_terminal_route (packet.identity, packet.metadata), std::move (failure));
+        auto terminal = settle_handoff_packet (
+          state, std::move (packet.application_record), packet.is_request,
+          handoff_terminal_route (packet.identity, packet.metadata), std::move (failure));
         if (terminal.await_ready ())
             report (detail::task_result_access_t::read (terminal));
         else
@@ -724,10 +725,11 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         const bool is_request = message_kind == stream_message_kind_t::request;
         auto packet_admission = _state->actor_transfer_coordinator->admit_dispatch_packet (
           key, admitted_message_follow_target, targets_current_authority,
-          detail::handoff_packet_t{
-            std::string (packet_name),
-            application_record ? std::vector<std::uint8_t>{} : message.to_bytes (),
-            metadata.content_type, metadata.values, is_request, application_record, *accepted_handoff});
+          detail::handoff_packet_t{std::string (packet_name),
+                                   application_record ? std::vector<std::uint8_t>{}
+                                                      : message.to_bytes (),
+                                   metadata.content_type, metadata.values, is_request,
+                                   application_record, *accepted_handoff});
         const auto targets_committed_source = !targets_current_authority
                                               && admitted_message_follow_target != nullptr
                                               && packet_admission.matches_message_follow_source;

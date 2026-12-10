@@ -1159,7 +1159,8 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 application_record = std::make_shared<runtime::serial_application_record_t> ();
                 application_record->admission = std::move (previous->admission);
                 application_record->native_reply = std::move (previous->native_reply);
-                application_record->actor_handoff_identity = std::move (previous->actor_handoff_identity);
+                application_record->actor_handoff_identity =
+                  std::move (previous->actor_handoff_identity);
                 previous->admission.reservation
                   .emplace<serial_application_admission_t::initial_t> ();
             } else if (!application_record) {

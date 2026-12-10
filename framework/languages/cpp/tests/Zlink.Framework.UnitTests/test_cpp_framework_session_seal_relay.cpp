@@ -518,11 +518,12 @@ void verify_native_fallback_header (bool forwarded)
     auto result = manager.bind (actor).async ().result ();
     ASSERT_TRUE (result);
     auto bound = result.value ();
-    auto request = std::async (std::launch::async, [bound, forwarded, original_metadata] () mutable {
-        stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
-                                stream_header_flags_t::none, 23, "SealWireRequest",
-                                stream_metadata_t (forwarded ? original_metadata
-                                                             : std::map<std::string, std::string>{}));
+    auto request = std::async (std::launch::async, [bound, forwarded,
+                                                    original_metadata] () mutable {
+        stream_header_t header (
+          stream_message_kind_t::request, stream_codec_t::json, stream_header_flags_t::none, 23,
+          "SealWireRequest",
+          stream_metadata_t (forwarded ? original_metadata : std::map<std::string, std::string>{}));
         header.with_flow ("0199a500-0000-7000-8000-000000000001", flow_origin_t::inbound);
         header.with_correlation_id ("seal-wire-correlation");
         const stream_relay_dispatch_scope_t scope (header);
@@ -906,8 +907,8 @@ TEST (FrameworkSessionSealRelay, different_sessions_do_not_share_replies_for_sam
     ASSERT_TRUE (low_result.value ());
     EXPECT_EQ (low_result.value ()->parse_json<std::string> (), "other-low-result");
     EXPECT_EQ (executions.load (std::memory_order_relaxed), 4u);
-    for (const auto operation : {protocol::wire_operation_id_t{0, 0xc161},
-                                 protocol::wire_operation_id_t{0xc161, 0}}) {
+    for (const auto operation :
+         {protocol::wire_operation_id_t{0, 0xc161}, protocol::wire_operation_id_t{0xc161, 0}}) {
         const auto one_word = replay (operation, "one-word-operation");
         ASSERT_TRUE (one_word && one_word.value ());
         EXPECT_EQ (one_word.value ()->parse_json<std::string> (), "one-word-operation");

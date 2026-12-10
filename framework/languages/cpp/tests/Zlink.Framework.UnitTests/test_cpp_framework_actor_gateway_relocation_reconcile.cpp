@@ -359,13 +359,21 @@ int reconcile_deadline_fast_fails_without_target_commit (
         {},
         std::chrono::steady_clock::now () + std::chrono::seconds (30)});
     (void) node->actor_transfer_coordinator->try_append_backlog (
-      key,
-      handoff_packet_t{"FastFailProbe", {}, "application/octet-stream", terminal_metadata, true, {},
-                       read_handoff_identity (terminal_metadata)});
+      key, handoff_packet_t{"FastFailProbe",
+                            {},
+                            "application/octet-stream",
+                            terminal_metadata,
+                            true,
+                            {},
+                            read_handoff_identity (terminal_metadata)});
     (void) node->actor_transfer_coordinator->try_append_backlog (
-      key,
-      handoff_packet_t{"FastFailProbe", {}, "application/octet-stream", second_metadata, true, {},
-                       read_handoff_identity (second_metadata)});
+      key, handoff_packet_t{"FastFailProbe",
+                            {},
+                            "application/octet-stream",
+                            second_metadata,
+                            true,
+                            {},
+                            read_handoff_identity (second_metadata)});
 
     service_collection_t services;
     auto provider = services.build_provider ();
