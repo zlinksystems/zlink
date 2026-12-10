@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -377,7 +378,7 @@ export class DefaultZLinkSpotManager {
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
-  private idleSweepTimer?: ReturnType<typeof setTimeout>;
+  private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
   private idleSweepRunning = false;
 
   constructor(
@@ -1021,7 +1022,7 @@ export class DefaultZLinkSpotManager {
     );
     if (delays.length === 0) return;
     const delay = Math.max(1, Math.min(...delays));
-    const timer = setTimeout(() => {
+    const timer = scheduleDeadline(() => {
       this.idleSweepTimer = undefined;
       void this.runIdleSweep();
     }, delay);

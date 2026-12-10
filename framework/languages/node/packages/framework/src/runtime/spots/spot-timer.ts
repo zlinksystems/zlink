@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import type {
   SpotId,
   Type,
@@ -42,8 +43,8 @@ export interface ZLinkTimerClock {
 const systemTimerClock: ZLinkTimerClock = {
   now: () => performance.now(),
   utcNow: () => Date.now(),
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout)
+  setTimeout: scheduleDeadline,
+  clearTimeout: (handle) => (handle as ReturnType<typeof scheduleDeadline>).cancel()
 };
 
 type ZLinkTimerOwnerSpot = ZLinkSpot | ZLinkEntrySpot;
