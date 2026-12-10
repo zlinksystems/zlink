@@ -19,7 +19,10 @@ const {
   decodeStreamFrame,
   decodeStreamHeader,
   encodeActorBoundFrame,
-  encodeActorUnboundFrame
+  encodeActorUnboundFrame,
+  encodeStreamFrame,
+  ZLinkStreamCodec,
+  ZLinkStreamMessageKind
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
   ZLinkSubmitStatus
@@ -170,7 +173,10 @@ test('in-turn unreliable STREAM send allocates no continuation and never falls b
     submit: (...args) => { submitted.push(args); return Promise.resolve(); }
   }, 'session');
   stream.updateAddresses('tcp://127.0.0.1:1', 'peer');
-  const frame = ZLinkBufferMessage.from(encodeActorBoundFrame(1, 'actor'));
+  const frame = ZLinkBufferMessage.from(encodeStreamFrame({
+    kind: ZLinkStreamMessageKind.Send, codec: ZLinkStreamCodec.Json, flags: 0,
+    name: 'Push', metadata: new Map(), actorSlot: 1
+  }, Buffer.from('{}')));
   const slot = { actorSlot: 1, context: { udpBindingGenerationForSlot: () => 9 } };
   try {
     // Accepted by Core: synchronous, no Promise, no reliable submit.
