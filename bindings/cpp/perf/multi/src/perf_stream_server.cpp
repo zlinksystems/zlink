@@ -1,14 +1,14 @@
-// STREAM multi server benchmark: callback-to-dispatcher async echo relay.
+// STREAM multi server benchmark: bounded async echo dispatcher.
 // Topology: client STREAM(connect, N) -> server STREAM(bind, 1)
 // Measurement role: echo incoming framed payloads back to the originating peer.
 
 #include "../common/perf_common.hpp"
 #include "../common/perf_entry.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -16,11 +16,9 @@
 #include <deque>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
-#include <vector>
 
 namespace
 {
@@ -43,59 +41,41 @@ struct queued_packet_t
     queued_packet_t &operator= (queued_packet_t &&) = default;
 };
 
-struct stream_handler_context_t
+struct stream_dispatcher_t
 {
-    zlink::stream_socket_t *server;
-    std::mutex queue_mutex;
-    std::condition_variable queue_cv;
+    explicit stream_dispatcher_t (zlink::stream_socket_t &server_) : server (server_) {}
+
+    // The pull loop owns the FIFO and drives all admission continuations
+    // through its public POLLCOMPLETION poller.
+    zlink::stream_socket_t &server;
     std::deque<queued_packet_t> pending_packets;
-    bool accepting_packets{true};
-    std::atomic<bool> draining{false};
-    std::atomic<unsigned long long> handlers_in_flight{0};
-    std::atomic<unsigned long long> sends_in_flight{0};
-    std::atomic<bool> dispatcher_done{false};
-    std::atomic<bool> failed{false};
-    std::atomic<bool> drain_timed_out{false};
+    size_t sends_in_flight = 0;
+    bool failed = false;
 
-    stream_handler_context_t () : server (NULL) {}
-
-    void begin_drain ()
+    size_t pending_admissions () const
     {
-        {
-            std::lock_guard<std::mutex> lock (queue_mutex);
-            accepting_packets = false;
-            draining.store (true, std::memory_order_release);
-        }
-        // Wake a dispatcher that is waiting for either the queue to close or
-        // its last already-admitted send to reach a terminal state.
-        queue_cv.notify_all ();
-    }
-
-    void complete_send ()
-    {
-        sends_in_flight.fetch_sub (1, std::memory_order_acq_rel);
-        // During the active phase the dispatcher never waits for send
-        // terminals: enqueue_packet() wakes it for new work. Draining is the
-        // only lifecycle state that waits on this count, so avoid a contended
-        // condition-variable broadcast for every active completion.
-        if (draining.load (std::memory_order_acquire))
-            queue_cv.notify_all ();
+        return pending_packets.size () + sends_in_flight;
     }
 };
 
-struct handler_guard_t
+std::chrono::milliseconds stream_drain_timeout ()
 {
-    explicit handler_guard_t (stream_handler_context_t &ctx_) : ctx (ctx_)
-    {
-        ctx.handlers_in_flight.fetch_add (1, std::memory_order_acq_rel);
+    constexpr long default_ms =
+#include "../stream_drain_timeout_ms.txt"
+      ;
+    for (const char *name : {"PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS",
+                             "PERF_SERVER_SHUTDOWN_TIMEOUT_MS"}) {
+        const char *value = std::getenv (name);
+        if (value && *value) {
+            char *end = nullptr;
+            const long timeout = std::strtol (value, &end, 10);
+            if (end != value && *end == '\0' && timeout >= 0)
+                return std::chrono::milliseconds (std::min (default_ms, timeout));
+            break;
+        }
     }
-    ~handler_guard_t ()
-    {
-        ctx.handlers_in_flight.fetch_sub (1, std::memory_order_acq_rel);
-    }
-
-    stream_handler_context_t &ctx;
-};
+    return std::chrono::milliseconds (default_ms);
+}
 
 inline void request_stop ()
 {
@@ -174,33 +154,13 @@ inline void debug_send_failure (int err_)
         std::cerr << k_pattern << " async echo failed errno=" << err_ << std::endl;
 }
 
-void close_packet_queue (const std::shared_ptr<stream_handler_context_t> &ctx_)
-{
-    ctx_->begin_drain ();
-}
-
-bool enqueue_packet (const std::shared_ptr<stream_handler_context_t> &ctx_,
-                     const zlink::routing_id_t &source_rid_,
-                     zlink::message_t &&packet_)
-{
-    {
-        std::lock_guard<std::mutex> lock (ctx_->queue_mutex);
-        if (!ctx_->accepting_packets
-            || g_stop_requested.load (std::memory_order_acquire))
-            return false;
-        ctx_->pending_packets.emplace_back (source_rid_, std::move (packet_));
-    }
-    ctx_->queue_cv.notify_one ();
-    return true;
-}
-
 perf::detached_async_task_t send_packet_async (
-  const std::shared_ptr<stream_handler_context_t> &ctx_,
+  std::shared_ptr<stream_dispatcher_t> ctx_,
   zlink::routing_id_t source_rid_, zlink::message_t packet_)
 {
     try {
         zlink::send_submission_t submission =
-          ctx_->server->send (source_rid_).message (packet_).async ();
+          ctx_->server.send (source_rid_).message (packet_).async ();
         if (submission.result == ZLINK_SUBMIT_BACKPRESSURED)
             co_await std::move (submission.admitted);
         else if (submission.result != ZLINK_SUBMIT_OK)
@@ -209,120 +169,38 @@ perf::detached_async_task_t send_packet_async (
     catch (const zlink::submit_error_t &error) {
         if (!stale_stream_route (error)) {
             debug_send_failure (error.internal_errno ());
-            ctx_->failed.store (true, std::memory_order_release);
-            close_packet_queue (ctx_);
-            request_stop ();
+            ctx_->failed = true;
         }
     }
     catch (const zlink::binding_error_t &error) {
         debug_send_failure (error.internal_errno ());
-        ctx_->failed.store (true, std::memory_order_release);
-        close_packet_queue (ctx_);
-        request_stop ();
+        ctx_->failed = true;
     }
     catch (...) {
         debug_send_failure (EIO);
-        ctx_->failed.store (true, std::memory_order_release);
-        close_packet_queue (ctx_);
-        request_stop ();
+        ctx_->failed = true;
     }
-    ctx_->complete_send ();
+    --ctx_->sends_in_flight;
 }
 
-void handle_packet (const std::shared_ptr<stream_handler_context_t> &ctx_,
-                    const zlink::routing_id_t &source_rid_,
-                    const zlink::message_t &header_,
-                    const zlink::message_t &body_)
+void enqueue_packet (stream_dispatcher_t &ctx_, zlink::stream_packet_t &packet_)
 {
-    handler_guard_t guard (*ctx_);
-    if (g_stop_requested.load (std::memory_order_acquire))
-        return;
-    if (is_stop_payload (body_)) {
-        close_packet_queue (ctx_);
+    if (is_stop_payload (packet_.body ())) {
         request_stop ();
         return;
     }
-
-    zlink::message_t packet = build_packet_frame (header_, body_);
-    if (!packet.valid ()) {
-        ctx_->failed.store (true, std::memory_order_release);
-        close_packet_queue (ctx_);
-        request_stop ();
+    if (!packet_.routing_id ().has_value () || packet_.routing_id ()->size () == 0) {
+        debug_send_failure (EPROTO);
+        ctx_.failed = true;
         return;
     }
 
-    try {
-        enqueue_packet (ctx_, source_rid_, std::move (packet));
+    zlink::message_t frame = build_packet_frame (packet_.header (), packet_.body ());
+    if (!frame.valid ()) {
+        ctx_.failed = true;
+        return;
     }
-    catch (...) {
-        debug_send_failure (EIO);
-        ctx_->failed.store (true, std::memory_order_release);
-        close_packet_queue (ctx_);
-        request_stop ();
-    }
-}
-
-void run_packet_dispatcher (const std::shared_ptr<stream_handler_context_t> &ctx_,
-                            std::chrono::milliseconds drain_timeout_)
-{
-    std::optional<std::chrono::steady_clock::time_point> drain_deadline;
-    for (;;) {
-        std::optional<queued_packet_t> packet;
-        {
-            std::unique_lock<std::mutex> lock (ctx_->queue_mutex);
-            ctx_->queue_cv.wait (lock, [&ctx_] () {
-                return !ctx_->pending_packets.empty () || !ctx_->accepting_packets;
-            });
-
-            if (!ctx_->accepting_packets && !drain_deadline.has_value ())
-                drain_deadline = std::chrono::steady_clock::now () + drain_timeout_;
-
-            const bool deadline_expired =
-              drain_deadline.has_value ()
-              && std::chrono::steady_clock::now () >= *drain_deadline;
-            if (!ctx_->pending_packets.empty () && !deadline_expired) {
-                packet.emplace (std::move (ctx_->pending_packets.front ()));
-                ctx_->pending_packets.pop_front ();
-            }
-            else if (!ctx_->accepting_packets) {
-                if (deadline_expired
-                    || ctx_->sends_in_flight.load (std::memory_order_acquire) == 0) {
-                    if (!ctx_->pending_packets.empty ()
-                        || ctx_->sends_in_flight.load (std::memory_order_acquire) != 0)
-                        ctx_->drain_timed_out.store (true, std::memory_order_release);
-                    ctx_->pending_packets.clear ();
-                    ctx_->dispatcher_done.store (true, std::memory_order_release);
-                    ctx_->queue_cv.notify_all ();
-                    return;
-                }
-
-                ctx_->queue_cv.wait_until (lock, *drain_deadline, [&ctx_] () {
-                    return !ctx_->pending_packets.empty ()
-                           || ctx_->sends_in_flight.load (std::memory_order_acquire) == 0;
-                });
-                continue;
-            }
-        }
-
-        if (!packet.has_value ())
-            continue;
-
-        ctx_->sends_in_flight.fetch_add (1, std::memory_order_acq_rel);
-        try {
-            // Starting the public async terminal on this application thread is
-            // required: Core packet/completion callback scopes reject submit
-            // re-entry with EDEADLK.
-            send_packet_async (ctx_, std::move (packet->routing_id),
-                               std::move (packet->packet));
-        }
-        catch (...) {
-            ctx_->sends_in_flight.fetch_sub (1, std::memory_order_acq_rel);
-            debug_send_failure (EIO);
-            ctx_->failed.store (true, std::memory_order_release);
-            close_packet_queue (ctx_);
-            request_stop ();
-        }
-    }
+    ctx_.pending_packets.emplace_back (*packet_.routing_id (), std::move (frame));
 }
 
 void wait_for_stop_stdin ()
@@ -338,78 +216,87 @@ void wait_for_stop_stdin ()
     request_stop ();
 }
 
-bool run_server_pull_loop (const std::shared_ptr<stream_handler_context_t> &ctx_)
+bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
+                           size_t capacity_, std::chrono::milliseconds drain_timeout_)
 {
-    zlink::poller_t poller;
-    poller.add (*ctx_->server,
-                zlink::poll_event_flag_t::pollin
-                  | zlink::poll_event_flag_t::pollcompletion,
-                0);
-    zlink::poll_event_t event;
-    bool draining = false;
+    using clock = std::chrono::steady_clock;
+    using zlink::poll_event_flag_t;
+    const auto active_events = poll_event_flag_t::pollin | poll_event_flag_t::pollcompletion;
+    constexpr auto idle_wait = std::chrono::milliseconds (200);
 
-    for (;;) {
-        if (!draining
-            && (g_stop_requested.load (std::memory_order_acquire)
-                || ctx_->failed.load (std::memory_order_acquire))) {
-            close_packet_queue (ctx_);
-            draining = true;
-        }
-        if (draining
-            && ctx_->dispatcher_done.load (std::memory_order_acquire)) {
-            if (ctx_->sends_in_flight.load (std::memory_order_acquire) != 0
-                && ctx_->drain_timed_out.load (std::memory_order_acquire)) {
+    zlink::poller_t poller;
+    auto events = active_events;
+    poller.add (ctx_->server, events, 0);
+    std::optional<clock::time_point> drain_deadline;
+    bool drain_timed_out = false;
+
+    while (!ctx_->failed) {
+        if (!drain_deadline && g_stop_requested.load (std::memory_order_acquire))
+            drain_deadline = clock::now () + drain_timeout_;
+
+        if (drain_deadline) {
+            if (ctx_->pending_admissions () == 0)
+                break;
+            if (clock::now () >= *drain_deadline) {
+                // Account for admissions already ready at the deadline.
+                zlink::poll_event_t event;
                 try {
-                    ctx_->server->close ();
+                    poller.wait (&event, 1, std::chrono::milliseconds::zero ());
                 }
                 catch (const zlink::binding_error_t &error) {
-                    debug_send_failure (error.internal_errno ());
-                    ctx_->failed.store (true, std::memory_order_release);
+                    if (error.internal_errno () != EINTR) {
+                        debug_send_failure (error.internal_errno ());
+                        return false;
+                    }
                 }
-            }
-            if (ctx_->sends_in_flight.load (std::memory_order_acquire) == 0)
+                drain_timed_out = ctx_->pending_admissions () != 0;
                 break;
+            }
         }
 
+        if (!ctx_->pending_packets.empty ()) {
+            auto packet = std::move (ctx_->pending_packets.front ());
+            ctx_->pending_packets.pop_front ();
+            ++ctx_->sends_in_flight;
+            send_packet_async (ctx_, std::move (packet.routing_id), std::move (packet.packet));
+            continue;
+        }
+
+        const auto next_events = drain_deadline || ctx_->pending_admissions () == capacity_
+                                   ? poll_event_flag_t::pollcompletion : active_events;
+        if (events != next_events) {
+            poller.modify (ctx_->server, next_events);
+            events = next_events;
+        }
+        const auto wait = drain_deadline
+                            ? std::min (idle_wait,
+                                        perf::multi::remaining_bounded_timeout (*drain_deadline))
+                            : idle_wait;
+        zlink::poll_event_t event;
         try {
-            if (poller.wait (&event, 1, std::chrono::milliseconds (200)) == 0)
+            if (poller.wait (&event, 1, wait) == 0)
                 continue;
         }
         catch (const zlink::binding_error_t &error) {
             if (error.internal_errno () == EINTR)
                 continue;
             debug_send_failure (error.internal_errno ());
-            ctx_->failed.store (true, std::memory_order_release);
-            request_stop ();
-            close_packet_queue (ctx_);
-            draining = true;
-            try {
-                ctx_->server->close ();
-            }
-            catch (const zlink::binding_error_t &close_error) {
-                debug_send_failure (close_error.internal_errno ());
-            }
-            std::unique_lock<std::mutex> lock (ctx_->queue_mutex);
-            ctx_->queue_cv.wait (lock, [&ctx_] {
-                return ctx_->dispatcher_done.load (std::memory_order_acquire);
-            });
-            break;
+            return false;
         }
 
-        // During drain, poller.wait() still consumes WRITABLE and lets every
-        // retained async packet reach a terminal result. Do not accept input.
-        if (draining)
+        if (drain_deadline
+            || (static_cast<short> (event.revents)
+                & static_cast<short> (poll_event_flag_t::pollin)) == 0)
             continue;
 
-        if ((static_cast<short> (event.revents)
-             & static_cast<short> (zlink::poll_event_flag_t::pollin)) == 0)
-            continue;
-
-        while (!g_stop_requested.load (std::memory_order_acquire)) {
+        // Queued and submitted-but-unadmitted echoes share the same capacity.
+        while (ctx_->pending_admissions () < capacity_ && !ctx_->failed
+               && !g_stop_requested.load (std::memory_order_acquire)) {
             zlink::stream_packet_t packet;
             try {
-                if (!ctx_->server->recv_packet (packet, zlink::recv_flags_t::dontwait))
+                if (!ctx_->server.recv_packet (packet, zlink::recv_flags_t::dontwait))
                     break;
+                enqueue_packet (*ctx_, packet);
             }
             catch (const zlink::recv_error_t &error) {
                 const int err = error.internal_errno ();
@@ -417,22 +304,14 @@ bool run_server_pull_loop (const std::shared_ptr<stream_handler_context_t> &ctx_
                     || err == EWOULDBLOCK || err == EINTR)
                     break;
                 debug_send_failure (err);
-                ctx_->failed.store (true, std::memory_order_release);
-                request_stop ();
-                break;
+                ctx_->failed = true;
             }
-
-            if (!packet.routing_id ().has_value () || packet.routing_id ()->size () == 0) {
-                debug_send_failure (EPROTO);
-                ctx_->failed.store (true, std::memory_order_release);
-                request_stop ();
-                break;
-            }
-            handle_packet (ctx_, *packet.routing_id (), packet.header (), packet.body ());
         }
     }
 
-    return !ctx_->failed.load (std::memory_order_acquire);
+    if (drain_timed_out)
+        std::cerr << "multi_server_error:stream_echo:stream_stop_undelivered" << std::endl;
+    return !ctx_->failed && !drain_timed_out;
 }
 
 } // namespace
@@ -499,9 +378,6 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
         g_stop_requested.store (false, std::memory_order_release);
         install_signal_handlers ();
 
-        const std::shared_ptr<stream_handler_context_t> handler_context =
-          std::make_shared<stream_handler_context_t> ();
-        handler_context->server = &server;
         perf::multi::print_ready (endpoint);
         // CLIENT_READY means the shared raw peer connected every requested
         // session and applied this size. Drain the bounded server monitor
@@ -549,29 +425,16 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
                                            transport, effective_msg_size, "stream");
         std::cout << "SERVER_START_READY," << effective_msg_size << std::endl;
 
-        const std::chrono::milliseconds drain_timeout (
-          std::max (1000, io_timeout_ms * 4));
-        std::thread dispatcher_thread (&run_packet_dispatcher, handler_context,
-                                       drain_timeout);
-
         std::thread stdin_watcher (&wait_for_stop_stdin);
         stdin_watcher.detach ();
 
-        run_server_pull_loop (handler_context);
-        close_packet_queue (handler_context);
-        dispatcher_thread.join ();
-
-        const auto handler_deadline = std::chrono::steady_clock::now () + drain_timeout;
-        while (handler_context->handlers_in_flight.load (std::memory_order_acquire) != 0
-               && std::chrono::steady_clock::now () < handler_deadline) {
-            std::this_thread::sleep_for (std::chrono::milliseconds (1));
-        }
-        return !handler_context->failed.load (std::memory_order_acquire)
-               && !handler_context->drain_timed_out.load (std::memory_order_acquire)
-               && handler_context->handlers_in_flight.load (std::memory_order_acquire) == 0
-               && handler_context->sends_in_flight.load (std::memory_order_acquire) == 0;
+        return run_server_pull_loop (std::make_shared<stream_dispatcher_t> (server),
+                                     settings.clients, stream_drain_timeout ());
     }
     catch (const zlink::binding_error_t &) {
+        return false;
+    }
+    catch (const std::bad_alloc &) {
         return false;
     }
 }

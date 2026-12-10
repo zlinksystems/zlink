@@ -157,6 +157,31 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
     set_tests_properties(${target_name} PROPERTIES LABELS "perf-regression" TIMEOUT 10)
   endforeach()
 
+  foreach(regression IN ITEMS server-token client-only)
+    add_test(NAME perf_cpp_stream_runner_${regression}
+      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_stream_contract.py"
+        runner-${regression} --runner "${PERF_ROOT_DIR}/multi/run_comparison.py")
+    set_tests_properties(perf_cpp_stream_runner_${regression} PROPERTIES
+      LABELS "perf-regression" TIMEOUT 30)
+  endforeach()
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Observe native STREAM admission while a real TCP peer keeps its echoes unread.
+    add_library(perf_cpp_stream_trace SHARED "${PERF_ROOT_DIR}/multi/tests/perf_stream_trace.cpp")
+    target_compile_features(perf_cpp_stream_trace PRIVATE cxx_std_20)
+    target_include_directories(perf_cpp_stream_trace PRIVATE "${PERF_CORE_INCLUDE_DIR}")
+    target_link_libraries(perf_cpp_stream_trace PRIVATE ${CMAKE_DL_LIBS})
+    foreach(regression IN ITEMS fifo stop-short stop-default stop-eintr)
+      add_test(NAME perf_cpp_stream_${regression}
+        COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_stream_contract.py"
+          ${regression} --server $<TARGET_FILE:cpp_comp_src_stream_server>
+          --trace-library $<TARGET_FILE:perf_cpp_stream_trace>
+          --drain-file "${PERF_ROOT_DIR}/multi/stream_drain_timeout_ms.txt")
+      set_tests_properties(perf_cpp_stream_${regression} PROPERTIES
+        LABELS "perf-regression" TIMEOUT 40)
+    endforeach()
+  endif()
+
   add_test(NAME perf_cpp_multi_dealer_dealer_runtime_smoke
     COMMAND /bin/bash -lc
       "PERF_FAIL_FAST=1 PERF_TIMEOUT_SECONDS=20 ${PERF_ROOT_DIR}/run_binding_multi.sh --reuse-build --pattern DEALER_DEALER --transports tcp --msg-sizes 64 --duration 1 --runs 1 --clients 2 --connect-concurrency 2 --results-tag ctest_cpp_multi_dealer_dealer_runtime_smoke"
