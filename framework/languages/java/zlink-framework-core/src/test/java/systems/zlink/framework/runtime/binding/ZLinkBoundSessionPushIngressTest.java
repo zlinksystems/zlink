@@ -54,21 +54,25 @@ final class ZLinkBoundSessionPushIngressTest {
         var head = goldenHead(channel);
         try (var frame = streamFrame(false)) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(frame));
-            var command = new ZLinkBoundSessionPushCodec.Header(
-                    new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                            new ZLinkBackendActorRef(SOURCE, "actor-a", 1), 2, 3, 4),
-                    5, channel);
-            withNode(node -> {
-                var deliveries = new AtomicInteger();
-                node.setBoundSessionSendHandler((source, generation, received, body) -> {
-                    assertEquals(command, received);
-                    assertArrayEquals(payload.payload(), body.payload());
-                    deliveries.incrementAndGet();
-                    return CompletableFuture.completedFuture(true);
-                });
-                dispatch(node, head, List.of(frame));
-                assertEquals(1, deliveries.get());
-            });
+            var command =
+                    new ZLinkBoundSessionPushCodec.Header(
+                            new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                    new ZLinkBackendActorRef(SOURCE, "actor-a", 1), 2, 3, 4),
+                            5,
+                            channel);
+            withNode(
+                    node -> {
+                        var deliveries = new AtomicInteger();
+                        node.setBoundSessionSendHandler(
+                                (source, generation, received, body) -> {
+                                    assertEquals(command, received);
+                                    assertArrayEquals(payload.payload(), body.payload());
+                                    deliveries.incrementAndGet();
+                                    return CompletableFuture.completedFuture(true);
+                                });
+                        dispatch(node, head, List.of(frame));
+                        assertEquals(1, deliveries.get());
+                    });
             var encoded = ZLinkBoundSessionPushCodec.encode(command, payload);
             assertArrayEquals(head, encoded.getFirst());
             assertArrayEquals(
@@ -80,45 +84,52 @@ final class ZLinkBoundSessionPushIngressTest {
     @Test
     void malformedGoldenHeadsAndUnreliableStreamFramesReportProtocolErrors() throws Exception {
         // The seven malformed heads in wire golden/bound-session-send-v1.json.
-        List<String> malformed = List.of(
-                "20" + FENCE + BINDING,
-                "30" + FENCE + BINDING + "07",
-                "01" + FENCE + BINDING,
-                "10" + FENCE + BINDING,
-                "00" + FENCE + BINDING + "07",
-                "10" + FENCE + BINDING + "0708",
-                "10" + FENCE + "0000000000000000" + "07");
+        List<String> malformed =
+                List.of(
+                        "20" + FENCE + BINDING,
+                        "30" + FENCE + BINDING + "07",
+                        "01" + FENCE + BINDING,
+                        "10" + FENCE + BINDING,
+                        "00" + FENCE + BINDING + "07",
+                        "10" + FENCE + BINDING + "0708",
+                        "10" + FENCE + "0000000000000000" + "07");
         var reports = new CountDownLatch(malformed.size() + 2);
         var logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
-        Handler observer = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                if (record.getMessage().startsWith("ProtocolError:")
-                        && record.getParameters() != null
-                        && SOURCE.equals(record.getParameters()[0])) {
-                    reports.countDown();
-                }
-            }
+        Handler observer =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage().startsWith("ProtocolError:")
+                                && record.getParameters() != null
+                                && SOURCE.equals(record.getParameters()[0])) {
+                            reports.countDown();
+                        }
+                    }
 
-            @Override
-            public void flush() {}
+                    @Override
+                    public void flush() {}
 
-            @Override
-            public void close() {}
-        };
+                    @Override
+                    public void close() {}
+                };
         logger.addHandler(observer);
-        try (var frame = streamFrame(false); var compressed = streamFrame(true)) {
-            withNode(node -> {
-                node.setBoundSessionSendHandler((source, generation, command, payload) -> {
-                    throw new AssertionError("malformed push reached the Session owner");
-                });
-                for (String tail : malformed) {
-                    dispatch(node, HexFormat.of().parseHex(PREFIX + tail), List.of(frame));
-                }
-                dispatch(node, goldenHead(0), List.of(frame, frame));
-                dispatch(node, goldenHead(0), List.of(compressed));
-            });
-            assertTrue(reports.await(5, TimeUnit.SECONDS),
+        try (var frame = streamFrame(false);
+                var compressed = streamFrame(true)) {
+            withNode(
+                    node -> {
+                        node.setBoundSessionSendHandler(
+                                (source, generation, command, payload) -> {
+                                    throw new AssertionError(
+                                            "malformed push reached the Session owner");
+                                });
+                        for (String tail : malformed) {
+                            dispatch(node, HexFormat.of().parseHex(PREFIX + tail), List.of(frame));
+                        }
+                        dispatch(node, goldenHead(0), List.of(frame, frame));
+                        dispatch(node, goldenHead(0), List.of(compressed));
+                    });
+            assertTrue(
+                    reports.await(5, TimeUnit.SECONDS),
                     () -> "missing protocol errors: " + reports.getCount());
         } finally {
             logger.removeHandler(observer);
@@ -127,17 +138,23 @@ final class ZLinkBoundSessionPushIngressTest {
 
     private static byte[] goldenHead(int channel) {
         String suffix = channel < 0 ? "" : HexFormat.of().toHexDigits((byte) channel);
-        return HexFormat.of().parseHex(
-                PREFIX + (channel < 0 ? "00" : "10") + FENCE + BINDING + suffix);
+        return HexFormat.of()
+                .parseHex(PREFIX + (channel < 0 ? "00" : "10") + FENCE + BINDING + suffix);
     }
 
     private static Message streamFrame(boolean compressed) {
-        var flags = compressed
-                ? EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED)
-                : EnumSet.noneOf(ZLinkStreamHeaderFlag.class);
-        var header = new ZLinkStreamHeader(
-                ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.RAW, flags, Optional.empty(),
-                "Event", Map.of());
+        var flags =
+                compressed
+                        ? EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED)
+                        : EnumSet.noneOf(ZLinkStreamHeaderFlag.class);
+        var header =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.RAW,
+                        flags,
+                        Optional.empty(),
+                        "Event",
+                        Map.of());
         return Message.from(ZLinkStreamFrameCodec.encode(header, new byte[] {1}));
     }
 
@@ -147,26 +164,43 @@ final class ZLinkBoundSessionPushIngressTest {
         topology.admit(descriptor(SOURCE), "0", ServiceWireConstants.COMMAND_HELLO);
         try (var context = Zlink.createContext();
                 var port = new ZLinkJavaRawServicePort(context);
-                var node = ZLinkJavaRawMeshNodeTesting.create(
-                        "mesh", port, null, local, topology, Map.of(), Runnable::run)) {
+                var node =
+                        ZLinkJavaRawMeshNodeTesting.create(
+                                "mesh", port, null, local, topology, Map.of(), Runnable::run)) {
             test.accept(node);
         }
     }
 
     private static void dispatch(ZLinkJavaRawMeshNode node, byte[] head, List<Message> parts) {
-        try (var inbound = new ZLinkJavaRawServicePort.Inbound(
-                SOURCE, null, List.of(head, ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)),
-                new Received())) {
+        try (var inbound =
+                new ZLinkJavaRawServicePort.Inbound(
+                        SOURCE,
+                        null,
+                        List.of(
+                                head,
+                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)),
+                        new Received())) {
             node.dispatch(inbound);
         }
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid) {
         return new ZLinkServiceNodeDescriptor(
-                "mesh", rid, 2, 1, "inproc://" + rid, List.of(),
+                "mesh",
+                rid,
+                2,
+                1,
+                "inproc://" + rid,
+                List.of(),
                 ZLinkServiceNodeDescriptor.State.SERVING,
-                ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY, 1,
+                ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                1,
                 List.of(ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY),
-                ZLinkServiceNodeDescriptor.ObjectRole.NONE, 1, 1, 0, 0, 0);
+                ZLinkServiceNodeDescriptor.ObjectRole.NONE,
+                1,
+                1,
+                0,
+                0,
+                0);
     }
 }

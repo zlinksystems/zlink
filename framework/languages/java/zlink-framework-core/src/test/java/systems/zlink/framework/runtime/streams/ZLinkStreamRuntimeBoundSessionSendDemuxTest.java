@@ -13,8 +13,8 @@ import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistr
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.util.List;
@@ -64,20 +64,21 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         ZLinkMessageFlowTracer flow = flow();
         var lines = new LinkedBlockingQueue<String>();
         var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
-        Handler observer = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                if (record.getMessage().contains("actor=actor-a")) {
-                    lines.add(record.getMessage());
-                }
-            }
+        Handler observer =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage().contains("actor=actor-a")) {
+                            lines.add(record.getMessage());
+                        }
+                    }
 
-            @Override
-            public void flush() {}
+                    @Override
+                    public void flush() {}
 
-            @Override
-            public void close() {}
-        };
+                    @Override
+                    public void close() {}
+                };
         logger.addHandler(observer);
         try {
             assertFalse(dispatch(List.of(owner(false, accepted)), flow));

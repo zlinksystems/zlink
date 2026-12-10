@@ -764,7 +764,8 @@ final class ZLinkServiceOperationRegistryTest {
     @Test
     void ownedSendInputsOutliveCallerShutdownAndReleaseOnTransportSettlement() {
         var closeFailure = new IllegalStateException("closed");
-        try (var registry = new ZLinkServiceOperationRegistry(new ManualMaintenance(), closeFailure)) {
+        try (var registry =
+                new ZLinkServiceOperationRegistry(new ManualMaintenance(), closeFailure)) {
             var binding = new CompletableFuture<Void>();
             var releases = new AtomicInteger();
             var send = registry.submitSend(() -> binding, releases::incrementAndGet);

@@ -149,8 +149,9 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                 var actorRef = targetActors.currentRef(player);
                 CompletionStage<Optional<Message>> result;
                 if (spotSubmissions == null) {
-                    result = sourceActors.dispatchRemoteJoinedActor(
-                            actorRef, SPOT_ID, streamHeader, payload);
+                    result =
+                            sourceActors.dispatchRemoteJoinedActor(
+                                    actorRef, SPOT_ID, streamHeader, payload);
                 } else {
                     // Resolve inline so returning from the caller turn establishes that the
                     // Actor runtime has already handed off the packet to the channel.
@@ -158,10 +159,18 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                     // Reserve the source lane so an idle lane cannot run the Spot send inline.
                     delayedLane.runAsync(() -> null);
                     try {
-                        result = new ZLinkStateLane(Runnable::run).awaitTurn(
-                                () -> sourceActors.dispatchRemoteJoinedActor(
-                                        actorRef, SPOT_ID, streamHeader, payload));
-                        assertTrue(calls.isEmpty(), "Spot submission ran before the lane was released");
+                        result =
+                                new ZLinkStateLane(Runnable::run)
+                                        .awaitTurn(
+                                                () ->
+                                                        sourceActors.dispatchRemoteJoinedActor(
+                                                                actorRef,
+                                                                SPOT_ID,
+                                                                streamHeader,
+                                                                payload));
+                        assertTrue(
+                                calls.isEmpty(),
+                                "Spot submission ran before the lane was released");
                     } finally {
                         spotSubmissions.remove().run();
                     }

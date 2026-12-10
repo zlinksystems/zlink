@@ -436,8 +436,13 @@ final class SessionActorsRuntimeIntegrationTest {
                 StreamSessionTest.assertBoundControl(client, bound.actorId());
 
                 ZLinkActor actor = managedActor(target, bound.actorId(), "player");
-                actor.context().boundSession().send("remote-push").unreliable(255)
-                        .submit().toCompletableFuture().get(REMOTE_BIND_WAIT_SECONDS, TimeUnit.SECONDS);
+                actor.context()
+                        .boundSession()
+                        .send("remote-push")
+                        .unreliable(255)
+                        .submit()
+                        .toCompletableFuture()
+                        .get(REMOTE_BIND_WAIT_SECONDS, TimeUnit.SECONDS);
                 var push = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
                 assertEquals(ZLinkStreamMessageKind.SEND, push.header().kind());
                 var unreliable = push.header().unreliable().orElseThrow();

@@ -1046,26 +1046,41 @@ final class ZLinkSessionActorBindingContractTest {
     void remoteUnreliablePushUsesCurrentSlotGenerationAndRejectsTheRetiredBinding() {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
-        var first = (ZLinkBoundActor) runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A))
-                .toCompletableFuture().join();
+        var first =
+                (ZLinkBoundActor)
+                        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A))
+                                .toCompletableFuture()
+                                .join();
         var previous = boundSend(NODE_A, 3, 9, 4);
-        var beforeRebind = new ZLinkBoundSessionPushCodec.Header(
-                previous.actor(), previous.expectedBindingGeneration(), 255);
+        var beforeRebind =
+                new ZLinkBoundSessionPushCodec.Header(
+                        previous.actor(), previous.expectedBindingGeneration(), 255);
 
         try {
             assertTrue(push(runtime, beforeRebind, "before-rebind"));
-            assertEquals(List.of(first.actorSlot(), 255, first.udpGeneration()),
+            assertEquals(
+                    List.of(first.actorSlot(), 255, first.udpGeneration()),
                     stream.lastUnreliablePush);
 
             stream.nativeBindingGeneration = BINDING_GENERATION + 1;
-            var current = (ZLinkBoundActor) runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B))
-                    .toCompletableFuture().join();
+            var current =
+                    (ZLinkBoundActor)
+                            runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B))
+                                    .toCompletableFuture()
+                                    .join();
             assertFalse(push(runtime, beforeRebind, "stale-push"));
             assertEquals(List.of("before-rebind"), stream.boundPushes);
             var replacement = boundSend(NODE_B, 3, 9, 4, 7, BINDING_GENERATION + 1);
-            assertTrue(push(runtime, new ZLinkBoundSessionPushCodec.Header(
-                    replacement.actor(), replacement.expectedBindingGeneration(), 0), "after-rebind"));
-            assertEquals(List.of(current.actorSlot(), 0, current.udpGeneration()),
+            assertTrue(
+                    push(
+                            runtime,
+                            new ZLinkBoundSessionPushCodec.Header(
+                                    replacement.actor(),
+                                    replacement.expectedBindingGeneration(),
+                                    0),
+                            "after-rebind"));
+            assertEquals(
+                    List.of(current.actorSlot(), 0, current.udpGeneration()),
                     stream.lastUnreliablePush);
             assertEquals(List.of("before-rebind", "after-rebind"), stream.boundPushes);
         } finally {

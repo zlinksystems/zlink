@@ -99,7 +99,8 @@ public final class ZLinkStreamFrameCodec {
         int headerLength = requireHeaderLength(frame);
         byte[] header = new byte[headerLength];
         frame.slice(PREFIX_BYTES, headerLength).get(header);
-        return ZLinkStreamHeaderCodec.decodeOrPlain(header).flags()
+        return ZLinkStreamHeaderCodec.decodeOrPlain(header)
+                .flags()
                 .contains(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED);
     }
 
