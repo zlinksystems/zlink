@@ -157,7 +157,7 @@ On a STREAM UDP connection, packets take the paths below (the UDP contract is ow
 
 - Duplicate sending of inputs and how the game changes the input limits are not decided. There are no deltas ([10 §5.1](10-techniques-and-coverage.en.md#51-delta-snapshot)). The area of interest is defined in the Korean-only document 13.
 - The upper limit of `InputHold` and whether rounding up with `⌈ ⌉` is right are not decided (the 0-or-more check is in [Public interface §3](11-public-interface.en.md#3-server-match-options)). The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
-- The change of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-changes-in-0360). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
+- The change of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-changes). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
 - The input size is checked in one place before the server plugin passes the input to the Spot. How the game changes the limit is not decided.
 
 ## 7. Verification requirements
