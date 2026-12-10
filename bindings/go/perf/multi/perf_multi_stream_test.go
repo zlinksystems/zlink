@@ -8,7 +8,10 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -158,33 +161,74 @@ func TestMultiStreamStopFailsWithUnadmittedEcho(t *testing.T) {
 }
 
 func TestMultiStreamStopWithNoOutstandingEcho(t *testing.T) {
-	t.Setenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", "0")
-	dispatch := newMultiStreamRouteDispatchWithSubmit(nil)
-	if err := dispatch.stop(); err != nil {
-		t.Fatalf("stop() = %v with no outstanding echo", err)
-	}
+	t.Setenv("PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", "20")
+	synctest.Test(t, func(t *testing.T) {
+		drainChecked := make(chan struct{})
+		admission := &multiStreamTestAdmission{
+			senderWait: make(chan struct{}),
+			wakeSender: make(chan struct{}),
+			check: func(context.Context) error {
+				// Admission completes when the expired drain checks the route.
+				close(drainChecked)
+				return nil
+			},
+		}
+		wakeSender := sync.OnceFunc(func() { close(admission.wakeSender) })
+		defer wakeSender()
+		dispatch := newMultiStreamRouteDispatchWithSubmit(
+			func(zlink.RoutingID, *zlink.Message) (zlink.SendSubmission, error) {
+				return admission, nil
+			},
+		)
+		dispatch.enqueue(zlink.NewRoutingIDString("drain"), newMultiStreamTestPacket(t, "echo"))
+		awaitMultiStreamTest(t, admission.senderWait)
+
+		stopped := make(chan error, 1)
+		go func() { stopped <- dispatch.stop() }()
+		awaitMultiStreamTest(t, drainChecked)
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			t.Fatalf("stop() returned %v before the sender could exit", err)
+		default:
+		}
+
+		wakeSender()
+		if err := awaitMultiStreamTest(t, stopped); err != nil {
+			t.Fatalf("stop() = %v after admission", err)
+		}
+		dispatch.mu.Lock()
+		routesRemaining := len(dispatch.routes)
+		dispatch.mu.Unlock()
+		if routesRemaining != 0 {
+			t.Fatalf("stop() returned with %d live routes, want 0", routesRemaining)
+		}
+	})
 }
 
 type multiStreamTestAdmission struct {
-	admitted   chan struct{}
-	senderWait chan struct{}
-	wakeSender chan struct{}
+	senderEntered atomic.Bool
+	senderWait    chan struct{}
+	wakeSender    chan struct{}
+	check         func(context.Context) error
 }
 
-func (s multiStreamTestAdmission) Result() zlink.SubmitResult { return zlink.SubmitBackpressured }
+func (s *multiStreamTestAdmission) Result() zlink.SubmitResult { return zlink.SubmitBackpressured }
 
-func (s multiStreamTestAdmission) Admitted(ctx context.Context) error {
-	if ctx.Done() == nil {
+func (s *multiStreamTestAdmission) Admitted(ctx context.Context) error {
+	if !s.senderEntered.Swap(true) {
 		close(s.senderWait)
 		<-s.wakeSender
+		return nil
 	}
-	return (testSendSubmission{release: s.admitted}).Admitted(ctx)
+	return s.check(ctx)
 }
 
 func TestMultiStreamRouteDispatchReusesSlotAfterWritable(t *testing.T) {
 	route := zlink.NewRoutingIDString("retry")
-	admission := multiStreamTestAdmission{
-		admitted:   make(chan struct{}),
+	admitted := make(chan struct{})
+	admission := &multiStreamTestAdmission{
+		check:      (testSendSubmission{release: admitted}).Admitted,
 		senderWait: make(chan struct{}),
 		wakeSender: make(chan struct{}),
 	}
@@ -205,7 +249,7 @@ func TestMultiStreamRouteDispatchReusesSlotAfterWritable(t *testing.T) {
 	awaitMultiStreamTest(t, admission.senderWait)
 	// Model the binding accepting its retained retry in the receive poller.
 	// Keep the sender asleep to exercise admission observation at enqueue.
-	close(admission.admitted)
+	close(admitted)
 	dispatch.enqueue(route, newMultiStreamTestPacket(t, "next echo"))
 	close(admission.wakeSender)
 	if err := dispatch.stop(); err != nil {
