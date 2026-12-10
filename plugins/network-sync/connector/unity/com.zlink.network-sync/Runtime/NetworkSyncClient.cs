@@ -55,6 +55,7 @@ namespace Zlink.NetworkSync
         private MatchTimelineAnchor? _predictionAnchor;
         private int _predictionMaxBytes;
         private readonly List<ulong> _snapshots = new(SnapshotCapacity);
+        private ulong _removalRetentionBoundary;
         private readonly PendingSamples _samples = new();
 
         public NetworkSyncObjects<TObject> Objects { get; } = new();
@@ -450,7 +451,9 @@ namespace Zlink.NetworkSync
             var latestAnchorTick = _snapshots.Count == 0 ? anchor.Tick
                 : Math.Max(anchor.Tick, _snapshots[_snapshots.Count - 1]);
             var retentionTicks = (ulong)decimal.Ceiling(InterpolationRetentionUs / anchor.TickUs);
-            var retentionBoundary = latestAnchorTick > retentionTicks ? latestAnchorTick - retentionTicks : 0;
+            var computedBoundary = latestAnchorTick > retentionTicks ? latestAnchorTick - retentionTicks : 0;
+            var retentionBoundary = Math.Max(_removalRetentionBoundary, computedBoundary);
+            _removalRetentionBoundary = retentionBoundary;
             Objects.PruneRemovalsBefore(retentionBoundary);
             foreach (var (id, value) in records)
                 if ((packet.Reliable || anchor.Tick >= retentionBoundary) && Objects.Apply(anchor.Tick, id, value, false))
@@ -583,6 +586,7 @@ namespace Zlink.NetworkSync
         {
             _samples.Clear();
             _snapshots.Clear();
+            _removalRetentionBoundary = 0;
             Objects.Reset();
             _prediction = null;
             _predictionAnchor = null;
