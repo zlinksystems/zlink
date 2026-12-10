@@ -14,7 +14,7 @@
     },
     {
       "platform": "macos-arm64",
-      "runner": "macos-15",
+      "runner": "macos-15-xlarge",
       "c_compiler": "clang",
       "cxx_compiler": "clang++"
     },

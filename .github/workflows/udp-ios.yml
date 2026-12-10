@@ -20,7 +20,7 @@ env:
 jobs:
   ios-static:
     name: iOS arm64 static library (iphoneos SDK, build only)
-    runs-on: macos-15
+    runs-on: macos-15-xlarge
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -68,7 +68,7 @@ jobs:
 
   ios-simulator:
     name: iOS Simulator (arm64) connect + echo
-    runs-on: macos-15
+    runs-on: macos-15-xlarge
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

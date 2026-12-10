@@ -95,7 +95,7 @@ jobs:
 
   accepted-reply:
     needs: prepare-packages
-    runs-on: macos-15
+    runs-on: macos-15-xlarge
     timeout-minutes: 60
     env:
       DOTNET_NOLOGO: true

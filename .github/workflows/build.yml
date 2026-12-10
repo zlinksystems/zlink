@@ -555,7 +555,7 @@ jobs:
 
   build-macos-arm64:
     name: Build macOS ARM64 (Apple Silicon)
-    runs-on: macos-15
+    runs-on: macos-15-xlarge
     needs: read-versions
     steps:
       - name: Checkout repository
@@ -653,7 +653,7 @@ jobs:
 
   build-ios:
     name: Build iOS ARM64 UDP client
-    runs-on: macos-15
+    runs-on: macos-15-xlarge
     steps:
       - uses: actions/checkout@v5
 
