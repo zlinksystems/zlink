@@ -45,7 +45,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
         ZLinkBackendStreamSocket stream =
                 stream(
                         (method, arguments) -> {
-                                        if (method.getName().equals("sendUnreliableAsync")) {
+                            if (method.getName().equals("sendAsync")) {
                                 asyncSubmits.incrementAndGet();
                                 return physicalTerminal;
                             }
@@ -86,9 +86,9 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
                                     context(
                                             stream(
                                                     (method, arguments) -> {
-                                                        if (method.getName().equals("sendAsync")) {
+                                                        if (method.getName().equals("sendUnreliableAsync")) {
                                                             submits.incrementAndGet();
-                                            return CompletableFuture.completedFuture(null);
+                                                            return CompletableFuture.completedFuture(null);
                                                         }
                                                         return defaultValue(method.getReturnType());
                                                     })),
