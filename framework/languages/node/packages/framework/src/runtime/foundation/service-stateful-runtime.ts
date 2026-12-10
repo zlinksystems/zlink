@@ -146,7 +146,6 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 
-
 const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
@@ -6884,10 +6883,7 @@ function operationDeadline(deadlineUnixMs: bigint): {
         'Operation deadline exceeded.'
       )
     );
-  const timeout =
-    delay <= 0
-      ? (expire(), undefined)
-      : scheduleDeadline(expire, delay);
+  const timeout = delay <= 0 ? (expire(), undefined) : scheduleDeadline(expire, delay);
   return {
     signal: controller.signal,
     close: () => timeout?.cancel()

@@ -18,11 +18,14 @@ export function scheduleDeadline(callback: () => void, delayMs: number): ZLinkDe
   if (delayMs > NODE_MAX_TIMER_DELAY_MS) {
     const deadline = performance.now() + delayMs;
     const scheduleSegment = (remainingMs: number): void => {
-      timer = setTimeout(() => {
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) callback();
-        else scheduleSegment(remaining);
-      }, Math.min(NODE_MAX_TIMER_DELAY_MS, Math.ceil(remainingMs)));
+      timer = setTimeout(
+        () => {
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) callback();
+          else scheduleSegment(remaining);
+        },
+        Math.min(NODE_MAX_TIMER_DELAY_MS, Math.ceil(remainingMs))
+      );
       if (!referenced) timer.unref();
     };
     scheduleSegment(delayMs);
