@@ -5,6 +5,7 @@ import {
   encodeStreamWireHeader
 } from '@zlink-systems/stream-wire';
 import type { RoutingId } from '../../contracts';
+import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 
 export interface ServiceSessionBindingIngressPort {
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
@@ -14,8 +15,15 @@ export interface ServiceSessionBindingIngressPort {
 }
 
 export function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Buffer {
-  const decodedFrame = decodeStreamWireFrame(frame);
-  const decodedHeader = decodeStreamWireHeader(decodedFrame.header);
+  let decodedFrame: ReturnType<typeof decodeStreamWireFrame>;
+  let decodedHeader: ReturnType<typeof decodeStreamWireHeader>;
+  try {
+    decodedFrame = decodeStreamWireFrame(frame);
+    decodedHeader = decodeStreamWireHeader(decodedFrame.header);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new ServiceWireProtocolError(error.message);
+  }
   const encoded = encodeStreamWireFrame(
     encodeStreamWireHeader({ ...decodedHeader, actorSlot }),
     decodedFrame.payload

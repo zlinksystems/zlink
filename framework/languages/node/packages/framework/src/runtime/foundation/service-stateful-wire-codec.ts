@@ -1444,7 +1444,7 @@ export function encodeBoundSessionSendRecord(
 ): readonly Uint8Array[] {
   return encodeBoundSessionSendCommand({
     command: 'boundSessionSend',
-    flags: channel === undefined ? 0 : 0x10,
+    flags: channel === undefined ? 0 : M6bServiceWireFlag.unreliable,
     actor: {
       actor: { actorId: actor.actor.actorId, objectGeneration: actor.actor.generation },
       targetNodeRid: toGeneratedRoutingId(actor.actor.nodeRid, 'targetNodeRid'),

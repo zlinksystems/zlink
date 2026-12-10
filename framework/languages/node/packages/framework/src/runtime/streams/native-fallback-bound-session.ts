@@ -4,7 +4,7 @@ import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
-import type { ActorRef, RoutingId, ZLinkBoundSession, ZLinkBoundSessionSendCall } from '../../contracts';
+import type { ActorRef, ZLinkBoundSession, ZLinkBoundSessionSendCall } from '../../contracts';
 import {
   requireOneWayCompletion,
   throwAlreadySubmitted,
@@ -23,7 +23,6 @@ export interface ZLinkNativeFallbackBoundSessionOptions {
   readonly targetProvider: () => {
     readonly actorRef: ActorRef | undefined;
     readonly remoteTarget: ZLinkRemoteBoundSessionTarget | undefined;
-    readonly sessionNodeRid?: RoutingId;
   };
   readonly nativeActorNodeProvider: () => ZLinkBackendActorSessionNode | undefined;
   readonly localActorProvider?: () => boolean;
@@ -113,18 +112,25 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
 
   private async executeScoped(packetName: string): Promise<ZLinkSubmitResult> {
     const localActor = this.options.localActorProvider?.() === true;
-    const { actorRef, remoteTarget, sessionNodeRid } = this.options.targetProvider();
-    const ownerNodeRid = sessionNodeRid ?? remoteTarget?.sessionNodeRid;
+    const { actorRef, remoteTarget } = this.options.targetProvider();
+    const ownerNodeRid = remoteTarget?.sessionNodeRid;
+    const bindingGeneration = currentBindingGeneration(actorRef);
     const sameNodeBinding =
       localActor &&
-      currentBindingGeneration(actorRef) !== undefined &&
+      bindingGeneration !== undefined &&
       (ownerNodeRid === undefined
         ? remoteTarget === undefined
         : actorRef?.nodeRid !== undefined && routingIdsEqual(ownerNodeRid, actorRef.nodeRid));
+    const remoteSession = remoteTarget !== undefined && !sameNodeBinding;
+    let localChannel = this.unreliableChannel;
+    let nativeChannel: number | undefined;
+    if (remoteSession) {
+      nativeChannel = localChannel;
+      localChannel = undefined;
+    }
     const shouldSubmitLocally = sameNodeBinding
-      ? this.unreliableChannel !== undefined
-      : ownerNodeRid === undefined &&
-        (localActor || remoteTarget === undefined);
+      ? localChannel !== undefined
+      : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
     if (shouldSubmitLocally) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
         this.options.actorId,
@@ -132,19 +138,18 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         packetName,
         this.selectedMetadata,
         undefined,
-        this.unreliableChannel
+        localChannel
       );
       // A same-node unreliable send that finds no local route fails; it is never sent reliably.
       if (
         localResult.status !== ZLinkSubmitStatus.TargetNotFound ||
-        (sameNodeBinding && this.unreliableChannel !== undefined)
+        (sameNodeBinding && localChannel !== undefined)
       ) {
         this.traceSubmitted(localResult, packetName);
         return localResult;
       }
     }
     const node = this.options.nativeActorNodeProvider();
-    const bindingGeneration = currentBindingGeneration(actorRef);
     if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
       const result = await this.options.runtime.sendNativeBoundSession(
         node,
@@ -153,12 +158,12 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         packetName,
         this.selectedMetadata,
         undefined,
-        this.unreliableChannel
+        nativeChannel
       );
       this.traceSubmitted(result, packetName);
       return result;
     }
-    if (localActor || remoteTarget !== undefined || ownerNodeRid !== undefined) {
+    if (localActor || remoteTarget !== undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
         `No current session binding exists for actor '${this.options.actorId}'.`,

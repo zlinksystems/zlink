@@ -36,6 +36,13 @@ const { ZLinkStreamSessionRuntime } = require('../../packages/framework/dist/run
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const { DefaultZLinkSessionActor } = require('../../packages/framework/dist/runtime/streams/session-context');
+const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
+const { ZLinkRemoteActorPacketTargetStore } = require('../../packages/framework/dist/runtime/host/remote-actor-packet-target-store');
+const { resolveActorIngress } = require('../../packages/framework/dist/runtime/spots/spot-actor-ingress-admission');
+
+const generatedWire = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+
 
 const golden = require(goldenPath('bound-session-send-v1.json'));
 const actor = { actorId: 'actor-a', generation: 1n, nodeRid: 'dst' };
@@ -49,6 +56,7 @@ function receiver(t) {
   t.mock.method(runtime.topology, 'claimIngress', () => ({
     descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
   }));
+  t.mock.method(runtime, 'observePeerRoute', () => ({ generation: 1n, ready: true }));
   const stateful = withTestSessionOwners(new ServiceStatefulRuntime(runtime, descriptor.nodeRoutingId, 1n));
   t.after(() => { stateful.close(); runtime.close(); });
   return {
@@ -100,7 +108,7 @@ for (const vector of golden.malformed) {
   });
 }
 
-function sender(t, runtime, routeFence) {
+function sender(t, runtime, routeFence, bindings = new framework.ZLinkStreamBindingRuntime()) {
   const nodeRid = runtime.topology.localDescriptor().nodeRoutingId;
   const stateful = new ServiceStatefulRuntime(runtime, nodeRid, 2n);
   stateful.setSessionOwnerDescriptors({ local: () => ({ ownerId: nodeRid, leaseGeneration: 7n }) });
@@ -115,7 +123,7 @@ function sender(t, runtime, routeFence) {
   const node = meshActorSessionNodeAdapter(backend);
   t.after(() => stateful.close());
   return new ZLinkNativeFallbackBoundSession({
-    runtime: new framework.ZLinkStreamBindingRuntime(),
+    runtime: bindings,
     targetProvider: () => ({
       actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration },
       remoteTarget: { sessionNodeRid: 'session-owner', targetNodeRid: 'session-owner' }
@@ -156,6 +164,156 @@ for (const vector of golden.canonical) {
   });
 }
 
+test('record 36 passes the generated frame array directly to mesh transport', async t => {
+  const { runtime } = rawMeshFixture({
+    descriptor: serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n })
+  });
+  t.after(() => runtime.close());
+  const encoder = t.mock.method(generatedWire, 'encodeBoundSessionSendCommand');
+  const transmit = t.mock.method(runtime, 'sendApplication', () => true);
+
+  await sender(t, runtime).send({ value: 'push' }).packetName('Push').unreliable(0).submit();
+
+  assert.equal(encoder.mock.callCount(), 1);
+  assert.equal(transmit.mock.callCount(), 1);
+  assert.equal(transmit.mock.calls[0].arguments[1], encoder.mock.calls[0].result,
+    'the send allocates zero frame-map callbacks, replacement arrays or Buffer views');
+});
+
+async function boundReceiver(t, socket, session = receiver(t)) {
+  t.mock.method(session.runtime, 'requestService', async (_target, [request]) => [
+    statefulWire.encodeStatefulReply(statefulWire.decodeStatefulHeader(request).correlation,
+      RequestResult.Ok, 0, {
+        kind: 'streamBind',
+        bindingGeneration: expectedBindingGeneration,
+        authorityOwnerGeneration: 3n
+      })
+  ]);
+  session.stateful.rememberActorRoute({
+    actor, targetNodeGeneration: 2n, authorityOwnerGeneration: 3n, ownerLeaseGeneration: 4n
+  });
+  const mesh = new ZLinkNodeRawMeshBackend('mesh', 'session-owner', {}, undefined, undefined,
+    undefined, undefined, { stateful: session.stateful });
+  const completions = new ZLinkMeshCompletionTable();
+  mesh.setCompletionHandler((terminal, materialize) => completions.complete(terminal, materialize));
+  const service = mesh.createStreamSessionService(socket);
+  service.start();
+  t.after(() => { service.close(); completions.dispose(); });
+  const stream = new framework.ZLinkManagedStream(socket, 'session', undefined, service, completions);
+  const bindingRuntime = session.bindingRuntime ?? new framework.ZLinkStreamBindingRuntime();
+  const context = bindingRuntime.createSessionContext(stream);
+  const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };
+  registerServiceSessionBindingIngressPort(service, actorSessionBindingRuntimeOwner(bindingRuntime));
+  await stream.bindActor(actorRef, 1000);
+  const sessionActor = new DefaultZLinkSessionActor(bindingRuntime, {
+    ...actorRef,
+    bindingGeneration: expectedBindingGeneration,
+    ownershipGeneration: 3n,
+    ownerLeaseGeneration: 4n
+  }, 'token');
+  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, 'session');
+  return { context, bindingRuntime };
+}
+
+for (const vector of golden.canonical.slice(0, 2)) {
+  test(`record 36 rejects a malformed inner STREAM frame: ${vector.name}`, async t => {
+    const session = receiver(t);
+    const protocolError = t.mock.method(session.runtime, 'reportProtocolError');
+    await boundReceiver(t, {
+      send() { return { message: () => assert.fail('Malformed frame reached reliable transport') }; },
+      async submit() {}
+    }, session);
+
+    // The application envelope and multipart are valid. Only the STREAM prefix is truncated.
+    assert.equal(await session.receive([Buffer.from(vector.hex, 'hex'), payloadFrame]), 'protocolError');
+    assert.equal(protocolError.mock.callCount(), 1);
+    assert.equal(session.queue.snapshot().queuedApplicationJobs, 0n);
+  });
+}
+
+function record36Push() {
+  const frame = streamProtocol.encodeStreamFrame({
+    kind: streamProtocol.ZLinkStreamMessageKind.Send,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: 0,
+    name: 'Push',
+    metadata: new Map()
+  }, Buffer.from('{"push":true}'));
+  return [
+    Buffer.from(golden.canonical[0].hex, 'hex'),
+    encodeMultipartApplicationPayload([frame], 'Push', 'application/octet-stream')
+  ];
+}
+
+async function orderedReceiver(t, admit = () => Promise.resolve()) {
+  const session = receiver(t);
+  const headers = [];
+  const { context, bindingRuntime } = await boundReceiver(t, {
+    send() {
+      return {
+        message(frame) {
+          headers.push(streamProtocol.decodeStreamHeader(streamProtocol.decodeStreamFrame(frame).header));
+          return { submit: () => ({ admitted: admit(frame) }) };
+        }
+      };
+    },
+    async submit(_rid, frame) {
+      headers.push(streamProtocol.decodeStreamHeader(streamProtocol.decodeStreamFrame(frame.data()).header));
+    }
+  }, session);
+  const slot = (await bindingRuntime.routes.route(actor.actorId)).actorSlot;
+  headers.length = 0;
+  return {
+    headers,
+    slot,
+    push: () => session.receive(record36Push()),
+    unbind: () => bindingRuntime.routes.unbind(actor.actorId, context, 'token'),
+    route: () => bindingRuntime.routes.route(actor.actorId)
+  };
+}
+
+test('record 36 submits a slotted push before concurrent unbound', { timeout: 5000 }, async t => {
+  let unbind;
+  const session = await orderedReceiver(t, () => {
+    unbind = session.unbind();
+    return Promise.resolve();
+  });
+  assert.equal(await session.push(), 'application');
+  await unbind;
+  assert.deepEqual(session.headers.map(header => header.name), ['Push', '$zlink.actor.unbound']);
+  assert.equal(session.headers[0].actorSlot, session.slot);
+});
+
+test('record 36 rejects the old slot if unbind wins admission', { timeout: 5000 }, async t => {
+  const session = await orderedReceiver(t);
+  const unbind = session.unbind();
+  assert.equal(await session.push(), 'dropped');
+  await unbind;
+  assert.deepEqual(session.headers.map(header => header.name), ['$zlink.actor.unbound']);
+});
+
+test('record 36 releases the binding lane and retains the frame during transport admission', { timeout: 5000 }, async t => {
+  let started;
+  let complete;
+  const entered = new Promise(resolve => { started = resolve; });
+  const completion = new Promise(resolve => { complete = resolve; });
+  const session = await orderedReceiver(t, frame => { started(frame); return completion; });
+  let settled = false;
+  const push = session.push().finally(() => { settled = true; });
+  try {
+    const frame = await Promise.race([entered, push.then(() => assert.fail('push skipped transport'))]);
+    await session.unbind();
+    assert.equal(await session.route(), undefined);
+    assert.equal(settled, false);
+    assert.equal(session.headers[0].actorSlot, session.slot);
+    assert.equal(session.headers[1].name, '$zlink.actor.unbound');
+    assert.equal(Buffer.from(streamProtocol.decodeStreamFrame(frame).payload).toString(), '{"push":true}');
+  } finally {
+    complete();
+    assert.equal(await push, 'application');
+  }
+});
+
 function startMesh(t, nodeRid, lifecycleGeneration, queue, onProtocolError) {
   const runtime = new RawServiceMeshRuntime({
     descriptor: serviceNodeDescriptor(nodeRid, {
@@ -169,6 +327,32 @@ function startMesh(t, nodeRid, lifecycleGeneration, queue, onProtocolError) {
   runtime.start();
   t.after(() => runtime.close());
   return runtime;
+}
+
+function attachPump(runtime, onError) {
+  let pending = Promise.resolve();
+  function ready(receive, route, connect) {
+    pending = pending.then(async () => {
+      let more = await runtime.pumpBatch(receive, route, connect);
+      while (more) more = await runtime.pumpBatch();
+    });
+    void pending.catch(onError);
+  }
+  runtime.setReadableHandler(ready);
+  return ready;
+}
+async function connectMeshPair(t, sessionNode, actorNode, onError) {
+  attachPump(sessionNode, onError);
+  const wakeActor = attachPump(actorNode, onError);
+  const descriptor = sessionNode.topology.localDescriptor();
+  const peerDeadline = BigInt(Date.now() + 1000);
+  const ready = Promise.all([
+    actorNode.waitForPeerRoute('session-owner', 1n, peerDeadline, t.signal),
+    sessionNode.waitForPeerRoute(actor.nodeRid, 2n, peerDeadline, t.signal)
+  ]);
+  actorNode.connectPeer(descriptor.advertisedEndpoint, descriptor);
+  wakeActor(false, false, true);
+  await ready;
 }
 
 test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', { timeout: 5000 }, async t => {
@@ -200,29 +384,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
     return (await arrivals.next()).value[0];
   }
 
-  function attachPump(runtime) {
-    let pending = Promise.resolve();
-    function ready(receive, route, connect) {
-      pending = pending.then(async () => {
-        let more = await runtime.pumpBatch(receive, route, connect);
-        while (more) more = await runtime.pumpBatch();
-      });
-      void pending.catch(error => ingress.emit('error', error));
-    }
-    runtime.setReadableHandler(ready);
-    return ready;
-  }
-  attachPump(sessionNode);
-  const wakeActor = attachPump(actorNode);
-  const descriptor = sessionNode.topology.localDescriptor();
-  const peerDeadline = BigInt(Date.now() + 1000);
-  const ready = Promise.all([
-    actorNode.waitForPeerRoute('session-owner', 1n, peerDeadline, t.signal),
-    sessionNode.waitForPeerRoute(actor.nodeRid, 2n, peerDeadline, t.signal)
-  ]);
-  actorNode.connectPeer(descriptor.advertisedEndpoint, descriptor);
-  wakeActor(false, false, true);
-  await ready;
+  await connectMeshPair(t, sessionNode, actorNode, error => ingress.emit('error', error));
 
   const context = zlink.createContext();
   const nativeSocket = zlink.createStreamSocket(context);
@@ -489,4 +651,157 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
     assert.equal(events().at(-1).stream_session_id, sessionRid.toHex().toLowerCase());
     assert.equal(events().at(-1).packet_name, undefined);
   });
+});
+
+
+test('two live mesh nodes deliver record 36 inside command 42 seal before command 44 publishes the route', { timeout: 5000 }, async t => {
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const sessionNode = startMesh(t, 'session-owner', 1n, queue);
+  const actorNode = startMesh(t, actor.nodeRid, 2n,
+    new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()));
+  const host = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration()
+  });
+  const { streamBindingRuntime: bindingRuntime } = host;
+  const relay = host.boundSessionRelay.boundSessions;
+  t.after(() => relay.clearServiceWireSessionRelocations());
+  const arrivals = new EventEmitter();
+  const records = on(arrivals, 'record', { signal: t.signal });
+  t.after(() => records.return());
+  const owner = { ownerId: 'owner-of-session-owner', leaseGeneration: 101n };
+  const command = statefulWire.M6bServiceWireCommand;
+  const controls = new ZLinkHostServiceRelocationRuntime({
+    meshNode: () => ({
+      status: () => ({ routingId: 'session-owner', lifecycleGeneration: 1n }),
+      peers: () => [{ routingId: actor.nodeRid, lifecycleGeneration: 2n }],
+      isPeerRouteReady: () => true,
+      async sendInfrastructureControl(target, frame) {
+        return await sessionNode.sendService(String(target), [frame])
+          ? SubmitResult.Ok : SubmitResult.NotConnected;
+      }
+    }),
+    currentOwner: () => owner,
+    boundSessionRelocation: {
+      receiveSeal: (...args) => relay.receiveServiceWireSessionRelocationSeal(...args),
+      receiveRoute: value => relay.receiveServiceWireSessionRelocationRoute(value)
+    }
+  });
+  const setServiceIngress = sessionNode.setServiceIngress.bind(sessionNode);
+  t.mock.method(sessionNode, 'setServiceIngress', (handler, accepts) => {
+    setServiceIngress(async record => {
+      const isControl = record.command === command.sessionRelocationSeal ||
+        record.command === command.sessionRelocationRoute;
+      const result = isControl
+        ? await controls.tryHandleControl('mesh', {
+          sourceNodeRid: record.sourceRoutingId,
+          parts: record.parts.map(part => ({ data: () => part }))
+        }) && 'infrastructure'
+        : await handler(record);
+      arrivals.emit('record', record.command, result);
+      return result;
+    }, value => accepts(value) || value === command.sessionRelocationSeal || value === command.sessionRelocationRoute);
+  });
+  const stateful = withTestSessionOwners(new ServiceStatefulRuntime(sessionNode, 'session-owner', 1n));
+  t.after(() => stateful.close());
+  await connectMeshPair(t, sessionNode, actorNode, error => arrivals.emit('error', error));
+  const frames = [];
+  const bound = await boundReceiver(t, {
+    send() {
+      return { message: frame => ({ submit: () => {
+        frames.push(frame);
+        return { admitted: Promise.resolve() };
+      } }) };
+    },
+    async submit() {}
+  }, { runtime: sessionNode, stateful, bindingRuntime });
+  const boundActor = await bound.bindingRuntime.find(actor.actorId);
+  const route = {
+    action: 'commit', previousAuthorityOwnerGeneration: 3n, targetAuthorityOwnerGeneration: 4n,
+    targetOwnerLeaseGeneration: 5n, targetNodeRid: actor.nodeRid, targetNodeGeneration: 2n
+  };
+  const seal = {
+    targetNodeRid: actor.nodeRid,
+    targetNodeGeneration: 2n,
+    senderRole: 'source',
+    relocation: { high: 7n, low: 9n },
+    coordinator: {
+      ownerId: 'actor-owner', leaseGeneration: 4n, nodeRid: actor.nodeRid, nodeGeneration: 2n,
+      expectedAuthorityStoreVersion: 'snapshot-v1'
+    },
+    actor: { actor, targetNodeGeneration: 2n, authorityOwnerGeneration: 3n, ownerLeaseGeneration: 4n },
+    session: {
+      sessionOwnerNodeRid: 'session-owner', sessionOwnerNodeGeneration: 1n,
+      sessionOwnerId: owner.ownerId, sessionOwnerLeaseGeneration: owner.leaseGeneration,
+      sessionRid: 'session', bindingGeneration: expectedBindingGeneration
+    }
+  };
+  const targets = new ZLinkRemoteActorPacketTargetStore({
+    actorManager: () => undefined,
+    streamBindingRuntime: () => bindingRuntime,
+    primaryNodeRid: () => 'session-owner',
+    spotRouterChannelIdForMesh: () => 'mesh'
+  });
+  targets.rememberActorTarget(boundActor, {
+    routerChannelId: 'mesh', targetNodeRid: actor.nodeRid,
+    spotId: 'old-spot', spotKind: framework.ZLinkSpotKind.User
+  });
+  assert.equal(targets.cachedTargetForActor(boundActor).spotId, 'old-spot');
+
+  assert.equal(await actorNode.sendService('session-owner', [statefulWire.encodeSessionRelocationSeal(seal)]), true);
+  assert.deepEqual((await records.next()).value, [42, 'infrastructure']);
+  assert.equal(frames.length, 0);
+  const staleWrites = [];
+  const staleBindings = new framework.ZLinkStreamBindingRuntime();
+  const staleStream = new framework.ZLinkManagedStream({
+    async submit(_rid, message) {
+      const frame = streamProtocol.decodeStreamFrame(message.data());
+      const header = streamProtocol.decodeStreamHeader(frame.header);
+      if (header.kind === streamProtocol.ZLinkStreamMessageKind.Send) staleWrites.push(header.name);
+    }
+  }, 'stale-session');
+  const staleContext = staleBindings.createSessionContext(staleStream);
+  await staleBindings.routes.bind(staleContext, {
+    actorId: actor.actorId,
+    ref: { ...actor, meshName: 'mesh', objectGeneration: actor.generation }
+  }, 'stale');
+  await sender(t, actorNode, undefined, staleBindings)
+    .send({ marker: 'joined' }).packetName('JoinNotice').submit();
+  assert.deepEqual(staleWrites, []);
+  assert.deepEqual((await records.next()).value, [36, 'application']);
+  assert.equal(frames.length, 1);
+  const push = streamProtocol.decodeStreamFrame(frames[0]);
+  assert.equal(streamProtocol.decodeStreamHeader(push.header).actorSlot, 1);
+  assert.deepEqual(JSON.parse(Buffer.from(push.payload).toString()), { marker: 'joined' });
+  assert.equal(targets.cachedTargetForActor(boundActor).spotId, 'old-spot');
+
+  assert.equal(await actorNode.sendService('session-owner', [statefulWire.encodeSessionRelocationRoute({
+    relocation: seal.relocation, coordinator: seal.coordinator,
+    senderRole: 'target', actor, session: seal.session, route
+  })]), true);
+  assert.deepEqual((await records.next()).value, [44, 'infrastructure']);
+  assert.equal(await bindingRuntime.find(actor.actorId), boundActor);
+  assert.equal(boundActor.ref.ownershipGeneration, 4n);
+  assert.equal(boundActor.ref.bindingGeneration, expectedBindingGeneration);
+  assert.equal(frames.length, 1);
+
+  // The committed tenure invalidates the old Spot hint. The new Actor owner's
+  // Entry dispatch follows its current membership for the next client packet.
+  const entry = targets.cachedTargetForActor(boundActor);
+  assert.equal(String(entry.targetNodeRid), actor.nodeRid);
+  assert.equal(entry.spotKind, framework.ZLinkSpotKind.Entry);
+  const packetTargets = [];
+  const delivery = { origin: 'remote', actorId: actor.actorId, parts: [], returnResponse: false };
+  const admission = resolveActorIngress(delivery, false, {
+    resolveActor: () => assert.fail('packet used the Entry membership'),
+    membership: {
+      resolveOwner: () => ({ nativeActorRef: boundActor.ref, meshName: 'mesh', spotId: 'zone-sw' }),
+      async dispatchToOwner(spotId, packet) {
+        assert.equal(packet, delivery);
+        packetTargets.push(spotId);
+      }
+    }
+  });
+  assert.equal(admission.kind, 'follow');
+  await admission.terminal;
+  assert.deepEqual(packetTargets, ['zone-sw']);
 });

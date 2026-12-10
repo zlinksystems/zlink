@@ -154,10 +154,9 @@ export class ZLinkBoundSessionService {
     const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
     if (route?.actorSlot === undefined) return false;
     const { stream } = route.context;
-    if (stream.submitBoundSessionInTurn === undefined) return false;
     const frame = ZLinkBindingMessage.fromOwned(streamFrameWithActorSlot(payload, route.actorSlot));
     try {
-      return await stream.submitBoundSessionInTurn(frame, channel, route);
+      return (await stream.submitBoundSessionInTurn(frame, channel, route)) !== false;
     } finally {
       frame.close();
     }

@@ -160,3 +160,27 @@ for (const [name, send] of Object.entries(operations)) {
     assert.equal(closed, true);
   });
 }
+
+test('in-turn STREAM fallback returns the socket completion without allocating a continuation', () => {
+  const pending = Promise.resolve();
+  const seen = [];
+  pending.then = function (onFulfilled, onRejected) {
+    seen.push(onFulfilled, onRejected);
+    return Promise.prototype.then.call(this, onFulfilled, onRejected);
+  };
+  const stream = new ZLinkManagedStream({
+    sendUnreliable: () => false,
+    submit: () => pending
+  }, 'session');
+  const frame = ZLinkBufferMessage.from(encodeActorBoundFrame(1, 'actor'));
+  try {
+    const result = stream.submitBoundSessionInTurn(frame, 7, {
+      actorSlot: 1,
+      context: { udpBindingGenerationForSlot: () => 9 }
+    });
+    assert.equal(seen.length, 0, 'zero per-push Promise continuations');
+    assert.equal(result, pending);
+  } finally {
+    frame.close();
+  }
+});
