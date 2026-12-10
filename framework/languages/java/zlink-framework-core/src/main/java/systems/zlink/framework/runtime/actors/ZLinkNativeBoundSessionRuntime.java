@@ -160,8 +160,15 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         @Override
         public ZLinkBoundSessionSendCall unreliable(int channel) {
             return new SendCall(
-                    spotNode, actorRuntime, actor, sourceNodeRid, sourceSessionRid, payload,
-                    options.withUnreliableChannel(channel), metadataPolicy, submitGate);
+                    spotNode,
+                    actorRuntime,
+                    actor,
+                    sourceNodeRid,
+                    sourceSessionRid,
+                    payload,
+                    options.withUnreliableChannel(channel),
+                    metadataPolicy,
+                    submitGate);
         }
 
         @Override
@@ -180,13 +187,17 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                     message.close();
                 }
                 Message frame = Message.from(frameBytes);
-                return submitBoundSessionFrame(spotNode, currentActorRef, frame, options.unreliableChannel());
+                return submitBoundSessionFrame(
+                        spotNode, currentActorRef, frame, options.unreliableChannel());
             }
         }
     }
 
     private static CompletionStage<Void> submitBoundSessionFrame(
-            ZLinkInternalSpotNode spotNode, ZLinkBackendActorRef actorRef, Message frame, int channel) {
+            ZLinkInternalSpotNode spotNode,
+            ZLinkBackendActorRef actorRef,
+            Message frame,
+            int channel) {
         if (spotNode.hasRemoteActorBoundSessionRoute(actorRef)) {
             CompletionStage<Void> submission;
             try {
@@ -205,9 +216,11 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
         CompletionStage<Void> submission;
         try {
-            submission = channel < 0
-                    ? spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame))
-                    : spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame), channel);
+            submission =
+                    channel < 0
+                            ? spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame))
+                            : spotNode.sendLocalActorBoundSessionAsync(
+                                    actorRef, List.of(frame), channel);
         } catch (RuntimeException failure) {
             frame.close();
             return CompletableFuture.failedFuture(failure);

@@ -532,7 +532,9 @@ public sealed class ServiceWireSessionRelocationCodecTests
 
     private static byte[] ReadGolden(string name, string section = "canonical")
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/session-relocation-barrier-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/session-relocation-barrier-v1.json"
+        );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var fixture = document
             .RootElement.GetProperty(section)

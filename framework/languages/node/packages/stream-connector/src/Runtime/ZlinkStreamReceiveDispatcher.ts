@@ -28,9 +28,7 @@ import {
  * transport errors.
  */
 export function closeReasonFor(error: ZlinkStreamError): ZlinkStreamCloseReason {
-  return error.code === ZlinkStreamErrorCode.FrameDecodeFailed
-    ? 'ProtocolError'
-    : 'TransportError';
+  return error.code === ZlinkStreamErrorCode.FrameDecodeFailed ? 'ProtocolError' : 'TransportError';
 }
 
 /** A receive failure that ends the connection; {@link closeReasonFor} names its reason. */

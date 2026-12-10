@@ -34,7 +34,8 @@ void open_gate ()
         gate_source.set_value ();
 }
 
-template <typename Predicate> void require_within (std::chrono::seconds limit, const char *what, Predicate predicate)
+template <typename Predicate>
+void require_within (std::chrono::seconds limit, const char *what, Predicate predicate)
 {
     const auto deadline = std::chrono::steady_clock::now () + limit;
     while (!predicate ()) {
@@ -50,8 +51,9 @@ class session_t final : public fw::packet_stream_session_t
     fw::task_t<void> on_connected (fw::stream_t &) override { co_return; }
     fw::task_t<void> on_disconnected (fw::stream_t &) override { co_return; }
     fw::task_t<void> on_error (fw::stream_t &, const fw::stream_error_t &) override { co_return; }
-    fw::task_t<void>
-    on_packet (fw::stream_t &, const fw::session_message_context_t &, const fw::message_t &) override
+    fw::task_t<void> on_packet (fw::stream_t &,
+                                const fw::session_message_context_t &,
+                                const fw::message_t &) override
     {
         ++entered;
         gate.wait (); // the first packet blocks its worker; later packets queue behind it
@@ -90,7 +92,9 @@ int main (int argc, char **argv)
         auto app = fw::app_t::create ();
         auto &options = app.add_zlink_framework ();
         options.configure_inbound_dispatch ().set_max_queued_application_jobs (queue_capacity);
-        options.add_stream_node ("clients").bind ("tcp://127.0.0.1:0").register_session<session_t> ();
+        options.add_stream_node ("clients")
+          .bind ("tcp://127.0.0.1:0")
+          .register_session<session_t> ();
         auto service = std::make_unique<observer_t> ();
         auto *observer = service.get ();
         auto started = observer->started.get_future ();
@@ -117,7 +121,9 @@ int main (int argc, char **argv)
         fw::test::wait_for_serving (*observer->services);
         const auto endpoint =
           observer->runtime->listener_status (fw::listener_kind_t::stream, "clients").endpoint;
-        const auto queue = [&] { return observer->runtime->status ().capacity.application_job_queue; };
+        const auto queue = [&] {
+            return observer->runtime->status ().capacity.application_job_queue;
+        };
 
         zlink::stream_connector::connector_options_t connector_options;
         connector_options.endpoint = endpoint;
@@ -140,9 +146,8 @@ int main (int argc, char **argv)
 
         if (check_idle_return) {
             // The last packet uses the sole permit while the first handler is blocked.
-            require_within (10s, "last packet queued", [&] {
-                return queue ().queued_application_jobs == 1;
-            });
+            require_within (10s, "last packet queued",
+                            [&] { return queue ().queued_application_jobs == 1; });
         } else {
             // The queue fills to capacity while there are still packets to pull.
             require_within (10s, "permits saturated", [&] {
@@ -160,16 +165,18 @@ int main (int argc, char **argv)
         }
 
         open_gate ();
-        require_within (20s, "all packets handled", [&] { return entered.load () == packet_count; });
+        require_within (20s, "all packets handled",
+                        [&] { return entered.load () == packet_count; });
         require_within (10s, "permits returned", [&] {
             const auto status = queue ();
             return status.permits_in_use == 0 && status.reserved_supply_permits == 0;
         });
         const auto drained = queue ();
-        std::cout << "packets=" << entered.load () << " peak_permits=" << drained.peak_permits_in_use
-                  << " waits=" << drained.capacity_wait_count << " permits_in_use="
-                  << drained.permits_in_use << " reserved_supply=" << drained.reserved_supply_permits
-                  << std::endl;
+        std::cout << "packets=" << entered.load ()
+                  << " peak_permits=" << drained.peak_permits_in_use
+                  << " waits=" << drained.capacity_wait_count
+                  << " permits_in_use=" << drained.permits_in_use
+                  << " reserved_supply=" << drained.reserved_supply_permits << std::endl;
         (void) connector.close ();
         std::cout << "PASS\n";
         return 0;

@@ -264,8 +264,8 @@ int verify_typed_connection_setup ()
         return failure;
     if (const int failure = verify_connection_callbacks (); failure != 0)
         return failure;
-    return verify_wait_observations (context, endpoint, compressed_send_seen, uncompressed_send_seen,
-                                     server_thread, options, connector);
+    return verify_wait_observations (context, endpoint, compressed_send_seen,
+                                     uncompressed_send_seen, server_thread, options, connector);
 }
 
 int verify_typed_send_and_request (zlink::context_t &context,

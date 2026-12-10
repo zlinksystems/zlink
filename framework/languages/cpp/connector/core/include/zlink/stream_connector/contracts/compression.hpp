@@ -16,7 +16,8 @@ class compression_codec_t
 
     virtual std::vector<std::uint8_t> compress (const std::vector<std::uint8_t> &payload) const = 0;
     /// Decodes a payload using the size encoded by the compression format.
-    virtual std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload) const = 0;
+    virtual std::vector<std::uint8_t>
+    decompress (const std::vector<std::uint8_t> &payload) const = 0;
 };
 
 std::shared_ptr<const compression_codec_t> lz4_compression_codec ();

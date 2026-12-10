@@ -1071,10 +1071,7 @@ public sealed class MeshApplicationWorkerTests
             }
             if (firstRequest)
                 Assert.False(requests[0].IsCompleted);
-            await AssertNoPermitsInUseAsync(
-                jobs,
-                () => target.Status().PendingApplicationMessages
-            );
+            await AssertNoPermitsInUseAsync(jobs, () => target.Status().PendingApplicationMessages);
         }
         finally
         {

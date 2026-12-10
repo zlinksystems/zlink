@@ -63,13 +63,15 @@ internal sealed class ZLinkManagedStream : IZLinkStream
                 if (!ZLinkStreamFrameCodec.TryDecode(frame, out var header, out _))
                     throw new InvalidOperationException("Unreliable STREAM frame is invalid.");
 
-                if (_socket.TrySendUnreliable(
-                    _routingId,
-                    channel,
-                    bindingGeneration,
-                    checked((ushort)header.Length),
-                    frame[ZLinkStreamFrameCodec.PrefixSize..]
-                ))
+                if (
+                    _socket.TrySendUnreliable(
+                        _routingId,
+                        channel,
+                        bindingGeneration,
+                        checked((ushort)header.Length),
+                        frame[ZLinkStreamFrameCodec.PrefixSize..]
+                    )
+                )
                 {
                     payload.Dispose();
                     return Task.CompletedTask;

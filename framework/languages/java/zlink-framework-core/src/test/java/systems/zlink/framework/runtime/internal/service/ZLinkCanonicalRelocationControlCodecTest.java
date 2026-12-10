@@ -9,11 +9,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 final class ZLinkCanonicalRelocationControlCodecTest {
     @Test

@@ -967,9 +967,12 @@ final class ZLinkCanonicalRelocationStateMachine
                 case ServiceWireConstants.COMMAND_RELOCATION_PREPARE -> {
                     if (target.actorJoin() != null) {
                         yield receiveCanonicalRecord(
-                                () -> claimPrepare(
-                                        transportSource, requestSequence, encoded,
-                                        prepareArrivalTime()));
+                                () ->
+                                        claimPrepare(
+                                                transportSource,
+                                                requestSequence,
+                                                encoded,
+                                                prepareArrivalTime()));
                     }
                     yield onPrepare(
                             transportSource,
@@ -1056,8 +1059,9 @@ final class ZLinkCanonicalRelocationStateMachine
         var fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
         var selection = stateLane.runAsync(() -> selectPrepare(fence, prepare, arrivedAt));
         return selection.thenComposeAsync(
-                selected -> continuePrepare(
-                        transportSource, prepare, requestSequence != null, fence, selected),
+                selected ->
+                        continuePrepare(
+                                transportSource, prepare, requestSequence != null, fence, selected),
                 ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
@@ -1106,11 +1110,13 @@ final class ZLinkCanonicalRelocationStateMachine
                     fence.id(),
                     arrivedAt,
                     attempt.terminal(),
-                    () -> discardTarget(
-                            fence, attempt,
-                            new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "canonical relocation target was superseded")));
+                    () ->
+                            discardTarget(
+                                    fence,
+                                    attempt,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                            "canonical relocation target was superseded")));
         } catch (RuntimeException failure) {
             return failed(failure);
         }
@@ -1333,7 +1339,9 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<Void> prepareTarget(
-            ZLinkCanonicalRelocationProtocol.Prepare prepare, TargetAttempt attempt, boolean claimed) {
+            ZLinkCanonicalRelocationProtocol.Prepare prepare,
+            TargetAttempt attempt,
+            boolean claimed) {
         CompletableFuture<Void> securedRoutes = new CompletableFuture<>();
         attempt.ready()
                 .whenComplete(
@@ -1451,13 +1459,13 @@ final class ZLinkCanonicalRelocationStateMachine
                     }
                 });
         allRoutes.whenComplete(
-                        (ignored, failure) -> {
-                            if (failure == null) {
-                                securedRoutes.complete(null);
-                            } else {
-                                securedRoutes.completeExceptionally(failure);
-                            }
-                        });
+                (ignored, failure) -> {
+                    if (failure == null) {
+                        securedRoutes.complete(null);
+                    } else {
+                        securedRoutes.completeExceptionally(failure);
+                    }
+                });
         if (!claimed) scheduleSourceDeadline(attempt, securedRoutes);
         return securedRoutes;
     }

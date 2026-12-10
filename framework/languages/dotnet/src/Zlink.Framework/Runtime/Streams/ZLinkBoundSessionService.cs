@@ -49,7 +49,13 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
             message,
             runtime.Registration.Codecs
         );
-        var result = await SubmitFrameAsync(actorId, route, frame, unreliableChannel, cancellationToken)
+        var result = await SubmitFrameAsync(
+                actorId,
+                route,
+                frame,
+                unreliableChannel,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
             TraceSent(actorId, packetName, frame, route.SessionRid);

@@ -215,41 +215,45 @@ final class ZLinkStreamRuntimeIngressTest {
         var tokens = ConnectTokenFixture.options(key, previous, ConnectTokenFixture.SPOT);
         var callOrder = new ArrayList<String>();
         var transferred = new ArrayList<byte[]>();
-        var stream = new FakeStream() {
-            @Override
-            public void configureUdp(byte[] current, byte[] previousKey, long protocol, String address) {
-                assertArrayEquals(key, current);
-                assertArrayEquals(previous, previousKey);
-                assertEquals(ConnectTokenFixture.PROTOCOL, protocol);
-                assertEquals(ConnectTokenFixture.SPOT, address);
-                transferred.add(current);
-                transferred.add(previousKey);
-                callOrder.add("configureUdp");
-            }
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public void configureUdp(
+                            byte[] current, byte[] previousKey, long protocol, String address) {
+                        assertArrayEquals(key, current);
+                        assertArrayEquals(previous, previousKey);
+                        assertEquals(ConnectTokenFixture.PROTOCOL, protocol);
+                        assertEquals(ConnectTokenFixture.SPOT, address);
+                        transferred.add(current);
+                        transferred.add(previousKey);
+                        callOrder.add("configureUdp");
+                    }
 
-            @Override
-            public void bind(String endpoint) {
-                callOrder.add(endpoint);
-            }
+                    @Override
+                    public void bind(String endpoint) {
+                        callOrder.add(endpoint);
+                    }
 
-            @Override
-            public String lastEndpoint() {
-                return callOrder.getLast().equals(udp) ? udpBound : fallback;
-            }
-        };
+                    @Override
+                    public String lastEndpoint() {
+                        return callOrder.getLast().equals(udp) ? udpBound : fallback;
+                    }
+                };
         var options = new DefaultZLinkFrameworkOptions();
-        var builder = options.addStreamNode("stream")
-                .bind("UDP://127.0.0.1:0")
-                .setTlsServer("certificate.pem", "key.pem")
-                .setFallbackEndpoint("TLS://127.0.0.1:40002")
-                .registerSession(TestSession.class)
-                .authenticationPacketName("Login")
-                .connectTokenVerification(tokens);
+        var builder =
+                options.addStreamNode("stream")
+                        .bind("UDP://127.0.0.1:0")
+                        .setTlsServer("certificate.pem", "key.pem")
+                        .setFallbackEndpoint("TLS://127.0.0.1:40002")
+                        .registerSession(TestSession.class)
+                        .authenticationPacketName("Login")
+                        .connectTokenVerification(tokens);
         if (explicitFallbackBind) {
             builder.bind(fallback);
-            var failure = assertThrows(
-                    systems.zlink.framework.errors.ZLinkConfigurationException.class,
-                    options::validate);
+            var failure =
+                    assertThrows(
+                            systems.zlink.framework.errors.ZLinkConfigurationException.class,
+                            options::validate);
             assertTrue(failure.getMessage().contains("fallback is also an explicit bind"));
             return;
         }
@@ -259,7 +263,8 @@ final class ZLinkStreamRuntimeIngressTest {
         runtimes.add(runtime);
 
         assertEquals(List.of("configureUdp", udp, fallback), callOrder);
-        assertEquals(udpBound, runtime.boundListenerEndpoint(registration.streamNodes().getFirst()));
+        assertEquals(
+                udpBound, runtime.boundListenerEndpoint(registration.streamNodes().getFirst()));
         for (byte[] copy : transferred) {
             assertArrayEquals(new byte[32], copy);
         }
@@ -291,11 +296,12 @@ final class ZLinkStreamRuntimeIngressTest {
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokenOptions);
         options.validate();
-        var udp = new FakeStream() {
-            @Override
-            public void configureUdp(byte[] current, byte[] previous, long protocol, String address) {}
-
-        };
+        var udp =
+                new FakeStream() {
+                    @Override
+                    public void configureUdp(
+                            byte[] current, byte[] previous, long protocol, String address) {}
+                };
         var tls = new FakeStream();
         var sockets = List.of(udp, tls).iterator();
         var registration = options.registration();
@@ -309,15 +315,18 @@ final class ZLinkStreamRuntimeIngressTest {
         try {
             actors.setMeshName(MESH);
             actors.getOrCreateLocalActor(TOKEN_ACTOR.actorId(), ZLinkActor.class)
-                    .toCompletableFuture().get(5, TimeUnit.SECONDS).orElseThrow();
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS)
+                    .orElseThrow();
             var runtime = start(new FakeProvider(sockets::next), registration, actors);
             runtimes.add(runtime);
 
             udp.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             tls.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
             assertEquals(2, TestSession.created.size());
-            assertTrue(TestSession.created.stream()
-                    .allMatch(session -> !((TokenSession) session).verified));
+            assertTrue(
+                    TestSession.created.stream()
+                            .allMatch(session -> !((TokenSession) session).verified));
 
             int winner = udpWins ? 0 : 1;
             int loser = 1 - winner;
@@ -327,15 +336,21 @@ final class ZLinkStreamRuntimeIngressTest {
             RoutingId loserPeer = loserSession.context().routingId().orElseThrow();
             if (closeLoserBeforeLogin) {
                 var losingSocket = udpWins ? tls : udp;
-                losingSocket.errorHandler.handle(loserPeer, MonitorEventType.DISCONNECTED, 0, "closed");
+                losingSocket.errorHandler.handle(
+                        loserPeer, MonitorEventType.DISCONNECTED, 0, "closed");
                 TestSession.created.get(loser).transportClosed.get(5, TimeUnit.SECONDS);
                 loserPeer = RoutingId.from("another-peer");
-                losingSocket.errorHandler.handle(loserPeer, MonitorEventType.CONNECTION_READY, 0, "ready");
+                losingSocket.errorHandler.handle(
+                        loserPeer, MonitorEventType.CONNECTION_READY, 0, "ready");
                 loserSession = (TokenSession) TestSession.created.getLast();
             }
 
-            byte[] token = ConnectTokenFixture.issue(key, ConnectTokenFixture.CLIENT,
-                    ConnectTokenFixture.SPOT, Instant.now());
+            byte[] token =
+                    ConnectTokenFixture.issue(
+                            key,
+                            ConnectTokenFixture.CLIENT,
+                            ConnectTokenFixture.SPOT,
+                            Instant.now());
             var streamNodes = registration.streamNodes();
             dispatchTokenLogin(runtime, streamNodes.get(winner), winnerPeer, token);
             assertTrue(winnerSession.verified);
@@ -359,7 +374,8 @@ final class ZLinkStreamRuntimeIngressTest {
         var login = new TokenLogin(Base64.getEncoder().encodeToString(token));
         try (Message body = Message.from(new ObjectMapper().writeValueAsBytes(login))) {
             runtime.dispatchToSession(node, peer, ConnectTokenFixture.LOGIN, body)
-                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -368,35 +384,59 @@ final class ZLinkStreamRuntimeIngressTest {
             throws Exception {
         var stream = new FakeStream();
         try (var metrics =
-                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe.install()) {
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
+                        .install()) {
             var runtime = start(stream, 0);
             runtimes.add(runtime);
             stream.enqueue(PEER_A, frame("initial", "{}"));
             var session = TestSession.connected.get(5, TimeUnit.SECONDS);
             var completed = new AtomicInteger();
-            stream.enqueuePacket(PEER_A, frame("stale-session", "{}"), completed,
+            stream.enqueuePacket(
+                    PEER_A,
+                    frame("stale-session", "{}"),
+                    completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 1, 2, true));
-            var slotted = new ZLinkStreamHeader(
-                    ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.JSON,
-                    EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED), Optional.empty(),
-                    "unknown-slot", Map.of()).withActorSlot(1);
-            stream.enqueuePacket(PEER_A,
-                    ZLinkStreamFrameCodec.encode(slotted, new byte[] {'{', '}'}), completed,
+            var slotted =
+                    new ZLinkStreamHeader(
+                                    ZLinkStreamMessageKind.SEND,
+                                    ZLinkStreamCodec.JSON,
+                                    EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED),
+                                    Optional.empty(),
+                                    "unknown-slot",
+                                    Map.of())
+                            .withActorSlot(1);
+            stream.enqueuePacket(
+                    PEER_A,
+                    ZLinkStreamFrameCodec.encode(slotted, new byte[] {'{', '}'}),
+                    completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(2, 1, 2, true));
-            stream.enqueuePacket(PEER_A, frame("unreliable", "{}"), completed,
+            stream.enqueuePacket(
+                    PEER_A,
+                    frame("unreliable", "{}"),
+                    completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(3, 0, 2, true));
-            var request = new ZLinkStreamHeader(
-                    ZLinkStreamMessageKind.REQUEST, ZLinkStreamCodec.JSON, null,
-                    Optional.of(5L), "unreliable-request", Map.of());
-            stream.enqueuePacket(PEER_A,
-                    ZLinkStreamFrameCodec.encode(request, new byte[] {'{', '}'}), completed,
+            var request =
+                    new ZLinkStreamHeader(
+                            ZLinkStreamMessageKind.REQUEST,
+                            ZLinkStreamCodec.JSON,
+                            null,
+                            Optional.of(5L),
+                            "unreliable-request",
+                            Map.of());
+            stream.enqueuePacket(
+                    PEER_A,
+                    ZLinkStreamFrameCodec.encode(request, new byte[] {'{', '}'}),
+                    completed,
                     new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(4, 0, 2, true));
             awaitCondition(() -> completed.get() == 4, "UDP records were not released");
             assertEquals(List.of("initial", "unreliable"), session.packetNames);
             assertFalse(session.transportClosed.isDone());
-            var drops = metrics.samples.stream()
-                    .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
-                    .toList();
+            var drops =
+                    metrics.samples.stream()
+                            .filter(
+                                    sample ->
+                                            sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .toList();
             assertEquals(3.0, drops.stream().mapToDouble(sample -> sample.value()).sum());
             assertEquals(
                     List.of("invalid_kind", "stale_binding", "stale_binding"),
@@ -408,17 +448,30 @@ final class ZLinkStreamRuntimeIngressTest {
     void unreliableSendDropsReservedNamesBeforeApplicationDispatch() throws Exception {
         var stream = new FakeStream();
         try (var metrics =
-                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe.install()) {
-            var runtime = start(stream, 0, 65536, registration ->
-                    registration.streamNodes().getFirst().authenticationPacketName("Login"));
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
+                        .install()) {
+            var runtime =
+                    start(
+                            stream,
+                            0,
+                            65536,
+                            registration ->
+                                    registration
+                                            .streamNodes()
+                                            .getFirst()
+                                            .authenticationPacketName("Login"));
             runtimes.add(runtime);
             stream.enqueue(PEER_A, frame("initial", "{}"));
             var session = TestSession.connected.get(5, TimeUnit.SECONDS);
             var completed = new AtomicInteger();
-            var info = new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 2, true);
+            var info =
+                    new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 2, true);
             stream.enqueuePacket(PEER_A, frame("Login", "{}"), completed, info);
-            stream.enqueuePacket(PEER_A,
-                    frame(ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET, "{}"), completed, info);
+            stream.enqueuePacket(
+                    PEER_A,
+                    frame(ZLinkStreamAdmissionQueueSupport.ENQUEUE_PACKET, "{}"),
+                    completed,
+                    info);
             stream.enqueuePacket(PEER_A, frame("application", "{}"), completed, info);
             awaitCondition(() -> completed.get() == 3, "UDP records were not released");
             assertEquals(List.of("initial", "application"), session.packetNames);
@@ -426,7 +479,9 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(
                     List.of("invalid_kind", "invalid_kind"),
                     metrics.samples.stream()
-                            .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .filter(
+                                    sample ->
+                                            sample.name().equals("zlink.stream.unreliable.dropped"))
                             .map(sample -> sample.tags().get("reason"))
                             .toList());
         }
@@ -4112,7 +4167,9 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private ZLinkStreamRuntime start(
-            FakeProvider provider, ZLinkFrameworkRegistration registration, ZLinkActorRuntime actors) {
+            FakeProvider provider,
+            ZLinkFrameworkRegistration registration,
+            ZLinkActorRuntime actors) {
         lastRegistration = registration;
         return new ZLinkStreamRuntime(
                         provider,
@@ -4469,9 +4526,13 @@ final class ZLinkStreamRuntimeIngressTest {
         public CompletionStage<Void> onDispatch(
                 ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
             var login = payload.decode(TokenLogin.class);
-            verified = context().connectTokens()
-                    .tryVerify(Base64.getDecoder().decode(login.token()), ConnectTokenFixture.CLIENT)
-                    .isPresent();
+            verified =
+                    context()
+                            .connectTokens()
+                            .tryVerify(
+                                    Base64.getDecoder().decode(login.token()),
+                                    ConnectTokenFixture.CLIENT)
+                            .isPresent();
             if (!verified) {
                 return CompletableFuture.completedFuture(null);
             }
@@ -4623,7 +4684,9 @@ final class ZLinkStreamRuntimeIngressTest {
         }
 
         private void enqueuePacket(
-                RoutingId routingId, byte[] bytes, AtomicInteger ownerCloses,
+                RoutingId routingId,
+                byte[] bytes,
+                AtomicInteger ownerCloses,
                 systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo udpInfo) {
             ByteBuffer encoded = ByteBuffer.wrap(bytes);
             int headerSize =
@@ -4850,7 +4913,10 @@ final class ZLinkStreamRuntimeIngressTest {
 
         @Override
         public ZLinkBackendActorBindOperation bindActor(
-                RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+                RoutingId sessionRid,
+                ZLinkBackendActorRef actor,
+                int actorSlot,
+                int udpGeneration) {
             return bindActor(sessionRid, actor);
         }
 

@@ -741,8 +741,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     // A readiness source is supplied only to the fresh attempt that may take Join preparation.
     using actor_join_relocation_prepare_validator_t =
       std::function<task_t<std::optional<result_t<void>>> (
-        const protocol::relocation_prepare_t &, std::chrono::steady_clock::time_point,
-        std::chrono::steady_clock::time_point, std::shared_ptr<task_completion_source_t<void>>)>;
+        const protocol::relocation_prepare_t &,
+        std::chrono::steady_clock::time_point,
+        std::chrono::steady_clock::time_point,
+        std::shared_ptr<task_completion_source_t<void>>)>;
     using actor_join_recovery_consumer_t =
       std::function<task_t<bool> (stateful::frozen_object_state_t &,
                                   const stateful::object_ref_t &,

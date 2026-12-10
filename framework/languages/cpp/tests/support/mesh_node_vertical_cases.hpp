@@ -46,4 +46,7 @@ void verify_peer_intent_ids_and_callback_lifetime ();
 void verify_repeated_mesh_connect_keeps_one_physical_connection ();
 } // namespace framework_mesh_node_vertical_tests
 
-namespace framework_mesh_node_vertical_tests { void verify_active_actor_inventory_filter (); }
+namespace framework_mesh_node_vertical_tests
+{
+void verify_active_actor_inventory_filter ();
+}

@@ -19,25 +19,17 @@ public sealed class ControllableTimeProviderTests
         using var barrier = new Barrier(2);
         var workers = Enumerable
             .Range(0, 2)
-            .Select(_ =>
-                new Thread(() =>
+            .Select(_ => new Thread(() =>
+            {
+                for (var i = 0; i < Iterations; i++)
                 {
-                    for (var i = 0; i < Iterations; i++)
-                    {
-                        barrier.SignalAndWait();
-                        clocks[i]
-                            .CreateTimer(
-                                static _ => { },
-                                null,
-                                dueTime,
-                                Timeout.InfiniteTimeSpan
-                            );
-                    }
-                })
-                {
-                    IsBackground = true,
+                    barrier.SignalAndWait();
+                    clocks[i].CreateTimer(static _ => { }, null, dueTime, Timeout.InfiniteTimeSpan);
                 }
-            )
+            })
+            {
+                IsBackground = true,
+            })
             .ToArray();
         foreach (var worker in workers)
             worker.Start();

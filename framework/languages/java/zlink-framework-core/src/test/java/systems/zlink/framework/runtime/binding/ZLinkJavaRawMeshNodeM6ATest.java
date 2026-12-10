@@ -2361,15 +2361,13 @@ final class ZLinkJavaRawMeshNodeM6ATest {
 
     private static byte[] canonicalRelocationCommand(int command) throws Exception {
         Path fixture = ZLinkWireFiles.golden("relocation-control-v1.json");
-        var canonical =
-                new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
+        var canonical = new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
         for (var entry : canonical) {
             if (entry.path("command").asInt() == command) {
                 return HexFormat.of().parseHex(entry.path("hex").asText());
             }
         }
-        throw new IllegalStateException(
-                "canonical relocation command is unavailable: " + command);
+        throw new IllegalStateException("canonical relocation command is unavailable: " + command);
     }
 
     private static MeshPeerEntry awaitState(ZLinkJavaRawMeshNode node, MeshPeerState state)

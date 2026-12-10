@@ -45,6 +45,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
@@ -62,8 +64,6 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -463,14 +463,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         relocationStore,
                         sourceRetention);
 
-        var targetNow =
-                new AtomicReference<>(latePrepare == null ? Instant.now() : Instant.EPOCH);
+        var targetNow = new AtomicReference<>(latePrepare == null ? Instant.now() : Instant.EPOCH);
         var atArrival = new ThreadLocal<Runnable>();
         var raceAtArrival = new AtomicReference<Runnable>();
         var beginPrepareReached = new CompletableFuture<Void>();
         var releaseAssembly = new CompletableFuture<Void>();
-        var targetConstruction = new ZLinkFrameworkRuntimeTestAccess.Construction()
-                .spotTimerExecutor(scheduler);
+        var targetConstruction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction().spotTimerExecutor(scheduler);
         if (latePrepare != null) {
             InstantSource clock =
                     () -> {
@@ -758,7 +757,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
 
                         @Override
                         public CompletionStage<Boolean> beginPrepare(
-                                UUID id, Instant arrivedAt, CompletionStage<Void> terminal,
+                                UUID id,
+                                Instant arrivedAt,
+                                CompletionStage<Void> terminal,
                                 Runnable superseded) {
                             boolean holdAssembly = holdFirstPrepare.getAndSet(false);
                             var begun = endpoint.beginPrepare(id, arrivedAt, terminal, superseded);
@@ -905,7 +906,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     sourceQueue.enqueueRelocatable(
                             actorRecord("B1"),
                             () -> {
-                                if ((scheduler != null && (raceExpiry || delayTargetLane || !Boolean.FALSE.equals(latePrepare)))
+                                if ((scheduler != null
+                                                && (raceExpiry
+                                                        || delayTargetLane
+                                                        || !Boolean.FALSE.equals(latePrepare)))
                                         || scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                                     EVENTS.add("source.replay:B1");
                                     return CompletableFuture.completedFuture(null);
@@ -1094,10 +1098,12 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             if (delayTargetLane) {
                 targetNow.set(preparationDeadline.minusNanos(1));
                 var occupied = new CompletableFuture<Void>();
-                assertTrue(prepareLane.tryPost(() -> {
-                    occupied.complete(null);
-                    return releaseTargetLane;
-                }));
+                assertTrue(
+                        prepareLane.tryPost(
+                                () -> {
+                                    occupied.complete(null);
+                                    return releaseTargetLane;
+                                }));
                 occupied.get(4, TimeUnit.SECONDS);
             }
             activeTurn.complete(null);
@@ -1174,13 +1180,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                     var lateResult = link.prepareLateAttempt().get(4, TimeUnit.SECONDS);
                     assertAll(
-                            () -> assertEquals(
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    lateResult,
-                                    "a PREPARE received after expiry must fail at admission"),
-                            () -> assertTrue(
-                                    targetJoin.findPrewarm(relocationId).isPresent(),
-                                    "a rejected attempt must preserve the first preparation"));
+                            () ->
+                                    assertEquals(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                            lateResult,
+                                            "a PREPARE received after expiry must fail at admission"),
+                            () ->
+                                    assertTrue(
+                                            targetJoin.findPrewarm(relocationId).isPresent(),
+                                            "a rejected attempt must preserve the first preparation"));
                 }
                 assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                 assertFalse(EVENTS.contains("target.stage.enter"));
@@ -2303,9 +2311,14 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             CompletionStage<byte[]> reply;
                                             atArrival.set(raceAtArrival.getAndSet(null));
                                             try {
-                                                reply = peer.get().apply(
-                                                        descriptor.rid(), 1L,
-                                                        Byte.toUnsignedInt(command[3]), command);
+                                                reply =
+                                                        peer.get()
+                                                                .apply(
+                                                                        descriptor.rid(),
+                                                                        1L,
+                                                                        Byte.toUnsignedInt(
+                                                                                command[3]),
+                                                                        command);
                                             } finally {
                                                 atArrival.remove();
                                             }

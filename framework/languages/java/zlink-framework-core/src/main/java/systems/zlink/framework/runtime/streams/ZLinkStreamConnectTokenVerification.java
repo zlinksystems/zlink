@@ -49,9 +49,9 @@ final class ZLinkStreamConnectTokenVerification {
     private final ConsumptionRecord record;
 
     /**
-     * Shares the consumption record with started nodes that verify the same Spot address,
-     * current key and protocol ID. The authentication handler reserves and settles tokens
-     * in this record for UDP and secure STREAM transports alike.
+     * Shares the consumption record with started nodes that verify the same Spot address, current
+     * key and protocol ID. The authentication handler reserves and settles tokens in this record
+     * for UDP and secure STREAM transports alike.
      */
     ZLinkStreamConnectTokenVerification(
             ZLinkConnectTokenVerificationOptions options,

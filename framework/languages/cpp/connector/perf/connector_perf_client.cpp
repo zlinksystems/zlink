@@ -209,8 +209,8 @@ zlink::message_t make_server_frame (zlink::stream_connector::message_kind_t kind
     header.name = std::move (name);
     auto header_bytes = zlink::stream_connector::detail::header_codec_t{}.encode (header);
     std::vector<std::uint8_t> payload_bytes (payload.begin (), payload.end ());
-    auto frame = zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (),
-                                                                         payload_bytes);
+    auto frame =
+      zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (), payload_bytes);
     return zlink::message_t::from (std::string (frame.value ().begin (), frame.value ().end ()));
 }
 

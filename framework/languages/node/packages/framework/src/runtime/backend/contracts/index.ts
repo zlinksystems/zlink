@@ -748,10 +748,17 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
   maxMessageSize: number;
   setTlsServer(cert: string, key: string, requireClientCert?: boolean): void;
   configureUdp?(
-    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress: string
+    key: Uint8Array,
+    previousKey: Uint8Array | undefined,
+    protocolId: bigint,
+    publicAddress: string
   ): void;
   sendUnreliable?(
-    rid: RoutingId, channel: number, generation: number, headerLength: number, body: Uint8Array
+    rid: RoutingId,
+    channel: number,
+    generation: number,
+    headerLength: number,
+    body: Uint8Array
   ): boolean;
   recvPacket(packet: ZLinkBackendStreamPacket, flags?: ZLinkBackendRecvFlags): boolean;
   send(

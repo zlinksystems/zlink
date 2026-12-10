@@ -333,8 +333,8 @@ int verify_write_failure_and_close ()
         std::optional<zlink::stream_connector::error_code_t> request_code;
         zlink::stream_connector::detail::submit_request_async (
           state,
-           zlink::stream_connector::packet_t{.name = "invalid.request",
-                                             .metadata = invalid_metadata},
+          zlink::stream_connector::packet_t{.name = "invalid.request",
+                                            .metadata = invalid_metadata},
           std::chrono::seconds (1),
           [&] (zlink::stream_connector::result_t<zlink::stream_connector::detail::request_reply_t>
                  result) {
@@ -343,8 +343,8 @@ int verify_write_failure_and_close ()
           },
           /*deliver_direct=*/false);
         report_connector
-          .send (zlink::stream_connector::packet_t{.name = "invalid.send",
-                                                   .metadata = invalid_metadata})
+          .send (
+            zlink::stream_connector::packet_t{.name = "invalid.send", .metadata = invalid_metadata})
           .submit ();
         const bool request_finished = request_done.wait_for (std::chrono::seconds (5));
         /* Check completion after the write invokes its error callback directly. */

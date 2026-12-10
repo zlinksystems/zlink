@@ -89,8 +89,7 @@ final class ConnectTokenFixture {
                 issuedAt);
     }
 
-    static byte[] issue(
-            Path library, byte[] key, long clientId, String address, Instant issuedAt)
+    static byte[] issue(Path library, byte[] key, long clientId, String address, Instant issuedAt)
             throws Throwable {
         assertTrue(Files.isRegularFile(library), "Core UDP issuer missing at " + library);
         try (Arena arena = Arena.ofConfined()) {
@@ -167,8 +166,8 @@ final class ConnectTokenFixture {
                                                     (ZLinkBackendActorBindOperation)
                                                             timeout -> bind;
                                             case "admitActorBound" ->
-                                                    java.lang.reflect.InvocationHandler.invokeDefault(
-                                                            proxy, method, args);
+                                                    java.lang.reflect.InvocationHandler
+                                                            .invokeDefault(proxy, method, args);
                                             case "sendAsync", "replyAsync" ->
                                                     CompletableFuture.completedFuture(null);
                                             case "publishBoundActor" -> null;

@@ -373,11 +373,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
    * `maxMessageSize` is the STREAM node's MaxMessageSize (0 or below: unlimited). It is the only
    * bound on a decompressed payload.
    */
-  payloadForHeader(
-    header: ZLinkStreamFrameHeader,
-    payload: Message,
-    maxMessageSize = 0
-  ): Message {
+  payloadForHeader(header: ZLinkStreamFrameHeader, payload: Message, maxMessageSize = 0): Message {
     if ((header.flags & ZLinkStreamHeaderFlags.PayloadCompressed) === 0) {
       return payload;
     }
@@ -421,7 +417,10 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   }
 
   bindLocal(
-    actor: DefaultZLinkSessionActor, token: string, actorSlot?: number, generation?: number
+    actor: DefaultZLinkSessionActor,
+    token: string,
+    actorSlot?: number,
+    generation?: number
   ): void {
     this.localActors.bind(actor, token, actorSlot, generation);
   }

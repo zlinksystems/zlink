@@ -426,8 +426,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             targetMachine);
             ZLinkInternalMeshNode targetTransport =
                     canonicalTransport(TARGET_RID, 9, sourceMachine);
-            var actorJoin = new ZLinkActorJoinCanonicalAdapter(
-                    ZLinkFrameworkRuntimeTestAccess.actors(host), runtime);
+            var actorJoin =
+                    new ZLinkActorJoinCanonicalAdapter(
+                            ZLinkFrameworkRuntimeTestAccess.actors(host), runtime);
             var endpoint =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             TARGET_RID,

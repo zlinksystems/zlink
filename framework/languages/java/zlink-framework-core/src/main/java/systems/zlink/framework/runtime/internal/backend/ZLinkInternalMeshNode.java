@@ -950,10 +950,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         }
 
         default CompletionStage<byte[]> claimPrepare(
-                RoutingId sourceNodeRid,
-                Long requestSequence,
-                byte[] command,
-                Instant arrivedAt) {
+                RoutingId sourceNodeRid, Long requestSequence, byte[] command, Instant arrivedAt) {
             return handle(sourceNodeRid, requestSequence, command);
         }
     }

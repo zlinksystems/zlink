@@ -2,8 +2,8 @@ package systems.zlink.framework.runtime.streams;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +36,6 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
-
 import systems.zlink.internal.NativeErrorCodes;
 
 import java.lang.reflect.Proxy;
@@ -322,7 +321,9 @@ final class ZLinkStreamSessionContextStateTest {
     static Stream<Arguments> unreliableSubmitFailures() {
         return Stream.of(
                 Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
-                Arguments.of(SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE,
+                Arguments.of(
+                        SubmitResult.INVALID_ARGUMENT,
+                        NativeErrorCodes.EMSGSIZE,
                         ZLinkFrameworkErrorKind.INVALID_OPERATION));
     }
 
@@ -332,21 +333,31 @@ final class ZLinkStreamSessionContextStateTest {
             SubmitResult result, int nativeErrno, ZLinkFrameworkErrorKind expectedKind) {
         var coreFailure = new ZlinkSubmitException(result, nativeErrno);
         var submissions = new AtomicInteger();
-        var stream = (ZLinkBackendStreamSocket) Proxy.newProxyInstance(
-                ZLinkBackendStreamSocket.class.getClassLoader(),
-                new Class<?>[] {ZLinkBackendStreamSocket.class},
-                (proxy, method, args) -> {
-                    submissions.incrementAndGet();
-                    assertEquals("sendUnreliableAsync", method.getName());
-                    assertEquals(200, args[3]);
-                    assertEquals(0, args[4]);
-                    return CompletableFuture.failedFuture(coreFailure);
-                });
+        var stream =
+                (ZLinkBackendStreamSocket)
+                        Proxy.newProxyInstance(
+                                ZLinkBackendStreamSocket.class.getClassLoader(),
+                                new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                (proxy, method, args) -> {
+                                    submissions.incrementAndGet();
+                                    assertEquals("sendUnreliableAsync", method.getName());
+                                    assertEquals(200, args[3]);
+                                    assertEquals(0, args[4]);
+                                    return CompletableFuture.failedFuture(coreFailure);
+                                });
         var context = context(new AtomicInteger(), stream);
-        var client = new ZLinkStreamSessionClient(
-                context, new ZLinkJsonMessageSerializer(), ZLinkStreamCodec.JSON, null, flow());
+        var client =
+                new ZLinkStreamSessionClient(
+                        context,
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkStreamCodec.JSON,
+                        null,
+                        flow());
         var call = client.send("payload").unreliable(200);
-        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> call.submit().toCompletableFuture().join());
         var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(expectedKind, framework.kind());
         assertSame(coreFailure, framework.getCause());

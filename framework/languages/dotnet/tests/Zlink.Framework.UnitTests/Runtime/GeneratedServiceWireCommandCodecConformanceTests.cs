@@ -40,8 +40,19 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             var state = Assert.IsType<ServiceWireCodec.AuthorityRelocationStateCase1>(
                 ServiceWireCodec.DecodeAuthorityRelocationState(encoded, Context)
             );
-            Assert.Equal(index == 0 ? ServiceWireCodec.RelocationPhase.Preparing : ServiceWireCodec.RelocationPhase.Captured, state.Phase);
-            Assert.Equal(root.GetProperty("B").GetProperty("expected").GetProperty("relocationChecksumCrc32c").GetUInt32(), state.RelocationChecksumCrc32c.Value);
+            Assert.Equal(
+                index == 0
+                    ? ServiceWireCodec.RelocationPhase.Preparing
+                    : ServiceWireCodec.RelocationPhase.Captured,
+                state.Phase
+            );
+            Assert.Equal(
+                root.GetProperty("B")
+                    .GetProperty("expected")
+                    .GetProperty("relocationChecksumCrc32c")
+                    .GetUInt32(),
+                state.RelocationChecksumCrc32c.Value
+            );
             if (preparing is null)
                 preparing = state;
             else
@@ -59,13 +70,20 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var fixture = ReadRegressionJson();
         var vector = fixture.RootElement.GetProperty("H");
-        var records = vector.GetProperty("frozenRecordHex")
+        var records = vector
+            .GetProperty("frozenRecordHex")
             .EnumerateArray()
             .Select(value => Convert.FromHexString(value.GetString()!))
             .ToArray();
         var input = records.SelectMany(value => value).ToArray();
-        Assert.Equal(Convert.FromHexString(vector.GetProperty("checksumInputHex").GetString()!), input);
-        Assert.Equal(vector.GetProperty("expected").GetProperty("boundaryRecordCount").GetInt32(), records.Length);
+        Assert.Equal(
+            Convert.FromHexString(vector.GetProperty("checksumInputHex").GetString()!),
+            input
+        );
+        Assert.Equal(
+            vector.GetProperty("expected").GetProperty("boundaryRecordCount").GetInt32(),
+            records.Length
+        );
         Assert.Equal(
             vector.GetProperty("expected").GetProperty("boundaryChecksumCrc32c").GetUInt32(),
             Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(input)
@@ -74,7 +92,9 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.NotEqual(
             Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(input),
             Zlink.Framework.Runtime.Locations.ZLinkCrc32C.Compute(
-                Convert.FromHexString(rejected.GetProperty("reorderedChecksumInputHex").GetString()!)
+                Convert.FromHexString(
+                    rejected.GetProperty("reorderedChecksumInputHex").GetString()!
+                )
             )
         );
     }
@@ -87,7 +107,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var fixture = ReadRegressionJson();
         var vector = fixture.RootElement.GetProperty("H");
-        var records = vector.GetProperty("frozenRecordHex")
+        var records = vector
+            .GetProperty("frozenRecordHex")
             .EnumerateArray()
             .Select(value => (ReadOnlyMemory<byte>)Convert.FromHexString(value.GetString()!))
             .ToArray();

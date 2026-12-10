@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;

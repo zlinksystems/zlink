@@ -952,9 +952,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       const known = descriptor ?? this.runtime?.topology.knownDescriptor(rid);
       const entry: MeshPeerEntry = {
         connectionIntentId:
-          source === RouteMeshPeerSource.Disconnected
-            ? intentId
-            : firstIntent(rid, endpoint),
+          source === RouteMeshPeerSource.Disconnected ? intentId : firstIntent(rid, endpoint),
         source: 1,
         state: this.routeMeshPeerState(rid, source, descriptor),
         routingId: rid as RoutingId,
@@ -968,15 +966,23 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       rows.push({ entry, source });
       return true;
     });
-    return rows.sort((left, right) => {
-      const leftRid = String(left.entry.routingId);
-      const rightRid = String(right.entry.routingId);
-      const ridOrder = leftRid.localeCompare(rightRid);
-      return ridOrder !== 0 ? ridOrder : compareRouteMeshPeerOrder(
-        leftRid, left.source, left.entry.connectionIntentId,
-        rightRid, right.source, right.entry.connectionIntentId
-      );
-    }).map((row) => row.entry);
+    return rows
+      .sort((left, right) => {
+        const leftRid = String(left.entry.routingId);
+        const rightRid = String(right.entry.routingId);
+        const ridOrder = leftRid.localeCompare(rightRid);
+        return ridOrder !== 0
+          ? ridOrder
+          : compareRouteMeshPeerOrder(
+              leftRid,
+              left.source,
+              left.entry.connectionIntentId,
+              rightRid,
+              right.source,
+              right.entry.connectionIntentId
+            );
+      })
+      .map((row) => row.entry);
   }
 
   visitRouteMeshPeers(
@@ -989,7 +995,14 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       for (let index = 0; index < peers.length; index++) {
         const peer = peers[index]!;
         const rid = String(peer.routingId);
-        if (!visit(index, rid, peer.state, topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration))) {
+        if (
+          !visit(
+            index,
+            rid,
+            peer.state,
+            topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration)
+          )
+        ) {
           return index;
         }
       }
@@ -1005,10 +1018,17 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     let currentIntent = 0n;
     let rank = 0;
     const countEarlierDescriptor = (descriptor: ServiceNodeDescriptor, admitted: boolean) => {
-      if (compareRouteMeshPeerOrder(
-        descriptor.nodeRoutingId, admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired, 0n,
-        currentRid, currentSource, currentIntent
-      ) < 0) rank++;
+      if (
+        compareRouteMeshPeerOrder(
+          descriptor.nodeRoutingId,
+          admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired,
+          0n,
+          currentRid,
+          currentSource,
+          currentIntent
+        ) < 0
+      )
+        rank++;
     };
     const disconnectedIntents: { rid: string; id: bigint }[] = [];
     this.peerIntents.forEach((intent, id) => {
@@ -1025,48 +1045,57 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     let previousDisconnectedRid: string | undefined;
     let disconnectedRank = 0;
     for (const intent of disconnectedIntents) {
-      if (previousDisconnectedRid === undefined ||
-          intent.rid.localeCompare(previousDisconnectedRid) !== 0) disconnectedRank = 0;
+      if (
+        previousDisconnectedRid === undefined ||
+        intent.rid.localeCompare(previousDisconnectedRid) !== 0
+      )
+        disconnectedRank = 0;
       disconnectedRanks.set(intent.id, disconnectedRank++);
       previousDisconnectedRid = intent.rid;
     }
-    const complete = this.visitRouteMeshPeerRows(firstIntent, (rid, source, descriptor, intentId) => {
-      count++;
-      const first = routeMeshPeerLowerBound(order, rid);
-      currentRid = rid;
-      currentSource = source;
-      currentIntent = intentId;
-      rank = 0;
-      let end = first;
-      for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
-        const candidate = order[end]!.nodeRid;
-        // Distinct public rows can have the same RID. Look up each RID once.
-        let earlier = first;
-        while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
-        if (earlier === end) topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
+    const complete = this.visitRouteMeshPeerRows(
+      firstIntent,
+      (rid, source, descriptor, intentId) => {
+        count++;
+        const first = routeMeshPeerLowerBound(order, rid);
+        currentRid = rid;
+        currentSource = source;
+        currentIntent = intentId;
+        rank = 0;
+        let end = first;
+        for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
+          const candidate = order[end]!.nodeRid;
+          // Distinct public rows can have the same RID. Look up each RID once.
+          let earlier = first;
+          while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
+          if (earlier === end)
+            topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
+        }
+        if (source === RouteMeshPeerSource.Disconnected) {
+          rank += disconnectedRanks.get(intentId) ?? 0;
+        }
+        const position = first + rank < end ? first + rank : -1;
+        const state = this.routeMeshPeerState(rid, source, descriptor);
+        const channels =
+          state === MeshPeerRuntimeState.Serving && descriptor !== undefined
+            ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
+            : undefined;
+        return visit(position, rid, state, channels);
       }
-      if (source === RouteMeshPeerSource.Disconnected) {
-        rank += disconnectedRanks.get(intentId) ?? 0;
-      }
-      const position = first + rank < end ? first + rank : -1;
-      const state = this.routeMeshPeerState(rid, source, descriptor);
-      const channels = state === MeshPeerRuntimeState.Serving && descriptor !== undefined
-        ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
-        : undefined;
-      return visit(position, rid, state, channels);
-    });
+    );
     return complete ? count : -1;
   }
 
   private visitRouteMeshPeerRows(
     firstIntent: (rid: string, endpoint: string) => bigint,
     visit: (
-    rid: string,
-    source: RouteMeshPeerSource,
-    descriptor: ServiceNodeDescriptor | undefined,
-    intentId: bigint,
-    endpoint: string
-  ) => boolean): boolean {
+      rid: string,
+      source: RouteMeshPeerSource,
+      descriptor: ServiceNodeDescriptor | undefined,
+      intentId: bigint,
+      endpoint: string
+    ) => boolean
+  ): boolean {
     let complete = true;
     const topology = this.runtime?.topology;
     topology?.visitPeerDescriptors((descriptor, admitted) => {
@@ -1092,9 +1121,16 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     let rid: string;
     let endpoint: string;
     let first: bigint;
-    const select = (intent: { readonly nodeRoutingId?: string; readonly endpoint: string }, id: bigint) => {
-      if (first === 0n && (intent.nodeRoutingId === rid ||
-          (intent.nodeRoutingId === undefined && intent.endpoint === endpoint))) first = id;
+    const select = (
+      intent: { readonly nodeRoutingId?: string; readonly endpoint: string },
+      id: bigint
+    ) => {
+      if (
+        first === 0n &&
+        (intent.nodeRoutingId === rid ||
+          (intent.nodeRoutingId === undefined && intent.endpoint === endpoint))
+      )
+        first = id;
     };
     return (targetRid, targetEndpoint) => {
       rid = targetRid;
@@ -1113,8 +1149,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const topology = this.runtime?.topology;
     const admitted = topology?.admittedPeer(rid)?.descriptor;
     const notRequired = topology?.notRequiredPeerDescriptor(rid);
-    return (admitted === undefined || firstIntent(rid, admitted.advertisedEndpoint) !== id) &&
-      (notRequired === undefined || firstIntent(rid, notRequired.advertisedEndpoint) !== id);
+    return (
+      (admitted === undefined || firstIntent(rid, admitted.advertisedEndpoint) !== id) &&
+      (notRequired === undefined || firstIntent(rid, notRequired.advertisedEndpoint) !== id)
+    );
   }
 
   private routeMeshPeerState(

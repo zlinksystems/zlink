@@ -136,8 +136,8 @@ void public_host_runtime_test_access_t::observe_remote_join (
         };
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator), actor_id,
-           prepared = std::move (prepared)] (const auto &prepare, auto received_at,
-                                             auto deadline, auto ready) {
+           prepared = std::move (prepared)] (const auto &prepare, auto received_at, auto deadline,
+                                             auto ready) {
               if (prepare.object.kind == protocol::relocation_object_kind_t::actor
                   && prepare.object.object_id == actor_id)
                   prepared ();
@@ -177,22 +177,21 @@ void public_host_runtime_test_access_t::observe_actor_join_prepare (
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator),
            actor_id = std::move (actor_id), stage, pause = std::move (pause),
-           verdict = std::move (verdict)] (
-            const auto &prepare, auto received_at, auto deadline,
-            auto ready) -> task_t<std::optional<result_t<void>>> {
-              const bool matches = ready
-                                   && prepare.object.kind == protocol::relocation_object_kind_t::actor
-                                   && prepare.object.object_id == actor_id;
-              if (matches && stage == join_prepare_stage_t::received)
-                  co_await pause (received_at);
-              const auto valid =
-                co_await validate (prepare, received_at, deadline, std::move (ready));
-              if (matches && stage == join_prepare_stage_t::accepted && valid && *valid)
-                  co_await pause (received_at);
-              if (matches && verdict)
-                  verdict->complete (result_t<std::optional<result_t<void>>>::success (valid));
-              co_return valid;
-          };
+           verdict = std::move (verdict)] (const auto &prepare, auto received_at, auto deadline,
+                                           auto ready) -> task_t<std::optional<result_t<void>>> {
+            const bool matches = ready
+                                 && prepare.object.kind == protocol::relocation_object_kind_t::actor
+                                 && prepare.object.object_id == actor_id;
+            if (matches && stage == join_prepare_stage_t::received)
+                co_await pause (received_at);
+            const auto valid =
+              co_await validate (prepare, received_at, deadline, std::move (ready));
+            if (matches && stage == join_prepare_stage_t::accepted && valid && *valid)
+                co_await pause (received_at);
+            if (matches && verdict)
+                verdict->complete (result_t<std::optional<result_t<void>>>::success (valid));
+            co_return valid;
+        };
     });
 }
 
@@ -203,29 +202,29 @@ task_t<void> public_host_runtime_test_access_t::expire_actor_join_source_deadlin
     lifecycle_turn (host, [&] {
         host._actor_join_recovery_consumer =
           [&host, consume = std::move (host._actor_join_recovery_consumer),
-           actor_id = std::move (actor_id), terminal] (
-            auto &frozen, const auto &target, const auto &prepare, auto deadline,
-            auto cancellation) -> task_t<bool> {
-              if (target.key == actor_id) {
-                  const public_host_runtime_t::relocation_attempt_key_t key{
-                    prepare.relocation.high, prepare.relocation.low,
-                    prepare.target_attempt_generation};
-                  const auto ready = co_await host._relocation_session_terminal_lane.run_task (
-                    [&] { return host._relocation_target_attempts.at (key).pending->ready; });
-                  auto ready_task = ready->task ();
-                  detail::observe_task_terminal (
-                    ready_task,
-                    [terminal] (const result_t<void> &result) { terminal->complete (result); });
+           actor_id = std::move (actor_id),
+           terminal] (auto &frozen, const auto &target, const auto &prepare, auto deadline,
+                      auto cancellation) -> task_t<bool> {
+            if (target.key == actor_id) {
+                const public_host_runtime_t::relocation_attempt_key_t key{
+                  prepare.relocation.high, prepare.relocation.low,
+                  prepare.target_attempt_generation};
+                const auto ready = co_await host._relocation_session_terminal_lane.run_task (
+                  [&] { return host._relocation_target_attempts.at (key).pending->ready; });
+                auto ready_task = ready->task ();
+                detail::observe_task_terminal (
+                  ready_task,
+                  [terminal] (const result_t<void> &result) { terminal->complete (result); });
 
-                  // Shift the source deadline as seen by recovery after PREPARE
-                  // and State have been accepted. Keep the source request's timer
-                  // live so the target assembly determines its terminal result.
-                  const auto now = std::chrono::steady_clock::now ();
-                  EXPECT_GT (deadline, now);
-                  deadline = now;
-              }
-              co_return co_await consume (frozen, target, prepare, deadline, cancellation);
-          };
+                // Shift the source deadline as seen by recovery after PREPARE
+                // and State have been accepted. Keep the source request's timer
+                // live so the target assembly determines its terminal result.
+                const auto now = std::chrono::steady_clock::now ();
+                EXPECT_GT (deadline, now);
+                deadline = now;
+            }
+            co_return co_await consume (frozen, target, prepare, deadline, cancellation);
+        };
     });
     return terminal->task ();
 }

@@ -12,14 +12,11 @@ import {
 } from '../../packages/framework/src/runtime/protocol/service_wire_pilot_codec.generated';
 
 function goldenEnvelope(): Buffer {
-  const fixture = JSON.parse(
-    readFileSync(goldenPath('relocation-envelope-v1.json'), 'utf8')
-  ) as { readonly logicalHex: string };
+  const fixture = JSON.parse(readFileSync(goldenPath('relocation-envelope-v1.json'), 'utf8')) as {
+    readonly logicalHex: string;
+  };
   const projection = JSON.parse(
-    readFileSync(
-      generatedPath('fixtures/relocation-envelope-v1-pilot.json'),
-      'utf8'
-    )
+    readFileSync(generatedPath('fixtures/relocation-envelope-v1-pilot.json'), 'utf8')
   ) as { readonly hex: string };
   assert.equal(projection.hex, fixture.logicalHex);
   return Buffer.from(fixture.logicalHex, 'hex');

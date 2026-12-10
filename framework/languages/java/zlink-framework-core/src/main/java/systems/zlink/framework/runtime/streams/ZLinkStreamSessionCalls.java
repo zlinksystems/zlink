@@ -165,8 +165,16 @@ record ZLinkStreamSessionSendCall(
     public ZLinkSessionSendCall unreliable(int channel) {
         ZLinkOneWayCalls.validateUnreliableChannel(channel);
         return new ZLinkStreamSessionSendCall(
-                context, payload, packetName, metadata, compressed, codec, compressionCodec,
-                flow, channel, submitGate);
+                context,
+                payload,
+                packetName,
+                metadata,
+                compressed,
+                codec,
+                compressionCodec,
+                flow,
+                channel,
+                submitGate);
     }
 
     @Override

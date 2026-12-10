@@ -179,8 +179,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             int start = json.indexOf("\"logicalHex\": \"");
             if (start >= 0) {
                 start += "\"logicalHex\": \"".length();
-                return HexFormat.of()
-                        .parseHex(json.substring(start, json.indexOf('"', start)));
+                return HexFormat.of().parseHex(json.substring(start, json.indexOf('"', start)));
             }
         } catch (IOException failure) {
             throw new IllegalStateException(failure);

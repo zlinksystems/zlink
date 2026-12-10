@@ -922,13 +922,16 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
   try {
     const stale = [record('stale-0'), record('stale-1')];
-    const boundary = require(
-      goldenPath('canonical-wire-regressions-v1.json')
-    ).H;
-    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map((hex: string) => record(Buffer.from(hex, 'hex').toString('latin1')));
+    const boundary = require(goldenPath('canonical-wire-regressions-v1.json')).H;
+    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map(
+      (hex: string) => record(Buffer.from(hex, 'hex').toString('latin1'))
+    );
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
     const boundaryChecksumCrc32c = boundary.expected.boundaryChecksumCrc32c;
-    assert.equal(crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))), boundaryChecksumCrc32c);
+    assert.equal(
+      crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))),
+      boundaryChecksumCrc32c
+    );
     assert.notEqual(boundaryChecksumCrc32c, boundary.rejected.framedChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
@@ -2631,10 +2634,7 @@ test('ActorJoin threads the admission-advertised chunk cap into the state chunk 
 test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () => {
   // .NET AuthorityAggregateRelocationTests.Single_actor_inventory_hashes_the_canonical_utf8_of_opaque_store_versions.
   const golden = require(
-    path.resolve(
-      process.cwd(),
-      goldenPath('aggregate-storage-v1.json')
-    )
+    path.resolve(process.cwd(), goldenPath('aggregate-storage-v1.json'))
   ).standaloneActorOpaqueStoreVersion;
   const digest = standaloneActorInventoryDigest(
     {
@@ -2647,20 +2647,20 @@ test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () =>
 });
 
 test('singleton Spot inventory matches the shared canonical root', () => {
-  const golden = require(
-    goldenPath('canonical-wire-regressions-v1.json')
-  ).E;
+  const golden = require(goldenPath('canonical-wire-regressions-v1.json')).E;
   const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
   const digest = inventory.plan({
     aggregateId: { value: '01234567-89ab-cdef-0123-456789abcdef' } as never,
     aggregateGeneration: 1n,
-    participants: [{
-      authorityKey: { value: golden.input.authorityKey } as never,
-      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
-      ownerTransition: golden.input.ownerTransition,
-      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
-      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
-    }]
+    participants: [
+      {
+        authorityKey: { value: golden.input.authorityKey } as never,
+        expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+        ownerTransition: golden.input.ownerTransition,
+        authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+        membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+      }
+    ]
   }).digest;
   assert.equal(digest, golden.expected.digestSha256);
   assert.equal(digest, golden.expected.sourceInventorySha256);
@@ -2669,21 +2669,21 @@ test('singleton Spot inventory matches the shared canonical root', () => {
 test('singleton Spot inventory store writes the shared canonical root record', async () => {
   // Golden E through the production inventory writer: a single-participant
   // Spot still stores its root record, and that record is the golden root.
-  const golden = require(
-    goldenPath('canonical-wire-regressions-v1.json')
-  ).E;
+  const golden = require(goldenPath('canonical-wire-regressions-v1.json')).E;
   const provider = new ZLinkInMemoryProviderLocationStore();
   const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
   const digest = await new ZLinkAggregateInventoryStore(provider).store({
     aggregateId: { value: aggregateId } as never,
     aggregateGeneration: 1n,
-    participants: [{
-      authorityKey: { value: golden.input.authorityKey } as never,
-      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
-      ownerTransition: golden.input.ownerTransition,
-      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
-      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
-    }]
+    participants: [
+      {
+        authorityKey: { value: golden.input.authorityKey } as never,
+        expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+        ownerTransition: golden.input.ownerTransition,
+        authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+        membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+      }
+    ]
   });
   assert.equal(digest, golden.expected.digestSha256);
   const prefix = `zlink:v11:aggregate-inventory:${aggregateId}:1:`;

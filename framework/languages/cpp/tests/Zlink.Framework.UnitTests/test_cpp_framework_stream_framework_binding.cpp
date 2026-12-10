@@ -468,10 +468,9 @@ int binding_submission_order ()
     }
     for (const auto &header : headers)
         std::cout << "publication frame=" << header.packet_name () << '\n';
-    const bool published_in_order = registrar_sent && headers.size () == 3
-                                    && headers[0].packet_name () == "$zlink.actor.bound"
-                                    && headers[1].packet_name () == "$zlink.actor.generation"
-                                    && headers[2].actor_slot () == 1;
+    const bool published_in_order =
+      registrar_sent && headers.size () == 3 && headers[0].packet_name () == "$zlink.actor.bound"
+      && headers[1].packet_name () == "$zlink.actor.generation" && headers[2].actor_slot () == 1;
     auto delayed = gateway.actor_context (actor).bound_session ().send (std::string ("delayed"));
     auto delivery = gateway.admit_bound_session_delivery (actor, 0);
     if (!delivery)

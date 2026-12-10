@@ -98,8 +98,10 @@ public final class ZLinkStreamFrameCodec {
     public static Message withActorSlot(ByteBuffer frame, int slot) {
         int headerLength = requireHeaderLength(frame);
         ByteBuffer header = frame.slice(PREFIX_BYTES, headerLength);
-        ByteBuffer payload = frame.slice(PREFIX_BYTES + headerLength,
-                frame.remaining() - PREFIX_BYTES - headerLength);
+        ByteBuffer payload =
+                frame.slice(
+                        PREFIX_BYTES + headerLength,
+                        frame.remaining() - PREFIX_BYTES - headerLength);
         int slotOffset = ZLinkStreamHeaderCodec.actorSlotOffset(header, slot);
         int slottedLength = slotOffset + Short.BYTES;
         Message slotted = Message.allocate(frameSize(slottedLength, payload.remaining()));

@@ -482,7 +482,9 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         received.Dispose();
                         received = null;
                         using var frame = new ZLinkStreamInboundFrame(
-                            packet.Header, packet.Payload, unreliable
+                            packet.Header,
+                            packet.Payload,
+                            unreliable
                         )
                         {
                             ApplicationJobAdmission = admission,

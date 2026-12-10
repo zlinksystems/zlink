@@ -57,10 +57,7 @@ public sealed partial class StreamConnectorTests
                     break;
                 case "unrepresentable-length":
                     var prefix = new byte[ZlinkStreamFrameCodec.PrefixSize];
-                    BinaryPrimitives.WriteUInt32BigEndian(
-                        prefix.AsSpan(2, 4),
-                        uint.MaxValue
-                    );
+                    BinaryPrimitives.WriteUInt32BigEndian(prefix.AsSpan(2, 4), uint.MaxValue);
                     connection.Deliver(prefix);
                     break;
                 default:

@@ -26,8 +26,7 @@ final class ZLinkWebSocketTransportConnection
 
     static CompletionStage<ZLinkWebSocketTransportConnection> connectStage(
             HttpClient client, URI endpoint) {
-        ZLinkWebSocketTransportConnection connection =
-                new ZLinkWebSocketTransportConnection();
+        ZLinkWebSocketTransportConnection connection = new ZLinkWebSocketTransportConnection();
         CompletableFuture<WebSocket> opening =
                 client.newWebSocketBuilder().buildAsync(endpoint, connection);
         connection.opened.whenComplete(

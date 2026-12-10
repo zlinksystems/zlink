@@ -20,7 +20,9 @@ public sealed class DurableAuthorityGoldenConformanceTests
     [Fact]
     public void DurableAuthorityGolden_envelope_round_trips_byte_exactly()
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/durable-authority-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/durable-authority-v1.json"
+        );
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var root = fixture.RootElement;
 

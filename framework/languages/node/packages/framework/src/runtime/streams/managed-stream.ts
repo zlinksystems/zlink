@@ -158,7 +158,9 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   captureBoundSessionSubmission(
-    actorId: string, unreliableChannel?: number, generation?: number
+    actorId: string,
+    unreliableChannel?: number,
+    generation?: number
   ): (payload: Message) => Promise<ZLinkSubmitResult> {
     const submit = (payload: Message) =>
       unreliableChannel === undefined || generation === undefined
@@ -179,7 +181,8 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult> {
-    if (unreliableChannel !== undefined) return this.submitUnreliable(payload, unreliableChannel, 0);
+    if (unreliableChannel !== undefined)
+      return this.submitUnreliable(payload, unreliableChannel, 0);
     if (this.isShutdownForced()) return Promise.resolve({ status: ZLinkSubmitStatus.Shutdown });
     return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
@@ -192,15 +195,19 @@ export class ZLinkManagedStream implements ZLinkStream {
     if (this.isShutdownForced()) return { status: ZLinkSubmitStatus.Shutdown };
     if (this.socket.sendUnreliable !== undefined) {
       const frame = payload.data();
-      const headerLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint16(0);
+      const headerLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint16(
+        0
+      );
       try {
-        if (this.socket.sendUnreliable(
-          this.backendRoutingId(),
-          channel,
-          generation,
-          headerLength,
-          frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
-        )) {
+        if (
+          this.socket.sendUnreliable(
+            this.backendRoutingId(),
+            channel,
+            generation,
+            headerLength,
+            frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
+          )
+        ) {
           return { status: ZLinkSubmitStatus.Submitted };
         }
       } catch (error) {

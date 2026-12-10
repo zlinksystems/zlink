@@ -796,7 +796,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 () ->
                                                         new IllegalStateException(
                                                                 "local MeshNode authority"
-                                                                    + " descriptor is not live"))));
+                                                                        + " descriptor is not live"))));
     }
 
     ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence() {
@@ -2018,7 +2018,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     @Override
     public RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
-        // No lane: the observation root is a volatile immutable value, and the intent, not-required,
+        // No lane: the observation root is a volatile immutable value, and the intent,
+        // not-required,
         // rejected and closed sets are concurrent collections written from the descriptor lane, the
         // transport lane and caller threads. No single lane owns them, so this reads them the same
         // way peers() does.
@@ -6372,7 +6373,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private ClaimedRecord receiveRecord(
-            RouterSocket pumpSocket, ZLinkInternalMeshNode.CanonicalRelocationControlHandler handler) {
+            RouterSocket pumpSocket,
+            ZLinkInternalMeshNode.CanonicalRelocationControlHandler handler) {
         var inbound = port.receiveNow(pumpSocket);
         return inbound == null ? null : claimRecord(inbound, handler);
     }
@@ -7085,7 +7087,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     if (failure != null) return;
                     try {
                         port.reply(
-                                requireStarted(), source, sequence,
+                                requireStarted(),
+                                source,
+                                sequence,
                                 List.of(canonicalPrepareReply(reply)));
                     } catch (RuntimeException rejected) {
                     }

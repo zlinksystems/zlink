@@ -14,9 +14,7 @@ internal sealed class ZlinkStreamReceiveLoop(
             if (connection is null)
                 return;
 
-            var packet = await connection
-                .ReadFrameAsync(cancellationToken)
-                .ConfigureAwait(false);
+            var packet = await connection.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
             recordInbound();
             await dispatcher.DispatchPacketAsync(packet, cancellationToken).ConfigureAwait(false);
         }

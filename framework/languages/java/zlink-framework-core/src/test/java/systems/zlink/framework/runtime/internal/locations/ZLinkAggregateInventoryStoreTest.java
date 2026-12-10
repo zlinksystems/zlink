@@ -40,62 +40,85 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void singletonSpotRootMatchesCanonicalWireRegression() throws Exception {
-        var vector = new ObjectMapper().readTree(java.nio.file.Files.readString(
-                systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
-                        "canonical-wire-regressions-v1.json"))).path("E");
+        var vector =
+                new ObjectMapper()
+                        .readTree(
+                                java.nio.file.Files.readString(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
+                                                "canonical-wire-regressions-v1.json")))
+                        .path("E");
         var input = vector.path("input");
         var expected = vector.path("expected");
-        var participant = new ZLinkAggregateParticipant(
-                input.path("authorityKey").asText(), 1, 1,
-                input.path("expectedStoreVersion").asText(),
-                ZLinkAuthorityGenerationTransition.PRESERVE,
-                HEX.parseHex(input.path("authorityPayloadHex").asText()),
-                HEX.parseHex(input.path("membershipMutationHex").asText()));
-        assertEquals(expected.path("digestSha256").asText(),
+        var participant =
+                new ZLinkAggregateParticipant(
+                        input.path("authorityKey").asText(),
+                        1,
+                        1,
+                        input.path("expectedStoreVersion").asText(),
+                        ZLinkAuthorityGenerationTransition.PRESERVE,
+                        HEX.parseHex(input.path("authorityPayloadHex").asText()),
+                        HEX.parseHex(input.path("membershipMutationHex").asText()));
+        assertEquals(
+                expected.path("digestSha256").asText(),
                 HEX.formatHex(ZLinkAggregateInventoryStore.digest(List.of(participant))));
-        assertEquals(expected.path("sourceInventorySha256").asText(),
+        assertEquals(
+                expected.path("sourceInventorySha256").asText(),
                 expected.path("digestSha256").asText());
     }
 
     /**
-     * Golden E through the production inventory writer: a single-participant Spot still stores
-     * its inventory root record, and that record is the canonical golden root.
+     * Golden E through the production inventory writer: a single-participant Spot still stores its
+     * inventory root record, and that record is the canonical golden root.
      */
     @Test
     void singletonSpotStoreWritesCanonicalWireRegressionRoot() throws Exception {
-        var vector = new ObjectMapper().readTree(java.nio.file.Files.readString(
-                systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
-                        "canonical-wire-regressions-v1.json"))).path("E");
+        var vector =
+                new ObjectMapper()
+                        .readTree(
+                                java.nio.file.Files.readString(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
+                                                "canonical-wire-regressions-v1.json")))
+                        .path("E");
         var input = vector.path("input");
         var expected = vector.path("expected");
-        var participant = new ZLinkAggregateParticipant(
-                input.path("authorityKey").asText(), 1, 1,
-                input.path("expectedStoreVersion").asText(),
-                ZLinkAuthorityGenerationTransition.PRESERVE,
-                HEX.parseHex(input.path("authorityPayloadHex").asText()),
-                HEX.parseHex(input.path("membershipMutationHex").asText()));
-        var fence = new ZLinkAggregateFence(
-                UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"), 1);
+        var participant =
+                new ZLinkAggregateParticipant(
+                        input.path("authorityKey").asText(),
+                        1,
+                        1,
+                        input.path("expectedStoreVersion").asText(),
+                        ZLinkAuthorityGenerationTransition.PRESERVE,
+                        HEX.parseHex(input.path("authorityPayloadHex").asText()),
+                        HEX.parseHex(input.path("membershipMutationHex").asText()));
+        var fence =
+                new ZLinkAggregateFence(UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"), 1);
         var provider = new ZLinkInMemoryProviderLocationStore();
 
-        byte[] digest = new ZLinkAggregateInventoryStore(provider)
-                .store(fence, List.of(participant), () -> false)
-                .toCompletableFuture()
-                .join();
+        byte[] digest =
+                new ZLinkAggregateInventoryStore(provider)
+                        .store(fence, List.of(participant), () -> false)
+                        .toCompletableFuture()
+                        .join();
 
         assertEquals(expected.path("digestSha256").asText(), HEX.formatHex(digest));
-        var stored = (ZLinkStoreScanPageResult) provider.scan(
-                        new ZLinkStoreScanRequest(
-                                "zlink:v11:aggregate-inventory:" + fence.aggregateId() + ":1:",
-                                null,
-                                1_000),
-                        () -> false)
-                .toCompletableFuture()
-                .join();
+        var stored =
+                (ZLinkStoreScanPageResult)
+                        provider.scan(
+                                        new ZLinkStoreScanRequest(
+                                                "zlink:v11:aggregate-inventory:"
+                                                        + fence.aggregateId()
+                                                        + ":1:",
+                                                null,
+                                                1_000),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join();
         var keys = stored.value().items().stream().map(item -> item.key().value()).toList();
-        assertTrue(keys.contains(ZLinkAggregateInventoryStore.rootKey(fence).value()),
+        assertTrue(
+                keys.contains(ZLinkAggregateInventoryStore.rootKey(fence).value()),
                 "inventory root record is missing; stored records: " + keys);
-        assertArrayEquals(HEX.parseHex(expected.path("rootJcsHex").asText()),
+        assertArrayEquals(
+                HEX.parseHex(expected.path("rootJcsHex").asText()),
                 read(provider, ZLinkAggregateInventoryStore.rootKey(fence)));
     }
 

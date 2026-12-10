@@ -23,14 +23,18 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
 
     void setMaxMessageSize(long value);
 
-    default void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
+    default void configureUdp(
+            byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
         throw new UnsupportedOperationException("Backend does not support UDP STREAM");
     }
 
     /** Completes after the physical submit, lowering non-UDP sends to the normal Send path. */
     default CompletionStage<Void> sendUnreliableAsync(
-            RoutingId rid, ZLinkStreamHeader header, List<Message> parts,
-            int channel, int bindingGeneration) {
+            RoutingId rid,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            int channel,
+            int bindingGeneration) {
         return sendAsync(rid, header, parts);
     }
 
@@ -149,8 +153,11 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     }
 
     default CompletionStage<Void> admitActorBound(
-            RoutingId rid, ZLinkStreamHeader bound, Message boundPayload,
-            ZLinkStreamHeader generation, Message generationPayload) {
+            RoutingId rid,
+            ZLinkStreamHeader bound,
+            Message boundPayload,
+            ZLinkStreamHeader generation,
+            Message generationPayload) {
         return sendAsync(rid, bound, List.of(boundPayload))
                 .thenCompose(ignored -> sendAsync(rid, generation, List.of(generationPayload)));
     }

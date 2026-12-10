@@ -354,7 +354,8 @@ public sealed partial class StreamConnectorTests
                 try
                 {
                     using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
-                    var frame = await ReceiveWebSocketMessageAsync(webSocket).WaitAsync(deadline.Token);
+                    var frame = await ReceiveWebSocketMessageAsync(webSocket)
+                        .WaitAsync(deadline.Token);
                     serverFrame.SetResult(frame);
                     await webSocket.SendAsync(
                         frame.AsMemory(0, frame.Length / 2),

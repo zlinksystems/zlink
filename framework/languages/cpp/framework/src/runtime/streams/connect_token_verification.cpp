@@ -65,8 +65,7 @@ std::shared_ptr<connect_token_verification_t> connect_token_verification_t::star
     const auto &options = stream.authentication.connect_token_verification;
     if (!options.enabled)
         return {};
-    if (options.key.size () != 32
-        || (options.previous_key && options.previous_key->size () != 32)
+    if (options.key.size () != 32 || (options.previous_key && options.previous_key->size () != 32)
         || !options.protocol_id || !canonical_spot_address (options.spot_address)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "Invalid STREAM connect token verification settings");

@@ -8,8 +8,8 @@ int main ()
 {
     namespace detail = zlink::stream_connector::detail;
     const auto ipv6 = detail::parse_websocket_secure_endpoint ("wss://[::1]:9443/stream");
-    if (!ipv6 || ipv6->host != "::1" || ipv6->authority != "[::1]:9443"
-        || ipv6->port != "9443" || ipv6->target != "/stream") {
+    if (!ipv6 || ipv6->host != "::1" || ipv6->authority != "[::1]:9443" || ipv6->port != "9443"
+        || ipv6->target != "/stream") {
         std::cerr << "IPv6 WSS requires a bare resolver host and a bracketed HTTP authority\n";
         return 1;
     }

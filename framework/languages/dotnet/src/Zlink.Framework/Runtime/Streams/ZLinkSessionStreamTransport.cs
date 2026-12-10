@@ -34,7 +34,12 @@ internal sealed class ZLinkSessionStreamTransport(
             return SubmitReplyAsync(header, frame, cancellationToken);
 
         return stream is ZLinkManagedStream managedStream
-            ? managedStream.SubmitRawAsync(frame, cancellationToken, unreliableChannel, bindingGeneration)
+            ? managedStream.SubmitRawAsync(
+                frame,
+                cancellationToken,
+                unreliableChannel,
+                bindingGeneration
+            )
             : SubmitAsync(stream, frame, cancellationToken);
     }
 

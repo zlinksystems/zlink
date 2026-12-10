@@ -118,7 +118,9 @@ public sealed class ActorBoundSessionRelayTests
     public void Disconnect_body_matches_shared_golden_identity()
     {
         using var document = System.Text.Json.JsonDocument.Parse(
-            File.ReadAllText(Common.FrameworkTestEnvironment.GetWirePath("golden/session-disconnected-v1.json"))
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath("golden/session-disconnected-v1.json")
+            )
         );
         foreach (var vector in document.RootElement.GetProperty("canonical").EnumerateArray())
         {

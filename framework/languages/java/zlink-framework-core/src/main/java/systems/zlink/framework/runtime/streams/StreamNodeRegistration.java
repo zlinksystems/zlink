@@ -219,7 +219,8 @@ public final class StreamNodeRegistration {
     }
 
     void setFallbackEndpoint(String endpoint) {
-        fallbackEndpoint = ZLinkEndpointNotation.normalize(Objects.requireNonNull(endpoint, "endpoint"));
+        fallbackEndpoint =
+                ZLinkEndpointNotation.normalize(Objects.requireNonNull(endpoint, "endpoint"));
     }
 
     boolean bindsUdp() {
@@ -351,40 +352,49 @@ public final class StreamNodeRegistration {
     private void validateUdp() {
         if (!bindsUdp()) {
             if (fallbackEndpoint != null) {
-                throw new ZLinkConfigurationException("STREAM fallback requires a UDP bind: " + name);
+                throw new ZLinkConfigurationException(
+                        "STREAM fallback requires a UDP bind: " + name);
             }
             return;
         }
         for (String endpoint : bindEndpoints) {
-            if (isUdpEndpoint(endpoint)
-                    && !validEndpoint(endpoint, 0, true)) {
-                throw new ZLinkConfigurationException("STREAM UDP bind requires a host and port: " + name);
+            if (isUdpEndpoint(endpoint) && !validEndpoint(endpoint, 0, true)) {
+                throw new ZLinkConfigurationException(
+                        "STREAM UDP bind requires a host and port: " + name);
             }
         }
         if (fallbackEndpoint == null
                 || !(fallbackEndpoint.startsWith("tls://") || fallbackEndpoint.startsWith("wss://"))
                 || !validEndpoint(fallbackEndpoint, 1, false)) {
-            throw new ZLinkConfigurationException("STREAM UDP requires a TLS or WSS fallback: " + name);
+            throw new ZLinkConfigurationException(
+                    "STREAM UDP requires a TLS or WSS fallback: " + name);
         }
         if (bindEndpoints.contains(fallbackEndpoint)) {
-            throw new ZLinkConfigurationException("STREAM fallback is also an explicit bind: " + name);
+            throw new ZLinkConfigurationException(
+                    "STREAM fallback is also an explicit bind: " + name);
         }
         if (tlsServer == null) {
-            throw new ZLinkConfigurationException("STREAM UDP fallback requires TLS server settings: " + name);
+            throw new ZLinkConfigurationException(
+                    "STREAM UDP fallback requires TLS server settings: " + name);
         }
         if (connectTokenVerification == null || !connectTokenVerification.enabled()) {
-            throw new ZLinkConfigurationException("STREAM UDP requires connect token verification: " + name);
+            throw new ZLinkConfigurationException(
+                    "STREAM UDP requires connect token verification: " + name);
         }
     }
 
     private static boolean validEndpoint(String endpoint, int minimumPort, boolean addressOnly) {
         try {
-            String address = addressOnly && endpoint.startsWith("udp://*:")
-                    ? "udp://0.0.0.0:" + endpoint.substring("udp://*:".length()) : endpoint;
+            String address =
+                    addressOnly && endpoint.startsWith("udp://*:")
+                            ? "udp://0.0.0.0:" + endpoint.substring("udp://*:".length())
+                            : endpoint;
             var uri = java.net.URI.create(address);
             return uri.getHost() != null
-                    && uri.getPort() >= minimumPort && uri.getPort() <= 65535
-                    && uri.getRawUserInfo() == null && uri.getRawQuery() == null
+                    && uri.getPort() >= minimumPort
+                    && uri.getPort() <= 65535
+                    && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null
                     && uri.getRawFragment() == null
                     && (!addressOnly || uri.getRawPath().isEmpty());
         } catch (IllegalArgumentException invalid) {

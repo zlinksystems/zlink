@@ -91,10 +91,10 @@ class location_descriptor_publication_t
 
     const mesh_node_descriptor_t *find (std::span<const std::uint8_t> rid) const
     {
-        const auto match = std::lower_bound (_by_rid.begin (), _by_rid.end (), rid,
-                                             [&] (auto index, auto key) {
-                                                 return less (bytes (descriptors[index].rid), key);
-                                             });
+        const auto match =
+          std::lower_bound (_by_rid.begin (), _by_rid.end (), rid, [&] (auto index, auto key) {
+              return less (bytes (descriptors[index].rid), key);
+          });
         if (match == _by_rid.end () || !std::ranges::equal (bytes (descriptors[*match].rid), rid))
             return nullptr;
         return &descriptors[*match];
@@ -132,8 +132,8 @@ class snapshot_builder_t
 
     void add_peer (mesh_peer_snapshot_t peer)
     {
-        if (!_peers && (_peer_count == _old_peers.size ()
-                        || !same_peer (_old_peers[_peer_count], peer))) {
+        if (!_peers
+            && (_peer_count == _old_peers.size () || !same_peer (_old_peers[_peer_count], peer))) {
             _peers.emplace (_old_peers.begin (), _old_peers.begin () + _peer_count);
         }
         if (_peers)
@@ -143,8 +143,9 @@ class snapshot_builder_t
 
     void add_channel_name (const std::string &name)
     {
-        if (!_channels && (_channel_count == _old_channels.size ()
-                           || _old_channels[_channel_count].channel_name != name)) {
+        if (!_channels
+            && (_channel_count == _old_channels.size ()
+                || _old_channels[_channel_count].channel_name != name)) {
             _channels.emplace (_old_channels.begin (), _old_channels.begin () + _channel_count);
         }
         if (_channels)
@@ -197,15 +198,14 @@ class snapshot_builder_t
         if (!_channels)
             _channels.emplace (_old_channels.begin (), _old_channels.end ());
         const auto sequence = _previous ? _previous->sequence : 0;
-        return {std::move (_previous),
-                mesh_node_snapshot_t{.mesh_name = mesh_name,
-                                     .state = state,
-                                     .is_ready = ready,
-                                     .ready_peer_count = ready_peers,
-                                     .channels = std::move (*_channels),
-                                     .peers = std::move (*_peers),
-                                     .placement = placement,
-                                     .sequence = sequence}};
+        return {std::move (_previous), mesh_node_snapshot_t{.mesh_name = mesh_name,
+                                                            .state = state,
+                                                            .is_ready = ready,
+                                                            .ready_peer_count = ready_peers,
+                                                            .channels = std::move (*_channels),
+                                                            .peers = std::move (*_peers),
+                                                            .placement = placement,
+                                                            .sequence = sequence}};
     }
 
   private:
@@ -401,8 +401,8 @@ struct route_mesh_runtime_service_t::state_t
                     break;
                 page.continuation_token = result.value ().continuation_token;
             }
-            auto publication = std::make_shared<const location_descriptor_publication_t> (
-              std::move (descriptors));
+            auto publication =
+              std::make_shared<const location_descriptor_publication_t> (std::move (descriptors));
             std::lock_guard lock (hub.mutex);
             hub.location_descriptors = std::move (publication);
         }
@@ -570,37 +570,36 @@ mesh_peer_snapshot_t project_unavailable_peer (const zlink::routing_id_t &rid,
             .state = not_required ? peer_state_t::not_required
                      : draining   ? peer_state_t::draining
                                   : peer_state_t::not_connected,
-            .unavailable_reason =
-              not_required ? std::nullopt
-                           : std::optional{draining ? topology_reason_t::draining
-                                                    : topology_reason_t::no_ready_peer}};
+            .unavailable_reason = not_required
+                                    ? std::nullopt
+                                    : std::optional{draining ? topology_reason_t::draining
+                                                             : topology_reason_t::no_ready_peer}};
 }
 
-mesh_placement_snapshot_t
-project_placement (const mesh::service_node_descriptor_t &descriptor,
-                   const mesh_node_descriptor_t *local_location,
-                   object_role_t local_role,
-                   std::int32_t actor_limit,
-                   std::int32_t spot_limit,
-                   std::size_t active_actor_count,
-                   std::size_t active_spot_count,
-                   topology_state_t mapped_state,
-                   bool location_unavailable,
-                   const detail::mesh_node_runtime_t &node)
+mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor_t &descriptor,
+                                             const mesh_node_descriptor_t *local_location,
+                                             object_role_t local_role,
+                                             std::int32_t actor_limit,
+                                             std::int32_t spot_limit,
+                                             std::size_t active_actor_count,
+                                             std::size_t active_spot_count,
+                                             topology_state_t mapped_state,
+                                             bool location_unavailable,
+                                             const detail::mesh_node_runtime_t &node)
 {
     // The Store contributes reservations and limits. Active counts come from
     // this MeshNode's local activation records (runtime monitoring §5).
-    auto actors = local_location ? local_location->capacity.actors
-                                 : capacity_usage_t{.limit = actor_limit};
-    auto spots = local_location ? local_location->capacity.spots
-                                : capacity_usage_t{.limit = spot_limit};
+    auto actors =
+      local_location ? local_location->capacity.actors : capacity_usage_t{.limit = actor_limit};
+    auto spots =
+      local_location ? local_location->capacity.spots : capacity_usage_t{.limit = spot_limit};
     actors.active = active_actor_count;
     spots.active = active_spot_count;
-    const bool available =
-      local_role == object_role_t::server && mapped_state == topology_state_t::ready
-      && !location_unavailable && descriptor.placement_weight > 0
-      && node.activation_admission ().has_headroom ()
-      && (capacity_available (actors) || capacity_available (spots));
+    const bool available = local_role == object_role_t::server
+                           && mapped_state == topology_state_t::ready && !location_unavailable
+                           && descriptor.placement_weight > 0
+                           && node.activation_admission ().has_headroom ()
+                           && (capacity_available (actors) || capacity_available (spots));
     return {.is_available = available,
             .active_actor_count = static_cast<std::uint32_t> (actors.active),
             .active_spot_count = static_cast<std::uint32_t> (spots.active),
@@ -611,8 +610,8 @@ project_placement (const mesh::service_node_descriptor_t &descriptor,
                                   ? mapped_state == topology_state_t::stopping
                                       ? topology_reason_t::draining
                                       : topology_reason_t::runtime_not_ready
-                                  : location_unavailable ? topology_reason_t::location_unavailable
-                                                         : topology_reason_t::capacity_exceeded}};
+                                : location_unavailable ? topology_reason_t::location_unavailable
+                                                       : topology_reason_t::capacity_exceeded}};
 }
 
 route_mesh_snapshot_projection_t
@@ -668,8 +667,9 @@ project_snapshot (snapshot_builder_t &output,
         const auto rid = zlink::routing_id_t::from (id);
         const auto *location = locations && location_is_healthy ? locations->find (id) : nullptr;
         const bool location_blocks =
-          location && (location->state != framework_runtime_state_t::serving
-                       || location->lifecycle_generation != peer.descriptor.lifecycle_generation);
+          location
+          && (location->state != framework_runtime_state_t::serving
+              || location->lifecycle_generation != peer.descriptor.lifecycle_generation);
         auto projected = location_blocks
                            ? project_unavailable_peer (rid, location->state, false)
                            : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready,
@@ -730,10 +730,10 @@ project_snapshot (snapshot_builder_t &output,
       mapped_state == topology_state_t::ready && (required_peer_unavailable || location_unavailable)
         ? topology_state_t::degraded
         : mapped_state;
-    output.project_channels (public_state == topology_state_t::ready,
-                             [&] (const std::string &name, std::size_t index) {
-        return ready_targets[index] + channel_has_weight (descriptor.channels, name);
-    });
+    output.project_channels (
+      public_state == topology_state_t::ready, [&] (const std::string &name, std::size_t index) {
+          return ready_targets[index] + channel_has_weight (descriptor.channels, name);
+      });
     const auto placement = project_placement (descriptor, local_location, local_role, actor_limit,
                                               spot_limit, active_actor_count, active_spot_count,
                                               mapped_state, location_unavailable, *hub.node);
@@ -772,7 +772,8 @@ project_host_snapshot (const route_mesh_runtime_service_t::state_t &state,
     auto placement = previous ? previous->placement : mesh_placement_snapshot_t{};
     placement.is_available = false;
     placement.unavailable_reason = topology_reason_t::runtime_not_ready;
-    return output.finish (mesh_name, detail::topology_state_for_host (host, topology_state_t::starting),
+    return output.finish (mesh_name,
+                          detail::topology_state_for_host (host, topology_state_t::starting),
                           previous ? previous->ready_peer_count : 0, placement);
 }
 
@@ -793,7 +794,8 @@ build_snapshot (const route_mesh_runtime_service_t::state_t &state,
     const auto actor_count = hub.node->active_actor_count ();
     const auto spot_count = hub.node->active_spot_count ();
     return project_snapshot (output, state, hub, mesh_name, *inputs.local, *inputs.peers,
-                             *inputs.not_required, actor_limit, spot_limit, actor_count, spot_count);
+                             *inputs.not_required, actor_limit, spot_limit, actor_count,
+                             spot_count);
 }
 
 task_t<route_mesh_snapshot_projection_t>

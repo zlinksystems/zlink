@@ -35,7 +35,10 @@ internal static class ZLinkStreamControlFrames
     }
 
     public static async ValueTask SendActorBoundAsync(
-        IZLinkStream stream, ushort slot, string actorId, ushort bindingGeneration
+        IZLinkStream stream,
+        ushort slot,
+        string actorId,
+        ushort bindingGeneration
     )
     {
         var actorIdBytes = System.Text.Encoding.UTF8.GetBytes(actorId);
@@ -58,18 +61,30 @@ internal static class ZLinkStreamControlFrames
         actorIdBytes.CopyTo(payload.AsSpan(ZlinkStreamControlProtocol.ActorBoundPrefixSize));
         var generation = new byte[ZlinkStreamControlProtocol.ActorGenerationPayloadSize];
         generation[0] = ZlinkStreamControlProtocol.ActorControlVersion;
-        payload.AsSpan(ZlinkStreamControlProtocol.ActorSlotOffset, ZlinkStreamControlProtocol.ActorSlotSize)
+        payload
+            .AsSpan(
+                ZlinkStreamControlProtocol.ActorSlotOffset,
+                ZlinkStreamControlProtocol.ActorSlotSize
+            )
             .CopyTo(generation.AsSpan(ZlinkStreamControlProtocol.ActorSlotOffset));
         System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(
             generation.AsSpan(ZlinkStreamControlProtocol.ActorGenerationOffset),
             bindingGeneration
         );
         var boundSubmission = SendControlAsync(
-            stream, ZlinkStreamControlProtocol.BoundControlName, payload, CancellationToken.None
-        ).AsTask();
+                stream,
+                ZlinkStreamControlProtocol.BoundControlName,
+                payload,
+                CancellationToken.None
+            )
+            .AsTask();
         var generationSubmission = SendControlAsync(
-            stream, ZlinkStreamControlProtocol.GenerationControlName, generation, CancellationToken.None
-        ).AsTask();
+                stream,
+                ZlinkStreamControlProtocol.GenerationControlName,
+                generation,
+                CancellationToken.None
+            )
+            .AsTask();
         await Task.WhenAll(boundSubmission, generationSubmission).ConfigureAwait(false);
     }
 
@@ -91,8 +106,12 @@ internal static class ZLinkStreamControlFrames
             slot
         );
         await SendControlAsync(
-            stream, ZlinkStreamControlProtocol.UnboundControlName, payload, cancellationToken
-        ).ConfigureAwait(false);
+                stream,
+                ZlinkStreamControlProtocol.UnboundControlName,
+                payload,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public static void Dispatch(
@@ -168,7 +187,10 @@ internal static class ZLinkStreamControlFrames
     }
 
     private static ValueTask SendControlAsync(
-        IZLinkStream stream, string name, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken
+        IZLinkStream stream,
+        string name,
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken
     )
     {
         var header = new ZlinkStreamHeader(

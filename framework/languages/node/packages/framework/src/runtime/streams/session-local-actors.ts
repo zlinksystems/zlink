@@ -3,7 +3,10 @@ export interface ZLinkSessionLocalActor {
 }
 
 export class ZLinkSessionLocalActorBindings<TActor extends ZLinkSessionLocalActor> {
-  private readonly actors = new Map<string, { actor: TActor; token: string; actorSlot?: number; udpBindingGeneration?: number }>();
+  private readonly actors = new Map<
+    string,
+    { actor: TActor; token: string; actorSlot?: number; udpBindingGeneration?: number }
+  >();
   private readonly actorIdsBySlot = new Map<number, string>();
 
   snapshot(): readonly TActor[] {

@@ -61,10 +61,17 @@ internal static class ZLinkEndpointNotation
 
         Uri.TryCreate(trimmed, UriKind.Absolute, out var uri);
         if (
-            streamNodeName is not null && scheme == "udp"
-            && (uri is null || uri.Host.Length == 0 || uri.Port < 0
-                || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0
-                || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+            streamNodeName is not null
+            && scheme == "udp"
+            && (
+                uri is null
+                || uri.Host.Length == 0
+                || uri.Port < 0
+                || uri.AbsolutePath != "/"
+                || uri.UserInfo.Length != 0
+                || uri.Query.Length != 0
+                || uri.Fragment.Length != 0
+            )
         )
             throw new ZLinkConfigurationException(
                 $"STREAM node '{streamNodeName}' requires a UDP host and port."

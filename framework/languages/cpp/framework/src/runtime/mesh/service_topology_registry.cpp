@@ -446,7 +446,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
     const auto not_required = topology->not_required.find (descriptor.node_routing_id);
     const auto *current = admitted != topology->peers.end () ? &admitted->second.descriptor
                           : not_required != topology->not_required.end () ? &not_required->second
-                                                                       : nullptr;
+                                                                          : nullptr;
     if ((current == nullptr || descriptor.lifecycle_generation != current->lifecycle_generation)
         && (command == protocol::command::update
             || (current != nullptr && expected_descriptor == nullptr))) {

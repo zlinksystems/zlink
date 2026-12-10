@@ -3489,7 +3489,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     RoutingId.from("disconnected-close-actor-node"),
                                     "disconnected-close-actor",
                                     1),
-                            1, 1)
+                            1,
+                            1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -3645,8 +3646,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                             return CompletableFuture.completedFuture(List.of());
                                         }
                                         if (method.getName().equals("admitActorBound")) {
-                                            return java.lang.reflect.InvocationHandler.invokeDefault(
-                                                    proxy, method, arguments);
+                                            return java.lang.reflect.InvocationHandler
+                                                    .invokeDefault(proxy, method, arguments);
                                         }
                                         if (method.getName().equals("sendAsync")
                                                 && arguments[1] instanceof ZLinkStreamHeader header

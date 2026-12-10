@@ -523,7 +523,9 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             1,
             checked((ulong)DateTimeOffset.UtcNow.AddSeconds(2).ToUnixTimeMilliseconds())
         );
-        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs));
+        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(
+            checked((long)prepare.DeadlineUnixMs)
+        );
         using var message = Message.From(ZLinkServiceWireCodec.EncodeRelocationPrepare(prepare));
         // Send only command 40. The missing chunk keeps assembly pending past the
         // wire deadline while the native request can still receive the target's reply.
@@ -550,7 +552,10 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal(prepare.RelocationId, failed.RelocationId);
             Assert.Equal(prepare.TargetAttemptGeneration, failed.TargetAttemptGeneration);
-            Assert.Equal(ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut, failed.FailureCode);
+            Assert.Equal(
+                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut,
+                failed.FailureCode
+            );
         }
         finally
         {

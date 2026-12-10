@@ -29,11 +29,10 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
               bool pending = true;
           } reader_guard{release};
           rt::stream_host_service_test_access_t::observe_shutdown (
-            host,
-            {.registered = [paused, reader_released] (auto, auto) {
-                 paused->set_value ();
-                 reader_released.wait ();
-             }});
+            host, {.registered = [paused, reader_released] (auto, auto) {
+                paused->set_value ();
+                reader_released.wait ();
+            }});
 
           ping_only_client_t client (endpoint, runtime);
           require (reader_paused.wait_for (5s) == std::future_status::ready,

@@ -75,7 +75,10 @@ test('canonical wire regressions preserve target version and checksum input', ()
     assert.equal(state.hasRelocation, 'true');
     if (state.hasRelocation === 'true') {
       assert.equal(state.phase, index === 0 ? 'preparing' : 'captured');
-      assert.equal(state.relocationChecksumCrc32c, wireRegressions.B.expected.relocationChecksumCrc32c);
+      assert.equal(
+        state.relocationChecksumCrc32c,
+        wireRegressions.B.expected.relocationChecksumCrc32c
+      );
     }
     assert.deepEqual(Buffer.from(encodeAuthorityRelocationState(state, context)), payload);
   }
@@ -86,12 +89,20 @@ test('canonical wire regressions preserve target version and checksum input', ()
   assert.equal(inventory.sourceInventorySha256, inventory.digestSha256);
 
   const boundary = wireRegressions.H;
-  const frozen = Buffer.concat(boundary.frozenRecordHex.map((hex: string) => Buffer.from(hex, 'hex')));
+  const frozen = Buffer.concat(
+    boundary.frozenRecordHex.map((hex: string) => Buffer.from(hex, 'hex'))
+  );
   assert.equal(frozen.toString('hex'), boundary.checksumInputHex);
   assert.equal(boundary.frozenRecordHex.length, boundary.expected.boundaryRecordCount);
   assert.equal(crc32c(frozen), boundary.expected.boundaryChecksumCrc32c);
-  assert.notEqual(crc32c(Buffer.from(boundary.rejected.reorderedChecksumInputHex, 'hex')), crc32c(frozen));
-  assert.notEqual(crc32c(Buffer.from(boundary.rejected.framedChecksumInputHex, 'hex')), crc32c(frozen));
+  assert.notEqual(
+    crc32c(Buffer.from(boundary.rejected.reorderedChecksumInputHex, 'hex')),
+    crc32c(frozen)
+  );
+  assert.notEqual(
+    crc32c(Buffer.from(boundary.rejected.framedChecksumInputHex, 'hex')),
+    crc32c(frozen)
+  );
 });
 
 test('boundary checksum matches golden H frozen records in relay order', () => {
@@ -140,9 +151,7 @@ function relocationGolden(): {
   readonly canonical: readonly GoldenEntry[];
   readonly malformed: readonly MalformedEntry[];
 } {
-  return JSON.parse(
-    readFileSync(goldenPath('relocation-control-v1.json'), 'utf8')
-  ) as {
+  return JSON.parse(readFileSync(goldenPath('relocation-control-v1.json'), 'utf8')) as {
     readonly canonical: readonly GoldenEntry[];
     readonly malformed: readonly MalformedEntry[];
   };
@@ -150,9 +159,9 @@ function relocationGolden(): {
 
 function sessionGolden(): readonly GoldenEntry[] {
   return (
-    JSON.parse(
-      readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
-    ) as { readonly canonical: readonly GoldenEntry[] }
+    JSON.parse(readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')) as {
+      readonly canonical: readonly GoldenEntry[];
+    }
   ).canonical;
 }
 
@@ -181,9 +190,7 @@ function actorJoinReplyGolden(): {
   readonly canonical: readonly ActorJoinGoldenEntry[];
   readonly malformed: readonly ActorJoinMalformedEntry[];
 } {
-  return JSON.parse(
-    readFileSync(goldenPath('actor-join-reply-v1.json'), 'utf8')
-  ) as {
+  return JSON.parse(readFileSync(goldenPath('actor-join-reply-v1.json'), 'utf8')) as {
     readonly canonical: readonly ActorJoinGoldenEntry[];
     readonly malformed: readonly ActorJoinMalformedEntry[];
   };

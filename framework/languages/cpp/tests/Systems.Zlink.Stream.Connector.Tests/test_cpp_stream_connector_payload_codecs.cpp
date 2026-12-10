@@ -154,14 +154,14 @@ int verify_metadata_compression_and_framing ()
     {
         if (zlink::stream_connector::detail::frame_codec_t::encode_prefix (
               static_cast<std::size_t> (std::numeric_limits<std::uint16_t>::max ()) + 1, 0)
-                .error_code ()
+              .error_code ()
             != zlink::stream_connector::error_code_t::validation_failed) {
             return fail (73);
         }
         if constexpr (sizeof (std::size_t) > sizeof (std::uint32_t)) {
             if (zlink::stream_connector::detail::frame_codec_t::encode_prefix (
                   0, static_cast<std::size_t> (std::numeric_limits<std::uint32_t>::max ()) + 1)
-                    .error_code ()
+                  .error_code ()
                 != zlink::stream_connector::error_code_t::validation_failed) {
                 return fail (73);
             }
@@ -435,7 +435,7 @@ int verify_decompression_failure ()
             return fail (141);
         }
         const auto make_broken_frame = [&] (sc::message_kind_t kind, std::uint64_t seq,
-                                             std::string name) {
+                                            std::string name) {
             auto frame = make_server_frame (kind, seq, std::move (name), payload, true);
             if (wrong_lz4_size) {
                 // Increase the one-byte declared size difference without changing the block.
@@ -479,8 +479,7 @@ int verify_decompression_failure ()
             }
         }
         if (request_seq) {
-            connection->feed (
-              make_broken_frame (sc::message_kind_t::response, *request_seq, ""));
+            connection->feed (make_broken_frame (sc::message_kind_t::response, *request_seq, ""));
         }
         connection->feed (make_broken_frame (sc::message_kind_t::send, 0, "broken.push"));
         const bool push_reported =
@@ -496,8 +495,8 @@ int verify_decompression_failure ()
             || !push_reported
             || push_error_future.get ()
                  != zlink::stream_connector::error_code_t::decompression_failed
-            || still_connected != zlink::stream_connector::connection_state_t::connected
-            || !after || after.value ().payload != as_bytes ("after")) {
+            || still_connected != zlink::stream_connector::connection_state_t::connected || !after
+            || after.value ().payload != as_bytes ("after")) {
             return fail (wrong_lz4_size ? 141 : 383);
         }
     }

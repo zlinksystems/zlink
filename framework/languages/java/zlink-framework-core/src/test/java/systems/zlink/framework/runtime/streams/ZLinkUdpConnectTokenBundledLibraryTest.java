@@ -1,11 +1,14 @@
 package systems.zlink.framework.runtime.streams;
 
-import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+
+import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -15,7 +18,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import org.junit.jupiter.api.Test;
 
 class ZLinkUdpConnectTokenBundledLibraryTest {
     private static Path bundled() throws Exception {
@@ -46,8 +48,7 @@ class ZLinkUdpConnectTokenBundledLibraryTest {
     }
 
     @Test
-    void openerVerifiesATokenThroughTheBundledIssuerWithoutEnvironmentVariable()
-            throws Throwable {
+    void openerVerifiesATokenThroughTheBundledIssuerWithoutEnvironmentVariable() throws Throwable {
         Path library = bundled();
         assumeTrue(
                 System.getenv("ZLINK_UDP_NATIVE_DIR") == null,

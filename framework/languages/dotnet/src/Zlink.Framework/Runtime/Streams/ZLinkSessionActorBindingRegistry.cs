@@ -104,7 +104,8 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
         {
             try
             {
-                await runtime.UnbindSessionActorAsync(actorId, context, binding.BindingToken)
+                await runtime
+                    .UnbindSessionActorAsync(actorId, context, binding.BindingToken)
                     .ConfigureAwait(false);
             }
             catch (Exception cleanupError)

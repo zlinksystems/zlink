@@ -155,8 +155,14 @@ export function encodeStreamWireActorGenerationPayload(
   actorSlot: number,
   generation: number
 ): Uint8Array {
-  if (!Number.isInteger(actorSlot) || actorSlot < 1 || actorSlot > UINT16_MAX ||
-      !Number.isInteger(generation) || generation < 1 || generation > UINT16_MAX) {
+  if (
+    !Number.isInteger(actorSlot) ||
+    actorSlot < 1 ||
+    actorSlot > UINT16_MAX ||
+    !Number.isInteger(generation) ||
+    generation < 1 ||
+    generation > UINT16_MAX
+  ) {
     throw new RangeError('Actor generation control requires a nonzero 16-bit slot and generation.');
   }
   const payload = new Uint8Array(ACTOR_GENERATION_BYTES);

@@ -24,7 +24,8 @@ public final class ZLinkStreamHeaderCodec {
     private ZLinkStreamHeaderCodec() {}
 
     static int actorSlotOffset(ByteBuffer header, int slot) {
-        if (header.remaining() < 5 || Byte.toUnsignedInt(header.get(0)) != FORMAT_MARKER
+        if (header.remaining() < 5
+                || Byte.toUnsignedInt(header.get(0)) != FORMAT_MARKER
                 || Byte.toUnsignedInt(header.get(1)) == ZLinkStreamMessageKind.CONTROL.value()) {
             throw new IllegalArgumentException("bound Actor push requires a STREAM data header");
         }
@@ -249,10 +250,7 @@ public final class ZLinkStreamHeaderCodec {
                 hasFlow
                         ? flags | ZLinkStreamHeaderFlag.HAS_FLOW_ID.value()
                         : flags & ~ZLinkStreamHeaderFlag.HAS_FLOW_ID.value();
-        flags =
-                hasActorSlot
-                        ? flags | ACTOR_SLOT_FLAG
-                        : flags & ~ACTOR_SLOT_FLAG;
+        flags = hasActorSlot ? flags | ACTOR_SLOT_FLAG : flags & ~ACTOR_SLOT_FLAG;
         ByteBuffer buffer =
                 ByteBuffer.allocate(
                         4

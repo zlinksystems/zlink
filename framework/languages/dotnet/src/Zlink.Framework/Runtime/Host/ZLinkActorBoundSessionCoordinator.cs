@@ -263,7 +263,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish =
+            null
     )
     {
         var actorKey = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
@@ -557,7 +558,11 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     public ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         AwaitStateLane(_sessionBindings.FindActorAsync(context, actorId));
 
-    public void UnbindSessionActor(string actorId, ZLinkSessionContext context, string bindingToken) =>
+    public void UnbindSessionActor(
+        string actorId,
+        ZLinkSessionContext context,
+        string bindingToken
+    ) =>
         ZLinkUnawaitedSubmit.Observe(
             UnbindSessionActorAsync(actorId, context, bindingToken),
             "actor unbound",
@@ -565,7 +570,9 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         );
 
     internal ValueTask UnbindSessionActorAsync(
-        string actorId, ZLinkSessionContext context, string bindingToken
+        string actorId,
+        ZLinkSessionContext context,
+        string bindingToken
     )
     {
         var removed = AwaitStateLane(_sessionBindings.UnbindAsync(actorId, context, bindingToken));
@@ -890,7 +897,14 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.SkippedNotBound)
             );
         }
-        return SendCurrentAsync(state, actorId, session, parts, cancellationToken, unreliableChannel);
+        return SendCurrentAsync(
+            state,
+            actorId,
+            session,
+            parts,
+            cancellationToken,
+            unreliableChannel
+        );
     }
 
     private async ValueTask<ZLinkOneWaySubmitResult> SendCurrentAsync(

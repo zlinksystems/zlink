@@ -136,8 +136,13 @@ final class ZLinkActorSpotAdmission {
                                                     var actor = canonicalJoin.actor();
                                                     var target = canonicalJoin.targetSpot();
                                                     var preparationDeadline =
-                                                            preparationClock.instant().plusMillis(
-                                                                    Math.max(1L, request.timeoutMillis()));
+                                                            preparationClock
+                                                                    .instant()
+                                                                    .plusMillis(
+                                                                            Math.max(
+                                                                                    1L,
+                                                                                    request
+                                                                                            .timeoutMillis()));
                                                     requireActors()
                                                             .admitCanonicalActorJoin(
                                                                     new ZLinkActorJoinRelocationPort

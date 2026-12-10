@@ -390,8 +390,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     public Optional<ZLinkSessionActor> findBySlot(int actorSlot, int udpGeneration) {
         return bound.stream()
                 .map(ZLinkBoundActor.class::cast)
-                .filter(actor -> actor.actorSlot() == actorSlot
-                        && (udpGeneration < 0 || actor.udpGeneration() == udpGeneration))
+                .filter(
+                        actor ->
+                                actor.actorSlot() == actorSlot
+                                        && (udpGeneration < 0
+                                                || actor.udpGeneration() == udpGeneration))
                 .map(ZLinkSessionActor.class::cast)
                 .findFirst();
     }
@@ -872,12 +875,16 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         Message generationBody = Message.from(generation);
         try {
             return stream.admitActorBound(
-                            sessionRid, actorControl(ZLinkStreamActorControl.BOUND), boundBody,
-                            actorControl(ZLinkStreamActorControl.GENERATION), generationBody)
-                    .whenComplete((ignored, failure) -> {
-                        boundBody.close();
-                        generationBody.close();
-                    });
+                            sessionRid,
+                            actorControl(ZLinkStreamActorControl.BOUND),
+                            boundBody,
+                            actorControl(ZLinkStreamActorControl.GENERATION),
+                            generationBody)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                boundBody.close();
+                                generationBody.close();
+                            });
         } catch (RuntimeException failure) {
             boundBody.close();
             generationBody.close();
@@ -904,16 +911,15 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
     private static ZLinkStreamHeader actorControl(String name) {
         return new ZLinkStreamHeader(
-                        ZLinkStreamMessageKind.CONTROL,
-                        ZLinkStreamCodec.RAW,
-                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                        Optional.empty(),
-                        name,
-                        Map.of());
+                ZLinkStreamMessageKind.CONTROL,
+                ZLinkStreamCodec.RAW,
+                EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                Optional.empty(),
+                name,
+                Map.of());
     }
 
-    private CompletionStage<Void> submitActorControl(
-            String name, byte[] payload) {
+    private CompletionStage<Void> submitActorControl(String name, byte[] payload) {
         ZLinkStreamHeader header = actorControl(name);
         Message body = Message.from(payload);
         try {

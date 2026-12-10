@@ -1041,15 +1041,13 @@ final class ZLinkStreamConnectorTest {
                                     "Echo",
                                     Map.of(),
                                     null),
-                            ZLinkStreamLz4Pickler.pickle(
-                                    TcpStreamConnectorTestServer.bytes(body)))
+                            ZLinkStreamLz4Pickler.pickle(TcpStreamConnectorTestServer.bytes(body)))
                     .join();
 
             ZLinkStreamEncodedPayload reply = replyFuture.join();
             try {
                 assertEquals(
-                        body,
-                        new String(reply.payload().toByteArray(), StandardCharsets.UTF_8));
+                        body, new String(reply.payload().toByteArray(), StandardCharsets.UTF_8));
             } finally {
                 reply.payload().close();
             }
@@ -1084,7 +1082,8 @@ final class ZLinkStreamConnectorTest {
             ConnectorTestAwait.await(connector.connect());
 
             var sentFrame = server.readApplicationFrameAsync();
-            connector.send(payload("CustomCompressed", "larger-before-compression"))
+            connector
+                    .send(payload("CustomCompressed", "larger-before-compression"))
                     .compress()
                     .submit();
 

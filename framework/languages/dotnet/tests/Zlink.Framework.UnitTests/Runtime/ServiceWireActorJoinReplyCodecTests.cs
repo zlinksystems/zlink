@@ -521,7 +521,9 @@ public sealed class ServiceWireActorJoinReplyCodecTests
 
     private static byte[] ReadGolden(string section, string name)
     {
-        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v1.json");
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/actor-join-reply-v1.json"
+        );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var fixture = document
             .RootElement.GetProperty(section)

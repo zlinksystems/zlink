@@ -80,7 +80,8 @@ token_t issue (std::uint8_t key,
     constexpr auto payload_size = 3u;
     std::array<std::uint8_t, 10 + payload_size> user_data{};
     // Use netcode's whole-second clock for the authenticated issue time.
-    const auto issued_at = static_cast<std::uint64_t> (std::time (nullptr) + issued_offset.count ());
+    const auto issued_at =
+      static_cast<std::uint64_t> (std::time (nullptr) + issued_offset.count ());
     for (std::size_t index = 0; index < sizeof (issued_at); ++index)
         user_data[index] = static_cast<std::uint8_t> (issued_at >> (8 * index));
     user_data[8] = payload_size;
