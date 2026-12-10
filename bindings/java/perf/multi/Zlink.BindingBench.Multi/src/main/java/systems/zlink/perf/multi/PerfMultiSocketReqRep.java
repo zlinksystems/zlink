@@ -22,13 +22,17 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.perf.PerfControl;
+import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfUtil;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -69,38 +73,83 @@ final class PerfMultiSocketReqRep {
             PerfControl.emitReady(config.endpoint());
             PerfUtil.recalculateAutoHwm(ctx);
 
-            try (PerfSocketPollSet poller = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN);
-                 Received received = new Received()) {
-                while (!stopRequested.get()) {
-                    int readyCount = poller.poll(AUX_POLL_WAIT_MS);
-                    if (readyCount <= 0
-                        || !poller.readyHasEventAt(0,
-                            PollEventFlags.POLLIN)) {
-                        continue;
-                    }
-                    // The reference C server drains only after POLLIN.  Do
-                    // not add an unconditional native DONT_WAIT recv after a
-                    // poll wake that belongs to another event class.
+            runServerLoop(server, stopRequested);
+            return PerfUtil.Result.silent(config);
+        }
+    }
+
+    static void runServerLoop(RouterSocket server, AtomicBoolean stopRequested) {
+        var pending = new LinkedHashMap<RoutingId, ArrayDeque<Received>>();
+        Received received = new Received();
+        try (var poller = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN)) {
+            while (!stopRequested.get()) {
+                if (pending.isEmpty()) {
+                    poller.setEvents(0, PollEventFlags.POLLIN);
+                } else {
+                    poller.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLOUT);
+                }
+                if (poller.poll(AUX_POLL_WAIT_MS) == 0 || stopRequested.get()) {
+                    continue;
+                }
+                if (poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                     while (server.recv(received, RecvFlags.DONT_WAIT)) {
-                        if (received.replyToken().isEmpty()) {
+                        if (received.replyToken().isEmpty()
+                            || !PerfUtil.measurementPartsValid(received.parts())) {
                             received.close();
                             continue;
                         }
-                        Message payload = PerfUtil.measurementPayload(received.parts());
-                        if (payload == null) {
+                        RoutingId route = received.getRoutingId().orElseThrow();
+                        var replies = pending.get(route);
+                        if (replies == null && tryReply(received, stopRequested)) {
                             received.close();
-                            continue;
-                        }
-                        if (PerfUtil.measurementPartCount() == 2) {
-                            received.reply().message(payload).message(PerfUtil.measurementTail()).submit();
                         } else {
-                            received.reply().message(payload).submit();
+                            // The receive result owns the reply token and parts while queued.
+                            pending.computeIfAbsent(route, ignored -> new ArrayDeque<>())
+                                .addLast(received);
+                            received = new Received();
                         }
-                        received.close();
+                    }
+                }
+                if (!pending.isEmpty() && poller.readyHasEventAt(0, PollEventFlags.POLLOUT)) {
+                    var route = pending.firstEntry();
+                    var replies = route.getValue();
+                    if (tryReply(replies.getFirst(), stopRequested)) {
+                        replies.removeFirst().close();
+                        if (replies.isEmpty()) {
+                            pending.pollFirstEntry();
+                        }
+                    } else {
+                        pending.putLast(route.getKey(), replies);
                     }
                 }
             }
-            return PerfUtil.Result.silent(config);
+        } finally {
+            received.close();
+            for (var replies : pending.values()) {
+                replies.forEach(Received::close);
+            }
+        }
+    }
+
+    private static boolean tryReply(Received received, AtomicBoolean stopRequested) {
+        var parts = received.parts();
+        var reply = received.reply().message(parts.getFirst());
+        try {
+            if (parts.size() == 2) {
+                reply.message(parts.get(1));
+            }
+            reply.submit();
+            return true;
+        } catch (ZlinkSubmitException failure) {
+            int errno = failure.getNativeErrno();
+            if (failure.getResult() == SubmitResult.BACKPRESSURED
+                && (errno == PerfErrno.EAGAIN || errno == PerfErrno.EWOULDBLOCK_WIN)) {
+                return false;
+            }
+            if (stopRequested.get() && (errno == PerfErrno.ENOTCONN || errno == 0)) {
+                return true;
+            }
+            throw failure;
         }
     }
 

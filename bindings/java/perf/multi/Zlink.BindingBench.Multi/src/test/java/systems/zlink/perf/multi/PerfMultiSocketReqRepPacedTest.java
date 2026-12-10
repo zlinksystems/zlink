@@ -6,10 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.net.ServerSocket;
 import java.time.Duration;
@@ -17,8 +16,12 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class PerfMultiSocketReqRepPacedTest {
+    @TempDir
+    Path logs;
+
     private static final String RESULT_PREFIX = "RESULT,current,DEALER_ROUTER_REQREP,tcp,64,";
     private static final Pattern BENCH_DIAG = Pattern.compile(
         "(?m)^BENCH_DIAG,DEALER_ROUTER_REQREP,64,active_sender_rate,[^,]+,"
@@ -47,33 +50,37 @@ class PerfMultiSocketReqRepPacedTest {
         assertFalse(output.contains("CLIENT_DONE,"), output);
     }
 
-    private static String runReqrep(int latencySeconds) throws Exception {
+    private String runReqrep(int latencySeconds) throws Exception {
         int port;
         try (ServerSocket probe = new ServerSocket(0)) {
             port = probe.getLocalPort();
         }
         String endpoint = "tcp://127.0.0.1:" + port;
+        Path serverLog = logs.resolve("reqrep-server.log");
+        Path clientLog = logs.resolve("reqrep-client.log");
         Process server = start(List.of("--multi-server", "DEALER_ROUTER_REQREP",
             "tcp", "64", "--endpoint", endpoint, "--clients", "1",
-            "--duration", "1"), latencySeconds);
+            "--duration", "1"), latencySeconds, serverLog);
         try {
-            readUntil(server, "READY,", Duration.ofSeconds(10));
+            readUntil(server, serverLog, "READY,", Duration.ofSeconds(10));
             Process client = start(List.of("--multi-client", "DEALER_ROUTER_REQREP",
                 "tcp", "64", "--endpoint", endpoint, "--clients", "1",
-                "--duration", "1"), latencySeconds);
+                "--duration", "1"), latencySeconds, clientLog);
             try {
                 if (latencySeconds == 0) {
                     assertTrue(client.waitFor(20, TimeUnit.SECONDS), "client did not exit");
-                    String output = new String(client.getInputStream().readAllBytes(),
-                        StandardCharsets.UTF_8);
+                    String output = Files.readString(clientLog);
                     assertEquals(2, client.exitValue(), output);
                     return output;
                 }
-                String output = readUntil(client, "CLIENT_DONE,64", Duration.ofSeconds(20));
+                String output = readUntil(client, clientLog, "CLIENT_DONE,64", Duration.ofSeconds(20));
                 write(client, "STOP");
                 assertTrue(client.waitFor(10, TimeUnit.SECONDS), output);
                 assertEquals(0, client.exitValue(), output);
                 return output;
+            } catch (AssertionError error) {
+                throw new AssertionError(error.getMessage() + "\nServer:\n"
+                    + Files.readString(serverLog), error);
             } finally {
                 client.getOutputStream().close();
                 client.waitFor(10, TimeUnit.SECONDS);
@@ -92,7 +99,8 @@ class PerfMultiSocketReqRepPacedTest {
         }
     }
 
-    private static Process start(List<String> args, int latencySeconds) throws Exception {
+    private static Process start(List<String> args, int latencySeconds, Path log)
+        throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder();
         builder.command().add(java);
@@ -104,28 +112,21 @@ class PerfMultiSocketReqRepPacedTest {
         builder.environment().put("PERF_MULTI_LATENCY_DURATION_SECONDS",
             Integer.toString(latencySeconds));
         builder.redirectErrorStream(true);
-        return builder.start();
+        return builder.redirectOutput(log.toFile()).start();
     }
 
-    private static String readUntil(Process process, String token, Duration timeout)
+    private static String readUntil(Process process, Path log, String token, Duration timeout)
         throws Exception {
-        process.getOutputStream().flush();
-        var reader = new BufferedReader(new InputStreamReader(process.getInputStream(),
-            StandardCharsets.UTF_8));
-        StringBuilder output = new StringBuilder();
         long deadline = System.nanoTime() + timeout.toNanos();
-        while (System.nanoTime() < deadline) {
-            if (reader.ready()) {
-                String line = reader.readLine();
-                if (line != null) output.append(line).append('\n');
-                if (output.toString().contains(token)) return output.toString();
-            } else if (!process.isAlive()) {
-                break;
-            } else {
-                Thread.sleep(5);
-            }
+        while (process.isAlive() && System.nanoTime() < deadline
+               && !Files.readString(log).contains(token)) {
+            Thread.sleep(5);
         }
-        throw new AssertionError("did not see " + token + ":\n" + output);
+        String output = Files.readString(log);
+        if (!output.contains(token)) {
+            throw new AssertionError("did not see " + token + ":\n" + output);
+        }
+        return output;
     }
 
     private static void write(Process process, String line) throws Exception {
