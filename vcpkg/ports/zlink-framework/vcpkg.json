@@ -2,7 +2,7 @@
   "name": "zlink-framework",
   "version": "0.36.0",
   "description": "Zlink C++ server framework, HTTP client and stream connector",
-  "homepage": "https://github.com/zlink-systems/zlink",
+  "homepage": "https://github.com/zlinksystems/zlink",
   "license": "Elastic-2.0 AND Apache-2.0",
   "supports": "!(osx & x64)",
   "dependencies": [

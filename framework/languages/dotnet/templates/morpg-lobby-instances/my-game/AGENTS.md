@@ -209,7 +209,7 @@ A ZLink defect is a case where a public API called as documented produces a resu
 
 ### Checking existing issues
 
-Before filing, search both open and closed [ZLink issues](https://github.com/zlink-systems/zlink/issues?q=is%3Aissue) by error message, exception type, and API name. If the same defect is already reported, add your environment and logs to that issue instead of opening a new one. If it matches a closed issue, find the package version that contains the fix in that issue, raise the pinned version in this project, and run again.
+Before filing, search both open and closed [ZLink issues](https://github.com/zlinksystems/zlink/issues?q=is%3Aissue) by error message, exception type, and API name. If the same defect is already reported, add your environment and logs to that issue instead of opening a new one. If it matches a closed issue, find the package version that contains the fix in that issue, raise the pinned version in this project, and run again.
 
 ### Issue body
 
@@ -242,7 +242,7 @@ Reduce the reproduction to the minimal code or commands that keep only the faili
 A coding agent drafts the issue body and shows it to the developer, and the developer confirms it before it is filed. An issue is published in an external repository, so do not file one without the developer's confirmation. With the GitHub CLI, file the confirmed body file as follows.
 
 ```bash
-gh issue create --repo zlink-systems/zlink --title "<area>: <observed failure>" --body-file issue.md
+gh issue create --repo zlinksystems/zlink --title "<area>: <observed failure>" --body-file issue.md
 ```
 
 Put the language and the failing behavior in the title (for example, `framework(dotnet): Spot startup fails with empty SpotId`). Record the filed issue number in the README Known issues so the project keeps the place to re-verify when a fixed package is released.

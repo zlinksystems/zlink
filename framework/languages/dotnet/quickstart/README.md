@@ -23,7 +23,7 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 
 ## Download and install
 
-Clone the [`zlink-dotnet-examples`](https://github.com/zlink-systems/zlink-dotnet-examples)
+Clone the [`zlink-dotnet-examples`](https://github.com/zlinksystems/zlink-dotnet-examples)
 repository. Run the commands below from its `quickstart/` directory.
 
 `Directory.Packages.props` pins `Zlink.Framework` and `Zlink.Framework.AspNetCore`.

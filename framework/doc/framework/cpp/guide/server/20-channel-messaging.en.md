@@ -22,7 +22,7 @@ View in another language — **C++** · [C#/.NET](../../../dotnet/guide/server/2
 
     You can register and call the three arrangements servers use to call each
     other. The code in every section comes from the
-    [language-specific example repositories](https://github.com/zlink-systems/zlink-cpp-examples).
+    [language-specific example repositories](https://github.com/zlinksystems/zlink-cpp-examples).
 
 When a server calls another server, it does not name the other side's address. The caller names
 only a **name**, and the Framework delivers it to the **node** that serves that name. A node is

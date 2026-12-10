@@ -1,7 +1,7 @@
 This directory contains samples for the published
 `zlink-framework-*` package version (see `gradle/zlink-sample-dependencies.settings.gradle.kts`'s
 `zlink.frameworkVersion` default). The seven sample scenarios are defined by the
-[common sample documents](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md).
+[common sample documents](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md).
 
 <!-- zlink-lang: java -->
 # ZLink Java Samples
@@ -82,7 +82,7 @@ running any scenario:
 
 Every sample root owns a `run_sample.sh` and a `run_sample.ps1`, and one
 invocation runs one sample end to end. The
-[common sample document](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)
+[common sample document](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)
 owns this rule in its "The Sample Run Script And Redis Isolation Standard"
 section. Redis needs no separate setup: each script starts and removes its
 own container (see "Prerequisites" — Docker is the only requirement).

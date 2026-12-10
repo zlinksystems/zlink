@@ -5,7 +5,7 @@
 > A messaging engine, bindings for seven languages, and a real-time messaging
 > framework — for services that manage connections, state, and routing together.
 
-[![Build](https://github.com/zlink-systems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlink-systems/zlink/actions/workflows/build.yml)
+[![Build](https://github.com/zlinksystems/zlink/actions/workflows/build.yml/badge.svg)](https://github.com/zlinksystems/zlink/actions/workflows/build.yml)
 [![License: MPL-2.0 / Elastic License 2.0 / Apache-2.0](https://img.shields.io/badge/License-multiple-blue.svg)](./doc/license/README.md)
 
 | | |
@@ -189,7 +189,7 @@ languages you use.
 
 The canonical wire (the service wire schema and the golden fixtures that fix
 its bytes) is not stored under `framework/`. The separate
-[`zlink-wire`](https://github.com/zlink-systems/zlink-wire) repository owns the
+[`zlink-wire`](https://github.com/zlinksystems/zlink-wire) repository owns the
 schema, the golden fixtures, the generator settings, and the check that compares
 generated output with the committed files. Each language Runtime under
 `framework/languages/` references the generated module of that repository at a

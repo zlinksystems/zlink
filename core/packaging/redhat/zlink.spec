@@ -15,8 +15,8 @@ Release:       1%{?dist}
 Summary:       The Zlink messaging library
 Group:         Development/Libraries/C and C++
 License:       MPL-2.0
-URL:           https://github.com/zlink-systems/zlink
-Source:        https://github.com/zlink-systems/zlink/archive/v%{version}.tar.gz
+URL:           https://github.com/zlinksystems/zlink
+Source:        https://github.com/zlinksystems/zlink/archive/v%{version}.tar.gz
 Prefix:        %{_prefix}
 Buildroot:     %{_tmppath}/%{name}-%{version}-%{release}-root
 BuildRequires:  autoconf automake libtool glib2-devel libbsd-devel

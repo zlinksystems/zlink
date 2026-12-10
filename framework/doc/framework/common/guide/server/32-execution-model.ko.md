@@ -4,7 +4,7 @@
 
     한 Spot 안에서 무엇이 함께 실행되고 무엇이 줄을 서는지, 그 경계를 무엇이 정하는지 알 수
     있다.
-    이 장의 코드는 [예제 저장소의 Bingo 샘플 README](https://github.com/zlink-systems/zlink-<언어>-examples/blob/main/samples/Bingo/README.ko.md)에서 가져왔으며, README의 「내려받기와 설치」·「빌드」·「실행」 절을 따르면 실행 모델 예제를 재현할 수 있다.
+    이 장의 코드는 [예제 저장소의 Bingo 샘플 README](https://github.com/zlinksystems/zlink-<언어>-examples/blob/main/samples/Bingo/README.ko.md)에서 가져왔으며, README의 「내려받기와 설치」·「빌드」·「실행」 절을 따르면 실행 모델 예제를 재현할 수 있다.
 
 [Spot](21-spot.ko.md)과 [Actor](22-actor.ko.md)는 "자기 앞으로 온 일을 한 번에 하나씩
 처리한다"로 요약했다. 이 장은 그 문장이 어디까지 참인지 다룬다 — 어떤 작업이 같은 줄에 서고,
@@ -209,7 +209,7 @@ Entry Spot의 Spot 작업을 DB 응답과 독립적으로 진행하려면 Actor 
     | --- | --- | --- |
     | `template <typename TWork> auto run_io_worker(TWork work)` | `async()` / `yield()` | `framework_error_kind_t::invalid_operation` |
 
-    [C++ Player의 DB 저장 코드](https://github.com/zlink-systems/zlink/blob/e8524f8832c53df32c60ea0c74ca4a652d731c3e/framework/languages/cpp/templates/mmo-world-channels/my-game/server/channel/player.hpp#L44-L48)는 `async()`로 turn을 유지한 채 저장을 기다린다. 저장이 끝나기 전에 같은 Spot의 다른 요청이 gold를 읽지 않게 하는 선택이다.
+    [C++ Player의 DB 저장 코드](https://github.com/zlinksystems/zlink/blob/e8524f8832c53df32c60ea0c74ca4a652d731c3e/framework/languages/cpp/templates/mmo-world-channels/my-game/server/channel/player.hpp#L44-L48)는 `async()`로 turn을 유지한 채 저장을 기다린다. 저장이 끝나기 전에 같은 Spot의 다른 요청이 gold를 읽지 않게 하는 선택이다.
 
 === "Java"
 

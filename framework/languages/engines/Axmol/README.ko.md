@@ -8,7 +8,7 @@ Axmol 2.3.0 C++ client가 공용 Engine Lobby server에 연결한다. `EngineLob
 연결 전에 `on("ChatNotify", callback)`을 등록하고 반환된 구독 handle을 보관한다.
 각 `request_json` 호출은 응답 또는 실패를 받을 완료 callback을 함께 전달한다.
 
-Packet 이름과 JSON field는 [engine-lobby sample contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)를 따른다.
+Packet 이름과 JSON field는 [engine-lobby sample contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.ko.md)를 따른다.
 
 ## 준비
 

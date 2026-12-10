@@ -12,7 +12,7 @@ Build-Depends: debhelper (>= 9),
  pkg-config,
  asciidoc-base | asciidoc, xmlto,
 Standards-Version: 3.9.8
-Homepage: https://github.com/zlink-systems/zlink
+Homepage: https://github.com/zlinksystems/zlink
 
 Package: libzlink0
 Architecture: any

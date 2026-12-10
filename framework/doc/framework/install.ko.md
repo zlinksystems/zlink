@@ -58,7 +58,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     제공하는 overlay port와 recipe를 사용한다.
 
     ```bash
-    git clone https://github.com/zlink-systems/zlink.git
+    git clone https://github.com/zlinksystems/zlink.git
 
     # vcpkg
     vcpkg install zlink zlink-cpp zlink-framework \
@@ -205,7 +205,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     태그를 고정하지 않으면 browser bundle과 서버 버전이 어긋난다.
 
     ```
-    https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0
+    https://github.com/zlinksystems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0
     ```
 
     UPM 어댑터는 npm 패키지의 browser bundle을 담고 jslib·C# 호출 경계만 제공한다. **C# 표면은

@@ -34,7 +34,7 @@ allprojects { publishedProject ->
         publishedProject.publishing {
             publications.withType(MavenPublication).configureEach {
                 pom {
-                    url = 'https://github.com/zlink-systems/zlink'
+                    url = 'https://github.com/zlinksystems/zlink'
                     licenses {
                         license {
                             name = 'MPL-2.0'
@@ -49,9 +49,9 @@ allprojects { publishedProject ->
                         }
                     }
                     scm {
-                        connection = 'scm:git:https://github.com/zlink-systems/zlink.git'
-                        developerConnection = 'scm:git:ssh://git@github.com/zlink-systems/zlink.git'
-                        url = 'https://github.com/zlink-systems/zlink'
+                        connection = 'scm:git:https://github.com/zlinksystems/zlink.git'
+                        developerConnection = 'scm:git:ssh://git@github.com/zlinksystems/zlink.git'
+                        url = 'https://github.com/zlinksystems/zlink'
                     }
                 }
             }

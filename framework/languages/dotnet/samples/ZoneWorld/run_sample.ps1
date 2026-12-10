@@ -489,7 +489,7 @@ function Invoke-ZoneWorldBrowserSmoke {
     if (-not (Test-Path -LiteralPath $browserRootCandidate)) {
         throw ("--browser-smoke needs shared_sample/zoneworld/client, which lives outside " +
             "the samples package and ships only in a full zlink repository checkout. " +
-            "Clone https://github.com/zlink-systems/zlink and run this sample from " +
+            "Clone https://github.com/zlinksystems/zlink and run this sample from " +
             "framework/languages/dotnet/samples/ZoneWorld there, or omit --browser-smoke.")
     }
     $browserRoot = (Resolve-Path $browserRootCandidate).Path

@@ -4,8 +4,8 @@ site_url: https://docs.zlink.systems/
 # site_description으로 덮어쓴다 — theme.language와 같은 규칙이다.
 site_description: ZLink is a real-time messaging framework for game servers. Inside your ASP.NET Core, Spring Boot, NestJS or C++ application it can spread rooms, sessions and player state across servers and deliver them in real time.
 
-repo_url: https://github.com/zlink-systems/zlink
-repo_name: zlink-systems/zlink
+repo_url: https://github.com/zlinksystems/zlink
+repo_name: zlinksystems/zlink
 
 # 헤더의 제품 사이트 링크(overrides/partials/header.html). 로케일마다 같은 언어의 홈으로 보낸다.
 extra:

@@ -1,7 +1,7 @@
 name: Mirror examples repositories
 
 # Owns one rule (#831): each language's public, read-only examples
-# repository (zlink-systems/zlink-<lang>-examples) holds the
+# repository (zlinksystems/zlink-<lang>-examples) holds the
 # quickstart/tutorial/samples tree of the *released* framework version —
 # `main` is that release plus every fix merged on top of it, and `vA.B.C`
 # tags mark the releases. Readers `git clone` that repository instead of
@@ -27,7 +27,7 @@ name: Mirror examples repositories
 # re-run this workflow (workflow_dispatch with the tag) after the fix ships.
 #
 # Push credentials are one write-only deploy key per mirror repository
-# (EXAMPLES_MIRROR_KEY_<LANG> secrets, internal document: zlink/ops/release-accounts.ko.md in private zlink-systems/docs).
+# (EXAMPLES_MIRROR_KEY_<LANG> secrets, internal document: zlink/ops/release-accounts.ko.md in private zlinksystems/docs).
 # GITHUB_TOKEN cannot push to another repository.
 on:
   workflow_call:
@@ -190,42 +190,42 @@ jobs:
           fi
           targets="$(jq -cn --argjson enabled "${target_ids}" '
             [
-              {id:"cpp", mirror:"zlink-systems/zlink-cpp-examples",
+              {id:"cpp", mirror:"zlinksystems/zlink-cpp-examples",
                tree:".artifacts/examples/zlink-cpp-examples", source_path:"framework/languages/cpp",
                secret:"EXAMPLES_MIRROR_KEY_CPP"},
-              {id:"dotnet", mirror:"zlink-systems/zlink-dotnet-examples",
+              {id:"dotnet", mirror:"zlinksystems/zlink-dotnet-examples",
                tree:".artifacts/examples/zlink-dotnet-examples", source_path:"framework/languages/dotnet",
                secret:"EXAMPLES_MIRROR_KEY_DOTNET"},
-              {id:"java", mirror:"zlink-systems/zlink-java-examples",
+              {id:"java", mirror:"zlinksystems/zlink-java-examples",
                tree:".artifacts/examples/zlink-java-examples", source_path:"framework/languages/java",
                secret:"EXAMPLES_MIRROR_KEY_JAVA"},
-              {id:"kotlin", mirror:"zlink-systems/zlink-kotlin-examples",
+              {id:"kotlin", mirror:"zlinksystems/zlink-kotlin-examples",
                tree:".artifacts/examples/zlink-kotlin-examples", source_path:"framework/languages/java",
                secret:"EXAMPLES_MIRROR_KEY_KOTLIN"},
-              {id:"node", mirror:"zlink-systems/zlink-node-examples",
+              {id:"node", mirror:"zlinksystems/zlink-node-examples",
                tree:".artifacts/examples/zlink-node-examples", source_path:"framework/languages/node",
                secret:"EXAMPLES_MIRROR_KEY_NODE"},
-              {id:"engine-server", mirror:"zlink-systems/zlink-engine-server",
+              {id:"engine-server", mirror:"zlinksystems/zlink-engine-server",
                tree:".artifacts/examples/zlink-engine-server",
                source_path:"framework/languages/engines/Server",
                secret:"EXAMPLES_MIRROR_KEY_ENGINE_SERVER"},
-              {id:"unity", mirror:"zlink-systems/zlink-unity-examples",
+              {id:"unity", mirror:"zlinksystems/zlink-unity-examples",
                tree:".artifacts/examples/zlink-unity-examples",
                source_path:"framework/languages/engines/Unity",
                secret:"EXAMPLES_MIRROR_KEY_UNITY"},
-              {id:"unreal", mirror:"zlink-systems/zlink-unreal-examples",
+              {id:"unreal", mirror:"zlinksystems/zlink-unreal-examples",
                tree:".artifacts/examples/zlink-unreal-examples",
                source_path:"framework/languages/engines/Unreal",
                secret:"EXAMPLES_MIRROR_KEY_UNREAL"},
-              {id:"godot", mirror:"zlink-systems/zlink-godot-examples",
+              {id:"godot", mirror:"zlinksystems/zlink-godot-examples",
                tree:".artifacts/examples/zlink-godot-examples",
                source_path:"framework/languages/engines/Godot",
                secret:"EXAMPLES_MIRROR_KEY_GODOT"},
-              {id:"axmol", mirror:"zlink-systems/zlink-axmol-examples",
+              {id:"axmol", mirror:"zlinksystems/zlink-axmol-examples",
                tree:".artifacts/examples/zlink-axmol-examples",
                source_path:"framework/languages/engines/Axmol",
                secret:"EXAMPLES_MIRROR_KEY_AXMOL"},
-              {id:"cocos-creator", mirror:"zlink-systems/zlink-cocos-creator-examples",
+              {id:"cocos-creator", mirror:"zlinksystems/zlink-cocos-creator-examples",
                tree:".artifacts/examples/zlink-cocos-creator-examples",
                source_path:"framework/languages/engines/CocosCreator",
                secret:"EXAMPLES_MIRROR_KEY_COCOS_CREATOR"}

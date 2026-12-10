@@ -327,7 +327,7 @@ std::thread worker ([&ctx] {
 | `request_reply_async_sample.cpp` | ROUTER/DEALER 비동기 요청/응답 |
 
 > SPOT·Actor 예제는 core 바인딩이 아니라 framework C++ 샘플이 다룬다 —
-> [Bingo](https://github.com/zlink-systems/zlink/tree/main/framework/languages/cpp/samples/Bingo) 등
+> [Bingo](https://github.com/zlinksystems/zlink/tree/main/framework/languages/cpp/samples/Bingo) 등
 > `framework/languages/cpp/samples/`를 본다.
 
 ```bash

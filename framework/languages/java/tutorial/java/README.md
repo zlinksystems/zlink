@@ -226,7 +226,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5280/players/p1/profile'
   descriptor as Missing (15 seconds by default). The host stays Preparing and
   retries publication on each owner lease renewal. After a forced stop, the
   previous owner lease can remain valid for up to 30 seconds
-  ([default owner lease TTL](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L709-L716)).
+  ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L709-L716)).
   Wait for it to expire before starting the Server; after the first invalid
   lease observation, the same wait applies. To reset tutorial data, stop
   earlier tutorial processes and clear only the `zlink-tutorial-java:` keys

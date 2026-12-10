@@ -3,7 +3,7 @@
 !!! info "이 장을 읽고 나면"
 
     ZLink Framework가 해결하는 문제와 주요 메시징 표면을 구분할 수 있다.
-    이 장의 코드는 [언어별 예제 저장소](https://github.com/zlink-systems/zlink-<언어>-examples)에서 가져왔다.
+    이 장의 코드는 [언어별 예제 저장소](https://github.com/zlinksystems/zlink-<언어>-examples)에서 가져왔다.
 
 === "C#/.NET"
 

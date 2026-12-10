@@ -3,7 +3,7 @@
 !!! info "이 장을 읽고 나면"
 
     Bingo 샘플을 편집기에 열고, client의 인증부터 게임 종료까지 메시지가 어느 서버의 어느
-    코드를 지나는지 따라갈 수 있다. 이 장의 코드는 [언어별 예제 저장소의 Bingo 샘플](https://github.com/zlink-systems/zlink-<언어>-examples/tree/main/samples/Bingo)에서 가져온다.
+    코드를 지나는지 따라갈 수 있다. 이 장의 코드는 [언어별 예제 저장소의 Bingo 샘플](https://github.com/zlinksystems/zlink-<언어>-examples/tree/main/samples/Bingo)에서 가져온다.
 
 [샘플 고르기](14-samples.ko.md#4-bingo--온라인-게임-서버-구축)가 이 샘플이 무엇을 보여 주는지
 소개했다. 이 장은 그 소개 다음에 읽는 자리다 — 역할과 코드 위치, 주요 시나리오의 메시지 흐름,

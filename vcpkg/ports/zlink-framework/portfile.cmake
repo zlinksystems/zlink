@@ -4,7 +4,7 @@ vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 # scripts/dev/release-check.sh --write framework cpp writes SHA512 from the archive that
 # framework/languages/cpp/scripts/package-source.py builds on the release branch before the tag.
 vcpkg_download_distfile(ARCHIVE
-    URLS "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v${VERSION}/zlink-framework-cpp-${VERSION}.tar.gz"
+    URLS "https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v${VERSION}/zlink-framework-cpp-${VERSION}.tar.gz"
     FILENAME "zlink-framework-cpp-${VERSION}.tar.gz"
     SHA512 aa02f933683efa4efbb37e9dcf380e02f7dce7bd2988c064d058c64b567281f8e85786c26b20dd70d4373b958ac6624eed4be237118b42d11cfd0fa57285b39c
 )

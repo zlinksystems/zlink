@@ -8,7 +8,7 @@ class ZlinkStreamConnectorConan(ConanFile):
     name = "zlink-stream-connector"
     version = "0.10.0"
     license = "Apache-2.0"
-    url = "https://github.com/zlink-systems/zlink"
+    url = "https://github.com/zlinksystems/zlink"
     description = "ZLink C++ Stream Connector core library"
     package_type = "library"
     settings = "os", "arch", "compiler", "build_type"

@@ -15,13 +15,13 @@ This chapter's project is `quickstart/` in the `zlink-cpp-examples` repository; 
 the program read by the feature guides, and `samples/` live beside it.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink-cpp-examples.git
+git clone https://github.com/zlinksystems/zlink-cpp-examples.git
 cd zlink-cpp-examples/quickstart
 ```
 
 `main` is the latest release plus the fixes merged since, with package versions pinned to that
 release. An older release is the tag `vA.B.C` (`git checkout vA.B.C`). Send issues and PRs to
-`zlink-systems/zlink`.
+`zlinksystems/zlink`.
 
 ## 1. Installation
 
@@ -51,7 +51,7 @@ The commands of the archive path are in the project's
     [GitHub Release](#13-github-release) for a first install.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink.git
+git clone https://github.com/zlinksystems/zlink.git
 vcpkg install zlink zlink-cpp zlink-framework \
   --overlay-ports=zlink/vcpkg/ports --triplet=x64-linux
 ```
@@ -71,7 +71,7 @@ cmake -S . -B build \
     [GitHub Release](#13-github-release) for a first install.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink.git
+git clone https://github.com/zlinksystems/zlink.git
 conan create zlink/core/packaging/conan --build=missing -s compiler.cppstd=gnu20
 conan create zlink/bindings/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
 conan create zlink/framework/languages/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20

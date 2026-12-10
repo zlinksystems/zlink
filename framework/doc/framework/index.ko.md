@@ -444,11 +444,11 @@ MORPG 하나를 예로 들어 ClientServer · Fanout · RouteMesh, Instance Spot
 
 | 언어 | 서버 가이드 | 바로 시작하기 | client 쪽 가이드 | 예제 저장소 |
 | --- | --- | --- | --- | --- |
-| C++ | [서버](cpp/guide/server/README.ko.md) | [퀵스타트](cpp/quickstart.ko.md) | [Stream Connector](cpp/guide/stream-connector/README.ko.md) · [HTTP Client](cpp/guide/http-client/README.ko.md) | [examples](https://github.com/zlink-systems/zlink-cpp-examples) |
-| `.NET` | [서버](dotnet/guide/server/README.ko.md) | [퀵스타트](dotnet/quickstart.ko.md) | [Stream Connector](dotnet/guide/stream-connector/README.ko.md) · [HTTP Client](dotnet/guide/http-client/README.ko.md) | [examples](https://github.com/zlink-systems/zlink-dotnet-examples) |
-| Java | [서버](java/guide/server/README.ko.md) | [퀵스타트](java/quickstart.ko.md) | [Stream Connector](java/guide/stream-connector/README.ko.md) · [HTTP Client](java/guide/http-client/README.ko.md) | [examples](https://github.com/zlink-systems/zlink-java-examples) |
-| Kotlin | [서버](kotlin/guide/server/README.ko.md) | [퀵스타트](kotlin/quickstart.ko.md) | [Stream Connector](kotlin/guide/stream-connector/README.ko.md) · [HTTP Client](kotlin/guide/http-client/README.ko.md) | [examples](https://github.com/zlink-systems/zlink-kotlin-examples) |
-| Node.js | [서버](node/guide/server/README.ko.md) | [퀵스타트](node/quickstart.ko.md) | [Stream Connector](node/guide/stream-connector/README.ko.md) · [HTTP Client](node/guide/http-client/README.ko.md) | [examples](https://github.com/zlink-systems/zlink-node-examples) |
+| C++ | [서버](cpp/guide/server/README.ko.md) | [퀵스타트](cpp/quickstart.ko.md) | [Stream Connector](cpp/guide/stream-connector/README.ko.md) · [HTTP Client](cpp/guide/http-client/README.ko.md) | [examples](https://github.com/zlinksystems/zlink-cpp-examples) |
+| `.NET` | [서버](dotnet/guide/server/README.ko.md) | [퀵스타트](dotnet/quickstart.ko.md) | [Stream Connector](dotnet/guide/stream-connector/README.ko.md) · [HTTP Client](dotnet/guide/http-client/README.ko.md) | [examples](https://github.com/zlinksystems/zlink-dotnet-examples) |
+| Java | [서버](java/guide/server/README.ko.md) | [퀵스타트](java/quickstart.ko.md) | [Stream Connector](java/guide/stream-connector/README.ko.md) · [HTTP Client](java/guide/http-client/README.ko.md) | [examples](https://github.com/zlinksystems/zlink-java-examples) |
+| Kotlin | [서버](kotlin/guide/server/README.ko.md) | [퀵스타트](kotlin/quickstart.ko.md) | [Stream Connector](kotlin/guide/stream-connector/README.ko.md) · [HTTP Client](kotlin/guide/http-client/README.ko.md) | [examples](https://github.com/zlinksystems/zlink-kotlin-examples) |
+| Node.js | [서버](node/guide/server/README.ko.md) | [퀵스타트](node/quickstart.ko.md) | [Stream Connector](node/guide/stream-connector/README.ko.md) · [HTTP Client](node/guide/http-client/README.ko.md) | [examples](https://github.com/zlinksystems/zlink-node-examples) |
 
 **client 쪽 가이드 둘**은 서버 framework와 따로 배포되는 라이브러리를 다룬다.
 Stream Connector는 client가 STREAM endpoint에 접속하는 라이브러리이고(Unity ·
@@ -471,7 +471,7 @@ C++에만 있는 DI · configuration · HTTP hosting · 실행 모델이 18~21�
 | 언어 중립 의미와 공개 계약 | [공통 스펙](common/README.ko.md) |
 | 그 아래 메시징 엔진 — 소켓 패턴, 전송, 옵션 | [Core 가이드](../../../core/doc/guide/01-overview.ko.md) · [Core 스펙](../../../core/doc/spec/core/README.ko.md) |
 | Core를 언어에서 직접 사용할 때 — C API binding | [Bindings 가이드](../../../bindings/doc/guide/README.ko.md) · [Bindings 스펙](../../../bindings/doc/spec/README.ko.md) |
-| 소스와 이슈 | [github.com/zlink-systems/zlink](https://github.com/zlink-systems/zlink) |
+| 소스와 이슈 | [github.com/zlinksystems/zlink](https://github.com/zlinksystems/zlink) |
 
 Core는 이 framework가 그 위에서 실행되는 메시징 엔진이다. 프레임워크만 사용할 때는 참고할
 필요가 없고, 소켓 수준의 동작이나 전송 옵션을 직접 다뤄야 할 때 그 문서로 내려간다.

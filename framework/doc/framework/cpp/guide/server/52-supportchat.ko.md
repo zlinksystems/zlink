@@ -21,7 +21,7 @@ title: "SupportChat 따라 읽기 · C++"
 !!! info "이 장을 읽고 나면"
 
     SupportChat 샘플을 편집기에 열고, 고객의 상담 요청이 상담원에게 배정되고 대화가 닫히기까지
-    메시지가 어느 서버의 어느 코드를 지나는지 따라갈 수 있다. 이 장의 코드는 [언어별 예제 저장소의 SupportChat 샘플](https://github.com/zlink-systems/zlink-cpp-examples/tree/main/samples/SupportChat)에서 가져온다.
+    메시지가 어느 서버의 어느 코드를 지나는지 따라갈 수 있다. 이 장의 코드는 [언어별 예제 저장소의 SupportChat 샘플](https://github.com/zlinksystems/zlink-cpp-examples/tree/main/samples/SupportChat)에서 가져온다.
 
 [샘플 고르기](14-samples.ko.md#5-supportchat--라이브-채팅-상담-시스템-구축)가 이 샘플을 소개한다.
 이 장은 역할과 코드 위치, 주요 메시지 흐름, 실행 검증을 소스 순서대로 설명한다. 요구사항과

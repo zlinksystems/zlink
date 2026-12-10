@@ -330,7 +330,7 @@ Verified samples live under `bindings/cpp/samples/`.
 | `request_reply_async_sample.cpp` | ROUTER/DEALER async request/reply |
 
 > SPOT/Actor examples are covered by the framework C++ samples, not the core
-> binding — see [Bingo](https://github.com/zlink-systems/zlink/tree/main/framework/languages/cpp/samples/Bingo)
+> binding — see [Bingo](https://github.com/zlinksystems/zlink/tree/main/framework/languages/cpp/samples/Bingo)
 > etc. under `framework/languages/cpp/samples/`.
 
 ```bash

@@ -4,7 +4,7 @@ Binary: libzlink0, libzlink0-dev, libzlink0-dbg
 Architecture: any
 Version: 1.30.0-0.1
 Maintainer: zlink Developers <zlink@zlink.systems>
-Homepage: https://github.com/zlink-systems/zlink
+Homepage: https://github.com/zlinksystems/zlink
 Standards-Version: 3.9.8
 Build-Depends: debhelper (>= 9), dh-autoreconf, libnorm-dev, libunwind-dev | libunwind8-dev | libunwind7-dev, libnss3-dev, libgnutls28-dev | libgnutls-dev, libbsd-dev, pkg-config, asciidoc-base | asciidoc, xmlto
 Package-List:

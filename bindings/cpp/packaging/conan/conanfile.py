@@ -16,7 +16,7 @@ class ZlinkCppConan(ConanFile):
     version = "1.30.1"
     package_type = "static-library"
     license = "MPL-2.0"
-    homepage = "https://github.com/zlink-systems/zlink"
+    homepage = "https://github.com/zlinksystems/zlink"
     description = "C++20 binding for the zlink messaging library"
     settings = "os", "arch", "compiler", "build_type"
     options = {"fPIC": [True, False]}

@@ -7,14 +7,14 @@ A WebGL build runs in the browser sandbox, where `System.Net.Sockets` and
 `System.Net.WebSockets` do not work. This package does not reimplement the wire; it
 embeds the browser bundle of `@zlink-systems/stream-connector` and provides the jslib
 and C# call boundary that reaches it
-([stream-connector spec §11](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/stream-connector/32-stream-connector.md)).
+([stream-connector spec §11](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/stream-connector/32-stream-connector.md)).
 
 ## Install
 
 Package Manager → **Add package from git URL**:
 
 ```
-https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.16.0
+https://github.com/zlinksystems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.16.0
 ```
 
 Always pin the tag. `framework-node/v<version>` is the tag of the

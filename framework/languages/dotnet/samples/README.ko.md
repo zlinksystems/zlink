@@ -3,7 +3,7 @@
 .NET 샘플은 `Directory.Packages.props`가 고정한 버전의 배포 package `Zlink.Framework`를
 여러 server 역할 process와 실행 가능한 client 시나리오로 보여 준다. 도메인 흐름과
 검증 규칙은
-[공용 sample 시나리오](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)를
+[공용 sample 시나리오](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)를
 따른다.
 
 이 문서는 .NET SDK와 Docker만 있으면 되고 저장소 checkout이 필요 없다. 영어 대응 문서는
@@ -68,7 +68,7 @@ Process**, Visual Studio **디버그 → 프로세스에 연결**; process 이�
 
 각 샘플 root가 `run_sample.sh`와 `run_sample.ps1`을 하나씩 갖고, 한 번 실행하면
 sample 하나가 실행된다.
-[공용 sample 문서](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)의
+[공용 sample 문서](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/README.ko.md)의
 "The Sample Run Script And Redis Isolation Standard" 절이 이 규칙을 소유하며,
 아래는 이 언어의 명령만 적는다. 이 `samples` 디렉터리(저장소 checkout이면
 `framework/languages/dotnet/samples`, examples repository를 clone했으면 `samples/`

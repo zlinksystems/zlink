@@ -6,12 +6,12 @@
   "author": "Zlink Systems",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zlink-systems/zlink.git",
+    "url": "https://github.com/zlinksystems/zlink.git",
     "directory": "bindings/node"
   },
   "homepage": "https://zlink.systems/",
   "bugs": {
-    "url": "https://github.com/zlink-systems/zlink/issues"
+    "url": "https://github.com/zlinksystems/zlink/issues"
   },
   "publishConfig": {
     "access": "public",

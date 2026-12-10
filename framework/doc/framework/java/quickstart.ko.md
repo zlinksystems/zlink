@@ -15,12 +15,12 @@ request/reply 한 번을 주고받는다.
 program인 `tutorial/`과 `samples/`도 같은 저장소에 있다.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink-java-examples.git
+git clone https://github.com/zlinksystems/zlink-java-examples.git
 cd zlink-java-examples/quickstart
 ```
 
 `main`은 최신 릴리스에 그 뒤의 수정을 더한 것이고, 패키지 버전은 그 릴리스에 맞춰져 있다.
-이전 릴리스는 tag `vA.B.C`로 받는다(`git checkout vA.B.C`). 이슈와 PR은 `zlink-systems/zlink`로
+이전 릴리스는 tag `vA.B.C`로 받는다(`git checkout vA.B.C`). 이슈와 PR은 `zlinksystems/zlink`로
 보낸다.
 
 ## 1. 설치

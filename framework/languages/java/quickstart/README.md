@@ -32,10 +32,10 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 ## Download and install
 
 <!-- zlink-lang: java -->
-Clone [`zlink-java-examples`](https://github.com/zlink-systems/zlink-java-examples).
+Clone [`zlink-java-examples`](https://github.com/zlinksystems/zlink-java-examples).
 <!-- zlink-lang: end -->
 <!-- zlink-lang: kotlin -->
-Clone [`zlink-kotlin-examples`](https://github.com/zlink-systems/zlink-kotlin-examples).
+Clone [`zlink-kotlin-examples`](https://github.com/zlinksystems/zlink-kotlin-examples).
 <!-- zlink-lang: end -->
 Run the commands below from its `quickstart/` directory.
 

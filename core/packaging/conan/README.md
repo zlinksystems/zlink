@@ -13,6 +13,6 @@ Update `conandata.yml` when a new release tag is created.
 ## Notes
 - Version should match `VERSION` in repo (e.g., 10.0.0 or 10.0.0-rc.1).
 - URL is expected to be
-  `https://github.com/zlink-systems/zlink/archive/refs/tags/core/v<VERSION>.tar.gz`.
+  `https://github.com/zlinksystems/zlink/archive/refs/tags/core/v<VERSION>.tar.gz`.
 - The release workflow refuses a `conandata.yml` entry without a `sha256`
   digest, so fill the digest immediately after pushing the tag.

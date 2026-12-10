@@ -49,7 +49,7 @@ The bootstrap downloads and extracts the published prefix; later installs reuse 
 
 ## Download and install
 
-Clone the [`zlink-cpp-examples`](https://github.com/zlink-systems/zlink-cpp-examples) repository.
+Clone the [`zlink-cpp-examples`](https://github.com/zlinksystems/zlink-cpp-examples) repository.
 Every command below runs inside its `tutorial/` directory.
 
 One script, `bootstrap.cmake`, does the install -- it is the first line of the [Build](#build)
@@ -271,7 +271,7 @@ file every time; it is not edited by hand.
 | `docker: error during connect` / `Cannot connect to the Docker daemon` | Docker Desktop is not running. Start it and repeat `docker run ...` |
 | `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | Another Redis owns 6379. Clear this tutorial's keys as shown below before reusing it, or start with a fresh Redis on 6379 |
 | Server log reports a `Location Store` connection failure | No Redis. The Channel steps still work; the Spot, Actor and Location steps fail |
-| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. To clear stale tutorial records, stop earlier tutorial processes and use the command below; deleting keys still leaves the Fixed RID Missing-observation wait |
+| Server is not ready immediately after a stop | The previous owner lease can remain valid for up to 30 seconds ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). If startup fails while that lease is live, run the Server again after it expires. A Fixed RID stays `Preparing` for `3·margin` (15 seconds by default) after first observing an invalid or Missing lease, then publishes automatically. This wait also applies after a graceful stop. To clear stale tutorial records, stop earlier tutorial processes and use the command below; deleting keys still leaves the Fixed RID Missing-observation wait |
 | `bind: Address already in use` / `Only one usage of each socket address` | Another process holds a port from the table above. Check for a `tutorial_server` or `tutorial_client` left from an earlier run |
 | `curl: (7) Failed to connect to 127.0.0.1 port 5180` | The Client is not up yet, or died. Read the Client's stderr |
 

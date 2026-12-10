@@ -487,11 +487,11 @@ topic length and leaves the queued record and other outputs unchanged.
 
 The code is organized around three files.
 
-- [core/include/zlink_errno.h](https://github.com/zlink-systems/zlink/blob/main/core/include/zlink_errno.h)
+- [core/include/zlink_errno.h](https://github.com/zlinksystems/zlink/blob/main/core/include/zlink_errno.h)
   defines the public extended errno values and the eight per-function-family result enums.
-- [core/include/zlink/socket/api.h](https://github.com/zlink-systems/zlink/blob/main/core/include/zlink/socket/api.h)
+- [core/include/zlink/socket/api.h](https://github.com/zlinksystems/zlink/blob/main/core/include/zlink/socket/api.h)
   defines `zlink_send_complete_result_t` used by completion records.
-- [core/src/runtime/core/internal_errno.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/runtime/core/internal_errno.hpp)
+- [core/src/runtime/core/internal_errno.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/runtime/core/internal_errno.hpp)
   defines the internal errno catalog used by normalization helpers.
 
 ### Why internal `errno` is retained
@@ -523,7 +523,7 @@ NOT_ADMITTED, TERMINATED, INVALID_HANDLE, INVALID_ARGUMENT, NOT_SUPPORTED,
 INVALID_STATE, THREAD_VIOLATION, OUT_OF_MEMORY, SEQ_EXHAUSTED, INTERNAL_ERROR).
 
 The normalization helper is in
-[core/src/api/message/submit_result_internal.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/api/message/submit_result_internal.hpp).
+[core/src/api/message/submit_result_internal.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/api/message/submit_result_internal.hpp).
 It maps the internal submit errno catalog to public submit results.
 
 ### Request completion normalization
@@ -534,7 +534,7 @@ REJECTED, CONFLICT, BUSY, NOT_CONNECTED, INVALID_ARGUMENT, INVALID_STATE,
 NOT_SUPPORTED, BACKPRESSURED).
 
 The normalization helper is in
-[core/src/api/message/request_result_internal.hpp](https://github.com/zlink-systems/zlink/blob/main/core/src/api/message/request_result_internal.hpp).
+[core/src/api/message/request_result_internal.hpp](https://github.com/zlinksystems/zlink/blob/main/core/src/api/message/request_result_internal.hpp).
 It maps completion errno values to the public completion result contract.
 
 ### Binding surface

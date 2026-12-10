@@ -461,11 +461,11 @@ switch line at the top of each chapter lets you view the same chapter in another
 
 | Language | Server guide | Get started right away | Client-side guide | Examples repository |
 | --- | --- | --- | --- | --- |
-| C++ | [Server](cpp/guide/server/README.en.md) | [Quickstart](cpp/quickstart.en.md) | [Stream Connector](cpp/guide/stream-connector/README.en.md) · [HTTP Client](cpp/guide/http-client/README.en.md) | [examples](https://github.com/zlink-systems/zlink-cpp-examples) |
-| `.NET` | [Server](dotnet/guide/server/README.en.md) | [Quickstart](dotnet/quickstart.en.md) | [Stream Connector](dotnet/guide/stream-connector/README.en.md) · [HTTP Client](dotnet/guide/http-client/README.en.md) | [examples](https://github.com/zlink-systems/zlink-dotnet-examples) |
-| Java | [Server](java/guide/server/README.en.md) | [Quickstart](java/quickstart.en.md) | [Stream Connector](java/guide/stream-connector/README.en.md) · [HTTP Client](java/guide/http-client/README.en.md) | [examples](https://github.com/zlink-systems/zlink-java-examples) |
-| Kotlin | [Server](kotlin/guide/server/README.en.md) | [Quickstart](kotlin/quickstart.en.md) | [Stream Connector](kotlin/guide/stream-connector/README.en.md) · [HTTP Client](kotlin/guide/http-client/README.en.md) | [examples](https://github.com/zlink-systems/zlink-kotlin-examples) |
-| Node.js | [Server](node/guide/server/README.en.md) | [Quickstart](node/quickstart.en.md) | [Stream Connector](node/guide/stream-connector/README.en.md) · [HTTP Client](node/guide/http-client/README.en.md) | [examples](https://github.com/zlink-systems/zlink-node-examples) |
+| C++ | [Server](cpp/guide/server/README.en.md) | [Quickstart](cpp/quickstart.en.md) | [Stream Connector](cpp/guide/stream-connector/README.en.md) · [HTTP Client](cpp/guide/http-client/README.en.md) | [examples](https://github.com/zlinksystems/zlink-cpp-examples) |
+| `.NET` | [Server](dotnet/guide/server/README.en.md) | [Quickstart](dotnet/quickstart.en.md) | [Stream Connector](dotnet/guide/stream-connector/README.en.md) · [HTTP Client](dotnet/guide/http-client/README.en.md) | [examples](https://github.com/zlinksystems/zlink-dotnet-examples) |
+| Java | [Server](java/guide/server/README.en.md) | [Quickstart](java/quickstart.en.md) | [Stream Connector](java/guide/stream-connector/README.en.md) · [HTTP Client](java/guide/http-client/README.en.md) | [examples](https://github.com/zlinksystems/zlink-java-examples) |
+| Kotlin | [Server](kotlin/guide/server/README.en.md) | [Quickstart](kotlin/quickstart.en.md) | [Stream Connector](kotlin/guide/stream-connector/README.en.md) · [HTTP Client](kotlin/guide/http-client/README.en.md) | [examples](https://github.com/zlinksystems/zlink-kotlin-examples) |
+| Node.js | [Server](node/guide/server/README.en.md) | [Quickstart](node/quickstart.en.md) | [Stream Connector](node/guide/stream-connector/README.en.md) · [HTTP Client](node/guide/http-client/README.en.md) | [examples](https://github.com/zlinksystems/zlink-node-examples) |
 
 **The two client-side guides** cover libraries deployed separately from the server
 framework. Stream Connector is the library a client uses to connect to a STREAM endpoint
@@ -491,7 +491,7 @@ explanation never drifts no matter which language you're reading.
 | Language-neutral meaning and the public contract | [Common Spec](common/README.en.md) |
 | The messaging engine underneath — socket patterns, transport, options | [Core Guide](../../../core/doc/guide/01-overview.en.md) · [Core Spec](../../../core/doc/spec/core/README.en.md) |
 | Using Core directly from a language — the C API binding | [Bindings Guide](../../../bindings/doc/guide/README.en.md) · [Bindings Spec](../../../bindings/doc/spec/README.en.md) |
-| Source and issues | [github.com/zlink-systems/zlink](https://github.com/zlink-systems/zlink) |
+| Source and issues | [github.com/zlinksystems/zlink](https://github.com/zlinksystems/zlink) |
 
 Core is the messaging engine this framework sits on top of. You don't need to reference it
 when you're only using the framework -- go down to that documentation when you need to

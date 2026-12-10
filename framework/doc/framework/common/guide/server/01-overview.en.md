@@ -3,7 +3,7 @@
 !!! info "What you get from this chapter"
 
     You can distinguish the problems ZLink Framework solves from its main messaging surfaces.
-    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlink-systems/zlink-<language>-examples).
+    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlinksystems/zlink-<language>-examples).
 
 === "C#/.NET"
 

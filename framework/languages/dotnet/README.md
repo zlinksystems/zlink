@@ -10,6 +10,6 @@ The public release packages are:
 - `Zlink.Stream.Connector`
 
 Documentation and source are available in the
-[zlink repository](https://github.com/zlink-systems/zlink).
+[zlink repository](https://github.com/zlinksystems/zlink).
 
 These packages are licensed under the Mozilla Public License 2.0.

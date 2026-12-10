@@ -4,7 +4,7 @@
 
     You can create a stateful object addressed by id, send messages to it, and
     receive answers. The code in this chapter comes from the
-    [language-specific example repositories](https://github.com/zlink-systems/zlink-<language>-examples).
+    [language-specific example repositories](https://github.com/zlinksystems/zlink-<language>-examples).
 
 In [Channel Messaging](20-channel-messaging.en.md) a call was received by one of the nodes
 serving the name. That path does not work when the recipient is already decided. **A Spot is a

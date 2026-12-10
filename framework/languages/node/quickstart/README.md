@@ -24,7 +24,7 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 
 ## Download and install
 
-Clone the [`zlink-node-examples`](https://github.com/zlink-systems/zlink-node-examples)
+Clone the [`zlink-node-examples`](https://github.com/zlinksystems/zlink-node-examples)
 repository. Run the commands below from its `quickstart/` directory.
 
 `package.json` pins `@zlink-systems/framework`, `@zlink-systems/nestjs`, `@nestjs/common`,

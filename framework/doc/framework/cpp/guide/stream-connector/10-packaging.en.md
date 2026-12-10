@@ -99,7 +99,7 @@ Builds directly from source, with no vcpkg/Conan.
 include(FetchContent)
 
 FetchContent_Declare(zlink_stream_connector
-    GIT_REPOSITORY https://github.com/zlink-systems/zlink.git
+    GIT_REPOSITORY https://github.com/zlinksystems/zlink.git
     GIT_TAG        main
     SOURCE_SUBDIR  framework/languages/cpp/connector/core
 )
