@@ -13,7 +13,11 @@ internal static class PostgresqlStorageFormat
         "NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'";
     internal const string AcquireLocksSql =
         "SELECT pg_advisory_xact_lock(number) FROM unnest(@p0::bigint[]) AS locks(number) ORDER BY number";
-    internal const long MaxTime = Zlink.Framework.Internal.ZLinkLocationStoreLimits.MaximumUnixTimeMilliseconds;
+    internal const long MaxTime = Zlink
+        .Framework
+        .Internal
+        .ZLinkLocationStoreLimits
+        .MaximumUnixTimeMilliseconds;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static NpgsqlConnectionStringBuilder ValidateOptions(
