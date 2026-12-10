@@ -136,12 +136,43 @@ public sealed partial class StreamSessionForcedCleanupTests
             runtime, handlers, socket, RoutingId.From("tcp-peer"), TcpLocalAddr
         ).Client;
 
-        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
             client.Send(new UdpUpdate(5)).Compress().Unreliable(1).Async().AsTask()
         );
 
-        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, error.Kind);
+        Assert.Equal("unreliableChannel", error.ParamName);
         Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Theory]
+    [InlineData(UdpLocalAddr)]
+    [InlineData(TcpLocalAddr)]
+    public async Task Session_unreliable_compressed_send_is_an_argument_error_on_every_route(
+        string localAddr
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream
+        {
+            ExpectedKind = localAddr == TcpLocalAddr
+                ? ZlinkStreamMessageKind.Unreliable
+                : ZlinkStreamMessageKind.Send,
+        };
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(
+            runtime, handlers, socket, RoutingId.From("compressed-unreliable"), localAddr
+        ).Client;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            client.Send(new UdpUpdate(6)).Unreliable(1).Compress().Async().AsTask()
+        );
+
+        Assert.Equal("unreliableChannel", error.ParamName);
+        Assert.Equal(0, udp.SubmitCount);
+        Assert.Empty(udp.Submissions);
         Assert.Empty(socket.SentFrames);
     }
 

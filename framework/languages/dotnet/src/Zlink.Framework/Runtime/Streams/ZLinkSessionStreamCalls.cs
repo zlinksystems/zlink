@@ -39,6 +39,12 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
 
     protected async ValueTask<ZLinkOneWaySubmitResult> ExecuteAsync(byte? unreliableChannel = null)
     {
+        if (unreliableChannel is not null && _builder.CompressionEnabled)
+            throw new ArgumentException(
+                "A session unreliable send cannot be compressed.",
+                nameof(unreliableChannel)
+            );
+
         // An unreliable send on a Core-backed stream builds its header for that connection's
         // route here, once: Send on UDP, Unreliable (kind 6) on TCP, TLS, WS, WSS and IPC.
         var route = unreliableChannel is not null ? context.ManagedStream : null;
