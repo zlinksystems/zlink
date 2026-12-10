@@ -9,6 +9,9 @@ var order = Environment.GetEnvironmentVariable("WIRE_COMPARE_ORDER");
 if (order is not (null or "legacy-first" or "protobuf-first"))
     throw new ArgumentException("WIRE_COMPARE_ORDER must be legacy-first or protobuf-first");
 var protobufFirst = order == "protobuf-first";
+var decodeMode = Environment.GetEnvironmentVariable("WIRE_DECODE_MODE") ?? "parse_validate";
+if (decodeMode is not ("parse" or "parse_validate"))
+    throw new ArgumentException("WIRE_DECODE_MODE must be parse or parse_validate");
 var measure = args.Length == 3;
 var iterations = measure ? int.Parse(args[2]) : 100;
 if (iterations < 100)
@@ -68,7 +71,10 @@ foreach (var row in File.ReadLines(args[0]))
         void ProtobufOperations()
         {
             Loop(label + " protobuf encode", () => EncodeProto(protobufValue));
-            Loop(label + " protobuf decode", () => DecodeProto(protobufFrames[0]));
+            if (decodeMode == "parse")
+                Loop(label + " protobuf decode", () => parser.ParseFrom(protobufFrames[0].AsSpan(header.Length)));
+            else
+                Loop(label + " protobuf decode", () => DecodeProto(protobufFrames[0]));
         }
         if (protobufFirst) { ProtobufOperations(); LegacyOperations(); }
         else { LegacyOperations(); ProtobufOperations(); }

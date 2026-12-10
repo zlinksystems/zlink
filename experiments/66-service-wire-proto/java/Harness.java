@@ -29,6 +29,12 @@ public final class Harness {
             throw new IllegalArgumentException("WIRE_COMPARE_ORDER must be legacy-first or protobuf-first");
         }
         boolean protobufFirst = "protobuf-first".equals(order);
+        String decodeMode = System.getenv().getOrDefault("WIRE_DECODE_MODE", "parse_validate");
+        if (!decodeMode.equals("parse") && !decodeMode.equals("parse_validate"))
+            throw new IllegalArgumentException("WIRE_DECODE_MODE must be parse or parse_validate");
+        String reuseMode = System.getenv().getOrDefault("WIRE_REUSE", "0");
+        if (!reuseMode.equals("0") && !reuseMode.equals("1"))
+            throw new IllegalArgumentException("WIRE_REUSE must be 0 or 1");
         boolean measure = args.length == 3;
         int iterations = measure ? Integer.parseInt(args[2]) : 100;
         if (iterations < 100) {
@@ -43,10 +49,10 @@ public final class Harness {
             List<byte[]> protobufFrames = Arrays.stream(fields[3].split(",")).map(hex::parseHex).toList();
             var context = new ServiceWireCodec.DecoderContext(null, null, null, 65536L, 65536L - Long.parseLong(fields[4]));
             switch (fields[0]) {
-                case "hello" -> check(label, 1, legacy, protobufFrames, ServiceCommands.Hello.parser(), context, measure, iterations, protobufFirst);
-                case "actorJoin" -> check(label, 28, legacy, protobufFrames, ServiceCommands.ActorJoin.parser(), context, measure, iterations, protobufFirst);
+                case "hello" -> check(label, 1, legacy, protobufFrames, ServiceCommands.Hello.parser(), context, measure, iterations, protobufFirst, decodeMode, reuseMode);
+                case "actorJoin" -> check(label, 28, legacy, protobufFrames, ServiceCommands.ActorJoin.parser(), context, measure, iterations, protobufFirst, decodeMode, reuseMode);
                 case "relocationPrepare" ->
-                    check(label, 40, legacy, protobufFrames, ServiceCommands.RelocationPrepare.parser(), context, measure, iterations, protobufFirst);
+                    check(label, 40, legacy, protobufFrames, ServiceCommands.RelocationPrepare.parser(), context, measure, iterations, protobufFirst, decodeMode, reuseMode);
                 default -> throw new IOException("Unknown command " + fields[0]);
             }
             System.out.printf("%s %d %d%n", label, legacy.stream().mapToInt(frame -> frame.length).sum(), protobufFrames.stream().mapToInt(frame -> frame.length).sum());
@@ -60,7 +66,8 @@ public final class Harness {
 
     private static <T extends MessageLite> void check(String label, int id, List<byte[]> legacy, List<byte[]> protobufFrames,
                                                       Parser<T> parser, ServiceWireCodec.DecoderContext context,
-                                                      boolean measure, int iterations, boolean protobufFirst) throws IOException {
+                                                      boolean measure, int iterations, boolean protobufFirst,
+                                                      String decodeMode, String reuseMode) throws IOException {
         byte[] header = {0x5a, 0x4d, 1, (byte) id, 0};
         var legacyValue = ServiceWireCodec.decodeCommand(legacy, context);
         var legacyEncoded = ServiceWireCodec.encodeCommandFrames(legacyValue, context);
@@ -89,7 +96,22 @@ public final class Harness {
         Runnable protobufOperations = () -> {
             try {
                 loop(label + " protobuf encode", measure, iterations, () -> encodeProto(header, protobufValue));
-                loop(label + " protobuf decode", measure, iterations, () -> decodeProto(parser, header, protobufFrames.get(0)));
+                byte[] frame = protobufFrames.get(0);
+                if (reuseMode.equals("1")) {
+                    MessageLite.Builder builder = protobufValue.newBuilderForType();
+                    loop(label + " protobuf decode", measure, iterations, () -> {
+                        if (decodeMode.equals("parse_validate") &&
+                            (frame.length < header.length || !Arrays.equals(header, 0, header.length, frame, 0, header.length)))
+                            throw new IOException("Invalid protobuf header");
+                        builder.clear().mergeFrom(frame, header.length, frame.length - header.length);
+                        return builder.buildPartial();
+                    });
+                } else if (decodeMode.equals("parse")) {
+                    loop(label + " protobuf decode", measure, iterations,
+                        () -> parser.parseFrom(frame, header.length, frame.length - header.length));
+                } else {
+                    loop(label + " protobuf decode", measure, iterations, () -> decodeProto(parser, header, frame));
+                }
             } catch (IOException error) { throw new RuntimeException(error); }
         };
         if (protobufFirst) { protobufOperations.run(); legacyOperations.run(); }

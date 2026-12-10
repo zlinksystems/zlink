@@ -24,6 +24,10 @@ const order = process.env.WIRE_COMPARE_ORDER;
 assert(order === undefined || order === 'legacy-first' || order === 'protobuf-first',
   'WIRE_COMPARE_ORDER must be legacy-first or protobuf-first');
 const protobufFirst = order === 'protobuf-first';
+const decodeMode = process.env.WIRE_DECODE_MODE || 'parse_validate';
+assert(['parse', 'parse_validate'].includes(decodeMode), 'WIRE_DECODE_MODE must be parse or parse_validate');
+const reuseMode = process.env.WIRE_REUSE || '0';
+assert(['0', '1'].includes(reuseMode), 'WIRE_REUSE must be 0 or 1');
 assert(args.length === 0 || (!verifyFixtures && args.length === 1) || (measure && args.length === 2),
   'usage: node node/harness.cjs [--write-fixtures | --measure iterations]');
 const iterations = measure ? Number(args[1]) : 100;
@@ -74,6 +78,12 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
     const legacyFrames = encodeLegacy(legacyValue, context);
     const protoFrames = [encodeProto(protobufValue), ...legacyFrames.slice(1)];
     const protoFrame = protoFrames[0];
+    const reader = reuseMode === '1' ? protobuf.Reader.create(protoFrame.subarray(5)) : null;
+    const decodeVariant = reader
+      ? (decodeMode === 'parse'
+        ? () => { reader.pos = 0; return type.decode(reader); }
+        : frame => { assert(frame.subarray(0, 5).equals(header)); reader.pos = 0; return type.decode(reader); })
+      : (decodeMode === 'parse' ? frame => type.decode(frame.subarray(5)) : decodeProto);
 
     // Use a shared byte/Long representation so wrapper types and absent default
     // serialization do not affect the field-by-field assertions.
@@ -100,7 +110,7 @@ for (const [command, id, encodeLegacy, decodeLegacy, type] of commands) {
     if (verifyFixtures) {
       const legacyRun = () => benchmark(`${command} ${set} legacy`, value => encodeLegacy(value, context),
         frames => decodeLegacy(frames, context), legacyValue, legacyFrames);
-      const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeProto, protobufValue, protoFrame);
+      const protobufRun = () => benchmark(`${command} ${set} protobuf`, encodeProto, decodeVariant, protobufValue, protoFrame);
       if (protobufFirst) { protobufRun(); legacyRun(); }
       else { legacyRun(); protobufRun(); }
       console.log(command, set, legacyFrames.reduce((sum, frame) => sum + frame.length, 0), protoFrames.reduce((sum, frame) => sum + frame.length, 0));

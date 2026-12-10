@@ -2,6 +2,7 @@
 #include "service_commands.pb.h"
 
 #include <google/protobuf/util/message_differencer.h>
+#include <google/protobuf/arena.h>
 
 #include <array>
 #include <charconv>
@@ -20,6 +21,22 @@ using Bytes = std::vector<std::uint8_t>;
 using Frames = std::vector<Bytes>;
 
 namespace {
+bool env_switch(const char* name)
+{
+    const char* value = std::getenv(name);
+    if (!value || std::string_view(value) == "0") return false;
+    if (std::string_view(value) == "1") return true;
+    throw std::invalid_argument(std::string(name) + " must be 0 or 1");
+}
+
+bool parse_only()
+{
+    const char* value = std::getenv("WIRE_DECODE_MODE");
+    if (!value || std::string_view(value) == "parse_validate") return false;
+    if (std::string_view(value) == "parse") return true;
+    throw std::invalid_argument("WIRE_DECODE_MODE must be parse or parse_validate");
+}
+
 Bytes from_hex(std::string_view hex)
 {
     if (hex.size() % 2)
@@ -113,7 +130,42 @@ void check(const std::string& label, std::uint8_t id, const Frames& legacy,
     };
     const auto protobuf_operations = [&] {
         loop(label + " protobuf encode", measure, iterations, [&] { return encode_proto(protobuf_value); });
-        loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(protobuf_frames.front()); });
+        const auto& frame = protobuf_frames.front();
+        const bool raw = parse_only();
+        const bool reuse = env_switch("WIRE_REUSE");
+        const bool use_arena = env_switch("WIRE_ARENA");
+        if (!raw && !reuse && !use_arena) {
+            loop(label + " protobuf decode", measure, iterations, [&] { return decode_proto(frame); });
+        } else if (use_arena) {
+            google::protobuf::Arena arena;
+            Proto* value = google::protobuf::Arena::Create<Proto>(&arena);
+            loop(label + " protobuf decode", measure, iterations, [&] {
+                if (!reuse) { arena.Reset(); value = google::protobuf::Arena::Create<Proto>(&arena); }
+                if (!raw && (frame.size() < header.size() ||
+                    !std::equal(header.begin(), header.end(), frame.begin())))
+                    throw std::runtime_error(label + " protobuf header");
+                if (!value->ParseFromArray(frame.data() + header.size(), static_cast<int>(frame.size() - header.size())))
+                    throw std::runtime_error(label + " protobuf parse");
+                return value;
+            });
+        } else if (reuse) {
+            Proto value;
+            loop(label + " protobuf decode", measure, iterations, [&] {
+                if (!raw && (frame.size() < header.size() ||
+                    !std::equal(header.begin(), header.end(), frame.begin())))
+                    throw std::runtime_error(label + " protobuf header");
+                if (!value.ParseFromArray(frame.data() + header.size(), static_cast<int>(frame.size() - header.size())))
+                    throw std::runtime_error(label + " protobuf parse");
+                return &value;
+            });
+        } else {
+            loop(label + " protobuf decode", measure, iterations, [&] {
+                Proto value;
+                if (!value.ParseFromArray(frame.data() + header.size(), static_cast<int>(frame.size() - header.size())))
+                    throw std::runtime_error(label + " protobuf parse");
+                return value;
+            });
+        }
     };
     if (protobuf_first) { protobuf_operations(); legacy_operations(); }
     else { legacy_operations(); protobuf_operations(); }
