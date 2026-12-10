@@ -1054,7 +1054,8 @@ var ZlinkStreamConnectorBundle = (() => {
       }
       case "object": {
         const input = value;
-        const { properties, required } = schema;
+        const properties = schema.properties;
+        const required = schema.required;
         for (let index = 0; index < required.length; index++) {
           const name = required[index];
           if (!Object.prototype.hasOwnProperty.call(input, name)) {
@@ -1868,7 +1869,11 @@ var ZlinkStreamConnectorBundle = (() => {
       try {
         return encodeStreamWireFrame(header, payload);
       } catch (cause) {
-        throw connectorError("validationFailed" /* ValidationFailed */, "Frame cannot be encoded.", cause);
+        throw connectorError(
+          "validationFailed" /* ValidationFailed */,
+          "Frame cannot be encoded.",
+          cause
+        );
       }
     }
     static decode(frame) {
