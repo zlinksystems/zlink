@@ -2,6 +2,8 @@
 
 package systems.zlink.perf.multi;
 
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_MS;
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
 import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
 import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
 import static systems.zlink.perf.PerfUtil.PHASE_WARMUP;
@@ -32,8 +34,6 @@ import java.util.concurrent.TimeUnit;
 final class PerfMultiPubSub {
     private static final String TOPIC = "bench";
     private static final MonitorEventType READY_EVENT = MonitorEventType.CONNECTION_READY;
-    private static final long NS_PER_MS = 1_000_000L;
-    private static final long NS_PER_SECOND = 1_000_000_000L;
     // PERF_MULTI_TEST_POLICY.md §5.1 bounds both PUBSUB drain phases.
     private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
@@ -310,7 +310,7 @@ final class PerfMultiPubSub {
             }
             int phase = caughtUpAt == 0 ? PHASE_WARMUP : PHASE_LATENCY;
             publishPayload(pub, buffer, size, phase, PerfUtil.nextSequence(), PerfUtil.nowNs());
-            if (PerfUtil.nowNs() - next > NS_PER_MS) {
+            if (PerfMultiPacing.isLate(PerfUtil.nowNs(), next)) {
                 late++;
             }
             sent++;

@@ -1284,7 +1284,7 @@ run_socket_case() {
     # CLIENT_DONE. Stop the server first, confirm its exit, and only then
     # send STOP to the client (C: run_comparison.py:2653-2658).
     if ! wait_for_log_token "${client_log}" "CLIENT_DONE,${size}" \
-        "$(( (DURATION + 20) * 1000 ))" >/dev/null; then
+        "$(( (DURATION + 10#${LATENCY_DURATION} + 20) * 1000 ))" >/dev/null; then
       client_exit=1
     fi
     # The server may already have exited on its own failure; a closed fifo must

@@ -2,6 +2,8 @@
 
 package systems.zlink.perf.multi;
 
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_MS;
+import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
 import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
 import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
 
@@ -39,8 +41,6 @@ final class PerfMultiSocketReqRep {
         "SERVER".getBytes(StandardCharsets.UTF_8));
     /** C reference perf_aux_poll_wait_ms() (perf_multi_poll.hpp:39). */
     private static final int AUX_POLL_WAIT_MS = 100;
-    private static final long NS_PER_SECOND = 1_000_000_000L;
-    private static final long NS_PER_MS = 1_000_000L;
     /**
      * Opt-in submit instrumentation. Off by default so measured runs keep the
      * plain submission and completion callbacks.
@@ -198,7 +198,7 @@ final class PerfMultiSocketReqRep {
             new RequestPayloadTemplates(config.size(), clients.size());
         long activeStart = System.nanoTime();
         long activeEnd = activeStart
-            + config.durationSeconds() * 1_000_000_000L;
+            + config.durationSeconds() * NS_PER_SECOND;
         int latencySeconds = PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS",
             config.durationSeconds());
         CompletionMetrics completions = new CompletionMetrics(metrics,
@@ -453,7 +453,7 @@ final class PerfMultiSocketReqRep {
         private final AtomicLong late = new AtomicLong();
 
         void record(long due) {
-            if (System.nanoTime() - due > NS_PER_MS) {
+            if (PerfMultiPacing.isLate(System.nanoTime(), due)) {
                 late.incrementAndGet();
             }
             accepted.incrementAndGet();
@@ -610,6 +610,6 @@ final class PerfMultiSocketReqRep {
             return 0;
         }
         return (int) Math.min(Integer.MAX_VALUE,
-            (remainingNs + 999_999L) / 1_000_000L);
+            (remainingNs + NS_PER_MS - 1) / NS_PER_MS);
     }
 }

@@ -45,8 +45,7 @@ final class PerfMultiRoutedClient {
                 TimeUnit.SECONDS.toNanos(latencySeconds));
             var active = PerfMultiRoutedSendCoordinator.run(socketCount, activeEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_ACTIVE, sender),
-                (index, draining, turn) ->
-                    drain(index, reply, receiver, replies, activeEnd, draining, turn),
+                replyDrainer(reply, receiver, replies, activeEnd),
                 drainTimeout, label, null);
 
             long activeReceived = metrics.eventCount();
@@ -58,8 +57,7 @@ final class PerfMultiRoutedClient {
             long pacedEnd = replies.startPaced(schedule.epoch());
             var paced = PerfMultiRoutedSendCoordinator.run(socketCount, pacedEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_LATENCY, sender),
-                (index, draining, turn) ->
-                    drain(index, reply, receiver, replies, pacedEnd, draining, turn),
+                replyDrainer(reply, receiver, replies, pacedEnd),
                 drainTimeout, label + " paced", schedule);
 
             PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
@@ -76,6 +74,12 @@ final class PerfMultiRoutedClient {
              Message tail = multipart ? PerfUtil.measurementTail() : null) {
             return sender.submit(index, payload, tail);
         }
+    }
+
+    static PerfMultiRoutedSendCoordinator.ReplyDrainer replyDrainer(
+            Received reply, Receiver receiver, PerfMultiRoutedReplyMetrics replies, long phaseEnd) {
+        return (index, draining, turn) ->
+            drain(index, reply, receiver, replies, phaseEnd, draining, turn);
     }
 
     private static int drain(int index, Received reply, Receiver receiver,

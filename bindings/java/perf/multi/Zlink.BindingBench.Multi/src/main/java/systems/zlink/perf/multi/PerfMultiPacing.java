@@ -10,7 +10,7 @@ final class PerfMultiPacing {
     static final int MAX_BURST_PER_SENDER = 64;
     static final long NS_PER_MS = 1_000_000L;
     static final long SETTLE_NS = 500_000_000L;
-    private static final long NS_PER_SECOND = 1_000_000_000L;
+    static final long NS_PER_SECOND = 1_000_000_000L;
     private static final double TARGET_RATE_FRACTION = 0.8d;
 
     private PerfMultiPacing() {}
@@ -27,6 +27,10 @@ final class PerfMultiPacing {
 
     static int waitMillis(long now, long deadline) {
         return (int) Math.min(MAX_WAIT_MS, Math.max(0, (deadline - now) / NS_PER_MS));
+    }
+
+    static boolean isLate(long admittedAt, long due) {
+        return admittedAt - due > NS_PER_MS;
     }
 
     static void printDiagnostics(PerfUtil.Config config, long activeAccepted, double targetRate,
