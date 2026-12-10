@@ -5,10 +5,32 @@ export const FRAMEWORK_JSON_V1_PROFILE = 'framework-json-v1';
 const SIGNED_64_MIN = -(1n << 63n);
 const UNSIGNED_64_MAX = (1n << 64n) - 1n;
 
+type JsonReplacer = (this: unknown, key: string, value: unknown) => unknown;
+
 export interface FrameworkJsonParseOptions {
   readonly rejectPropertyName?: (name: string) => boolean;
   readonly onDuplicateProperty?: (name: string, path: readonly string[]) => void;
 }
+
+interface JsonPrimitiveBrands {
+  isNumberObject(value: object): boolean;
+  isStringObject(value: object): boolean;
+  isBooleanObject(value: object): boolean;
+}
+
+// The shared codec also runs in browser bundles, where Node builtins are absent.
+const jsonPrimitiveBrands = (
+  globalThis as {
+    process?: { getBuiltinModule?(name: 'node:util'): { types?: JsonPrimitiveBrands } | undefined };
+  }
+).process?.getBuiltinModule?.('node:util')?.types;
+const stringifyTypedJson =
+  jsonPrimitiveBrands === undefined ? stringifyAndValidate : stringifyWithSchema;
+const isNumberObject = jsonPrimitiveBrands?.isNumberObject;
+const isStringObject = jsonPrimitiveBrands?.isStringObject;
+const isBooleanObject = jsonPrimitiveBrands?.isBooleanObject;
+const booleanValueOf = Boolean.prototype.valueOf;
+const apply = Reflect.apply;
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
@@ -27,24 +49,45 @@ export function createFrameworkJsonV1Stringifier(encodeBytes: (bytes: Uint8Array
   return function stringifyFrameworkJsonV1(
     value: unknown,
     schema?: ZLinkJsonSchema,
-    replacer?: (this: unknown, key: string, value: unknown) => unknown
+    replacer?: JsonReplacer
   ): string {
     if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
     if (schema !== undefined) {
-      return stringifyWithSchema(value, schema, encodeBytes, replacer);
+      return stringifyTypedJson(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer);
     }
-    return replacer === undefined
-      ? JSON.stringify(value, frameworkJsonV1Replacer)
-      : stringifyWithReplacer(value, replacer, encodeBytes);
+    return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
   };
+}
+
+function stringifyProjectedJson(
+  value: unknown,
+  encodeBytes: (bytes: Uint8Array) => string,
+  replacer: JsonReplacer | undefined,
+  defaultReplacer: (key: string, value: unknown) => unknown
+): string {
+  return replacer === undefined
+    ? JSON.stringify(value, defaultReplacer)
+    : stringifyWithReplacer(value, replacer, encodeBytes);
+}
+
+function stringifyAndValidate(
+  value: unknown,
+  schema: ZLinkJsonSchema,
+  encodeBytes: (bytes: Uint8Array) => string,
+  replacer: JsonReplacer | undefined,
+  defaultReplacer: (key: string, value: unknown) => unknown
+): string {
+  const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
+  visitJsonWireValue(JSON.parse(encoded), schema, '$');
+  return encoded;
 }
 
 // Keep custom callback captures off the default encoding path.
 function stringifyWithReplacer(
   value: unknown,
-  replacer: (this: unknown, key: string, value: unknown) => unknown,
+  replacer: JsonReplacer,
   encodeBytes: (bytes: Uint8Array) => string
 ): string {
   return JSON.stringify(value, function (key, item) {
@@ -70,7 +113,7 @@ function stringifyWithSchema(
   value: unknown,
   schema: ZLinkJsonSchema,
   encodeBytes: (bytes: Uint8Array) => string,
-  replacer: ((this: unknown, key: string, value: unknown) => unknown) | undefined
+  replacer: JsonReplacer | undefined
 ): string {
   let frame: JsonEncodeFrame | undefined;
   let error: unknown;
@@ -183,52 +226,12 @@ const isRawJson = (
   }
 ).isRawJSON;
 
-interface JsonPrimitiveBrands {
-  isNumberObject(value: object): boolean;
-  isStringObject(value: object): boolean;
-  isBooleanObject(value: object): boolean;
-}
-
-// The shared codec also runs in browser bundles, where Node builtins are absent.
-const jsonPrimitiveBrands = (
-  globalThis as {
-    process?: { getBuiltinModule?(name: 'node:util'): { types: JsonPrimitiveBrands } };
-  }
-).process?.getBuiltinModule?.('node:util').types;
-
-// An object's wrapper slots are fixed at creation. Remember negative fallback
-// checks by identity to avoid repeating the throwing probes on later encodes.
-const nonWrapperObjects = jsonPrimitiveBrands === undefined ? new WeakSet<object>() : undefined;
-const numberValueOf = Number.prototype.valueOf;
-const stringValueOf = String.prototype.valueOf;
-const booleanValueOf = Boolean.prototype.valueOf;
-const apply = Reflect.apply;
-
-const isNumberObject =
-  jsonPrimitiveBrands?.isNumberObject ?? ((value: object) => hasPrimitiveSlot(value, numberValueOf));
-const isStringObject =
-  jsonPrimitiveBrands?.isStringObject ?? ((value: object) => hasPrimitiveSlot(value, stringValueOf));
-const isBooleanObject =
-  jsonPrimitiveBrands?.isBooleanObject ??
-  ((value: object) => hasPrimitiveSlot(value, booleanValueOf));
-
-function hasPrimitiveSlot(value: object, valueOf: (this: object) => unknown): boolean {
-  try {
-    apply(valueOf, value, []);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function unboxJsonPrimitive(value: unknown): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-  if (nonWrapperObjects?.has(value) === true) return value;
-  // Brand checks inspect internal slots. Only confirmed wrappers undergo coercion.
-  if (isNumberObject(value)) return +(value as unknown as number);
-  if (isStringObject(value)) return String(value);
-  if (isBooleanObject(value)) return apply(booleanValueOf, value, []);
-  nonWrapperObjects?.add(value);
+  // Only stringifyWithSchema calls this, after selecting the Node brand checks.
+  if (isNumberObject!(value)) return +(value as unknown as number);
+  if (isStringObject!(value)) return String(value);
+  if (isBooleanObject!(value)) return apply(booleanValueOf, value, []);
   return value;
 }
 
@@ -296,7 +299,7 @@ export function parseFrameworkJsonV1(
   const parsed = JSON.parse(text, reviver);
   return schema === undefined
     ? parsed
-    : decodeFrameworkJsonV1Value(parsed, schema, '$', decodeBytes);
+    : visitJsonWireValue(parsed, schema, '$', decodeBytes);
 }
 
 //  Sticky pattern shared across scans; matching happens synchronously so the
@@ -361,35 +364,33 @@ function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: str
   }
 }
 
-function decodeFrameworkJsonV1Value(
+function visitJsonWireValue(
   value: unknown,
   schema: ZLinkJsonSchema,
   path: string,
-  decodeBytes: (value: string) => Uint8Array
+  decodeBytes?: (value: string) => Uint8Array
 ): unknown {
   if (schema.type === 'nullable') {
     return value === null
       ? null
-      : decodeFrameworkJsonV1Value(value, schema.value, path, decodeBytes);
+      : visitJsonWireValue(value, schema.value, path, decodeBytes);
   }
   const validated = validateJsonWireValue(value, schema, path);
   switch (schema.type) {
     case 'bytes':
       // The selected decoder returns fresh storage owned by this value.
-      return decodeBytes(validated as string);
+      return decodeBytes === undefined ? value : decodeBytes(validated as string);
+    case 'int64':
+    case 'uint64':
+      return decodeBytes === undefined ? value : validated;
     case 'array':
       return (value as unknown[]).map((item, index) =>
-        decodeFrameworkJsonV1Value(item, schema.items, `${path}[${index}]`, decodeBytes)
+        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
       );
     case 'record': {
       const result: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = decodeFrameworkJsonV1Value(
-          item,
-          schema.values,
-          `${path}.${name}`,
-          decodeBytes
-        );
+        result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
       }
       return result;
     }
@@ -414,7 +415,7 @@ function decodeFrameworkJsonV1Value(
           }
           continue;
         }
-        result[name] = decodeFrameworkJsonV1Value(
+        result[name] = visitJsonWireValue(
           entry[1],
           propertySchema as ZLinkJsonSchema,
           `${path}.${name}`,
