@@ -2582,6 +2582,76 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PendingAdmission_ExpiresWhenDeadlinePassesBeforeTimerIsArmed()
+    {
+        var time = new ControllableTimeProvider();
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admissions = new ZLinkActorHandoffAdmissions(time, _ => expired.SetResult());
+        var request = AdmissionRequest(time, "handoff-past-deadline");
+        var reply = new ZLinkRemoteActorAdmissionReply(true, "application/json", []);
+
+        await admissions.AdmitAsync(
+            request,
+            "spot-1",
+            _ => ValueTask.FromResult(reply),
+            CancellationToken.None,
+            targetDiscarded: () =>
+            {
+                time.AdvanceMonotonic(TimeSpan.FromSeconds(6));
+                return false;
+            }
+        );
+
+        await expired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, time.ActiveTimerCount);
+        Assert.Null(await admissions.TryGetReplyAsync(request, "spot-1"));
+        await admissions.ResetGenerationAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingAdmission_DeadlineBeyondTimerLimit(bool passDeadlineOnFirstWake)
+    {
+        var time = new ControllableTimeProvider();
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admissions = new ZLinkActorHandoffAdmissions(time, _ => expired.SetResult());
+        var timerLimit = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var finalDelay = TimeSpan.FromSeconds(5);
+        var lifetime = timerLimit + finalDelay;
+        var request = AdmissionRequest(time, "handoff-distant-deadline") with
+        {
+            DeadlineUnixTimeMilliseconds = (time.GetUtcNow() + lifetime).ToUnixTimeMilliseconds(),
+        };
+        var reply = new ZLinkRemoteActorAdmissionReply(true, "application/json", []);
+
+        await admissions.RegisterAsync(request, "spot-1", reply);
+        try
+        {
+            Assert.True(time.HasTimerDueIn(timerLimit));
+            if (passDeadlineOnFirstWake)
+            {
+                time.AdvanceMonotonic(lifetime + TimeSpan.FromMilliseconds(1));
+                await expired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            else
+            {
+                var rearmed = time.WaitForNextTimerAsync(finalDelay);
+                time.AdvanceMonotonic(timerLimit);
+                await rearmed.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Same(reply, await admissions.TryGetReplyAsync(request, "spot-1"));
+                Assert.False(expired.Task.IsCompleted);
+            }
+        }
+        finally
+        {
+            await admissions.ResetGenerationAsync();
+        }
+        Assert.Equal(0, time.ActiveTimerCount);
+        Assert.Null(await admissions.TryGetReplyAsync(request, "spot-1"));
+    }
+
+    [Fact]
     public async Task ConcurrentAdmission_RunsTheApplicationDecisionOnce()
     {
         var time = new ManualTimeProvider();

@@ -761,13 +761,26 @@ internal sealed class ZLinkActorHandoffAdmissions(
     private static TimeSpan ReadPreparationClock(TimeProvider clock) =>
         clock.GetElapsedTime(0, clock.GetTimestamp());
 
-    internal TimeSpan RemainingPreparationDelay(TimeSpan deadline)
+    internal async ValueTask WaitForPreparationExpiryAsync(
+        TimeSpan deadline,
+        CancellationToken cancellationToken
+    )
     {
-        var remaining = deadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
-        // Task.Delay rounds to whole milliseconds. Expiry must never run before the deadline.
-        return remaining > TimeSpan.Zero
-            ? TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
-            : TimeSpan.Zero;
+        // The .NET timer reserves uint.MaxValue for an infinite wait.
+        var maxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var remaining = deadline - ReadPreparationClock(_timeProvider);
+        while (remaining > maxDelay)
+        {
+            await Task.Delay(maxDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
+            remaining = deadline - ReadPreparationClock(_timeProvider);
+        }
+
+        // Round up so the final timer does not expire a fractional millisecond early.
+        if (remaining > TimeSpan.Zero)
+        {
+            var delay = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds));
+            await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task ExpireAsync(
@@ -778,9 +791,8 @@ internal sealed class ZLinkActorHandoffAdmissions(
     {
         try
         {
-            var delay = RemainingPreparationDelay(pending.Deadline);
-            if (delay > TimeSpan.Zero)
-                await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+            await WaitForPreparationExpiryAsync(pending.Deadline, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

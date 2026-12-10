@@ -115,18 +115,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             "actor-join-prewarm-expiry",
             async ct =>
             {
-                var clock = Registration.TimeProvider;
-                var remaining = _actorHandoffAdmissions.RemainingPreparationDelay(deadline);
-                if (remaining > TimeSpan.Zero)
+                try
                 {
-                    try
-                    {
-                        await Task.Delay(remaining, clock, ct).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
+                    await _actorHandoffAdmissions
+                        .WaitForPreparationExpiryAsync(deadline, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
                 }
                 await _actorHandoffAdmissions
                     .ReleaseExpiredPrewarmAsync(handoffId, deadline, ReleaseActorJoinPrewarm)
